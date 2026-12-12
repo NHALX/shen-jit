@@ -3945,6 +3945,19 @@ lines and tab fields, keeping empty fields, took 47 ms. These are medians of six
 of the prototypes on a busy machine, with the inputs already gathered. The full reports for that
 change and for the last commit alone matched byte for byte.
 
+**Reading long C definitions** (2026-12-12, macOS arm64, against `5cbbeacb`). The Shen reader
+copies suffixes of quoted strings. Write the source and tokens in pieces of about 256 characters,
+keeping escapes together, and join them when building the entries. Single strings from earlier
+maps still work. A 16 KiB C string literal including the text `c#34;` survives both ways through
+the writer and reader under 64 MiB. The writer walks a long token by bytes as for the whole source.
+
+For the change since `9cde2bf5`, producing JSON from gathered inputs took 2,306 ms of CPU before,
+1,821 with the generated code comparison above, then 1,023 with shorter strings. Collections fell
+from 117 to 21. For the JIT change since `34f843b5` the times were 1,782, 1,660 and 850 ms, with
+113 collections down to 19, though final semispace grew from 181 to 251 MiB. Medians of four
+alternating runs of the prototypes on a busy machine. With either format the two reports matched
+the originals, 341,460 and 204,390 bytes.
+
 ### The REPL and small decisions
 
 - **End of input ends the process, status 0 (2026-11-01).** The kernel's REPL, and so Shen/Scheme, prints "empty stream" at every

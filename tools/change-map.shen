@@ -531,10 +531,16 @@
   P Facts -> (map (c-entry P) (let G (assoc P Facts) (if (empty? G) [] (reverse (tl G))))))
 
 (define c-entry
-  P [Path Name Static Arity Sig Calls Tokens Text Arms Refs Data] ->
-    [(make-string "function ~A" Name) "function"
-     (if (= Static true) (make-string "~A#~A" P Name) Name)
-     Tokens [c-text Text [Path Name Static Arity Sig Calls Tokens Text Arms Refs Data]]])
+  P [Path Name Static Arity Sig Calls Words Source Arms Refs Data] ->
+    (let Tokens (c-string Words) Text (c-string Source)
+      [(make-string "function ~A" Name) "function"
+       (if (= Static true) (make-string "~A#~A" P Name) Name)
+       Tokens [c-text Text [Path Name Static Arity Sig Calls Tokens Text Arms Refs Data]]]))
+
+\\ A long field in pieces, or the single string of an earlier saved map.
+(define c-string
+  S -> S where (string? S)
+  Pieces -> (join "" Pieces))
 
 \\ The files each file read includes, from the facts' lines (includes Path (File ...)): "FROM|TO" in a
 \\ dict, both ways, for c-reach.

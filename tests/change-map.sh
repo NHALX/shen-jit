@@ -65,15 +65,23 @@ if [ -n "${TREE_SITTER_SOURCE:-}" ]; then TREE_SITTER_SOURCE=$(cd "$TREE_SITTER_
 if [ -n "${TREE_SITTER_C_SOURCE:-}" ]; then TREE_SITTER_C_SOURCE=$(cd "$TREE_SITTER_C_SOURCE" && pwd); export TREE_SITTER_C_SOURCE; fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-# A long C function used to exhaust the heap converting its text to characters.
+# A long C function or even one long token used to exhaust the heap. Check both fields
+# through the reader, including a literal Shen escape in the C source.
 built=$(sh tools/tree-sitter-c.sh build/tree-sitter-c)
 adapter=$(echo "$built" | sed -n 1p)
 grammar=$(echo "$built" | sed -n 2p)
-awk 'BEGIN { printf "int large(void) { /*"; for (i=0; i<16384; ++i) printf "x"; print " c#34; */ return 12345; }" }' > "$dir/large.c"
+awk 'BEGIN { for (i=0; i<16384; ++i) printf "x"; printf " c#34;" }' > "$dir/literal"
+{ printf '%s' 'const char *large(void) { return "'; cat "$dir/literal"; printf '%s' '"; }'; } > "$dir/large.c"
 SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -e "(set treesitter.*adapter-files* [\"$adapter\"])" \
     -m tools/check-roots.shenmod \
     -e "(check-roots.facts \"$grammar\" [[\"$dir/large.c\" \"large.c\" true]] \"$dir/large.facts\")" > /dev/null
-grep -qF '*/ return 12345; }' "$dir/large.facts"
+SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -m tools/change-map.shenmod \
+    -e "(let Facts (change-map.c-facts (change-map.c-lines \"$dir/large.facts\"))
+             Entry (hd (change-map.c-entries \"large.c\" Facts))
+             Source (read-file-as-string \"$dir/large.c\")
+             Tokens (cn \"{ return c#34; \" (cn (read-file-as-string \"$dir/literal\") \" c#34; ; }\"))
+          (if (and (= Source (nth 2 (nth 5 Entry))) (= Tokens (nth 4 Entry)))
+              true (error \"large C function changed in transit\")))" > /dev/null
 
 repo="$dir/repo"
 mkdir -p "$repo/lib" "$repo/src/lowerer" "$repo/src/port" "$repo/src/runtime" "$repo/tests"

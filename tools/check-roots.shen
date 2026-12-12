@@ -50,9 +50,10 @@
 \\ Count) ...) for each call it makes, a callee a .c file defines static written Path#Name, one the C API's
 \\ table gives, static in src/runtime/ffi.c, written src/runtime/ffi.c#Name, and a macro that the file defines
 \\ as a function's name, as #define library_open win_library_open, giving that function too; and, where Full
-\\ is true, Tokens are its body's tokens past comments and Text its source, else both "", and where it is
-\\ names, the file writes nothing, read only for the functions and variables it declares, which the others may
-\\ call, refer to or read; Arms is ((Labels Tokens Calls) ...) for each run of case labels P_... sharing
+\\ is true, Tokens are its body's tokens past comments and Text its source, each in short strings.
+\\ Both fields are empty for false. For names, the file writes nothing and is read only for the
+\\ functions and variables it declares, which the others may call, refer to or read.
+\\ Arms is ((Labels Tokens Calls) ...) for each run of case labels P_... sharing
 \\ statements; Refs is (Name ...), the functions it names other than as a call's function, as a callback given
 \\ to qsort or a handler in a cast, past the names it declares itself; Data is ((Access Fact) ...), Access "w"
 \\ or "r", for each field of the VM it reaches as vm->FIELD or X->vm->FIELD, "field vm->FIELD", and each
@@ -1431,9 +1432,9 @@
          _ (map (/. C (do (pr "(" Stream) (write-quoted (explode (hd C)) Stream) (pr (make-string " ~A) " (hd (tl C))) Stream)))
                 Calls)
          _ (pr ") " Stream)
-         _ (write-quoted (if (and Full (not (= Body 0))) (spaced (leaves Body)) []) Stream)
+         _ (write-long (if (and Full (not (= Body 0))) (spaced (leaves Body)) []) Stream)
          _ (pr " " Stream)
-         _ (write-quoted (if Full (map (fn n->string) (shen.str->bytes (node-text Def))) []) Stream)
+         _ (write-long (if Full (characters (node-text Def)) []) Stream)
          _ (write-arms Body Path Statics Full Stream)
          _ (write-names (if (= Body 0) [] (refs-in Body Def Path Statics Name)) Stream)
          _ (write-data (if (= Body 0) [] (data-in Body Def Path)) Stream)
@@ -1446,23 +1447,31 @@
                           Data)
                      (pr ")" Stream)))
 
-\\ The characters of words with a space between each two.
+\\ A single string literal can be as long as the function containing it.
+(define characters
+  S -> (map (fn n->string) (shen.str->bytes S)))
+
 (define spaced
   [] -> []
-  [W] -> (explode W)
-  [W | Ws] -> (append (explode W) [" " | (spaced Ws)]))
+  [W] -> (characters W)
+  [W | Ws] -> (append (characters W) [" " | (spaced Ws)]))
 
-\\ A string's characters between quotes, each quote within written c#34;.
+\\ The Shen reader copies each suffix of a quoted string. Bound that work for a function's
+\\ text and tokens, splitting only between escapes. Other fields stay a single string.
+(define write-long
+  Chars Stream -> (do (pr "(c#34;" Stream) (write-chars Chars Stream 256) (pr "c#34;)" Stream)))
+
 (define write-quoted
-  Chars Stream -> (do (pr "c#34;" Stream) (write-chars Chars Stream) (pr "c#34;" Stream)))
+  Chars Stream -> (do (pr "c#34;" Stream) (write-chars Chars Stream -1) (pr "c#34;" Stream)))
 
 \\ A quote written c#34;, and the # of a c# written c#35;, so that what the source holds as c#N; is not
 \\ read back as the character N.
 (define write-chars
-  [] _ -> true
-  ["c#34;" | Cs] Stream -> (do (pr "c" Stream) (pr "#34;" Stream) (write-chars Cs Stream))
-  ["c" "#" | Cs] Stream -> (do (pr "cc" Stream) (pr "#35;" Stream) (write-chars Cs Stream))
-  [C | Cs] Stream -> (do (pr C Stream) (write-chars Cs Stream)))
+  [] _ _ -> true
+  Cs Stream 0 -> (do (pr "c#34; c#34;" Stream) (write-chars Cs Stream 256))
+  ["c#34;" | Cs] Stream Left -> (do (pr "c" Stream) (pr "#34;" Stream) (write-chars Cs Stream (- Left 1)))
+  ["c" "#" | Cs] Stream Left -> (do (pr "cc" Stream) (pr "#35;" Stream) (write-chars Cs Stream (- Left 1)))
+  [C | Cs] Stream Left -> (do (pr C Stream) (write-chars Cs Stream (- Left 1))))
 
 (define call-fact
   D Path Statics -> (let C (if (= (node-kind D) "call_expression") (callee D) none)

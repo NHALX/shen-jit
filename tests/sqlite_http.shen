@@ -47,11 +47,19 @@
   (freeze (counter-test.raises? (freeze (counter-app.port-number "80junk")))))
 (sqlite.with-database (value counter-test.path)
   (/. Db
-    (do (sqlite.run Db "INSERT INTO counters VALUES (?, ?)" ["limit" 1000000000000])
+    (do (sqlite.run Db "INSERT INTO counters VALUES (?, ?)" ["limit" 999999999999])
+        (counter-test.check "increment reaches the limit" [[1000000000000]]
+          (freeze (counter-app.job Db [increment "limit"])))
         (counter-test.check "constraint failure propagates" true
-          (freeze (counter-test.raises? (freeze (counter-app.increment Db "limit")))))
-        (counter-test.check "failed increment rolls back" [[1000000000000]]
-          (freeze (sqlite.query Db "SELECT value FROM counters WHERE name = ?" ["limit"]))))))
+          (freeze (counter-test.raises? (freeze (counter-app.job Db [increment "limit"])))))
+        (counter-test.check "failed increment leaves the counter alone" [[1000000000000]]
+          (freeze (sqlite.query Db "SELECT value FROM counters WHERE name = ?" ["limit"])))
+        (counter-test.check "failed creation raises" true
+          (freeze (counter-test.raises? (freeze (counter-app.job Db [set "below" -1])))))
+        (counter-test.check "failed creation rolls back the initial insert" []
+          (freeze (sqlite.query Db "SELECT value FROM counters WHERE name = ?" ["below"])))
+        (counter-test.check "the same connection can write again" [[0]]
+          (freeze (counter-app.job Db [set "limit" 0]))))))
 (define counter-test.put
   Text Type ->
     (let V (buffer.from-string Text)

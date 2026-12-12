@@ -2908,6 +2908,23 @@ What the review of the branch had left as low, and what reading the documents ag
   that cannot listen ends the owning isolate, and the cleanup given a live one and a server that never ran ends it and
   gives back the port.
 
+**Sharing the counter queries** (2026-12-12, macOS arm64, SQLite 3.43.2 and 3.54.1).
+POST and PUT share the transaction that inserts zero if absent, updates the counter and reads
+it back with the same query as GET. The list and NDJSON export share the ordered SELECT and its
+limit. Each of the nine SQL statements now appears once. The request target, port and JSON error
+message can be read directly as strings, saving three conversions to byte buffers.
+
+Updating first and inserting only on a miss saved a few milliseconds per 2,000 database jobs,
+with little difference over HTTP. On a new counter this skipped an UPDATE trigger that rejected
+the write. An upsert returning the PUT input also gave 4 where a trigger had stored 5. The shared
+transaction preserved the order of writes and returned the stored value. In six alternating rounds
+on a busy machine with SQLite 3.43.2, 1,600 local HTTP requests took a median of 155 ms before
+and 158 after for POST, 157 and 154 for PUT.
+
+The old rollback test caught an undefined function. It now increments to the limit, checks that
+another increment fails, checks that a failed creation leaves no row, and writes again on the
+same connection. The HTTP test checks the 500 response and reads back the unchanged counter.
+
 ### What reviews of the isolates found (2026-11-13 and 14, Apple M3 Max, each against the commit before)
 
 After the review of the branch and its leftovers, above, twelve more rounds: mostly another model, which traced each

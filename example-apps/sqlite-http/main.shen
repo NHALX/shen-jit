@@ -49,8 +49,8 @@
 \\ What a target names: [health], [counters], [export], [counter Name] with a name of at most 64
 \\ bytes, or [] for nothing.
 (define resource
-  Target -> (let B (shen-jit.string->bytes Target) N (shen-jit.bytes-length B)
-              (if (<= N 74) (grammar.parse-range <resource> B 0 N (/. At Message [])) [])))
+  Target -> (let N (shen-jit.bytes-length Target)
+              (if (<= N 74) (grammar.parse-range <resource> Target 0 N (/. At Message [])) [])))
 
 (define row-json
   [Name Value] -> [object ["name" Name] ["value" Value]])
@@ -62,22 +62,23 @@
 \\ isolate, [Path Requests Owner], which crosses to each connection's isolate; or a path alone, for
 \\ which each job opens the database, as the tests do without a server. An export reads through a
 \\ connection of its own, which the log lets it hold while the owning isolate writes.
+(define list-sql
+  -> "SELECT name, value FROM counters ORDER BY name LIMIT 100")
+
 (define job
-  Db [list] -> (sqlite.query Db "SELECT name, value FROM counters ORDER BY name LIMIT 100" [])
+  Db [list] -> (sqlite.query Db (list-sql) [])
   Db [value Name] -> (sqlite.query Db "SELECT value FROM counters WHERE name = ?" [Name])
-  Db [increment Name] ->
-    (sqlite.transaction Db
-      (freeze
-        (do (sqlite.run Db "INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)" [Name])
-            (sqlite.run Db "UPDATE counters SET value = value + 1 WHERE name = ?" [Name])
-            (sqlite.query Db "SELECT value FROM counters WHERE name = ?" [Name]))))
-  Db [set Name N] ->
-    (sqlite.transaction Db
-      (freeze
-        (do (sqlite.run Db "INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)" [Name])
-            (sqlite.run Db "UPDATE counters SET value = ? WHERE name = ?" [N Name])
-            (sqlite.query Db "SELECT value FROM counters WHERE name = ?" [Name]))))
+  Db [increment Name] -> (write-counter Db Name "UPDATE counters SET value = value + 1 WHERE name = ?" [Name])
+  Db [set Name N] -> (write-counter Db Name "UPDATE counters SET value = ? WHERE name = ?" [N Name])
   Db [delete Name] -> (sqlite.run Db "DELETE FROM counters WHERE name = ?" [Name]))
+
+(define write-counter
+  Db Name Sql Params ->
+    (sqlite.transaction Db
+      (freeze
+        (do (sqlite.run Db "INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)" [Name])
+            (sqlite.run Db Sql Params)
+            (job Db [value Name])))))
 
 (define counter-app.do
   [_ Requests Owner] Job -> (ask Requests Owner Job)
@@ -144,7 +145,7 @@
   Path ->
     (let Db (sqlite.open Path)
          Stmt (shen-jit.on-error
-                (freeze (sqlite.prepare Db "SELECT name, value FROM counters ORDER BY name LIMIT 100"))
+                (freeze (sqlite.prepare Db (list-sql)))
                 (freeze (sqlite.close Db)))
          State (io.record [Stmt [] 0 false])
       (shen-jit.on-error
@@ -244,8 +245,7 @@
 (define json-error
   X ->
     (let Text (error-to-string X)
-         B (shen-jit.string->bytes Text)
-      (if (and (>= (shen-jit.bytes-length B) 6) (= (shen-jit.bytes->string B 0 6) "json: "))
+      (if (and (>= (shen-jit.bytes-length Text) 6) (= (shen-jit.bytes->string Text 0 6) "json: "))
           [invalid] (simple-error Text))))
 
 (define input-value
@@ -309,8 +309,7 @@
         (handle Db Request)))
 
 (define port-number
-  Text -> (let B (shen-jit.string->bytes Text)
-               Port (bytes.decimal B 0 (shen-jit.bytes-length B) 65535)
+  Text -> (let Port (bytes.decimal Text 0 (shen-jit.bytes-length Text) 65535)
             (if (< Port 0) (error "port must be decimal 0..65535") Port)))
 
 (define main

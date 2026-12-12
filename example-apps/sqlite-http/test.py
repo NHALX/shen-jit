@@ -155,6 +155,11 @@ def main():
             elapsed = time.monotonic() - started
             assert sorted(values) == list(range(1, 33)), values
             assert request(port, "GET", "/counters/shared") == {"value": 32}
+            # A failed increment must leave the stored value and the database owner usable.
+            assert request(port, "PUT", "/counters/hits", b'{"value":1000000000000}',
+                           headers={"Content-Type": "application/json"}) == {"value": 1000000000000}
+            request(port, "POST", "/counters/hits", status=500)
+            assert request(port, "GET", "/counters/hits") == {"value": 1000000000000}
             request(port, "DELETE", "/counters/hits", status=204)
             request(port, "GET", "/counters/hits", status=404)
 

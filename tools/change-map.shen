@@ -82,25 +82,24 @@
 
 \\ Strings
 
+(define size
+  S -> (shen-jit.bytes-length S))
+
 (define starts-with?
-  "" _ -> true
-  _ "" -> false
-  P S -> (starts-with? (tlstr P) (tlstr S)) where (= (pos P 0) (pos S 0))
-  _ _ -> false)
+  P S -> (let K (size P) (and (<= K (size S)) (same-bytes? P S 0 0 K))))
 
 (define ends-with?
-  P S -> (starts-with? (reverse-string P) (reverse-string S)))
+  P S -> (let K (size P) I (- (size S) K) (and (>= I 0) (same-bytes? P S 0 I K))))
 
-(define reverse-string
-  S -> (fold-cn (reverse (explode S))))
+(define drop
+  N S -> (bytes-from S N))
+
+(define drop-last
+  N S -> (bytes-upto S (- (size S) N)))
 
 (define fold-cn
   [] -> ""
   [C | Cs] -> (cn C (fold-cn Cs)))
-
-(define drop
-  0 S -> S
-  N S -> (drop (- N 1) (tlstr S)))
 
 \\ Split at one byte and keep empty fields, including the last one.
 (define split-on
@@ -263,9 +262,6 @@
   S [[P | Owner] | Uses] Len Best -> (longest-use S Uses (size P) (make-string "~A.~A" Owner (drop (+ 1 (size P)) S)))
     where (and (> (size P) Len) (starts-with? (cn P ".") S))
   S [_ | Uses] Len Best -> (longest-use S Uses Len Best))
-
-(define size
-  S -> (length (explode S)))
 
 (define dict-get
   Dict Key Default -> (trap-error (shen.<-dict Dict Key) (/. E Default)))
@@ -715,7 +711,7 @@
 
 (define callee
   Ix From Q -> [Q] where (any? (/. D (may-call? Ix From (rec-area D))) (dict-get (ix-defined Ix) Q []))
-  Ix From Q -> (let Base (if (ends-with? "?" Q) (reverse-string (tlstr (reverse-string Q))) Q)
+  Ix From Q -> (let Base (if (ends-with? "?" Q) (drop-last 1 Q) Q)
                     Owner (before-last-dot Base)
                  (cases (struct-in? Ix From Base) [Base]
                         (struct-in? Ix From Owner) [Owner]
@@ -778,7 +774,7 @@
 (define reads-of
   Ix R -> (difference (dedupe (append (rec-reads R)
                                       (mapcan (/. M (let K (cn "property " M)
-                                                      (if (and (element? "." (explode M)) (has? (ix-writers Ix) K)) [K] [])))
+                                                      (if (and (contains? "." M) (has? (ix-writers Ix) K)) [K] [])))
                                               (rec-mentions R))))
                       (rec-writes R)))
 
@@ -834,7 +830,7 @@
 (define shown
   M -> (module-name M) where (starts-with? "lib/" (module-path M))
   M -> (let Parts (split-on "/" (module-path M))
-            Stem (reverse-string (drop 8 (reverse-string (last-of Parts))))
+            Stem (drop-last 8 (last-of Parts))
             Dirs (reverse (tl (reverse Parts)))
          (if (and (cons? Dirs) (= Stem (last-of Dirs))) (join "/" Dirs) (join "/" (append Dirs [Stem])))))
 
@@ -1248,7 +1244,7 @@
 
 (define clip
   S -> S where (<= (size S) 400)
-  S -> (cn (fold-cn (take 400 (explode S))) " ..."))
+  S -> (cn (bytes-upto S 400) " ..."))
 
 \\ What changed in how a definition is called: its arity, with the callers that give it another number
 \\ of arguments (which partial application allows, so they are shown, not judged), and its type.
@@ -2373,7 +2369,7 @@
                                         (if Raises ["raises an error"] [])))))
 
 (define simple?
-  Scope Ix E -> (or (not (cons? E)) (and (empty? (callees Scope Ix E)) (<= (length (explode (shown-form E))) 24))))
+  Scope Ix E -> (or (not (cons? E)) (and (empty? (callees Scope Ix E)) (<= (size (shown-form E)) 24))))
 
 \\ A call as said: of the definition that makes it, again, with the values it gives as they are for the
 \\ parameters of its first clause.
@@ -2937,7 +2933,7 @@
                                (if (> D 0) (plural D "more argument") (cn (plural (- 0 D) "argument") " fewer")))]))))
 
 (define name-local
-  N -> (c-local N) where (element? "#" (explode N))
+  N -> (c-local N) where (contains? "#" N)
   N -> ((local (namespace-of N)) N))
 
 (define capped-listing
@@ -3468,7 +3464,7 @@
   D [E | Es] -> [E | (insert-op D Es)])
 
 (define string<
-  S T -> (bytes< (map (fn string->n) (explode S)) (map (fn string->n) (explode T))))
+  S T -> (bytes< (shen.str->bytes S) (shen.str->bytes T)))
 
 (define bytes<
   _ [] -> false
@@ -3977,12 +3973,19 @@
                   (do (if (= Mode "json") (pr (json Report) (stoutput)) (show-report Report))
                       (shen-jit.exit 0))))
 
+\\ All records of a file have the same area. A file with none contributes no area.
+(define file-area
+  [_] -> []
+  [_ R | _] -> [(rec-area R)])
+
 (define report
   Dir ->
     (let Modules (map (fn read-module) (lines-of (path-in Dir "descriptors")))
          _ (set *system* (shen.dict 4096))
          Changed (map (/. L [(hd L) (hd (tl L))]) (fields-of (path-in Dir "changed")))
          ChangedShen (filter (/. F (shen-file? (hd (tl F)))) Changed)
+         \\ Finish comparing generated code before building the two indexes.
+         Lowered (lowered Dir)
          HeadLines (c-lines (path-in Dir "c-head"))
          BaseLines (c-lines (path-in Dir "c-base"))
          CHead (c-facts HeadLines)
@@ -4020,7 +4023,7 @@
                          BaseEntries)
          HeadRecords (mapcan (fn tl) HeadByFile)
          BaseRecords (mapcan (fn tl) BaseByFile)
-         AllAreas (dedupe (map (fn rec-area) (append HeadRecords BaseRecords)))
+         AllAreas (dedupe (mapcan (fn file-area) (append HeadByFile BaseByFile)))
          HeadIx (index HeadRecords (reach Modules AllAreas))
          BaseIx (index BaseRecords (reach BaseModules AllAreas))
          _ (set *effects* (zip-effects (effects HeadIx HeadRecords) (effects BaseIx BaseRecords)))
@@ -4044,7 +4047,6 @@
          Changing (append (map (fn rec-name) (filter (/. R (= (Status (rec-file R)) "A")) HeadRecords))
                           (touched (mapcan (/. A (mapcan (/. F (field F "defs")) (field A "files"))) AreaObjs)))
          EffectGroups (map (/. G (append G [["text" (effect-text G)]])) (effect-groups Changing HeadIx BaseIx))
-         Lowered (lowered Dir)
          ChangedPaths (map (/. F (hd (tl F))) Changed)
          TouchedPaths (map (fn hd) Touched)
          Parts (parts-of Dir Status ChangedPaths (filter (/. P (element? P TouchedPaths)) ChangedPaths) HeadEntries BaseEntries

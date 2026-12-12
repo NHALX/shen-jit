@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file. The format is b
 - `pr` writes a string directly to a byte stream and `read-from-string` builds its byte list without an intermediate buffer.
 - `make change-history` reuses the changed-file counts of up to 400 commits when refreshing the list.
 - `depends --why F G` follows only calls leading to `G`, avoiding the cost of computing the full report.
+- `make change-map` uses less memory on large reports by collecting areas once per file and comparing generated code before indexing the sources.
 - `make change-map` reads the source and tokens of C functions in short pieces and still accepts saved facts from earlier versions.
 - `make change-map` indexes the generated code and KLambda of each side once and parses instructions only for functions lowered differently from the same KLambda.
 

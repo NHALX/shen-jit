@@ -3969,6 +3969,25 @@ machine. No gain expected on a first visit. Visiting three pages and returning t
 identical HTML through eviction. A failed comparison left the table empty. The server fixture
 also checks a new tag, the file count and the completed map on refresh.
 
+**Memory while building the map** (2026-12-12, macOS arm64). Reading C definitions in short
+strings moved a collection into `dedupe`. For the JIT change from `34f843b5` to `5cbbeacb`
+it caught 50 MiB live, 44 MiB in pairs, as `remove` copied the list for each distinct area. This
+grew the semispace to five times the live size, though the live heap at exit was still about
+14 MiB. When the collector sees those copies depends on the starting size of the heap.
+
+Each file's records share an area. Take it once per nonempty file on each side, in order. This
+leaves at most 634 names to deduplicate instead of 23,524, with the same 194 areas. Peak resident
+memory fell from 320 to 211 MiB with little change in CPU time. A separate dictionary of names
+gave no clear advantage. Compare prefixes and suffixes directly by byte, slice and measure text
+without `explode`, and finish the generated code comparison before building the two indexes.
+
+With all three changes the JIT map took 565 ms of CPU instead of 688, peak resident memory
+209 MiB and final semispace 169 MiB instead of 252. The mixed map from `9cde2bf5` to `5cbbeacb`
+took 714 ms instead of 841 and peaked at 248 MiB instead of 339. Medians of six alternating runs
+on a busy machine with the inputs already gathered and the default starting size. Both JSON
+reports matched byte for byte under a 48 MiB heap limit, where both previously failed. The fixture
+checks 8,192 functions in 256 C files under 32 MiB.
+
 ### The REPL and small decisions
 
 - **End of input ends the process, status 0 (2026-11-01).** The kernel's REPL, and so Shen/Scheme, prints "empty stream" at every

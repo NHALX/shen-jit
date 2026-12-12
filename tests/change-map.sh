@@ -79,9 +79,28 @@ SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -m tools/change-map.shenmod \
     -e "(let Facts (change-map.c-facts (change-map.c-lines \"$dir/large.facts\"))
              Entry (hd (change-map.c-entries \"large.c\" Facts))
              Source (read-file-as-string \"$dir/large.c\")
-             Tokens (cn \"{ return c#34; \" (cn (read-file-as-string \"$dir/literal\") \" c#34; ; }\"))
-          (if (and (= Source (nth 2 (nth 5 Entry))) (= Tokens (nth 4 Entry)))
-              true (error \"large C function changed in transit\")))" > /dev/null
+             Text (read-file-as-string \"$dir/literal\")
+             Tokens (cn \"{ return c#34; \" (cn Text \" c#34; ; }\"))
+          (cases (not (and (= Source (nth 2 (nth 5 Entry))) (= Tokens (nth 4 Entry))))
+                    (error \"large C function changed in transit\")
+                 (= (change-map.clip Text) (cn (shen-jit.bytes->string Text 0 400) \" ...\")) true
+                 true (error \"wrong clipped text\")))" > /dev/null
+
+# With many functions per file, deduplicating the area of every record exhausted
+# 32 MiB. Check the last function too, since an unreadable C facts file is optional.
+many="$dir/many"
+mkdir "$many"
+for f in descriptors targets extra; do : > "$many/$f"; done
+printf 'A\tfile256.c\n' > "$many/changed"
+awk 'BEGIN {
+    for (i=1; i<=256; ++i) for (j=1; j<=32; ++j)
+        printf "(\"file%d.c\" \"f%d_%d\" false 0 \"\" () \"\" \"\" () () ())\n", i, i, j
+}' > "$many/c-head"
+SHEN_JIT_MAX_HEAP=32M "$SHEN" eval -m tools/change-map.shenmod \
+    -e "(change-map.main \"$many\" \"json\" [])" > "$many/report.json"
+if ! grep -qF '"name":"f256_32"' "$many/report.json"; then
+    echo "change-map: FAIL the report omitted the last C function"; exit 1
+fi
 
 repo="$dir/repo"
 mkdir -p "$repo/lib" "$repo/src/lowerer" "$repo/src/port" "$repo/src/runtime" "$repo/tests"

@@ -1,7 +1,7 @@
 # Regular expressions (`regex`)
 
-`lib/regex.shenmod` provides a linear-time, byte-oriented regular expression engine over
-`buffer.view` and `string`, with no C dependency and no backtracking blowup.
+`lib/regex.shenmod` provides a [linear-time, byte-oriented regular expression engine](#semantics--engine)
+over `buffer.view` and `string`, with no C dependency and no backtracking blowup.
 
 Load it with `-m regex` or list `regex` under `(requires ...)` in a module descriptor.
 

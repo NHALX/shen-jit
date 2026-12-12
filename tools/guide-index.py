@@ -6,21 +6,7 @@ import os
 import re
 import sys
 
-
-def slugify(heading: str) -> str:
-    s = heading.strip().lower()
-    s = re.sub(r"`([^`]*)`", r"\1", s)
-    s = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", s)
-    s = re.sub(r"[^\w\s-]", "", s)
-    s = re.sub(r"\s+", "-", s)
-    return s
-
-
-def plain_title(heading: str) -> str:
-    s = heading.strip()
-    s = re.sub(r"`([^`]*)`", r"\1", s)
-    s = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", s)
-    return s
+from guide_headings import plain_title, slugify
 
 
 def extract_terms(body: str) -> str:

@@ -2707,6 +2707,21 @@ keys, each isolate runs it on every input fact and its keys' derived facts, and 
   given and programs that run whole; the batch's 108 checks against an independent BFS, with 0 to 5, 32 and 64
   isolates giving the same ordered output.
 
+**Writing source-deps batches** (2026-12-12, macOS arm64). The walk already counted the IDs
+it marked. Find the next mark with `bytes.find` and stop once the answer is full. Keep the
+sorted IDs as packed 32-bit integers through to the writer, which checks them and looks up
+each function as it goes. Previously the program built lists of functions for every answer
+before writing the first row. Single and batch reports now share the graph rows and their order.
+
+Median CPU time of six alternating runs of each saved executable, serial, with a 256 MiB heap
+cap on a busy machine, before and after the changes. For 3,000 queries over 12,000 functions,
+226.5 to 187.5 ms with no edges and 369 to 332.5 ms with chains of four. For 250 queries over a
+chain of 1,000, 277.5 to 263.5 ms. A runtime export with 471 queries took about 102 ms either way.
+The 221,874-row chain report now fits under an 8 MiB cap in turn and with four workers, where
+both ran out of memory before. All four reports matched byte for byte. Under 32 MiB, a batch
+of 4,096 queries hit the report limit instead of exhausting the heap and left the destination
+intact.
+
 ### Large messages taken over, and what was left before pushing (2026-11-13, Apple M3 Max, against the commit before)
 
 - **A received large buffer is taken, not copied.** A fragment gives an object of 256 KB or more a block of exactly
@@ -3254,6 +3269,10 @@ the Ryzen VM, in 214 s. macOS had hidden everything below. Timing is in the JIT 
   the other lacked. `docs/guide.md` now holds them, pandoc renders it, and the README only points to it. It is read as GitHub's
   Markdown, so that it reads the same in the repository and its anchors match. The tarball carries the page, so that every release
   archive has it without each platform needing pandoc.
+- **Guide search anchors (2026-12-12, macOS arm64).** The index and the link checker both removed
+  punctuation before combining spaces. That lost a hyphen in `semantics--engine` for “Semantics & engine”.
+  They now share the heading rules and handle spaces first. Against 46 pages rendered by pandoc,
+  one of 337 search targets was missing before the change and all resolved afterwards.
 - **pandoc from its own release (2026-11-19).** Publishing the guide took 35 to 598 s a run, of which `make guide` took
   2: the rest was installing Ubuntu's pandoc, `apt-get update` 20 to 33 s and the 26.9 MB package 11 s at best and
   8 min 47 s at 51 kB/s at worst, from Ubuntu's mirror. The tarball job did the same on every push. Both now fetch
@@ -4004,6 +4023,16 @@ took 714 ms instead of 841 and peaked at 248 MiB instead of 339. Medians of six 
 on a busy machine with the inputs already gathered and the default starting size. Both JSON
 reports matched byte for byte under a 48 MiB heap limit, where both previously failed. The fixture
 checks 8,192 functions in 256 C files under 32 MiB.
+
+**Showing the end of a log** (2026-12-12, macOS arm64). Under a 64 MiB heap cap the history
+server ran out of memory splitting 4,096 lines of 16 bytes each, and escaping one 21,000-byte
+line for HTML. Splitting copied every suffix, then counted the remaining lines repeatedly.
+Keep the same bounded file read, count back 20 newlines and take one slice. A final newline
+still leaves an empty field. Write HTML into a buffer instead of calling `explode` and joining
+the escaped characters. Both cases fit now. The history pages and tool fingerprint matched
+the originals byte for byte. Using a buffer for every join saved about 2 ms computing the
+fingerprint but made little difference to rendering the pages in four rounds, so we left
+the other joins alone.
 
 ### The REPL and small decisions
 

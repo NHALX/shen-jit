@@ -67,10 +67,6 @@
   B S -> (let I (index-of B S 0)
            (if (< I 0) [S] [(part S 0 I) | (pieces B (part S (+ I 1) (size S)))])))
 
-(define final-ones
-  N L -> (let Count (length L)
-           (if (> Count N) (final-ones N (tl L)) L)))
-
 (define join-with
   _ [] -> ""
   _ [S] -> S
@@ -102,14 +98,19 @@
 
 \\ Text as HTML writes it.
 (define escape
-  S -> (cn-all (map (fn escape-char) (explode S))))
+  S -> (let N (size S) Out (buffer.builder (* 6 N))
+         (escape-from S 0 N Out)))
 
-(define escape-char
-  "&" -> "&amp;"
-  "<" -> "&lt;"
-  ">" -> "&gt;"
-  "c#34;" -> "&quot;"
-  C -> C)
+(define escape-from
+  _ End End Out -> (buffer.string (buffer.finish Out))
+  S At End Out ->
+    (let B (shen-jit.u8 S At)
+         _ (cases (= B 38) (buffer.append-string! Out "&amp;" 0 5)
+                  (= B 60) (buffer.append-string! Out "&lt;" 0 4)
+                  (= B 62) (buffer.append-string! Out "&gt;" 0 4)
+                  (= B 34) (buffer.append-string! Out "&quot;" 0 6)
+                  true (buffer.append-byte! Out B))
+      (escape-from S (+ At 1) End Out)))
 
 (define cn-all
   [] -> ""
@@ -152,7 +153,15 @@
 
 \\ The last lines of a log, or none.
 (define log-tail
-  Path -> (if (file? Path) (join-with "c#10;" (final-ones 20 (pieces 10 (read-text Path)))) ""))
+  Path -> (if (file? Path)
+              (let S (read-text Path) N (size S) (part S (tail-start S N 20) N))
+              ""))
+
+\\ Count the empty field after a final newline as before.
+(define tail-start
+  _ At 0 -> (+ At 1)
+  _ 0 _ -> 0
+  S At N -> (let I (- At 1) (tail-start S I (if (= (shen-jit.u8 S I) 10) (- N 1) N))))
 
 \\ Git
 

@@ -6,19 +6,11 @@ import os
 import re
 import sys
 
+from guide_headings import slugify
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_BLOB = "https://github.com/tizoc/shen-jit/blob/main/"
 NON_RENDERED_DOCS = {"guide", "development-log", "overrides"}
-
-
-def slugify(heading: str) -> str:
-    """GFM / Pandoc heading identifier."""
-    s = heading.strip().lower()
-    s = re.sub(r"`([^`]*)`", r"\1", s)
-    s = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", s)
-    s = re.sub(r"[^\w\s-]", "", s)
-    s = re.sub(r"\s+", "-", s)
-    return s
 
 
 def extract_anchors(path: str) -> set[str]:

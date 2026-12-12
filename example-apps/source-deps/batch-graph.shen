@@ -3,6 +3,7 @@
 
 (shen.x.namespace sdg
   (use shen-jit)
+  (use bytes)
 
 (define count
   _ End End _ _ _ -> true
@@ -74,11 +75,11 @@
       (bfs G Rows Base Seen Queue (+ Head 1) Next Nodes)))
 
 (define sorted
-  _ End End Out _ -> Out
+  _ _ _ Out Pos -> Out where (= Pos (shen-jit.bytes-length Out))
   Seen At End Out Pos ->
-    (let Next (if (= (shen-jit.u8 Seen At) 0) Pos
-                  (do (shen-jit.u32! Out Pos At) (+ Pos 4)))
-      (sorted Seen (+ At 1) End Out Next)))
+    (let I (bytes.find Seen At End 1)
+         _ (shen-jit.u32! Out Pos I)
+      (sorted Seen (+ I 1) End Out (+ Pos 4))))
 
 \\ The sorted IDs a query reaches, as u32s.
 (define query

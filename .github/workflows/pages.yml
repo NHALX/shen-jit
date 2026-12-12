@@ -58,6 +58,7 @@ on:
       - tools/ci-deps.sh
       - tools/check-docs.py
       - tools/guide-index.py
+      - tools/guide_headings.py
       - .github/workflows/pages.yml
   workflow_dispatch:
 

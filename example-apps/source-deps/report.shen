@@ -96,6 +96,13 @@
     (let-ok _ (rows Writer Limits State Relation (datalog.sorted Db Relation))
       (relations Writer Limits State Db Rest)))
 
+(define graph-report
+  Writer Limits State Analysis ->
+    (let-ok _ (emit Writer Limits State (summary Analysis))
+      (relations Writer Limits State (<-address Analysis 2)
+        [source-context source-parse source-diagnostic excluded-file definition-linkage
+         edge file-edge resolved unresolved-reason ambiguous unowned])))
+
 (define answers
   _ _ _ _ [] -> (:ok done)
   Writer Limits State Mode [[Function] | Rest] ->
@@ -115,10 +122,7 @@
   Analysis Out Limits ->
     (let Writer (io.writer Out [[chunk-size 4096]])
          State (io.record [0 0])
-      (let-ok _ (emit Writer Limits State (summary Analysis))
-              _ (relations Writer Limits State (<-address Analysis 2)
-                  [source-context source-parse source-diagnostic excluded-file definition-linkage
-                   edge file-edge resolved unresolved-reason ambiguous unowned])
+      (let-ok _ (graph-report Writer Limits State Analysis)
               _ (query-report Writer Limits State (<-address Analysis 4) (<-address Analysis 3))
         (:ok (<-address State 1)))))
 

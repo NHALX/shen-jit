@@ -102,6 +102,25 @@ if ! grep -qF '"name":"f256_32"' "$many/report.json"; then
     echo "change-map: FAIL the report omitted the last C function"; exit 1
 fi
 
+# Load the history module without starting its server. The trailing newline counts
+# as one of the 20 fields. Include a long line that needs HTML escaping throughout.
+cp tools/change-history.shenmod "$dir/"
+sed '/^(change-history.main /d' tools/change-history.shen > "$dir/change-history.shen"
+awk 'BEGIN {
+    for (i=1; i<=4096; ++i) print "a line in a log"
+    for (i=1; i<=19; ++i) print i
+    for (i=1; i<=2100; ++i) printf "<&> \"éxyz"
+    print ""
+}' > "$dir/history.log"
+SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -m "$dir/change-history.shenmod" \
+    -e "(change-history.write-text \"$dir/escaped\" (change-history.escape (change-history.log-tail \"$dir/history.log\")))" > /dev/null
+awk 'BEGIN {
+    for (i=2; i<=19; ++i) print i
+    for (i=1; i<=2100; ++i) printf "&lt;&amp;&gt; &quot;éxyz"
+    print ""
+}' > "$dir/expected"
+cmp "$dir/expected" "$dir/escaped"
+
 repo="$dir/repo"
 mkdir -p "$repo/lib" "$repo/src/lowerer" "$repo/src/port" "$repo/src/runtime" "$repo/tests"
 cd "$repo"

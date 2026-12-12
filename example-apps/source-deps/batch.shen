@@ -14,8 +14,7 @@
   (use shen-jit)
   (use source-deps)
   (shadow read)
-  (externals [ambiguous chunk-size definition-linkage done edge excluded-file file-edge format impact object reach
-    read-queries resolved source-context source-diagnostic source-parse unowned unresolved-reason])
+  (externals [chunk-size done edge format impact object reach read-queries])
 
 (define ids
   [] _ _ _ -> true
@@ -81,59 +80,43 @@
       (:ok [[(if (= (hd Selected) reach) 0 1)
             (shen.<-dict (<-address Export 3) (hd (tl Selected)))] | More])))
 
-(define answer-ids
-  _ _ End End _ Reversed -> (reverse Reversed)
-  Bytes Names At End Previous Reversed ->
-    (let ID (shen-jit.u32 Bytes At)
-         _ (if (and (> ID Previous) (< ID (limit Names))) true (error "batch: invalid answer ID"))
-      (answer-ids Bytes Names (+ At 4) End ID [(<-address Names (+ ID 1)) | Reversed])))
-
-\\ A query's answer, the sorted IDs it reaches, as functions. An isolate reads the graph shared,
-\\ by pointer.
+\\ An isolate reads the shared graph and returns sorted IDs as packed u32s.
 (define batch-job
   Graph [Mode Root] -> (sdg.query Graph Mode Root))
 
-(define named
-  [] [] _ -> []
-  [[Mode Root] | Queries] [Answer | Answers] Names
-  -> [[(if (= Mode 0) reach impact) (<-address Names (+ Root 1))
-       (answer-ids Answer Names 0 (shen-jit.bytes-length Answer) -1 [])]
-      | (named Queries Answers Names)])
-
 (define batch-execute
   Export Queries 0 ->
-    (named Queries (map (/. Q (batch-job (<-address Export 1) Q)) Queries)
-                       (<-address Export 2))
+    (map (/. Q (batch-job (<-address Export 1) Q)) Queries)
   Export Queries Workers ->
-    (named Queries
-                       (parallel.map Workers [batch-job (isolate.share (<-address Export 1))] Queries)
-                       (<-address Export 2)))
+    (parallel.map Workers [batch-job (isolate.share (<-address Export 1))] Queries))
 
 (define batch-answer-report
-  _ _ _ _ _ [] -> (:ok done)
-  Writer Limits State Ordinal Mode [Fn | Rest] ->
-    (let-ok _ (emit Writer Limits State
-                  [object ["kind" (str Mode)] ["query_index" Ordinal]
-                          ["function" (function-value Fn)]])
-      (batch-answer-report Writer Limits State Ordinal Mode Rest)))
+  _ _ _ _ _ _ Bytes At _ -> (:ok done) where (= At (shen-jit.bytes-length Bytes))
+  Writer Limits State Ordinal Mode Names Bytes At Previous ->
+    (let ID (shen-jit.u32 Bytes At)
+         _ (if (and (> ID Previous) (< ID (limit Names))) true (error "batch: invalid answer ID"))
+         Fn (<-address Names (+ ID 1))
+      (let-ok _ (emit Writer Limits State
+                    [object ["kind" (str Mode)] ["query_index" Ordinal]
+                            ["function" (function-value Fn)]])
+        (batch-answer-report Writer Limits State Ordinal Mode Names Bytes (+ At 4) ID))))
 
 (define batch-query-report
-  _ _ _ _ [] -> (:ok done)
-  Writer Limits State Ordinal [[Mode Root Answer] | Rest] ->
-    (let-ok _ (emit Writer Limits State
-                  [object ["kind" "query"] ["query_index" Ordinal] ["query" (str Mode)]
-                          ["function" (function-value Root)]])
-            _ (batch-answer-report Writer Limits State Ordinal Mode Answer)
-      (batch-query-report Writer Limits State (+ Ordinal 1) Rest)))
+  _ _ _ _ _ [] [] -> (:ok done)
+  Writer Limits State Ordinal Names [[Direction Root] | Queries] [Answer | Answers] ->
+    (let Mode (if (= Direction 0) reach impact)
+         Fn (<-address Names (+ Root 1))
+      (let-ok _ (emit Writer Limits State
+                    [object ["kind" "query"] ["query_index" Ordinal] ["query" (str Mode)]
+                            ["function" (function-value Fn)]])
+              _ (batch-answer-report Writer Limits State Ordinal Mode Names Answer 0 -1)
+        (batch-query-report Writer Limits State (+ Ordinal 1) Names Queries Answers))))
 
 (define batch-report
-  Analysis Answers Out Limits ->
+  Analysis Names Queries Answers Out Limits ->
     (let Writer (io.writer Out [[chunk-size 4096]]) State (io.record [0 0])
-      (let-ok _ (emit Writer Limits State (summary Analysis))
-              _ (relations Writer Limits State (<-address Analysis 2)
-                  [source-context source-parse source-diagnostic excluded-file definition-linkage
-                   edge file-edge resolved unresolved-reason ambiguous unowned])
-              _ (batch-query-report Writer Limits State 0 Answers)
+      (let-ok _ (graph-report Writer Limits State Analysis)
+              _ (batch-query-report Writer Limits State 0 Names Queries Answers)
         (:ok (<-address State 1)))))
 
 (define batch-options
@@ -155,6 +138,6 @@
           (let-ok Selected (resolve-queries Db Export Queries)
             (let Answers (batch-execute Export Selected Workers)
               (fs.with-replacement Output
-                (/. Out (batch-report Analysis Answers Out Limits)))))))))
+                (/. Out (batch-report Analysis (<-address Export 2) Selected Answers Out Limits)))))))))
 
 )

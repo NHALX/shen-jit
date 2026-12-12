@@ -119,7 +119,8 @@ the file.
 
 The program that runs the batch owns matching, names and result assembly. It shares the graph once, so that every
 isolate reads it by pointer, and each runs the same BFS as the sequential path, with its own visited set and queue,
-for a run of the queries, and sends back the IDs it reached.
+for a run of the queries, and sends back the IDs it reached. The program keeps these sorted IDs packed
+as 32-bit integers and looks up each function as it writes the report.
 
 Query input is at most 1 MiB and 4096 selectors, with at most 64 KiB per nonblank line; the graph is at most 64 MiB.
 Report limits still apply.

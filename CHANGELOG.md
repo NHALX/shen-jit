@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file. The format is b
 - HTTP scans header strings directly and encodes a complete response into one output buffer.
 - `pr` writes a string directly to a byte stream and `read-from-string` builds its byte list without an intermediate buffer.
 - `make change-history` reuses the changed-file counts of up to 400 commits when refreshing the list.
+- `source-deps --batch` skips unvisited spans when sorting answers and keeps function IDs packed until it writes the report.
 - `depends --why F G` follows only calls leading to `G`, avoiding the cost of computing the full report.
 - `make change-map` uses less memory on large reports by collecting areas once per file and comparing generated code before indexing the sources.
 - `make change-map` reads the source and tokens of C functions in short pieces and still accepts saved facts from earlier versions.
@@ -18,6 +19,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Guide search links to the correct “Semantics & engine” section of the regular expressions page.
+- `make change-history` can show the end of a long log or a long line without exhausting the heap on temporary strings.
 - `make change-map` can include large C functions that previously exhausted the heap while writing their source and left the C analysis out of the report.
 
 ## [0.16] - 2026-12-09

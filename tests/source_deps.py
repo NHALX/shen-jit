@@ -244,7 +244,7 @@ def linkage_checks(program, source, output, rng):
     return checks
 
 
-def memory(executable, adapter, directory):
+def memory(executable, adapter, program, directory):
     source, output = directory / 'chain.ndjson', directory / 'chain-report.ndjson'
     records = [dict(kind='file', path='chain.c', byte_count=1000000, syntax_error=False, schema_version=2)]
     records += [definition('chain.c', f'n{i:04}', i * 10) for i in range(1000)]
@@ -262,7 +262,21 @@ def memory(executable, adapter, directory):
     live = re.findall(r'live heap (\d+) KB', result.stderr)
     assert live, result.stderr[-1000:]
     print(f'source-deps: 1000 functions/999 edges under a 32 MiB heap cap; live heap {live[-1]} KiB', flush=True)
-    print('1 passed, 0 failed', flush=True)
+
+    # Keep the answers packed even when the batch exceeds the report limit.
+    queries = directory / 'chain-queries.ndjson'
+    query = dict(mode='reach', file='chain.c', name='n0000')
+    write(queries, [query] * 250)
+    args = [program, source, output, '--batch', queries]
+    run(args, env={'SHEN_JIT_MAX_HEAP': '12M'})
+    with output.open('rb') as f:
+        assert sum(json.loads(line)['kind'] == 'reach' for line in f) == 250 * 999
+    write(queries, [query] * 2048)
+    output.write_bytes(b'original')
+    result = run(args, success=False, env={'SHEN_JIT_MAX_HEAP': '32M'})
+    assert 'report limit exceeded' in result.stdout, result.stdout
+    assert output.read_bytes() == b'original'
+    print('3 passed, 0 failed', flush=True)
 
 
 def image(executable, base, directory):
@@ -358,7 +372,7 @@ def main():
     assert output.read_bytes() == original
     checks += 1
     print(f'{checks} passed, 0 failed (independent graph/BFS oracles, saved CLI and safe failures)', flush=True)
-    memory(executable, adapter, directory)
+    memory(executable, adapter, program, directory)
     image(executable, base, directory)
     import source_deps_batch
     source_deps_batch.check(program, source, output, directory)

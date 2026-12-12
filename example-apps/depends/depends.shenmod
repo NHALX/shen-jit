@@ -3,4 +3,4 @@
   (name depends)
   (requires datalog io/file)
   (main depends.main)
-  (sources tc- "main.shen"))
+  (sources tc- "reader.shen" "main.shen"))

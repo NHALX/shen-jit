@@ -7,8 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- `datalog.prepare-program` prepares rules and kernels for closed executables. Both `source-deps` and `depends` now build with `--closed`. Closed `depends` reads calls as written, without macro expansion or namespace resolution.
-
+- `datalog.prepare-program` prepares rules and kernels for closed executables. Both `source-deps` and `depends` now build with `--closed`. Closed `depends` resolves namespaces and expands a subset of macros with literal externals.
 - `define-foreign-procedure` accepts `no-lookup` for C procedures that need no Shen names at run time. Closed builds can follow these bindings without `--keep`.
 
 ### Changed

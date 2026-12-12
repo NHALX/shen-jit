@@ -33,15 +33,38 @@ cat > "$dir/namespace.shen" <<'EOF'
 (shen.x.namespace app
   (define start X -> (inside X)))
 EOF
-if [ "$mode" = --closed ]; then
-    check namespace "start reaches 1 functions
-  inside" "$("$dir/depends" --reach start "$dir/namespace.shen")"
-    echo '(package app (append [] []) (define start -> 1))' > "$dir/computed.shen"
-    "$dir/depends" "$dir/computed.shen" > "$dir/err" 2>&1
-    check "computed externals" "2 depends: computed package externals need a regular build" "$? $(cat "$dir/err")"
-else
-    check namespace "app.start reaches 1 functions
+check namespace "app.start reaches 1 functions
   app.inside" "$("$dir/depends" --reach app.start "$dir/namespace.shen")"
+cat > "$dir/names.shen" <<'EOF'
+(shen.x.namespace one (export actual => pub)
+  (define actual X -> X))
+(shen.x.namespace two
+  (use one => lib) (import one pub => alias) (externals [outside]) (shadow reverse)
+  (define start X -> (do (alias X) (lib.pub X) (outside X) (reverse X)))
+  (define reverse X -> (with-externals [extra] (extra X))))
+EOF
+check imports "two.start reaches 4 functions
+  extra
+  one.actual
+  outside
+  two.reverse" "$("$dir/depends" --reach two.start "$dir/names.shen")"
+echo '(define demo X -> (cases (= X 1) (output "hello ~A" X) true (error "oops")))' > "$dir/macro.shen"
+check macros "demo reaches 6 functions
+  =
+  cn
+  pr
+  shen.app
+  simple-error
+  stoutput" "$("$dir/depends" --reach demo "$dir/macro.shen")"
+echo '(define wrap X -> (:result.ok X))' > "$dir/result.shen"
+check constructor "wrap reaches 1 functions
+  result.ok.%make" "$("$dir/depends" --reach wrap "$dir/result.shen")"
+if [ "$mode" = --closed ]; then
+    for form in '(package app (append [] []))' '(shen.x.namespace app (externals (append [] [])))'; do
+        echo "$form" > "$dir/computed.shen"
+        "$dir/depends" "$dir/computed.shen" > "$dir/err" 2>&1
+        check "computed externals" "2 depends: computed externals need a regular build" "$? $(cat "$dir/err")"
+    done
 fi
 cd "$here/fixture"
 check report "3 files, 8 functions, 16 calls, 7 to 6 external functions

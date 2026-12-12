@@ -3,12 +3,10 @@
   (use datalog)
   (use io)
   (import result ok => success err)
-  (use shen)
   (use shen-jit)
   (externals [!= *argv* at calls count cycle cyclic datalog.sort datalog.unique dead defdatalog defined
     deepest defines depth equivalence external-call fact fan-in file-depends file-uses in-file integer live max min ok
-    null place read-from-string-unprocessed reaches recursive relation root rule shen.x.namespace some-root some?
-    target tsv var])
+    place reaches recursive relation root rule some-root some? target tsv var])
 
 \* depends: what calls what among Shen and KL source files, worked out by lib/datalog.shen.
 
@@ -78,11 +76,8 @@
   S -> (element? S [define defun let lambda /. if cases cond do freeze trap-error and or where -> <-
                     package defmacro datatype type function fn]))
 
-\\ The regular executable uses the full reader. A closed executable cannot evaluate
-\\ package declarations or expand user macros, so it follows calls as written.
 (define source-forms
-  File -> (if (shen-jit.builder?) (read-file File)
-              (read-from-string-unprocessed (read-file-as-string File))))
+  File -> (if (shen-jit.builder?) (read-file File) (closed-forms File)))
 
 (define file-facts
   File -> (forms-facts File (source-forms File) 0 []))
@@ -91,19 +86,9 @@
   _ [] _ Acc -> Acc
   File [Form | Forms] I Acc -> (forms-facts File Forms (+ I 1) (form-facts File Form I Acc)))
 
-(define literal-names
-  [] -> []
-  [cons S Rest] -> [S | (literal-names Rest)] where (symbol? S)
-  _ -> (error "computed package externals need a regular build"))
-
 (define form-facts
   File [define F | Body] I Acc -> (heads F Body [[defines F [at File I]] | Acc]) where (symbol? F)
   File [defun F _ Body] I Acc -> (heads F Body [[defines F [at File I]] | Acc]) where (symbol? F)
-  File [package null _ | Forms] I Acc -> (forms-facts File Forms I Acc)
-  File [package Name Externals | Forms] I Acc ->
-    (forms-facts File (shen.package-symbols (str Name) (literal-names Externals) Forms) I Acc)
-  File [shen.x.namespace _ | Body] I Acc ->
-    (forms-facts File Body I Acc)
   _ _ _ Acc -> Acc)
 
 \* The calls in a body: each symbol heading a form, and what (function F) or (fn F) names. *\

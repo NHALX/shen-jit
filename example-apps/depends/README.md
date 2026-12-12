@@ -22,11 +22,14 @@ From a release archive, run the same from the archive's root with `./shen-jit`.
 build/shen-jit build example-apps/depends/depends.shenmod --closed -o depends
 ```
 
-The builder prepares both Datalog programs and the query pattern used by `--reach`. The closed analyser reads
-calls as written. It handles KL, plain Shen and `package` declarations with literal lists of externals.
-Computed externals require a regular build. Inside `shen.x.namespace` it reads definitions without qualifying
-names, so two namespaces using the same local name can appear as one function. Use the regular build when
-namespace resolution or macro expansion matters.
+The builder prepares both Datalog programs and the query pattern used by `--reach`. The closed reader
+resolves namespace imports, aliases, exports, shadows and literal externals, including `with-externals`.
+It expands common expression forms such as `cases`, `output` and `error`, positional constructors with known
+anonymous fields, Datalog forms, fixnum literals and `let-ok`.
+
+Use the regular build for computed externals, named-field constructors or macros outside that set.
+Computed externals raise an error in a closed build. Other unsupported forms are analysed as written,
+so their call graphs can differ from the expanded code.
 
 ## Questions
 

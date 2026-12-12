@@ -912,7 +912,7 @@ done
 # The history server (tools/change-history.shen) over the same repository, asked through Python 3: the
 # list has both commits and the tag of the first, past a tag that does not read, the commit's map is
 # made, with the same outcomes, its log has the steps the waiting page shows, a reversed range is
-# refused, and the list then marks the map made.
+# refused, and the refreshed list keeps the file count and shows the new tag and completed map.
 if command -v python3 > /dev/null; then
     fetch() { # PATH FILE: the body into FILE, and the status printed
         python3 -I -c 'import sys, urllib.error, urllib.request
@@ -937,11 +937,14 @@ print(code)' "http://127.0.0.1:$port$1" "$2"
     if [ -z "$port" ]; then echo 'change-map: FAIL the history server did not start:'; cat "$dir/server.err"; exit 1; fi
     first=$(git rev-parse HEAD~1)
     second=$(git rev-parse HEAD)
+    files=$(git diff --no-renames --name-only "$first" "$second" | wc -l | tr -d ' ')
+    count="<td class=\"n\">$files files</td>"
     code=$(fetch / "$dir/list.html") || code=none
     if [ "$code" != 200 ] || ! grep -qF ">change</a>" "$dir/list.html" ||
+       ! grep -qF "$count" "$dir/list.html" ||
        ! grep -qF 'base <span class="dim">(the first commit)</span>' "$dir/list.html" ||
        ! grep -qF '<tr class="tag"><td colspan="6">first-tag</td></tr>' "$dir/list.html"; then
-        echo "change-map: FAIL the history server's list ($code) lacks a commit"; status=1
+        echo "change-map: FAIL the history server's list ($code) lacks a commit or file count"; status=1
     fi
     for i in $(seq 1 600); do
         code=$(fetch "/map?from=$first&to=$second" "$dir/served.html") || code=none
@@ -959,9 +962,12 @@ print(code)' "http://127.0.0.1:$port$1" "$2"
     done
     code=$(fetch "/map?from=$second&to=$first" "$dir/reversed.html") || code=none
     if [ "$code" != 400 ]; then echo "change-map: FAIL the history server gave $code for a reversed range"; status=1; fi
-    fetch / "$dir/list.html" > /dev/null || true
-    if ! grep -qF '<td class="made">made</td>' "$dir/list.html"; then
-        echo "change-map: FAIL the history server's list does not mark the map made"; status=1
+    git tag refreshed-tag "$second"
+    code=$(fetch / "$dir/list.html") || code=none
+    if [ "$code" != 200 ] || ! grep -qF "$count" "$dir/list.html" ||
+       ! grep -qF '<tr class="tag"><td colspan="6">refreshed-tag</td></tr>' "$dir/list.html" ||
+       ! grep -qF '<td class="made">made</td>' "$dir/list.html"; then
+        echo "change-map: FAIL the refreshed list ($code) lacks the count, new tag or made mark"; status=1
     fi
     kill $server 2> /dev/null || true
     wait $server 2> /dev/null || true

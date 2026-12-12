@@ -250,7 +250,7 @@
 \\ [redirect Url] or [file Path].
 
 (define worker
-  [Setup R] -> (work Setup R [[] [] []]))
+  [Setup R] -> (do (set *counts* (shen.dict 256)) (work Setup R [[] [] []])))
 
 (define work
   Setup R State ->
@@ -471,9 +471,17 @@ summary { cursor: pointer; margin: 1rem 0 0.4rem; font-weight: 600; }
 (define made-mark
   Setup From To -> (if (file? (page-path Setup (cache-key Setup From To))) "made" ""))
 
+\\ The first-parent count is fixed by the commit. Only cache this number, never the
+\\ refs, page state or a failure. Keep at most two pages of counts in the worker.
 (define files-changed
-  Repo From Id -> (let N (length (git.revision-changes Repo From Id))
-                    (if (= N 1) "1 file" (make-string "~A files" N))))
+  Repo From Id ->
+    (let D (value *counts*)
+         Found (shen-jit.dict-find D Id)
+      (if (cons? Found) (tl Found)
+          (let N (length (git.revision-changes Repo From Id))
+               Text (if (= N 1) "1 file" (make-string "~A files" N))
+               _ (if (>= (shen.dict-count D) 400) (set *counts* (shen.dict 256)) skip)
+            (do (shen.dict-> (value *counts*) Id Text) Text)))))
 
 \\ The branch HEAD is on, where main does not reach it, mapped from where it leaves main.
 (define this-branch

@@ -3958,6 +3958,17 @@ from 117 to 21. For the JIT change since `34f843b5` the times were 1,782, 1,660 
 alternating runs of the prototypes on a busy machine. With either format the two reports matched
 the originals, 341,460 and 204,390 bytes.
 
+**Refreshing change history** (2026-12-12, macOS arm64, against `5cbbeacb`). A commit fixes its
+first parent. Remember the file count by commit in the worker once the tree comparison succeeds.
+At 400 counts, two pages, start over on the next miss. Tags, branches and which maps have been made
+are read on every visit. Nothing from the count table goes to disk.
+
+Rendering the first 200 commits directly took 297 ms of CPU before and 286 with the prototype
+on the first visit, then 280 and 98 ms per refresh, medians of six alternating runs on a busy
+machine. No gain expected on a first visit. Visiting three pages and returning to the first gave
+identical HTML through eviction. A failed comparison left the table empty. The server fixture
+also checks a new tag, the file count and the completed map on refresh.
+
 ### The REPL and small decisions
 
 - **End of input ends the process, status 0 (2026-11-01).** The kernel's REPL, and so Shen/Scheme, prints "empty stream" at every

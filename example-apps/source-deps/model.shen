@@ -3,6 +3,7 @@
 (shen.x.namespace source-deps
   (use datalog)
   (use io)
+  (use shen-jit)
   (import result let-ok ok err)
   (use source-deps)
   (externals [!= ambiguous analyze at backward call-file count defdatalog defined definition-linkage edge
@@ -151,5 +152,11 @@
             (let-ok Selected (source-deps.select Db Query)
               (:ok (io.record [analysis Data Db Selected (walk-db Db Selected)])))))
       (/. E (:err (io.native-error analyze shen 0 "source facts" (error-to-string E))))))
+
+(define prepare
+  -> (do (datalog.prepare-program program)
+         (datalog.prepare-program walk)))
+
+(shen-jit.before-save prepare)
 
 )

@@ -788,6 +788,7 @@ test-datalog-core: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -m tools/scan-bytecode.shenmod -l tests/scan_bytecode.shen < /dev/null | \
 	  grep -a 'FAIL\|uncaught\| checks, ' | awk '{ print } END { exit !/ 0 failed$$/ }'
 	sh example-apps/depends/test.sh $(BUILD)/shen-jit $(KERNEL_DIR)/klambda
+	sh example-apps/depends/test.sh $(BUILD)/shen-jit $(KERNEL_DIR)/klambda --closed
 
 test-source-deps: $(BUILD)/shen-jit
 	CC="$(CC)" sh example-apps/source-deps/test.sh $(SHEN_JIT)

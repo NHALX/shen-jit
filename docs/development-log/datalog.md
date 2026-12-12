@@ -1152,3 +1152,16 @@ relation of one tuple a key or rule that makes a string, as interned values must
   as take 50,000 a round, at most N, none below 2, N with none to go by), that a run on no facts records nothing, and
   that a right-linear closure over a line runs whole; the joins tests call the joined run directly, as
   `run-parallel` now runs small programs whole.
+
+## Preparing closed executables (2026-12-12, macOS arm64)
+
+The isolate preparation pass already makes a plan for every rule without assuming any input sizes.
+A closed executable can keep these plans and the closures for each tuple shape. It cannot use the
+isolate's fallback of looking up a generated name. Only an isolate installs that lookup, and only the
+builder constructs kernel bodies on a cache miss. A custom lattice join is saved as a closure too.
+
+With the same runtime and preparation hooks, regular and closed builds measured 3,627,432 and 1,001,288
+bytes for depends and 4,973,240 and 1,240,096 bytes for source-deps, excluding the filesystem adapter.
+Both depends builds passed the fixture and kernel checks. Closed depends reads source without evaluating
+it, so macro expansion and namespace resolution still require a regular build. Both source-deps builds
+gave the same records on the fixture. The closed build also passed the graph and batch checks.

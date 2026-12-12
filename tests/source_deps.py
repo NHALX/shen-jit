@@ -305,8 +305,9 @@ def main():
             '-m', 'example-apps/source-deps/source-deps.shenmod']
     # Built from the descriptor, with nothing set: run from a directory with no adapter, the
     # program finds the one beside it, as the runtime looks there for a library not found as named.
-    # Sealed, so json's grammars must make their loops in a sealed program.
-    run([executable, 'build', 'example-apps/source-deps/source-deps.shenmod', '-o', program])
+    # Both JSON grammars and Datalog plans must be ready before the program starts.
+    build = [executable, 'build', 'example-apps/source-deps/source-deps.shenmod']
+    run([*build, '--closed', '-o', program])
     source, output = directory / 'facts λ.ndjson', directory / 'report λ.ndjson'
     records = fixture()
     write(source, records)
@@ -314,7 +315,12 @@ def main():
     elsewhere.mkdir(exist_ok=True)
     run([program, source, output], cwd=elsewhere)
     oracle = check_report(read(output), records)
-    checks = 1
+    regular = program.with_name('regular' + program.suffix)
+    run([*build, '-o', regular])
+    reference = directory / 'regular.ndjson'
+    run([regular, source, reference], cwd=elsewhere)
+    assert read(reference) == read(output)
+    checks = 2
     argv = '[' + ' '.join(map(string, ['source-deps', source, output])) + ']'
     run([executable, 'eval', '-s', 'fs.*adapter-files*', '[' + string(adapter) + ']',
          '-s', '*argv*', argv, '-l', 'example-apps/source-deps/main.shen'])

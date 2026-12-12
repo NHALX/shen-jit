@@ -227,8 +227,8 @@ shen-jit: closed build: app.main -> app.settings -> requires eval
 
 What a library compiles only in the builder, as [an isolate cannot](isolates.md), it does not compile in a
 closed program either: `(shen-jit.builder?)` is false there. A program's [grammars](grammar.md), and so `json` and
-`http`, are compiled before it is saved. `datalog` finds the functions it makes by names it computes, and cannot be
-in a closed program. Tree-sitter also needs a regular build because `treesitter.load-language` binds a grammar
+`http`, are compiled before it is saved. For [Datalog](datalog.md), call `(datalog.prepare-program Name)` for each
+program before saving. Tree-sitter needs a regular build because `treesitter.load-language` binds a grammar
 under a name it generates at run time.
 
 **Names.** A function called by its name is followed. So is one whose name is given, where the code can be read,

@@ -21,10 +21,11 @@ Only the extractor needs Tree-sitter and a grammar. For analysis from a binary a
 `./shen-jit` and build the filesystem adapter with
 `sh lib/build-fs.sh lib/shen-fs.so` (`.dll` on Windows). Input facts can come from another machine.
 
-To run several queries without loading the Shen sources each time, build an executable.
+To run several queries without loading the Shen sources each time, build a closed executable.
+The builder prepares both the matching rules and the graph traversal rules. The facts still come from each input file.
 
 ```sh
-build/shen-jit build example-apps/source-deps/source-deps.shenmod -o source-deps
+build/shen-jit build example-apps/source-deps/source-deps.shenmod --closed -o source-deps
 ./source-deps facts.ndjson report.ndjson
 ```
 

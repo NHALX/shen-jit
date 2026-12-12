@@ -4,7 +4,7 @@ A whole program over the [Datalog library](../../docs/datalog.md): it reads Shen
 calls what, and answers questions about it, shipped as one executable. Each `define` of a `.shen` file and each `defun`
 of a `.kl` file defines a function; a symbol at the head of a form in its body, or named by `(function F)` or `(fn F)`,
 is a call. Forms the language gives meaning to, such as `let` and `if`, are not calls, and a function no file defines
-is external. Files are read as Shen reads them, so a macro in them is applied first.
+is external. The regular build reads files as Shen does, including macro expansion.
 
 Build it from the repository root:
 
@@ -15,6 +15,18 @@ build/shen-jit build example-apps/depends/depends.shenmod
 Its descriptor names the entry point, `(main depends.main)`, and `build` writes `depends`, sealed.
 
 From a release archive, run the same from the archive's root with `./shen-jit`.
+
+### Closed executable
+
+```sh
+build/shen-jit build example-apps/depends/depends.shenmod --closed -o depends
+```
+
+The builder prepares both Datalog programs and the query pattern used by `--reach`. The closed analyser reads
+calls as written. It handles KL, plain Shen and `package` declarations with literal lists of externals.
+Computed externals require a regular build. Inside `shen.x.namespace` it reads definitions without qualifying
+names, so two namespaces using the same local name can appear as one function. Use the regular build when
+namespace resolution or macro expansion matters.
 
 ## Questions
 

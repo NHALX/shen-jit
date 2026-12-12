@@ -334,6 +334,21 @@ parts='(requires json io) (sources tc- "json-main.shen")'
 runs json-app '[[number "1"] [number "2.5"] true null [object]] #<result.ok [[[number "1"]]]> #<result.ok [[object]]>' main
 parts=
 cp tests/typed/app*.shen "$dir"
+# Runtime facts use a custom lattice and recursive plans prepared with no facts.
+cat > "$dir/paths.shen" <<'EOF'
+(define paths.join A B -> (if (> A B) A B))
+(defdatalog paths.program
+  (relation best [integer integer] (lattice paths.join))
+  (relation edge [integer integer])
+  (rule (best Y N) <-- (best X N) (edge X Y)))
+(datalog.prepare-program paths.program)
+(define paths.main
+  -> (output "~S~%" (datalog.sorted
+       (datalog.run paths.program [[best 1 1] [best 1 3] [edge 1 2] [edge 2 3]]) best)))
+EOF
+parts='(requires datalog) (sources tc- "paths.shen")'
+runs paths '[[1 3] [2 3] [3 3]]' paths.main
+
 parts='(requires numbers buffer) (typed) (sources tc+ "app.shen" tc- "app-main.shen")'
 runs typed '2.5 55 annotated true true false true' app-main
 parts=

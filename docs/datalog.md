@@ -58,6 +58,7 @@ false
 | `(datalog.plans Name)`, `(datalog.code Name)` | Each rule's order of joins with no sizes to go by, and the code that gives: each kernel as written for `lib/native.shen`, and the KL that calls it |
 | `(datalog.stats Db)` | The rounds, how many plans were made, and each relation's tuples, the derivations that made them and its indexes |
 | `(datalog.run-naive Name Facts)` | The same result by the plain definition, slowly: what the rest is tested against |
+| `(datalog.prepare-program Name)` | Prepare a program for a closed executable and return its name |
 | `(datalog.share Name)`, `(datalog.use Shared)` | A program prepared and shared, for isolates (below), and taken up in one, which gives its name |
 | `(datalog.run-parallel N Name Facts)` | The same as `datalog.run`, in at most `N` isolates: for a program that runs in parts (below), each runs the rules for some of the keys, and it gives a database of the parts, which answers `count`, `holds?`, `ask`, `match`, `tuples` and `sorted`; for one whose joins run in isolates (below), they share each round of its recursive rules, and it gives a database as `datalog.run` does |
 | `(datalog.partition Name)` | `[parts KeyType DerivedRelations]` if the program runs in parts, `[joins Reason]` if its joins run in isolates, with why it does not run in parts, or `[sequential Reason]` |
@@ -217,6 +218,24 @@ shen-jit eval -m datalog -m io/file -l deps.shen -l imports.shen
 ```
 
   After what `deps.shen` prints, this prints `#<result.ok 8>`, the bytes written, and the facts read back, in no particular order.
+- **Closed executables** can run a fixed set of programs on new facts. Prepare each program after its rules
+  and any custom lattice functions are defined. For example, add this to the module with `dependencies` above
+  and [build with `--closed`](modules.md#closed-builds).
+
+  ```shen
+  (define prepare-dependencies
+    -> (datalog.prepare-program dependencies))
+
+  (shen-jit.before-save prepare-dependencies)
+  ```
+
+  Preparation runs the rules on empty input and saves the resulting plans, tuple operations and indexes as
+  callable functions. A closed program can choose among saved plans. A query with no prepared index scans the
+  tuples. A demand query with a new pattern of bound arguments runs the whole program. To prepare a common
+  pattern, call `datalog.solve` with empty facts and that pattern before preparation, as
+  [depends](../example-apps/depends/README.md) does for `--reach`. A missing kernel or plan raises an error
+  naming what was missing. Regular builds run the same hook and can still compile additional plans.
+
 - **Isolates:** an [isolate](isolates.md) cannot compile, and a run compiles its plans as it goes, so the builder
   prepares a program for isolates and shares it. `(datalog.share Name)` compiles the plan of every rule with no sizes to
   go by, the variants a run uses too, and what loading facts, queries, records and keyed relations call, and gives the

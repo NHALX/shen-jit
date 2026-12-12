@@ -1,13 +1,14 @@
 #!/bin/sh
 # The dependency analyser, built as an executable and run on a fixture whose answers are written by
-# hand, and on the kernel's KL, whose functions, by name, it must all find. Usage: test.sh SHEN_JIT [KLAMBDA_DIR]
+# hand, and on the kernel's KL, whose functions, by name, it must all find. Usage: test.sh SHEN_JIT [KLAMBDA_DIR] [--closed]
 SHEN=$1
 KLAMBDA=$2
+mode=$3
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 if command -v cygpath > /dev/null; then dir=$(cygpath -m "$dir"); fi # a path Windows programs can open
 here=$(dirname "$0")
-"$SHEN" build "$here/depends.shenmod" -o "$dir/depends" < /dev/null > "$dir/build.log" 2>&1
+"$SHEN" build "$here/depends.shenmod" ${mode:+"$mode"} -o "$dir/depends" < /dev/null > "$dir/build.log" 2>&1
 if [ ! -x "$dir/depends" ]; then
     tail -5 "$dir/build.log"
     exit 1
@@ -20,6 +21,28 @@ check() { # label, expected, actual
         failed=$((failed + 1))
     fi
 }
+cat > "$dir/package.shen" <<'EOF'
+(package app [outside]
+  (define start X -> (inside X))
+  (define inside X -> (outside X)))
+EOF
+check package "app.start reaches 2 functions
+  app.inside
+  outside" "$("$dir/depends" --reach app.start "$dir/package.shen")"
+cat > "$dir/namespace.shen" <<'EOF'
+(shen.x.namespace app
+  (define start X -> (inside X)))
+EOF
+if [ "$mode" = --closed ]; then
+    check namespace "start reaches 1 functions
+  inside" "$("$dir/depends" --reach start "$dir/namespace.shen")"
+    echo '(package app (append [] []) (define start -> 1))' > "$dir/computed.shen"
+    "$dir/depends" "$dir/computed.shen" > "$dir/err" 2>&1
+    check "computed externals" "2 depends: computed package externals need a regular build" "$? $(cat "$dir/err")"
+else
+    check namespace "app.start reaches 1 functions
+  app.inside" "$("$dir/depends" --reach app.start "$dir/namespace.shen")"
+fi
 cd "$here/fixture"
 check report "3 files, 8 functions, 16 calls, 7 to 6 external functions
 3 file dependencies, 2 files in cycles
@@ -77,5 +100,5 @@ if [ -n "$KLAMBDA" ] && [ -d "$KLAMBDA" ]; then
         *) echo "FAIL depends kernel: $line, where the files have $defuns defuns"; failed=$((failed + 1)) ;;
     esac
 fi
-echo "depends: $failed failed"
+echo "depends${mode:+ $mode}: $failed failed"
 [ "$failed" = 0 ]

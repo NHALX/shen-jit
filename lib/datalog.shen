@@ -74,7 +74,7 @@
   (shadow atom? bound? index log2 nth partition run some? sort subset?)
   (export add ask bytes->facts code datalog.count => count datalog.define => define demand-db
     explain holds? match datalog.plans => plans query read-facts relation->bytes
-    partition datalog.remove => remove run run-naive run-parallel share solve sorted stats tuples use
+    partition prepare-program datalog.remove => remove run run-naive run-parallel share solve sorted stats tuples use
     write-facts defdatalog)
 
 (set *adaptive* true)
@@ -1263,43 +1263,40 @@
 
 (set *kernels* (shen.dict 8))
 
+\\ Closed programs keep the closures themselves. Only an isolate taking up a shared program
+\\ needs to recover one by name in its own heap (isolate-globals). A custom lattice join
+\\ comes from the program rather than a generated kernel, so keep its closure on the symbol.
+(set *resolve* (/. Name (trap-error (get Name lattice-function) (/. E []))))
+
 (eval-kl [defun dict-find [d k] [shen-jit.dict-find d k]])
 (shen.store-arity dict-find 2)
 
-\\ A generated kernel, once, under its name. Kernels depend only on the shape of a tuple. An isolate,
-\\ which cannot install one, finds those the builder made as it prepared the program (datalog.share).
+\\ Only the builder reaches the code generators. A kernel is shared by tuple shape.
 (define kernel
-  Name Make -> (cases (cons? (dict-find (value *kernels*) Name)) Name
-                      (and (not (shen-jit.builder?)) (defined? Name))
-                        (do (shen.dict-> (value *kernels*) Name true) Name)
-                      true (do (builder-only Name)
-                               (shen-jit.install-code [defun Name (thaw Make)])
-                               (shen.dict-> (value *kernels*) Name true)
-                               Name)))
+  Name Make -> (if (cons? (dict-find (value *kernels*) Name))
+                   Name
+                   (do (shen-jit.install-code [defun Name (thaw Make)])
+                       (shen.dict-> (value *kernels*) Name true)
+                       Name)))
 
-(define defined?
-  F -> (trap-error (do (shen-jit.function F) true) (/. E false)))
+(define missing
+  Name -> (error "datalog: ~A was not prepared: use datalog.prepare-program or datalog.share" Name))
 
-(define builder-only
-  Name -> (if (shen-jit.builder?)
-              skip
-              (error "datalog: ~A was not prepared: share the program, after running it as it will be run (datalog.share)" Name)))
+\\ An empty result means the builder must make this closure. Elsewhere it must already exist.
+(define prepared
+  Name -> (let Known (dict-find (value *kernels*) Name)
+            (cases (cons? Known) (tl Known)
+                   (shen-jit.builder?) []
+                   true (let F ((value *resolve*) Name)
+                          (if (= F []) (missing Name)
+                              (do (shen.dict-> (value *kernels*) Name F) F))))))
 
-\\ A closure of a function of Params made once under Name, with its arity, so that fn makes the
-\\ closure, in an isolate too, which finds it made.
 (define made
   Name Params Body
-  -> (let Known (dict-find (value *kernels*) Name)
-       (if (cons? Known)
-           (tl Known)
-           (let _ (if (and (not (shen-jit.builder?)) (defined? Name))
-                      skip
-                      (do (builder-only Name)
-                          (eval-kl [defun Name Params (thaw Body)])
-                          (shen.store-arity Name (length Params))))
-                F (fn Name)
-                _ (shen.dict-> (value *kernels*) Name F)
-             F))))
+  -> (do (eval-kl [defun Name Params Body])
+         (shen.store-arity Name (length Params))
+         (let F (fn Name)
+           (do (shen.dict-> (value *kernels*) Name F) F))))
 
 (define kernel-name
   Prefix N Keys -> (intern (name-with Keys (cn Prefix (str N)))))
@@ -1817,7 +1814,8 @@
 \\ A lattice's least upper bound of two integers, checked to be 32 bits.
 (define lub
   F A B -> (arithmetic F A B) where (element? F [bor band])
-  F A B -> (in-range ((fn F) A B)))
+  F A B -> (let Join (if (shen-jit.builder?) (fn F) ((value *resolve*) F))
+             (in-range (Join A B))))
 
 \\ Lattices that kernels join: those of the bit operations.
 (define native-lattice?
@@ -2150,21 +2148,24 @@
   Name Steps Relations Constants
   -> (let Cache (get Name compiled)
           Entry (dict-find Cache Steps)
-       (if (cons? Entry)
-           (tl Entry)
-           (let _ (builder-only (cn (str Name) " plans"))
-                Ctx [Relations Constants (get Name indexes)]
-                _ (set *constructors* (nth 7 (datalog.program Name)))
-                _ (set *keyed* (nth 9 (datalog.program Name)))
-                _ (set *equivalences* (nth 8 (datalog.program Name)))
-                _ (set *interned-slot* (interned-slot Relations (value *constructors*)))
-                Prefix (next-name Name)
-                Fn (gen-either Steps Ctx Prefix)
-                Forms (reverse (value *forms*))
-                _ (install Forms)
-                Code [(callable Fn) Fn | Forms]
-                _ (shen.dict-> Cache Steps Code)
-             Code))))
+       (cases (cons? Entry) (tl Entry)
+              (shen-jit.builder?) (compile-steps Name Steps Relations Constants Cache)
+              true (missing (cn (str Name) " plans")))))
+
+(define compile-steps
+  Name Steps Relations Constants Cache
+  -> (let Ctx [Relations Constants (get Name indexes)]
+          _ (set *constructors* (nth 7 (datalog.program Name)))
+          _ (set *keyed* (nth 9 (datalog.program Name)))
+          _ (set *equivalences* (nth 8 (datalog.program Name)))
+          _ (set *interned-slot* (interned-slot Relations (value *constructors*)))
+          Prefix (next-name Name)
+          Fn (gen-either Steps Ctx Prefix)
+          Forms (reverse (value *forms*))
+          _ (install Forms)
+          Code [(callable Fn) Fn | Forms]
+          _ (shen.dict-> Cache Steps Code)
+       Code))
 
 \\ ---------------------------------------------------------------------------
 \\ Native joins. A plan becomes one kernel of word registers, written with lib/native.shen's
@@ -3257,14 +3258,10 @@
   C V -> ((key-finder-5) C V))
 
 (define key-finder-5
-  -> (let Name class-finder
-          Known (dict-find (value *kernels*) Name)
-       (if (cons? Known)
-           (tl Known)
-           (let Find (find-kernel 5 [1])
-                F (made Name [c v] (freeze [Find [classes.table c] [classes.layout c] [classes.mask c] v]))
-                _ (shen.dict-> (value *kernels*) Name F)
-             F))))
+  -> (let F (prepared class-finder)
+       (if (and (= F []) (shen-jit.builder?))
+           (made class-finder [c v] [(find-kernel 5 [1]) [classes.table c] [classes.layout c] [classes.mask c] v])
+           F)))
 
 \\ The pairs an atom reads, as [X Y] words, from all, old or new pairs, with these columns known.
 (define eq-pairs
@@ -3380,8 +3377,12 @@
 
 \\ A closure of an index's kernel, for calling it from here.
 (define index-function
-  N Keys -> (let K (index-kernel N Keys)
-              (made (intern (cn "datalog.indexer." (str K))) [a b c d e f] (freeze [K a b c d e f]))))
+  N Keys
+  -> (let Name (intern (cn "datalog.indexer." (str (kernel-name "datalog.k.index." N Keys))))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [a b c d e f] [(index-kernel N Keys) a b c d e f])
+           F)))
 
 (define new-index
   N Keys Count
@@ -3540,15 +3541,14 @@
 
 \\ Where a key's tuple is, by the table by key: its position plus one, or 0.
 (define key-finder
-  N -> (let Name (intern (cn "datalog.key-finder." (str N)))
-            Known (dict-find (value *kernels*) Name)
-         (if (cons? Known)
-             (tl Known)
-             (let Find (find-kernel N (upto 1 (- N 1)))
-                  F (made Name [r l]
-                      (freeze [Find [<-address r 8] [<-address r 2] [shen-jit.u32 [<-address r 4] 8] | (list-forms (- N 1) l)]))
-                  _ (shen.dict-> (value *kernels*) Name F)
-               F))))
+  N
+  -> (let Name (intern (cn "datalog.key-finder." (str N)))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [r l] [(find-kernel N (upto 1 (- N 1)))
+                             [<-address r 8] [<-address r 2] [shen-jit.u32 [<-address r 4] 8]
+                             | (list-forms (- N 1) l)])
+           F)))
 
 (define run-components
   [] _ Rounds -> Rounds
@@ -3583,24 +3583,22 @@
 
 (define adder-for
   N [lattice F] -> (/. Rec Words (lattice-insert Rec F Words))
-  N Mode -> (let Name (intern (cn "datalog.adder." (cn (str Mode) (cn "." (str N)))))
-                 Known (dict-find (value *kernels*) Name)
-              (if (cons? Known)
-                  (tl Known)
-                  (let F (made Name [r l] (freeze (insert-form N (list-forms N l) Mode)))
-                       _ (shen.dict-> (value *kernels*) Name F)
-                    F))))
+  N Mode
+  -> (let Name (intern (cn "datalog.adder." (cn (str Mode) (cn "." (str N)))))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [r l] (insert-form N (list-forms N l) Mode))
+           F)))
 
 (define finder
-  N -> (let Name (intern (cn "datalog.finder." (str N)))
-            Known (dict-find (value *kernels*) Name)
-         (if (cons? Known)
-             (tl Known)
-             (let Find (find-kernel N (upto 1 N))
-                  F (made Name [r l]
-                      (freeze [Find [<-address r 3] [<-address r 2] [shen-jit.u32 [<-address r 4] 8] | (list-forms N l)]))
-                  _ (shen.dict-> (value *kernels*) Name F)
-               F))))
+  N
+  -> (let Name (intern (cn "datalog.finder." (str N)))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [r l] [(find-kernel N (upto 1 N))
+                             [<-address r 3] [<-address r 2] [shen-jit.u32 [<-address r 4] 8]
+                             | (list-forms N l)])
+           F)))
 
 \\ Facts into their relations. Each relation's record, column types and adder are found once, in a
 \\ dictionary, and values are checked as they are encoded; datalog.check-fact says what is wrong.
@@ -3687,14 +3685,13 @@
                         (- P 1))))
 
 (define interner
-  N -> (let Name (intern (cn "datalog.interner." (str N)))
-            Known (dict-find (value *kernels*) Name)
-         (if (cons? Known)
-             (tl Known)
-             (let K (intern-kernel N)
-                  F (made Name [r l] (freeze [K [<-address r 3] [<-address r 2] [<-address r 4] | (list-forms N l)]))
-                  _ (shen.dict-> (value *kernels*) Name F)
-               F))))
+  N
+  -> (let Name (intern (cn "datalog.interner." (str N)))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [r l] [(intern-kernel N) [<-address r 3] [<-address r 2]
+                             [<-address r 4] | (list-forms N l)])
+           F)))
 
 (define pad
   Words Width -> (if (>= (length Words) Width) Words (pad (append Words [0]) Width)))
@@ -4107,9 +4104,12 @@
               (not (index-ready? Db Rel Keys)) (tuples Db Rel)
               true (tuples-at Db Rel Keys (map (/. K (nth K Terms)) Keys)))))
 
-\\ In an isolate, an index can be started only on columns the builder made one on.
+\\ Without a prepared finder, a query scans the tuples instead.
 (define index-ready?
-  [db Name | _] Rel Keys -> (or (shen-jit.builder?) (defined? (index-finder-name (length (types-of Name Rel)) Keys))))
+  [db Name | _] Rel Keys
+  -> (or (shen-jit.builder?)
+         (let F (index-finder-name (length (types-of Name Rel)) Keys)
+           (or (cons? (dict-find (value *kernels*) F)) (not (= ((value *resolve*) F) []))))))
 
 (define match-tuples
   [] _ Acc -> Acc
@@ -4511,13 +4511,11 @@
 (define index-finder
   Arity Keys
   -> (let Name (index-finder-name Arity Keys)
-          Known (dict-find (value *kernels*) Name)
-       (if (cons? Known)
-           (tl Known)
-           (let Find (find-kernel Arity Keys)
-                F (made Name [i t l] (freeze [Find [index.table i] t [index.mask i] | (list-forms (length Keys) l)]))
-                _ (shen.dict-> (value *kernels*) Name F)
-             F))))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [i t l] [(find-kernel Arity Keys) [index.table i] t [index.mask i]
+                               | (list-forms (length Keys) l)])
+           F)))
 
 (define each-kept
   Kept F -> (map (/. D (shen.dict-> (demand-store.dbs Kept) D (F (tl (dict-find (demand-store.dbs Kept) D)))))
@@ -4527,11 +4525,11 @@
   Name Rel Adorn
   -> (let D (demand-name Name Rel Adorn)
           Known (get Name demands)
-       (if (element? D Known)
-           D
-           (do (datalog.define D (demand-items (datalog.program Name) Rel Adorn))
-               (put Name demands [D | Known])
-               D))))
+       (cases (element? D Known) D
+              (shen-jit.builder?) (do (datalog.define D (demand-items (datalog.program Name) Rel Adorn))
+                                      (put Name demands [D | Known])
+                                      D)
+              true (missing D))))
 
 (define adorned-name
   Rel Adorn -> (intern (cn (str Rel) (cn "@" (adorn-string Adorn)))))
@@ -4807,7 +4805,8 @@
        (prepare-relations Rs Keyed Equivalences)))
 
 (define keyed-closure
-  N [lattice _] -> (adder-for N replace)
+  N [lattice F] -> (do (if (element? F [bor band]) skip (put F lattice-function (fn F)))
+                      (adder-for N replace))
   N Mode -> (adder-for N Mode))
 
 (define prepare-record
@@ -4836,6 +4835,7 @@
          (set *interned-slot* 0)
          (set *naive-keyed* [])
          (set *kernels* (shen.dict 8))
+         (set *resolve* (/. Name (trap-error (fn Name) (/. E []))))
          (set *equivalences* [])
          (set *keyed* [])
          (set *fallbacks* 0)
@@ -5274,10 +5274,13 @@
 
 \\ A closure adding the tuples of N columns in bytes b, from position l to e, to the relation in r.
 (define bulker
-  N -> (let Name (intern (cn "datalog.bulk." (str N)))
-         (made Name [r b l e]
-           (freeze [let x [(bulk-kernel N) [<-address r 3] [<-address r 2] [<-address r 4] b l e]
-                     [if [= x 0] true [do [datalog.grow r] [Name r b [- x 1] e]]]]))))
+  N
+  -> (let Name (intern (cn "datalog.bulk." (str N)))
+          F (prepared Name)
+       (if (and (= F []) (shen-jit.builder?))
+           (made Name [r b l e] [let x [(bulk-kernel N) [<-address r 3] [<-address r 2] [<-address r 4] b l e]
+                                    [if [= x 0] true [do [datalog.grow r] [Name r b [- x 1] e]]]])
+           F)))
 
 \\ Adds the tuples of N columns at positions From to To of Bytes, as datalog.insert-kernel adds one,
 \\ but for counting no derivation: 0 once all are in, or the position at which there was no room,

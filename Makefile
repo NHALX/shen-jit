@@ -133,9 +133,13 @@ test-bignum: $(BUILD)/shen-jit $(BUILD)/shen-jit-stlib
 	sh tests/refused.sh $(SHEN_JIT) tests/bignum_refused.shen -m bignum
 
 # Formulas over the integers, and what refine proves with them as typed code is checked.
-.PHONY: test-smt test-smt-z3
-test-smt: $(BUILD)/shen-jit $(BUILD)/shen-jit-stlib
+.PHONY: test-smt test-smt-z3 test-smt-programs test-smt-types
+test-smt: test-smt-programs test-smt-types
+
+test-smt-programs: $(BUILD)/shen-jit $(BUILD)/shen-jit-stlib
 	sh tests/smt.sh $(SHEN_JIT) $(abspath $(BUILD)/shen-jit-stlib)
+
+test-smt-types: $(BUILD)/shen-jit
 	sh tests/refused.sh $(SHEN_JIT) tests/smt_refused.shen -m smt
 	SHEN_JIT_MAX_HEAP=512M sh tests/refused.sh $(SHEN_JIT) tests/refine_refused.shen -m refine -m buffer
 	SHEN_JIT_MAX_HEAP=512M sh tests/refused.sh $(SHEN_JIT) tests/refine_contracts_refused.shen -m buffer/contracts
@@ -208,10 +212,12 @@ $(TREE_SITTER_ADAPTER): lib/tree-sitter.c lib/build-tree-sitter.sh include/shen.
 deps-tree-sitter:
 	sh tools/tree-sitter-deps.sh .deps
 
-test-tree-sitter: $(BUILD)/shen-jit
+.PHONY: test-tree-sitter-api
+test-tree-sitter: test-tree-sitter-api test-change-map
+
+test-tree-sitter-api: $(BUILD)/shen-jit
 	sh tests/refused.sh $(SHEN_JIT) tests/tree_sitter_options_refused.shen -m tree-sitter
 	CC="$(CC)" sh tests/tree_sitter.sh $(SHEN_JIT)
-	CC="$(CC)" sh tests/change-map.sh $(SHEN_JIT)
 
 # Values from the heap held across a call that may collect, in src/runtime's C and in the C over
 # include/shen.h: lib/'s adapters and the tests' libraries (tools/check-roots.shen).
@@ -769,7 +775,10 @@ test-overrides: $(BUILD)/shen-jit
 
 # Datalog (lib/datalog.shen): fixtures by hand, its kernels, and generated programs against its reference. A macro
 # applies only to files read after it, so the tests load as a file of their own.
-test-datalog: $(BUILD)/shen-jit
+.PHONY: test-datalog-core test-source-deps
+test-datalog: test-datalog-core test-source-deps
+
+test-datalog-core: $(BUILD)/shen-jit
 	SHEN_JIT_GC_STRESS=$(GC_STRESS) $(BUILD)/shen-jit eval -m datalog -l tests/datalog-generate.shen -l tests/datalog.shen < /dev/null | \
 	  grep -a 'FAIL\|uncaught\| checks, ' | awk '{ print } END { exit !/ 0 failed$$/ }'
 	$(BUILD)/shen-jit eval -m datalog -l tests/datalog-generate.shen \
@@ -779,6 +788,8 @@ test-datalog: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -m tools/scan-bytecode.shenmod -l tests/scan_bytecode.shen < /dev/null | \
 	  grep -a 'FAIL\|uncaught\| checks, ' | awk '{ print } END { exit !/ 0 failed$$/ }'
 	sh example-apps/depends/test.sh $(BUILD)/shen-jit $(KERNEL_DIR)/klambda
+
+test-source-deps: $(BUILD)/shen-jit
 	CC="$(CC)" sh example-apps/source-deps/test.sh $(SHEN_JIT)
 
 # The workloads against Soufflé, if souffle and a C++ compiler are there: results, then time.

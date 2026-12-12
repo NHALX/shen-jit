@@ -260,3 +260,18 @@ runs logged case or command times. Temporary two-way splits kept all tests and w
 The longest fault proxy case took 2.37 s. The waits test timing, so cutting them
 would weaken coverage. The splits remain experiments pending repeat runs, especially
 for timing-sensitive network tests under load.
+
+## Running the four splits in CI (2026-12-12, macOS arm64)
+
+With the same suites as the preceding trial, CI now gives make two jobs for SMT,
+Tree-sitter and Datalog. Their serial commands are unchanged. Each suite keeps
+one timing and one exit status. Fault proxy alternates cases between two Python
+processes. Each process tracks the proxies it starts so one case's cleanup cannot
+stop a proxy used by the other group.
+
+All 58 fault proxy cases passed exactly once per run. Three runs alone took
+19.84, 19.49 and 19.05 seconds, compared with 37.55 seconds in the serial trial.
+Three more took 18.86, 18.15 and 18.94 seconds while running alongside SMT,
+Tree-sitter and Datalog respectively. Those suites passed in 11.47, 14.26 and
+7.59 seconds. No timeout or assertion changed. An injected failure in one group
+let the other finish and gave a nonzero exit status.

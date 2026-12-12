@@ -135,6 +135,11 @@ make deps-tree-sitter
 make KERNEL_DIR=/path/to/kernel test-core test-libs
 ```
 
+CI uses two make jobs for each of `test-smt`, `test-tree-sitter` and `test-datalog`.
+To run one the same way locally, use `make -j2 test-smt`, for example. Without `-j`,
+make runs the groups in order. The fault proxy suite runs two Python processes
+so each can stop its own proxies after every case.
+
 Documentation-only changes run the guide checks, including a browser check for overflowing tables.
 Code changes run the platform suites and differential tests. CI checks each binary archive before
 the longer suites and lists the time for each suite in the job summary. GC stress runs on Linux

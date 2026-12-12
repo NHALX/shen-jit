@@ -163,7 +163,11 @@ jobs:
             echo "::group::$suite"
             start=$SECONDS
             status=0
-            make "KERNEL_DIR=$KERNEL_DIR" "$suite" || status=$?
+            case "$suite" in
+              test-smt|test-tree-sitter|test-datalog) jobs=2 ;;
+              *) jobs=1 ;;
+            esac
+            make -j"$jobs" "KERNEL_DIR=$KERNEL_DIR" "$suite" || status=$?
             echo "| $suite | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
             echo "::endgroup::"
             if [ "$status" -ne 0 ]; then exit "$status"; fi

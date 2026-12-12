@@ -2,6 +2,7 @@
 """Independent Python client/upstream oracle tests for example-apps/fault-proxy."""
 
 import base64
+from concurrent.futures import ProcessPoolExecutor
 import json
 import os
 import socket
@@ -524,7 +525,15 @@ def main():
         ("replay: --match-body keys by the body's data, read before the plan", test_replay_match_body),
         ("replay: rewind on the control port, plain and over HTTP", test_replay_rewind),
     ]
-    passed = 0
+    # Each process owns its proxy cleanup list. Threads would kill one
+    # another's proxies when a case finishes.
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        groups = [pool.submit(run_cases, binary, tests[i::2]) for i in range(2)]
+        passed = sum(group.result() for group in groups)
+    print(f"{passed} passed, 0 failed")
+
+
+def run_cases(binary, tests):
     for name, fn in tests:
         try:
             fn(binary)
@@ -532,9 +541,8 @@ def main():
             for p in ProxyProcess.started:
                 p.kill()
             ProxyProcess.started.clear()
-        passed += 1
-        print(f"PASS {name}")
-    print(f"{passed} passed, 0 failed")
+        print(f"PASS {name}", flush=True)
+    return len(tests)
 
 
 # ---------------------------------------------------------------------------

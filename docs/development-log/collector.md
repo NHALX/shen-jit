@@ -552,3 +552,44 @@ One allocation area (2026-11-05) has since given part of this, staying in the ca
 - A kernel hook for Prolog's big vector. Lazy Prolog state was measured and left out (2026-11-04, M3 Max): queries use a mean of
   53 of 10,000 slots in the kernel suite, yet lowering `prolog-memory` to 1000 reads 1.00, as a dead vector is never copied.
 - Shrinking the semispaces or the guest stack, and walking frames instead of scanning the stack linearly.
+
+## Heap growth with large byte buffers (2026-12-12, Apple M3 Max)
+
+Experiment only. The baseline was the collector at `a05bb5db`, with the same checked-load
+diagnostics and generated files as the variants. Six alternating runs per build in new
+processes, comparing outputs, CPU time and peak resident memory. Unless stated otherwise
+the heap limit was 1 GiB.
+
+- Growing by three or two words per live word above 16 MiB, keeping five below, cut the
+  JIT change map from 213 MiB to 180 or 162 MiB, the mixed map from 252 to 210 or 193.
+  But holding a 48 MiB list while allocating 42 million pairs took 129 ms of CPU at five,
+  150 at three and 177 at two. Both maps used the saved inputs from the change map
+  experiments. Their JSON matched byte for byte.
+- Large strings and byte buffers stay in separate blocks. The collector marks each but
+  has no values to visit inside it. Counting these words once instead of five times
+  caused false out-of-memory errors with a 48 MiB buffer under 64, 80 and 96 MiB limits.
+  The final tenth reserved for handling errors left no room. Counting them twice worked
+  there but cost about 10% more CPU with a 16 MiB buffer and a 32 MiB list.
+- The most promising trial kept five for everything except the portion of large strings
+  and byte buffers exceeding twice the other live words and pending request combined.
+  That excess counted twice. All bytes still counted in full against the heap limit.
+  For the 48 MiB buffer, the trial and baseline both refused 48 and 52 MiB limits and
+  passed at 54, 56, 64, 80, 96, 128 and 256 MiB and 1 GiB.
+
+Medians for that trial with **no heap limit**, in MiB and milliseconds of CPU. Each
+buffer test allocated 42 million short-lived pairs per worker. The JSON reader counted
+eight copies of a C source facts export in one input buffer.
+
+| Workload | Peak before | Peak trial | CPU before | CPU trial |
+| --- | ---: | ---: | ---: | ---: |
+| Hold a 48 MiB byte buffer | 296 | 153 | 65 | 55 |
+| Hold a 24 MiB buffer in each of three isolates | 440 | 224 | 164 | 138 |
+| Read 63,256 NDJSON records | 210 | 141 | 233 | 226 |
+| Hold a 32 MiB list and 16 MiB buffer, allocate 100 million pairs | 296 | 296 | 193 | 192 |
+
+With the 1 GiB limit, the two change maps and list alone took the same number of
+collections as before, with peak memory within 1 MiB. The 66 timed benchmark rows
+had a geometric mean ratio of 1.00 and the same results. Across seven rounds of the
+independent workloads the largest median slowdown was 2%. The trial collects more often
+with large buffers (eight times instead of four with one 48 MiB buffer). Check the
+tradeoff on other systems and on sustained allocations before changing the default.

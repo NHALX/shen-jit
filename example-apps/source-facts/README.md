@@ -4,19 +4,35 @@ Walk a directory, parse `.c`/`.h` files with Tree-sitter, and write NDJSON file,
 and direct-call facts. This combines [Tree-sitter](../../docs/tree-sitter.md), [filesystem traversal
 and replacement](../../docs/fs.md), [our I/O](../../docs/io.md) and [JSON](../../docs/json.md).
 
-From a source checkout/tarball root, with a shared-capable Shen/JIT and a C compiler:
+## Extract a directory
+
+From a checkout or source tarball, build Shen/JIT first. Use a build that can load shared libraries
+and a C compiler. The helper builds both the [Tree-sitter adapter](../../docs/tree-sitter.md#build-and-load)
+and the C grammar from the pinned sources. It prints their paths in that order.
 
 ```sh
 make deps-tree-sitter fs
-TREE_SITTER_SOURCE=.deps/tree-sitter make tree-sitter
-cc -O2 -shared -fPIC -I.deps/tree-sitter-c/src .deps/tree-sitter-c/src/parser.c -o build/tree-sitter-c.so
+sh tools/tree-sitter-c.sh build
 build/shen-jit script example-apps/source-facts/main.shen ./build/tree-sitter-c.so src/runtime facts.ndjson
 ```
 
-On Windows, build/use `.dll` names. In a binary package use `sh lib/build-fs.sh lib/shen-fs.so` and
-`sh lib/build-tree-sitter.sh lib/shen-tree-sitter.so` with an installed runtime or `TREE_SITTER_SOURCE`;
-the generated C grammar is a separate dependency. Its entry name is `tree_sitter_c`.
-`sh tools/tree-sitter-deps.sh .deps` fetches the pinned runtime/grammar in a binary installation too.
+On Windows use `tree-sitter-c.dll`. To find callers and callees, pass `facts.ndjson` to
+[source-deps](../source-deps/README.md). It can run on a different machine.
+
+A binary archive has the adapter sources and fetch script. From its root on a POSIX system, run
+
+```sh
+sh tools/tree-sitter-deps.sh .deps
+sh lib/build-fs.sh lib/shen-fs.so
+TREE_SITTER_SOURCE=.deps/tree-sitter sh lib/build-tree-sitter.sh lib/shen-tree-sitter.so
+cc -O2 -shared -fPIC -I.deps/tree-sitter-c/src .deps/tree-sitter-c/src/parser.c -o lib/tree-sitter-c.so
+./shen-jit script example-apps/source-facts/main.shen ./lib/tree-sitter-c.so path/to/sources facts.ndjson
+```
+
+Replace `path/to/sources` with your C source directory. In MSYS2 use `.dll` for all three libraries.
+The grammar must export `tree_sitter_c`.
+
+## Records
 
 Each source file produces a `file` record with `schema_version: 2`, `byte_count` and `syntax_error`.
 Captured definitions and calls add `name`, enclosing function `container`, half-open

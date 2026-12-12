@@ -20,14 +20,18 @@ build/shen-jit eval -m tree-sitter -l program.shen
 or `TREE_SITTER_SOURCE` to an unpacked runtime source root. A source build embeds that runtime in the
 optional adapter; Shen/JIT itself has no Tree-sitter dependency. `CC` and `CFLAGS` are supported.
 
-From a source checkout/tarball, fetch pinned test/example dependencies, including the generated C grammar:
+For the C examples in a checkout or source tarball, the following builds the adapter with
+the pinned runtime and compiles the C grammar separately. It prints both paths and reuses
+the libraries when the inputs are unchanged.
 
 ```sh
 make deps-tree-sitter
-TREE_SITTER_SOURCE=.deps/tree-sitter make tree-sitter
-cc -O2 -shared -fPIC -I.deps/tree-sitter-c/src .deps/tree-sitter-c/src/parser.c -o build/tree-sitter-c.so
-make test-tree-sitter
+sh tools/tree-sitter-c.sh build
 ```
+
+Use `./build/tree-sitter-c.so` as the grammar path (`.dll` on Windows). See the
+[source-facts example](../example-apps/source-facts/README.md#extract-a-directory) for a
+complete command. Run `make test-tree-sitter` to check the bindings and applications.
 
 The fetch script verifies SHA-256 and retains upstream licenses with the sources in `.deps/`.
 It pins runtime 0.26.13 and C grammar 0.24.2. Ordinary builds never fetch or build them. Static Linux

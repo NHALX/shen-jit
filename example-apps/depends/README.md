@@ -18,16 +18,24 @@ From a release archive, run the same from the archive's root with `./shen-jit`.
 
 ## Questions
 
+Run these commands from the same root. The subshell uses the [fixture files](fixture/).
+The last command needs a dynamic build and an existing output directory.
+
 ```sh
-./depends --root main a.shen b.shen c.kl     # a report
-./depends --reach run a.shen b.shen c.kl     # what run reaches
-./depends --why main b.stop a.shen b.shen c.kl
-./depends --root main --out results a.shen b.shen c.kl
+mkdir -p results
+(
+  root=$PWD
+  cd example-apps/depends/fixture || exit 1
+  "$root/depends" --root main a.shen b.shen c.kl
+  "$root/depends" --reach run a.shen b.shen c.kl
+  "$root/depends" --why main b.stop a.shen b.shen c.kl
+  "$root/depends" --root main --out "$root/results" a.shen b.shen c.kl
+)
 ```
 
-The report gives the files, functions and calls, which files depend on which and which are in a cycle with others, the
-recursive functions, the most called, and with `--root`, given once for each root, what is live from the roots, what
-is dead, and how deep the calls go. Over the files in `fixture/`:
+The first command reports calls, file dependencies, cycles and recursive functions. Give
+`--root` once per entry point to include live and dead functions and call depth. Here is the report
+for the fixture.
 
 ```text
 3 files, 8 functions, 16 calls, 7 to 6 external functions
@@ -40,9 +48,19 @@ from main: 6 live, 2 dead, 1 deepest at 3 calls
   dead: unused
 ```
 
-`--reach F` asks by demand, and computes only what bears on `F`. `--why F G` explains why `F` reaches `G`, call by
-call, or says that it does not. `--out DIR` writes each relation to `DIR` as a tab-separated file, `dead.tsv` and the
-rest.
+Use `--reach F` for the functions reachable from `F`, including external calls. Use `--why F G`
+for one chain of calls or a message that `F` does not reach `G`. The third query gives this
+explanation.
+
+```text
+main reaches b.stop, as
+  main calls run
+  run reaches b.stop, as
+    run calls b.stop
+```
+
+`--out DIR` writes each report relation as a tab-separated file. In this example, `results/dead.tsv`
+lists `c.alone` and `unused`.
 
 ## What it uses
 

@@ -83,22 +83,24 @@ would need separate runtime/library support; this example uses an explicit appli
 
 ## Files and tests
 
-`main.shen` holds the routes, database scopes, startup and shutdown. `sqlite-http.shenmod` names the libraries
-it requires, and `run.shen` loads it and passes the command-line arguments. Applications can instead load
-`main.shen` and, inside an [isolate scope](../../docs/guide.md#scopes), call
-`(counter-app.start Scope Path Host Port F Options)`, which starts the database's owner in `Scope` and a server whose
-handler is `F`, called with `Db`, what reaches the owning isolate, and the request, such as `counter-app.handle`: a
-handler runs in an isolate of its connection's, which inherits no globals. It gives `[Db S]`, which the caller
-serves with `(counter-app.await Db S)` until it is stopped, which then ends the owning isolate's stream:
+[`run.shen`](run.shen) loads [the module](sqlite-http.shenmod) and passes the command-line arguments
+to `counter-app.main`. To embed the same service, load the descriptor so that the libraries are
+available before `main.shen` runs. From the repository root, this example starts a server on a
+free port. In a terminal it prints the URL. Send `POST /shutdown` to that URL to stop it.
 
 ```shen
-(isolate.scope (/. Scope (let Started (counter-app.start Scope "counters.db" "127.0.0.1" 8080 counter-app.handle [])
-                           (counter-app.await (hd Started) (hd (tl Started))))))
+(module.load "example-apps/sqlite-http/sqlite-http.shenmod")
+(counter-app.run "counters.db" 0)
 ```
 
-The scope returns once the owning isolate has closed the database. If anything fails first, the scope kills the
-owning isolate, which closes the database as it ends, and a server already made is stopped. The `/shutdown`
-control route is supplied by `counter-app.run`.
+For a custom handler, call `(counter-app.start Scope Path Host Port F Options)` inside an
+[isolate scope](../../docs/guide.md#scopes). It returns `[Db Server]`. Each connection runs in its
+own isolate and calls `F` with `Db` and the request. `Db` lets the handler send work to the
+database owner. Use `counter-app.handle` for the counter routes. The wrapper in
+`counter-app.run` adds `/shutdown`.
+
+Call `(counter-app.await Db Server)` to serve requests until the server stops. The scope waits for
+the owner to close the database, including on failure.
 
 ```sh
 python3 example-apps/sqlite-http/test.py build/shen-jit

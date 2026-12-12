@@ -868,27 +868,22 @@ which needs zlib, and `shen-jit eval -m git` to load the module.
 
 ### Example applications
 
-Each is in `example-apps/`, with a README and a test of its own, and in the release archives.
+Start with the README for the task you want to try. Each application is in `example-apps/` in
+both the checkout and the release archives. Run its commands from the root unless it says otherwise.
 
-- [`sqlite-http`](https://github.com/tizoc/shen-jit/blob/main/example-apps/sqlite-http/README.md): a counter served
-  over HTTP from SQLite, which takes JSON bodies and streams NDJSON exports.
-- [`depends`](https://github.com/tizoc/shen-jit/blob/main/example-apps/depends/README.md): a dependency analyser over
-  Shen and KL source files, built over Datalog as one executable: what calls what, cycles between files, dead code
-  from roots, call depths, and why one function reaches another.
-- [`source-facts`](https://github.com/tizoc/shen-jit/blob/main/example-apps/source-facts/README.md): walks a directory
-  of C with Tree-sitter and writes NDJSON facts about its files, function definitions and calls. Given a compilation
-  database, it preprocesses each file as the build does.
-- [`source-deps`](https://github.com/tizoc/shen-jit/blob/main/example-apps/source-deps/README.md): reads those facts
-  into Datalog, matches calls with definitions, and answers which functions one reaches and which depend on it.
-- [`shen-git`](https://github.com/tizoc/shen-jit/blob/main/example-apps/shen-git/README.md) is a
-  local command-line client using the Git library.
-- [`fault-proxy`](https://github.com/tizoc/shen-jit/blob/main/example-apps/fault-proxy/README.md): a local proxy that
-  injects faults into UDP datagrams, TCP streams and HTTP/1.1 requests and responses, from command-line flags or
-  the rules of a Shen scenario, logs what it does as JSON lines, can write each HTTP request and response to a
-  transcript and serve those responses again without their upstream, and answers status and stop on a control
-  port.
+| Task | Example | What you need |
+| --- | --- | --- |
+| Trace calls, find dead code or explain a path in Shen or KL | [`depends`](../example-apps/depends/README.md) | The included fixture works on static builds too. Writing TSV files needs a dynamic build. |
+| Extract definitions and calls from C into NDJSON | [`source-facts`](../example-apps/source-facts/README.md) | [Tree-sitter](tree-sitter.md#build-and-load), the C grammar and the filesystem adapter. Configured builds also use the process adapter. |
+| Find callers or callees in that NDJSON, singly or in batches | [`source-deps`](../example-apps/source-deps/README.md) | The filesystem adapter. The analyser can use an export from another machine. |
+| Serve counters over HTTP, accept JSON and stream NDJSON | [`sqlite-http`](../example-apps/sqlite-http/README.md) | [SQLite](#sqlite) and a database file. |
+| Inspect and edit a local Git repository | [`shen-git`](../example-apps/shen-git/README.md) | macOS or Linux, a C compiler and zlib headers for the [Git library](git.md). |
+| Delay or drop traffic, record HTTP responses and replay them | [`fault-proxy`](../example-apps/fault-proxy/README.md) | A dynamic build. The proxy handles UDP, TCP and HTTP/1.1. |
 
-Smaller examples are in `tools/`, each on the page of the libraries it uses.
+For smaller examples, a checkout or source tarball includes the full `tools/` directory.
+Binary archives include the [file copy](fs.md#example-and-validation), [process filter](processes.md#file-filter-application)
+and [HTTP client](curl.md#downloader-and-tests) examples. For the tools that analyse Shen/JIT itself, see
+[Reviewing changes](#reviewing-changes).
 
 ## Close to the machine
 
@@ -1335,15 +1330,14 @@ These can be set on the command line, or in a file `local.mk`, which git ignores
 `make bench` also needs Shen/Scheme, as above, and `sh tools/ci-deps.sh shen-scheme-src .deps/shen-scheme-src` fetches
 its sources.
 
-`make test-core` checks the runtime, the compiler and the port, in about 20 s, and `make test-libs` the libraries,
-in about 30 s:
+`make test-core` checks the runtime, the compiler and the port. `make test-libs` checks the
+libraries and their applications. Before the first library run, fetch the pinned Tree-sitter
+dependencies with `make deps-tree-sitter` or set `TREE_SITTER_SOURCE` and
+`TREE_SITTER_C_SOURCE` to existing runtime and C grammar source roots. Tests do not download them.
 
 ```sh
 make test-core test-libs
 ```
-
-Run `make deps-tree-sitter` once for the optional binding's pinned native test dependencies, or set
-`TREE_SITTER_SOURCE` and `TREE_SITTER_C_SOURCE` to existing source roots. Tests do not download them.
 
 | Target | What it does |
 | --- | --- |
@@ -1425,6 +1419,33 @@ Windows CI runs these suites and GC stress. `tests/cli.sh` leaves out the tests 
 send a signal, which `make test-ctrlc-windows` covers, or use the profiler. The sanitizers stay on Linux and macOS.
 
 [AGENTS.md](https://github.com/tizoc/shen-jit/blob/main/AGENTS.md) has more on working on it.
+
+### Reviewing changes
+
+In a Shen/JIT checkout on macOS or Linux, a change map shows which definitions changed,
+what they call and who calls them. Use a dynamic build with a C compiler and zlib headers.
+Run `make deps-tree-sitter` once to include the C analysis.
+
+```sh
+make change-map BASE=HEAD
+make change-map BASE=HEAD~1 HEAD=HEAD HTML=build/change.html
+```
+
+The first command compares the working tree with the current commit. The second writes a
+page for the last commit. Open `build/change.html` in a browser. The HTML report can build
+both revisions and run changed test cases, so use it with code you trust.
+
+Omit `BASE` to compare from the common ancestor with `main`. Omit `HEAD` to include
+uncommitted work. Add `SUITES=1` to list test targets that load or name the changed files.
+
+To browse commits, run `make change-history` and open the loopback URL it prints. Select
+a subject for one commit or tick two commits for a range. The server caches completed
+commit maps in `build/change-history/` and rebuilds the working tree map on request.
+Press Ctrl-C to stop the server.
+
+`make check-roots` checks C code for values held across calls that can trigger garbage
+collection. `make test-change-map` tests the report and history server in a temporary
+repository. Both use the Tree-sitter dependencies above.
 
 ### More
 

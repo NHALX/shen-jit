@@ -1,31 +1,35 @@
 # Source facts in Datalog
 
-Read the NDJSON produced by [the C source-fact extractor](../../example-apps/source-facts/README.md), match calls
-with definitions, and ask which functions a function reaches or which functions depend on it.
-The rules use [Datalog](../../docs/datalog.md); input, output and replacement use
-[our I/O](../../docs/io.md) and [filesystem library](../../docs/fs.md), independently of kernel streams.
+Use [Datalog](../../docs/datalog.md) to match C calls with definitions and trace them in either
+direction. Input and output are newline-delimited JSON (NDJSON). The analyser uses the
+[I/O](../../docs/io.md) and [filesystem](../../docs/fs.md) libraries to read facts and replace a completed report.
 
-From the repository/source-tarball root, after building the extractor's dependencies:
+## Run a report
+
+Start with [the extractor's directory example](../source-facts/README.md#extract-a-directory)
+or an existing `facts.ndjson`. From the checkout or source tarball root, run
 
 ```sh
 make fs
-build/shen-jit script example-apps/source-facts/main.shen ./build/tree-sitter-c.so src/runtime facts.ndjson
 build/shen-jit script example-apps/source-deps/main.shen facts.ndjson report.ndjson
 ```
 
-The analyser needs the filesystem adapter, but needs neither Tree-sitter nor a grammar at analysis
-time. From a binary installation use `./shen-jit` and build the adapter with
+The first line of `report.ndjson` is a summary. Check `excluded_files` before interpreting
+the graph. A file with a syntax error contributes no functions or edges.
+
+Only the extractor needs Tree-sitter and a grammar. For analysis from a binary archive, use
+`./shen-jit` and build the filesystem adapter with
 `sh lib/build-fs.sh lib/shen-fs.so` (`.dll` on Windows). Input facts can come from another machine.
 
-Build one standalone executable, without loading Shen source files on each invocation:
+To run several queries without loading the Shen sources each time, build an executable.
 
 ```sh
 build/shen-jit build example-apps/source-deps/source-deps.shenmod -o source-deps
 ./source-deps facts.ndjson report.ndjson
 ```
 
-The executable needs the filesystem adapter: it finds `shen-fs.so` (`.dll` on Windows) beside it, or in a `lib/`
-beside it, from any directory, as well as in `build/`, `lib/` and the current directory.
+For use outside the project, put `shen-fs.so` (`.dll` on Windows) beside the executable or in
+a `lib/` directory beside it. The loader also searches `build/`, `lib/` and the current directory.
 
 ## Questions and matching
 
@@ -33,14 +37,23 @@ beside it, from any directory, as well as in `build/`, `lib/` and the current di
 source-deps FACTS OUTPUT
 source-deps FACTS OUTPUT --reach FILE NAME [BYTE]
 source-deps FACTS OUTPUT --impact FILE NAME [BYTE]
+source-deps FACTS OUTPUT --batch QUERIES [--workers COUNT]
 ```
 
-`FILE` is the exact `path` string in the facts: the analyser does not reopen source files or
-canonicalize those labels. The extractor normally emits absolute paths. `NAME` is the function name.
-A selector must identify exactly one usable definition; otherwise the command fails and preserves
-the old output. Supply the optional decimal `BYTE` to select one of several definitions with the same
-file/name. Reports keep `(file, name, definition byte)` as function identity, so equal names
-in different files or at different definition offsets remain separate.
+Use the exact `path` from the facts as `FILE`. The analyser treats it as a label and never
+reopens the file. Choose a function by `NAME` and, if there are several definitions with that
+name in the file, its starting byte in decimal. An ambiguous or missing selector leaves the
+previous output intact.
+
+For the `src/runtime` export, run these from the extraction directory. The first report
+includes `keep` among the functions `add_tag` reaches. The second includes `add_tag` among
+the functions that depend on `keep`. If the path in your export differs, copy it from the
+`file` record for `closed.c`.
+
+```sh
+./source-deps facts.ndjson reach.ndjson --reach "$PWD/src/runtime/closed.c" add_tag
+./source-deps facts.ndjson impact.ndjson --impact "$PWD/src/runtime/closed.c" keep
+```
 
 Matching is a **syntactic policy**, recorded in each report:
 
@@ -64,7 +77,7 @@ declarations. Their matching policy is `caller-id-local-then-declared-external`:
 also requires an external declaration of that name preceding the call in the caller's preprocessed
 input. A late, internal or missing declaration blocks the global guess. Same-unit candidates still
 take precedence. These are name/declaration checks, without C type compatibility or block scope.
-See [configured extraction](../../example-apps/source-facts/README.md#configured-translation-units)
+See [configured extraction](../source-facts/README.md#configured-translation-units)
 for database requirements and toolchain limits.
 
 The reader rejects mixed raw/configured exports and different configuration labels in one input.
@@ -166,10 +179,10 @@ Diagnostics return exit status 2. There is no solver timeout or incremental upda
 
 ## Implementation and checks
 
-`model.shen` declares input relations, candidate counts, call classification and edges. `read.shen`
-validates and streams records, `report.shen` encodes output, and `command.shen` supplies the CLI.
-`load.shen` loads macros before those files are read. All application code is Shen; there are no
-new runtime primitives or C adapters.
+[`source-deps.shenmod`](source-deps.shenmod) lists the files in load order. `model.shen` declares
+the Datalog relations and matching rules. `read.shen` validates the input, and `report.shen` writes
+the graph shared by single and batch reports. `batch-graph.shen` implements the graph walk,
+`batch.shen` runs and reports the queries, and `command.shen` supplies the CLI.
 
 ```sh
 sh example-apps/source-deps/test.sh build/shen-jit

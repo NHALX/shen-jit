@@ -1,7 +1,7 @@
 # HTTP servers
 
 [lib/http/listener.shen](../lib/http/listener.shen) runs the [HTTP request/response handler](http.md)
-on the connections a listening socket accepts, each in an [isolate](guide.md#isolates) of its own, at most
+on the connections a listening socket accepts, each in an [isolate](isolates.md) of its own, at most
 a configured number at once, so that one connection that waits holds no other back and handlers run in
 parallel. The program that calls `http.run` supervises them. Its module is
 `http/listener`. Native libraries are required, so this module is unavailable in static builds.

@@ -2,7 +2,7 @@
 
 The [`bytes` module](../lib/bytes.shen) finds, skips, lowercases and converts the bytes of a range, which parsers and
 formats do over and over: HTTP, curl, Git, JSON and the filesystem library use it. Each function is native code written
-by hand, and takes the storage `B`, a string, a byte buffer or [memory outside the heap](guide.md#memory-outside-the-heap),
+by hand, and takes the storage `B`, a string, a byte buffer or [memory outside the heap](memory.md),
 with a range from `At` up to `End`. Every read is checked, as any is, and one call does the whole range. What comes back
 is a fixnum, a string or the storage, which cross a call without being boxed.
 
@@ -17,7 +17,7 @@ is a fixnum, a string or the storage, which cross a call without being boxed.
 ```
 
 To use it, add `bytes` to a module's `requires`, and `(use bytes)` to a namespace that calls it. It loads
-[`native`](guide.md#native-code-by-hand), and runs on static builds.
+[`native`](native.md), and runs on static builds.
 
 | Function | Result |
 | --- | --- |
@@ -36,7 +36,7 @@ A class is a string of 96 bytes: a bit for each byte, then the same set as table
 bits, with which `span` tests 16 bytes at once. A range of 16 bytes or more takes 16 at a time in `find` and `span`,
 after `span` has tested its first 8 one at a time, as most runs end within them. Written with a list of constants, as above,
 `(bytes.class ...)` is made as the code is read, and is then a constant of the code: an
-[isolate](guide.md#isolates), whose globals start unbound, has it too, and naming it costs nothing.
+[isolate](isolates.md), whose globals start unbound, has it too, and naming it costs nothing.
 
 In typed code, `B` is a `buffer.storage`, the positions and results are `fixnum`s, and a class is a `string`.
 `bytes.class` and `bytes.unhex!` have no type, as their arguments and results mix kinds; a typed program writes its

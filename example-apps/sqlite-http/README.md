@@ -94,13 +94,13 @@ free port. In a terminal it prints the URL. Send `POST /shutdown` to that URL to
 ```
 
 For a custom handler, call `(counter-app.start Scope Path Host Port F Options)` inside an
-[isolate scope](../../docs/guide.md#scopes). It returns `[Db Server]`. Each connection runs in its
+[isolate scope](../../docs/isolates.md#scopes). It returns `[Db Server]`. Each connection runs in its
 own isolate and calls `F` with `Db` and the request. `Db` lets the handler send work to the
 database owner. Use `counter-app.handle` for the counter routes. The wrapper in
 `counter-app.run` adds `/shutdown`.
 
 Call `(counter-app.await Db Server)` to serve requests until the server stops. The scope waits for
-the owner to close the database, including on failure.
+the database isolate to close its connection, including on failure.
 
 ```sh
 python3 example-apps/sqlite-http/test.py build/shen-jit

@@ -1,0 +1,554 @@
+# Garbage collection, heap limits and saved images
+
+[Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
+
+Cheney semispace copying with inline bump allocation and no write barrier; a guest stack scanned linearly with no root
+maps; an image is the live heap after a collection, with relative pointers. Ratios are new time over old. "Kernel suite"
+is the Shen kernel's own test suite, which mostly loads and typechecks code, and "`tak`" is Prolog `tak`.
+
+## Design choices (2026-11-01)
+
+- **Semispace copying.** The earlier prototype's generational collector had a `heap.c` of about 2,900 lines, with
+  non-moving old spaces, remembered sets and root maps. The first collector and image code here took 439 lines.
+- **Rejected: precise root maps and values in registers across calls.** They need root analysis in the compiler, the
+  largest source of complexity in the earlier prototype, whose own trials rejected those registers (18.9% more code).
+- **Rejected: a non-moving mark-sweep old space** (page types, free lists, an estimated 400–600 lines). Reconsider only
+  if long-running programs with large live heaps become a real workload, or C needs stable addresses.
+- **Pairs stay two words with no header.** Rejected: a header on every pair (half as much memory again per pair) and
+  separate pair storage with its own scan cursor.
+
+## What collections copy (2026-11-01, Apple M3 Max)
+
+Gate: stop if collection stays under about 10%. Share of time and longest pause: kernel suite 13.4%, 2.2 ms; the suite
+four times in one process 23.3%, 10.3 ms; `tak` 46.5%, 12.8 ms; realistic applications 2%, 0.4 ms. The image, assumed to
+be the main cost, is 141K words (1.2 MB), while a suite run copies 77K–700K words per collection besides it. Over four
+runs global cells grow from 4.4K to 145K, with about 72K interned symbols, mostly `gensym` names, and constant slots from
+7.9K to 45K.
+
+**`tak` is not evidence** (decided 2026-11-04). It needlessly allocates big vectors, which a kernel hook could improve,
+and its time moves with where collections land: allocating 4% less took it from 0.130 to 0.165 s (2026-11-01, M3 Max).
+Nothing in the runtime changes for it alone.
+
+## Non-moving image region: built twice, dropped twice
+
+- **2026-11-01, with a write barrier** (M3 Max, against the plain collector), about 100 lines. Every suite passed, under
+  stress too. Kernel suite: 25% less copied, collection 46 to 44–45 ms, longest pause slightly up. Applications:
+  collection about three times less, on 2% of their run. `tak`: no better. The tightest vector-write loop got 5–12%
+  slower. Reverted.
+- **2026-11-04, without a barrier,** scanning the whole image at each collection, about 80 changed lines, to see whether
+  it made smaller semispaces pay. Ryzen 5 5600X virtual machine, against the code before at 32 MB, at 16 MB with and
+  without it: kernel suite 1.06, 1.07; short lists 0.96, 1.01; deep recursion 0.95, 0.99; `tuple create` 0.74, 0.80. A
+  collection on short lists at 4 MB took about 217 µs instead of 330, where a fifth was hoped for: reading 700 KB through
+  cold caches is bound by memory as well. Reverted.
+
+## The program space (2026-11-12, Apple M3 Max, against 0.7)
+
+Step 1 of the parallelism redesign, on the `new-parallelism` branch, to evaluate it. Every symbol has a slot of a
+reserved range per VM that never moves, in one of two tables, published or not, and an installed definition is copied
+there with all it reaches. A pointer into the range is one test in the copier and is not followed, and the constant
+slots of code there are neither scanned nor freed. `program.c` is 450 lines with its comments, and about 490 lines
+changed elsewhere, images included.
+
+- **How it differs from the image region tried twice** (above): no barrier and no scan. Only what cannot change is
+  copied, so nothing there points into the heap; a definition that reaches anything else, such as a grammar loop's
+  byte table, stays in the heap, and a check before copying makes sure it leaves nothing behind.
+- **Live heap at startup** 824 to 149 KB; 595 KB of objects and 1,713 published symbols in the space.
+- **Collection time,** median of 7, alternating: kernel suite 17.0 to 13.0 ms (wall 181.4 to 180.7 ms); loading
+  `lib/datalog.shen` 6.0 to 3.0 ms (79.1 to 77.6); startup 4.4 to 4.0 ms.
+- **Workloads never used for tuning,** 7 rounds: startup 0.87, kernel suite 0.98, extension tests 0.95, stlib install
+  1.01, contract examples 0.97, THORN set 1.03, L 0.90, schubert 0.94, ec 0.92. A symbol reached is marked in place
+  instead of copied, which the provers' terms are full of.
+- **Benchmark suite,** best of 12 samples each: 0.98 overall, median 0.99; `vector create (big)` 0.81 and `absvector
+  create (big)` 0.80, the rows whose collections copied the program most often; nothing above 1.02 but the equality
+  group's control loop, 1.08, which runs nothing.
+- **Given up, as decided:** code replaced there is never freed. `tests/cli.sh`'s check that native code goes back to the
+  JIT now evaluates expressions instead of redefining a function. A small definition's inline body names its
+  parameters, so those symbols are published with it, bounded by the code kept.
+- **A bug on the way.** A promotion that failed halfway left copies of nested code in the space, naming the slots of the
+  heap code they came from. An image then marked those slots as the program's, so collections stopped scanning a live
+  heap definition's constants, and a grammar loop's byte table moved under it. `make test-lib-stress` caught it, in the
+  JSON image test. The check before copying keeps it from happening, and a copy that still fails, out of memory, names
+  no slots and puts back those it changed.
+- **Found in passing:** `tests/cli.sh`'s constant-reuse check fails to run on `main` too: its script stops on a free
+  variable, `X`, so the check passes without testing anything.
+
+## Global slots in the VM (2026-11-12, Apple M3 Max, against the program space above)
+
+Step 2 of the parallelism redesign, on the same branch. A global's value leaves the root array for a slot inline after
+the VM, in its own block of address space, committed as numbers grow. A symbol gets a number when code names it as a
+global or it is set, and a dropped symbol's number is reused, with those above the last one kept trimmed as cells are.
+Function cells stay in the root array, one per symbol instead of two entries. So a constant global is one load at a
+fixed offset from the VM's register, and each VM has its own values, which isolates will need.
+
+- **Roots:** 60 global slots at startup, where every one of 1,719 symbols had a value cell.
+- **Reading and writing a global,** 50M iterations, 5 runs alternating: a constant global read 47 ms either way, a set
+  26.9 against 27.7 ms, under 0.02 ns an iteration. A read through a symbol known only at run time was 54 to 60 ms with a
+  test for a symbol with no number; slot 0 is always unbound, so a read needs no such test and goes to C as an unbound
+  one does, and without it 54 either way. Only a store tests.
+- **Workloads never used for tuning,** 7 rounds: 0.97 to 1.02 (THORN 1.01 to 1.02, kernel suite 1.00). Benchmark suite,
+  best of 12 samples: 1.00. Neutral, as the design expected.
+- **Left for the step that adds isolates,** as they do nothing without them: a dictionary for an isolate's own symbols,
+  which have no number, the port's isolate start, empty property lists with the arity table moved into the program
+  space, and the proposed `fn` templates, guards on installing and `gensym` ranges. The owner asked for them at once,
+  below.
+
+## What an isolate needs without the builder (2026-11-12, Apple M3 Max, against the global slots above)
+
+The rest of step 2, built before isolates exist, so `test_kl --isolate` starts one in a VM
+that was the builder: its globals cleared, the program's constants put back, `sj_start_isolate` and the port's
+`shen-jit.start-isolate` setting the run state. Twenty checks run a program there: printing, Prolog, `gensym` counting
+from the isolate's base, `fn` at one, two and five arguments and on a primitive, arities, a property list and globals
+of its own (one through the dictionary), and `eval`, `eval-kl` and installing refused. They pass, under a collection
+at every allocation too.
+
+- **The builder flag and guards:** a VM is the builder until an isolate starts in it. Installing, foreign definitions and
+  recording an arity refuse elsewhere, in C; `eval` and `eval-kl` refuse first, in the port, on `shen-jit.*isolate*`,
+  which only an isolate sets, so the builder needs nothing set before its startup evaluates.
+- **The dictionary:** where only the builder numbers globals, an isolate keeps the value of a global with no number by
+  symbol, in an open-addressing table that collections walk, needing no rehash as a symbol's hash comes from its name.
+- **Arities beside function cells:** two entries per symbol again, function and arity, with `shen-jit.arity` and
+  `shen-jit.set-arity`; six kernel functions read or wrote the property.
+- **`fn`.** Templates over the arity, whose last call reads the name's function cell inline (`shen-jit.function`),
+  were tried first, in place of lambda forms. 20M calls through a one-argument closure took 46 ms against 27, as a
+  compiled form inlines a small callee, and through a two-argument one 117 against 49, as stage 0 code has no
+  `entry`. Lowering the templates of two to four at startup brought that to 84. A template made per `fn` call also
+  allocated, and the kernel suite read 1.04 alone, with a collection more. So `fn` makes the form when first asked
+  and keeps it, as the port did before: compiled in the builder, from a template in an isolate. The builder is back to
+  27 and 49; making 2M closures through `fn` takes 36 ms against 31, a lookup more.
+- **Two things a template needed.** Calling a symbol's value does not call its function, so `shen-jit.function` reads
+  the cell; a primitive's cell was empty, as compiled code calls it in line, so each gets a definition made from a code
+  object at startup. And a value call with several arguments went one at a time unless the closure had an `entry`, which
+  a definition's never has, so it failed: `jump-unless-entry` now also lets through a closure whose code takes exactly
+  that many, and a foreign function of that arity. Past four arguments a template uses `shen-jit.apply`, a nested call.
+- **Workloads never used for tuning,** 7 rounds against the global slots above: 0.96 to 1.01. Benchmark suite, best
+  of 12 samples: 1.00, median 1.00; `symbol equality (true)`, `shen.sysfunc? (false)` and a control loop at 1.05
+  to 1.06, rows that move with placement. The machine had a load of 4 to 5 from other work; the runs alternated.
+
+## The program apart from the VM (2026-11-12, Apple M3 Max, against the build above)
+
+The first piece of step 3: what isolates will share moves out of `VM` into `Program`, which a VM points at: the
+program space, published symbols, function cells and arities, constant slots, global numbering, the native-code list
+and the JIT. A VM is now a context: heap, stack, handlers, global slots, the dictionary, its own symbols and the
+rest. Emitted code reads only the context through the VM register, except `shen-jit.function`, which loads the
+program pointer first. The program's roots may point into one heap, its owner's, the builder's, and only that
+context's collections scan and sweep them. About 300 references changed, mechanically.
+
+- **Cost,** alternating against the build above: workloads never used for tuning 0.97 to 1.02; benchmark suite,
+  best of 12 samples, 1.00, median 1.00, no row above 1.04. Nothing.
+
+- **What would not be shared,** listed with a program that walks every function cell: at startup, none of 1,225
+  definitions stays in the heap. With the I/O, socket, JSON and Datalog libraries loaded, 34 of 2,611 do, all foreign
+  functions, whose descriptor is a vector, which promotion refuses as mutable. A JSON parse then compiles grammar
+  loops, and four stay, each for its byte table. Both need a way to be shared before isolates can call them.
+
+## Foreign functions and byte tables in the program space (2026-11-12, Apple M3 Max, against the split above)
+
+So that isolates can call them, the two kinds of definition that stayed in the heap go into the program space.
+
+- **Foreign functions:** `shen-jit.foreign` copies the procedure and its description there. The description is a
+  vector, which promotion refuses in general, but the FFI library makes it fresh, fills it once and keeps nothing
+  (`ffi.define`), and only the runtime reads it. The address found at the first call is a raw field.
+- **Byte tables:** the byte primitives read strings, and refuse to store into one, and the grammar library makes each
+  table a string. A string is laid out as a byte buffer, so the inline read tests the type through a mask that lets
+  both through, with no more instructions; stores keep the exact test. Considered: an immutable vector type, which
+  would duplicate shared storage, step 5's way to make any value immutable; and read-only byte buffers, which would add
+  a test to every store.
+- **Result:** with the I/O, socket, JSON and Datalog libraries loaded and a JSON parse run, none of 2,611 definitions
+  stays in the heap.
+- **A bug on the way:** the read compared the masked header with the unmasked constant, so every inline read went to
+  C. Strings and buffers still read right, slowly; `tests/native.shen` caught it, where a slow path assumed a failure.
+- **Parsing:** 30 parses of 270 KB of JSON, five runs alternating, 3.93 to 3.96 s with tables as strings against 3.95
+  to 4.14 s with byte buffers, a first run of 5.5 s left out.
+- **Elsewhere,** alternating against the split: workloads never used for tuning 0.97 to 1.02 over 11 rounds, where a
+  first run of 7, with the machine at a load of 3, read 1.04 to 1.06 on three rows; the kernel suite alone 0.99;
+  benchmark suite 1.00.
+
+## Copying (2026-11-02, M3 Max, against the build before)
+
+- **No `memcpy` per object,** about 10 lines. `memmove` was 61% of a run that spent 63.5% collecting. Kernel suite
+  collection 0.052 to 0.039 s, longest pause 2.65 to 2.1 ms; `tak` 0.136 to 0.107 s.
+- **List spines copied at once,** about 15 lines. Breadth-first copying scattered a surviving list's pairs among the live
+  heap. `reverse` of such a list 1.67 to 0.90–1.11 ns per element at 1,000 elements, 1.85 to 1.15 at 10,000; the benchmark
+  campaign 1.006 open and 0.997 sealed; `shen.sysfunc?` 14–22% faster.
+- **Repeated pointers in a scan,** about 5 lines. `absvector` fills every slot with `shen.fail!`, and a Prolog query's
+  vector holds a million. `tak`'s 26 collections 0.193 to 0.147 s.
+- **Large objects apart,** about 170 lines. Vectors and strings of 32K words (256 KB) or more get their own block, marked
+  and scanned in place. A dead block is kept until the next collection for an object of the same size, so a query does not
+  touch 8 MB of new pages each time. `tak` collection 0.120 to 0.046 s and the run 0.247 to 0.179 s; short-lived pairs
+  beside a live 2M-element vector 0.075 to 0.040 s. First try: leaving them out of the semispace sizing kept 32 MB, doubled
+  the collections and lost the gain.
+
+## Symbols and dead code (2026-11-02, M3 Max)
+
+- **Weak intern table,** about 60 lines, after a 14-line lowerer fix that stopped a `gensym` per inlined argument. After four
+  kernel-suite runs in one process, before, with the fix and with the table: symbols 86.4K, 61.1K, 16.5K; live heap 12.1, 9.3,
+  6.7 MB; time collecting 22.8%, 19.2%, 15.7%; longest pause 10.2, 4.5, 3.2 ms. It keeps symbols with a value or function, or
+  called by name from compiled code, which holds only a cell index.
+- **Free cells leave the array that collections walk** (2026-11-05, M3 Max, load 2 to 3, against the build before). After 10M `gensym`s, 1,544 symbols were alive and the array had 511,952 cells, walked by every
+  collection for the rest of the process: 150 to 1,400 us each, about 2.4 ns a cell, up to what one 32 MB cycle can make. Every cell in use has a symbol in the table, so those above the last one kept now leave it. 12 lines. Back to 150 us, and `gensym` itself no slower.
+  A name made during a burst, before its collection, keeps the array that long while it lives: at 101,550 cells 430 to 510 us, against 1,400 to 1,500. Real workloads do not reach this: cells are 1.1 to 1.3 times live symbols on the kernel suite, extension tests, stlib install and
+  realistic programs, and workloads never used for tuning read 0.92 to 1.01. So it removes a trap and gains nothing on them.
+  - **A bug on the way:** `intern_name` took a cell and then allocated, and a collection there trimmed the array below a cell whose symbol was not yet in the table, so the next new symbol got the same one. `save-exe-stress` caught it. The cell is now taken after the allocation.
+  - **Rejected: the lowest free cell first,** a bitmap in place of the list, about 30 lines. The same on every row tried, as a trim leaves few holes, and a name made during a burst keeps the array either way.
+- **A bug this allows** (2026-11-04). `save-executable` interned a symbol and kept only its cell across more allocation. A
+  collection freed both, and the saved binary ran as the launcher. It showed at stress 1 and 10, and at 1000 on a release
+  build.
+- **Two more values held across an intern** (2026-11-10). `sj_init_host` kept each standard stream, and the empty home
+  directory, in a C local across an `intern_cstr` that may collect. It runs only while building the image, where no
+  collection had fallen there. Both are rooted now.
+- **And one more in the features list** (2026-11-30, Apple M3 Max). `stage1` held the pair `[shen-jit/ffi]` in a C local
+  across `intern_cstr` of `shen/shen-jit`, a name no stage 0 code holds, so interning it makes a string and may collect.
+  Like `sj_init_host`, it runs only while building the image, outside GC stress, and no collection had fallen there. The
+  pair is now rooted while it interns, and each new symbol goes straight to `make_pair`, which roots what it is given.
+  `set_string` held its string across the intern the same way, safe only as all six names occur in stage 0; it roots the
+  string now, as `sj_init_host` does. Found by a check of each runtime function's syntax for a value from the heap read
+  after a call that may collect, without a root: 44 places flagged, this one real. Most of the rest were the two arms of
+  one `?:`, or values that cannot go: fixnums, procedures in the program space, and symbols that something keeps.
+  `run` looked up `shen.x.launcher.main` while the list of arguments was held only in a local, safe as the name exists;
+  it looks it up first now.
+  - **Rejected: interning both names first and holding the symbols in locals.** A symbol never moves, but one with no
+    value that nothing reaches is freed by a collection, and the next new symbol takes its slot: the list could have
+    come out `[shen/shen-jit shen/shen-jit]`. A review of the first version of this fix found it.
+- **A check for values held across a collection** (2026-11-30, Apple M3 Max). `make check-roots` (`tools/check-roots.shen`,
+  over Tree-sitter syntax) flags, in each function of `src/runtime`, a `V` or a pointer
+  into the heap read after a call that may collect without a root, or read in one operand of a call or an assignment
+  while another may collect. It found the features list above. It checks 758 functions and flags 9, each safe for a
+  reason syntax cannot see and listed with it in `tools/check-roots-known.txt`; the 6 that raw parsing cannot read were
+  read by hand. What cut its false flags from 44: the two arms of `?:` and of `#if` as branches (23 of them), and
+  constants, fixnums and procedures from function cells as values that never move or go. Taking a loop's body twice,
+  for its edge back, added none. It cannot see indirect calls, macros that hide an allocating call, or the code the JIT
+  generates, which the GC stress suites guard.
+  - **Rejected: symbols as values that cannot go.** They never move, but a collection frees one that nothing keeps;
+    the rule hid both hazards of the first features fix.
+  - **Rejected: comparing call graphs between revisions.** On the commits that brought the logged bugs of this kind in
+    `intern_name`, `save-executable`, `sj_init_host` and `table_grow`, it flagged none of those functions: two were new
+    and came with their bug, and the others became unsafe when the collector changed under them.
+- **The same check over the C API's clients** (2026-12-01, Apple M3 Max). `include/shen.h` states the runtime's rule
+  for `shen_value`, so `make check-roots` now also reads `include/shen.h` and each other C file that names `shen_vm`:
+  `lib/`'s five adapters, `tests/ffi_lib.c` and `tests/net_tun_probe.c`. A call through `(*vm)->F` resolves to what
+  `ffi.c`'s table gives `F` in its designated initializer, so the runtime's own call graph says which API functions
+  collect; the runtime's files link together, and each other file alone with `shen.h`. A macro defined as an attribute
+  alone, as `EXPORT` and `CASTS` are, is read as spaces: without that, 44 functions of the adapters did not parse.
+  It found no hazard there. 993 functions checked, 11 flags: the runtime's 9, `ffi_lib.c`'s `allocated_past`, stale on
+  purpose for the tests of the runtime's own check, and `curl.c`'s `stream_event`, an array whose two elements are
+  rooted. 13 functions do not parse, 8 of them in the adapters, for a conditional inside an initializer or an `else if`
+  chain, or a Windows calling convention: read by hand, none holds a value unrooted. Removing each of the 14 roots the
+  adapters take, one at a time, gave a flag for 8; of the others, 3 are in functions it skips and 3 roots guard a value
+  no call that may collect separates from its last read. On the archive trees and today's runtime the flags are the same
+  as before; `call_procedure` and two other functions of `ffi.c` now parse. Not covered: a label reached by `goto` is
+  checked only from the statement before it; the 6 such labels, read by hand, read no value held across a collection.
+  - **Rejected: a list of the API's functions that collect, written by hand.** The table names each implementation,
+    and the call graph already knows which of those collect, so the list cannot drift from `ffi.c`.
+  - **Rejected: a root of one element rooting a whole array.** It would remove `stream_event`'s flag, and hide an array
+    rooted in part; one listed flag is cheaper.
+- **Labels, #if arms and calling conventions** (2026-12-04, Apple M3 Max). The check stopped a function's walk at its
+  first `return` or `goto`, so the 4 labels that follow a `return` (`image.c`'s and `isolate.c`'s `fail:`, `curl.c`'s
+  `failed:`, `process.c`'s `memory:`) were never read, and the others only from the statement before them. A label now
+  starts from that statement and from each `goto` to it, and the walk goes on past a `return` or `goto` to the next
+  label. A `goto` back, or one to a label the walk does not reach, skips its function, as no other pass follows it;
+  none does today. `WINAPI`, `CALLBACK` and the other calling conventions are read as spaces, as attribute macros
+  are. A function that still does not parse and holds a conditional is read once for each choice of its conditions,
+  true or false, with the directives and the arms not taken read as spaces: from its first line, or from the `#if`
+  whose arm it starts in, to the next line that starts with `}` with every conditional closed. Its functions there
+  are checked under each choice, at most six conditions, each set of lines once. Of the 13 skipped functions, 9 now
+  parse, among them `fs.c`'s `if`, which error recovery had made of `shen_fs_rename`'s arms; the other 4 stay listed,
+  read by hand. No new flag over the tree; 997 functions checked, each counted once. With a root taken out of `fs.c`'s
+  `reply` and of `process.c`'s `error_result`, and a collecting call put after `curl.c`'s `failed:`, it flags all
+  three, which the old check missed, and the old check fails the 6 new fixture cases. `test-tree-sitter` now runs the
+  check over the tree as well as its fixture, so a new flag fails CI. `make check-roots` takes 0.30 s, from 0.24 s:
+  the variants, 13 parses of copies of three files, take 0.04 s, and loading the larger module the rest.
+  - **Rejected: choosing a whole file's conditions at once.** It needs no lines for each function, but `fs.c` tests
+    four conditions, so up to 16 parses of it, each checking all its functions again, against 7 here.
+- **The adapter and grammar built once** (2026-12-01, Apple M3 Max). `tools/check-roots.sh` compiled the Tree-sitter
+  adapter and the C grammar into a temporary directory on each run, which took most of its time. `tools/tree-sitter-c.sh`
+  now builds them once into `build/tree-sitter-c`, and again only where the sources, the compiler or its flags change,
+  as a checksum of them kept beside says. `make check-roots` takes 0.28 s, from 2.7 to 3.5 s, with the same flags.
+- **Startup under GC stress** (2026-12-01, Apple M3 Max). `SHEN_JIT_GC_STRESS` was read only in `run`, after
+  `image_load`, `set_module_roots` and the startup datatypes, and stage 1 never read it, so the features hazard above sat
+  where no stress run could reach. Both now set it as soon as the VM exists. `make test-stage1-stress`, which
+  `test-kernel-stress` runs, writes stage 1's image with a collection before every allocation, in 112 s against 0.04 s
+  without; the executable made from it must print what stage 1 sets as the build's does, and pass the kernel's tests.
+  Stage 1 as it was at `79204115`, before that fix, aborts there ("collector found a pointer outside the heap"). The
+  images differ in layout from the build's (1,400,520 bytes against 1,417,088), so they are compared by those values and
+  not byte for byte; without the variable the build's image is the same as before. `test-core` and `test-kernel` with
+  `GC_STRESS=1000`, now stressed from startup, pass.
+  - **Rejected: a collection every 100 or 1000 words for stage 1** (3 s and 0.3 s). Neither found the features hazard.
+- **And a global's slot while the runtime starts** (2026-12-03, Apple M3 Max). With stress from startup, `test-closed`
+  under `TEST_GC_STRESS=1` failed on every platform in CI from that day: in a closed executable, `(value c.*none*)` gave
+  `[]` where it raises that `c.*none*` has no value. `run` numbered `shen-jit.*startup-datatypes*`, a name a closed
+  program does not hold, and interned `shen.*datatypes*` before it set the slot. That intern collected; the new symbol
+  had no value and nothing reached it, so it went with its number, and the `[]` written through the slot became the
+  value of the next global numbered, `c.*none*`, as its code compiled. Only a collection at every allocation showed it,
+  not one every 10 words. The slot now gets `[]` at once, as `set_module_roots` gives its own. The other slots the
+  runtime takes are safe: `save-executable` sets each before anything can collect, and `*hush*` and `*argv*` have
+  values in every image, as a closed build keeps them. `check-roots` cannot see this kind: the slot is in the VM, not
+  the heap, and the symbol is what goes, as under "Rejected: symbols as values that cannot go" above.
+- **And `*argv*`'s** (2026-12-04). From an outside agent's review. The entry above was wrong about `*argv*`: no image
+  gives it a value before a script runs, so a closed program that never reads it keeps the symbol without one, and a
+  collection while `run` makes the list of arguments could drop it with its number, the list then written into a
+  free slot. Nothing showed it, as a closed build numbers every global its program reads or sets, so none takes a
+  number at run time; still, `run` now gives a program's `*argv*` `[]` first, which the list replaces.
+- **Two crashes in the table's growth,** found by reading the collector (2026-11-10). `table_grow` read the table's size,
+  allocated the new one, and copied that many slots. A collection in the allocation shrinks the table when fewer than a
+  quarter of its slots hold live symbols, so after most of its symbols died the copy read past it. Stress hid this: when every
+  allocation collects, the count stays near the live one, and the table never grows while it could shrink. Symbols dropped by
+  stores, which allocate nothing, show it at once. And a table of 32768 slots was a large object, while every collection builds
+  the next one in to-space, in room counted on the old one being there: with the heap full of live data, the first collection
+  after that growth wrote 16K words past to-space. The size is now read after the allocation, and the table always goes in the
+  semispace. A test of each in `tests/cli.sh` crashed every run before. `intern_name` also grew the table before looking the
+  name up, so a name that existed doubled it at the threshold; it looks first now.
+- **Constants of dead code,** about 110 lines. After four runs, 26.9K of 45.3K constant slots (59%) were dead code's, and kept
+  5,027 code objects alive. A code object now owns its slots, and one pass after collection frees the unreached. Live heap
+  6.67 to 5.62 MB, code objects 13.5K to 8.4K. Rejected: a weak list of code objects for that pass, as reading each header
+  added 20–30 µs per collection.
+- **Native code of dead code,** about 60 lines, through a weak list, at 7 µs per collection in the kernel suite. Defining
+  20,000 functions through `eval` frees 40,003 of 40,206 code objects, peak memory 122 to 114 MB, time unchanged. The 23% a
+  profiler gave the allocator was its bias toward returns from the kernel, and 1 MB chunks for SLJIT's allocator changed
+  nothing.
+- **What else grows, left as it is.** After four runs, `*property-vector*` reaches 4,043 KB from 70 KB, 75% of the live heap,
+  almost all `shen.source`. Each `(datatype ...)` defines new `gensym`-named helpers, about 0.5 MB of source per run here. It
+  is the kernel's behaviour in every port.
+- **Rejected: a cheaper symbol sweep and probes without atomics** (2026-11-22, Apple M3 Max, load 2.5 to 4.3, against
+  the commit before). From an outside agent's branch, reviewed and measured that day. `scan_values` skipped writing
+  back a value that had not moved; `sweep_symbols` swept the builder's own table in place when no symbol died or was
+  published, rather than rebuilding it at each collection; `table_find` and `symbol_table_put` had a second probe loop
+  without acquire loads for unshared tables; `intern` passed bytes straight to `intern_shared` and skipped its second
+  lookup. Correct on review, 71 lines more, and nothing moved: 300,000 lists of 1,000 made and dropped, 0.553 s before
+  and after; 2,000,000 `(intern (cn "sym" (str N)))` 0.223 to 0.227 s; the independent workloads 0.97 to 1.01 of the
+  commit before. Most symbols are the program's, so the builder's table that the sweep rebuilt is small.
+
+## Semispace size and growth
+
+- **2026-11-01.** 32 MB each at the start, doubling when live data passes 40%, never shrinking. At `SHEN_JIT_MAX_HEAP`
+  (2026-11-02) the last tenth is a reserve, so that raising a catchable "out of memory" has room.
+- **The limit counts what the heap holds (2026-11-07, Apple M3 Max).** A large object was refused when twice the semispace, plus
+  large objects, passed the limit. Semispaces never shrink, so once one had grown past half the limit every `(absvector 65539)`
+  raised "out of memory", with the heap nearly empty. The override test met it at 256M, and a dropped list of 3 million
+  does it. Large objects now compare what a collection kept, what was allocated since and the large objects with the limit less its
+  reserve, and small allocations at the limit count live large objects too, which they did not, so together they
+  stop at one limit. At 64M a program can now hold 113 vectors of 512 KB, where it held none after a large list. The cost is that memory is no
+  longer capped by the old sum: that run peaked at 212 MB against 103 MB. Shrinking the semispaces was not tried, as a limit is a safety valve,
+  and programs that do not set one take neither path.
+- **A smaller default: rejected** (2026-11-04). Ryzen virtual machine, best of 3 to 7, at 32, 16, 8 and 4 MB: `tuple create`
+  2.05, 1.63, 2.11, 3.64 ns; short lists 1.00, 1.01, 1.20, 1.72; kernel suite 1.00, 1.07, 1.14, 1.15. Each collection copies
+  the kernel's data, about 330 µs. `SHEN_JIT_SEMISPACE` makes it a choice: on the M3 Max, `hamilton` at the same sizes takes
+  62.8, 63.7, 66.3, 73.6 µs and peaks at 72, 37, 21, 12 MB, against SWI-Prolog's 8 MB.
+- **Starting at 64 MB: rejected** (2026-11-04). Ryzen, then M3 Max: stlib install 0.83, 0.84; kernel suite 0.99, 0.97; short
+  lists 1.02, 1.12; a long list kept 1.43, 1.52. Not measured since growth got cheaper.
+- **Growing in place** (2026-11-04). Growing copied live data a second time into a new block. Both semispaces now lie in one
+  reserved block, and growing commits more. Best of 15, against the code before, Ryzen then M3 Max: stlib install 0.86, 0.91,
+  longest pause 25.7 to 12.3 and 18.4 to 10.2 ms; a long list kept 0.75, 0.78; non-tail recursion over it 0.80, 0.92; short
+  lists 1.00, 1.00; kernel suite 1.03, 1.00. The 1.03 is unexplained, as that run never grows. Ruled out: code placement, the
+  reservation's size, the heap's start alignment, the field's place in the VM struct, `PROT_NONE` against a writable mapping.
+  Rejected on paper: swapping in a larger block at the next collection, no help when the space is full after the first copy.
+- **Reservation size** (2026-11-04, macOS, M3 Max). Startup 2.74 ms before; 4.51 at 1 TiB each, 3.18 at 256 GiB, 2.85 at 64
+  GiB, 2.78 at 16 GiB. Linux shows none. Kept 64 GiB.
+- **Staggered spaces** (2026-11-04, Ryzen). A reservation apart, low address bits match and collections take longer: 0.033 s
+  against 0.028 on short lists, 0.126 against 0.085 on recursion. Probably the L1 way predictor, not measured. 33 MiB and 64
+  KiB more cures it. A shift of 4 KiB works there and is less than a whole page on the Mac.
+- **Huge pages on Linux** (2026-11-04, Ryzen, against in-place growth), one `madvise`: a long list kept 0.76, stlib install
+  0.93, kernel suite 0.98, short lists 0.99. A bare start takes 5 MB instead of 4.
+- **First writes: not done.** The first row to touch the semispaces pays about 4 ms of page faults (2026-11-03, M3 Max), and
+  Windows 10 about 13 ms against Linux's 3 on the same Ryzen (2026-11-04). Touching the heap at startup would put 32 MB
+  resident in every process. A smaller start means more collections. Large pages on Windows need a privilege.
+- **One allocation area** (2026-11-05, Ryzen VM at load about 0, in alternation with the build before, best of 2 to 4 rounds; M3 Max at load
+  about 3, best of 3). Two semispaces taking turns write to 64 MB, past that machine's 32 MB L3. Modelled in C, 32 bytes took 1.79 ns at 32 MB
+  each and 0.95 at 16 MB each, and 16 bytes 1.04 and 0.89, and each smaller semispace also means more collections. So new objects now always
+  go in one area, and what a collection keeps goes back and forth between two spaces: the same collections, and half the memory written to. No
+  barrier and no generations, and the copier does not change, as the area lies between the spaces and one range still holds what may move.
+  About 35 lines net.
+  - **Ryzen VM:** `vector create (big)` 0.62, `tuple create` 0.69, `dict create` 0.82, `absvector create (small)` 0.89, `reverse (32 items)` 0.94,
+    `closure allocation` 0.97. All kernel rows 0.980, their data rows 0.942. `compile pipeline` 0.999, `bytecode VM` 1.004. Workloads never used
+    for tuning: startup 0.99, kernel suite 1.00, extensions 0.98, stlib install 1.00, contract 0.96.
+  - **Peak memory, Ryzen VM:** kernel suite 74 to 49 MB, 1.6 GB of short lists 69 to 37 MB. A bare start 3.7 to 5.4 MB, as the area takes a huge page.
+  - **M3 Max:** kernel rows 1.000, others 0.999, `vector create (big)` 0.94.
+  - **`list equality (late mismatch)` read 1.32 and later 0.84, which is placement.** Timed alone at shifted heap positions, both builds take 31 or
+    43 ns by where the two lists land.
+- **The heap's size follows what is live** (2026-11-05, Ryzen VM at load about 0, against the build before and Shen/Scheme 0.53, mean of 30 rounds of 640 MB; M3 Max at load 2 to 2.5). Doubling when live data
+  passed 40% of a semispace made its cost a sawtooth, in ns per `cons` with pairs alive: 5.25 at 1.5M, 3.18 at 1.8M, 5.12 at 3M, 2.98 at 3.4M, 5.52 at 6.4M, 2.98 at 6.8M. With its own area the heap needs no steps, so a
+  semispace is now five times what is live, and a collection copies at most a word per four allocated. About 10 lines net.
+  - **Ryzen VM:** about 2.9 ns at every size from 1M to 20M. Peak memory is that of a tooth's top, and 1.4 to 1.7 times at its bad points: 3.4M 314 to 321 MB, 3M 196 to 284, 6.4M 360 to 597, 20M 1335 to 1841.
+  - **M3 Max:** 1M 2.21 to 1.84 ns, 83 to 99 MB; 3M 3.26 to 1.84, 193 to 282 MB; 6.4M 3.52 to 1.93, 357 to 593 MB.
+  - **Below the threshold nothing changes.** Workloads never used for tuning 0.95 to 1.01 on the VM and 0.90 to 1.00 on the M3, and peak memory on the kernel suite and stlib install within 3%.
+  - **Rejected: doubling at 20%,** the one-constant change. 2.0 to 2.83 ns, as the teeth stay, at 1.7 to 1.8 times the memory at every size: 14M 1246 to 2268 MB.
+  - **Rejected: following live data at 30%.** About today's memory for 3.1 to 4.7 ns (best of 12 rounds, with less room than a round where it matters).
+  - **Not taken: more room.** Seven times what is live, 2.4 ns at about 1.3 times this memory, and ten times, 2.0 ns at about 1.8. It is the one number.
+  - **A bigger heap has a floor.** At 3M alive, `SHEN_JIT_SEMISPACE` of 256M, 512M, 1G, 2G and 4G: 2.73, 1.90, 1.56, 1.45 and 1.46 ns, as past the L3 every write misses however rarely collections come.
+  - **Chez stays ahead on live data.** Sealed 0.86 to 1.17 ns at 62 to 667 MB up to 20M, against 2.0 at best here at five times its memory. No growth policy closes that.
+  - **A best of a few rounds misled here.** Once the room passes what a round allocates, it picks a round with no collection: rows read 1.34 to 1.5 ns, and a first reading had Shen/JIT passing Chez from 14M, where the mean is 3.09 against 1.12. Hence the means.
+
+## The guest stack
+
+- **2026-11-01, dirty mark.** Slots above the top are kept cleared for the linear scan, and clearing to the end of the stack
+  meant 64 MB per collection after a 10⁶-deep recursion. Entry checks now compare against a mark above which all is clear, and
+  collections clear only to it.
+- **Rejected 2026-11-02: scanning only frames pushed since the last collection.** Every collection moves every object, so
+  every slot needs updating. It needs a nursery whose older objects stay put.
+- **2026-11-04, a missing reservation.** A nested call from C near the end of the stack wrote past its block, as leaves skip
+  the stack check: one bus error in about 6,000 runs. Guard Malloc named the writer, and the CLI tests now sweep those
+  alignments under it on macOS.
+- **2026-12-02, a frame pointer kept across `shen-jit.apply` (M3 Max, against main at 360d19c2).** An `http/listener`
+  handler given as `[F State]` that recursed 800 deep ended the process with a segmentation fault or a bus error, and 600
+  deep answered. `shen-jit.call-target` calls such a target through `shen-jit.apply`, the one primitive that runs guest
+  code, from C through `jit_call_nested`. A connection's isolate starts with a stack of 4,096 words, and growing it frees
+  the old block, while compiled code went on with its frame pointer in S0, as it reloads it only after the growth stub, the
+  unwind stub and the stub for C functions. In lldb, the last call was `h_prim` for `apply`, and the code after it had
+  jumped to address 0, a return address read from the freed block. Asked first for 800, the server died 5 runs of 5; asked for 600 first, it served 800, 100,000 and
+  1,000,000, as what the stale frame read was still there. The slow path of `shen-jit.apply` now loads the frame pointer
+  again from `vm->fp`, where `jit_call` rebased it: 800 to 1,000,000 answer in 3 runs of 3. New cases ask a `[F State]`
+  handler for 100,000 frames (`tests/http_listener.shen`) and an isolate's target with arguments for 100,000 and 200,000
+  (`tests/isolates.shen`). Both passed 3 runs of 3 without the fix, as the stale frame lay in the first block, which
+  nothing reused, so growth now overwrites the frames it leaves with `0xDEADDEADDEADDEAD`, as stress does to old space,
+  at the cost of the copy it already makes, once per doubling. Without the fix, both cases then end with a bus error in 3
+  runs of 3, and with it they pass.
+
+## GC stress and poisoning
+
+- **2026-11-01.** Stress collects after every N words. At N=1 the kernel suite would take hours, so suites use 1,000. Loops
+  under N=1 must stay short: two cases of 3,000,000 iterations took about 15 minutes, and 20,000 test the same path in 12 s
+  (2026-11-03).
+- **2026-11-03.** gcc on x86-64 evaluates arguments in another order than clang, which exposed two test programs reading a
+  value before another argument's allocation moved it.
+- **2026-11-04, old space poisoned under stress.** Before, a stale pointer read what was still there. The suites found no
+  stale read beyond the one its first test was written to show: C roots shared by threads, which crashed 3 runs of 3 and pass
+  3 of 3 per thread. Its limit: the semispaces take turns, so after an even number of collections a stale pointer is back
+  inside the heap.
+- **2026-11-05, one allocation area hid stale pointers, and passed.** Its first build passed all of GC stress, while the next allocation landed on the
+  words just overwritten, so a stale pointer found a new object instead of failing. Noticed reading what this section promises, and a unit test now
+  shows it. Under stress, new objects go past those words for as long as they fit, and those words no longer count as the heap. So a stale pointer to a
+  young object now stays caught at any number of collections, until the area wraps. One to what a collection had kept still comes back every second one.
+- **2026-11-05, scratch registers scrambled under stress.** With a loop's slots in scratch registers, a missing reload after C passed the suites, as `h_equal` need not touch `r10` or `r11`. So under stress they
+  are overwritten after such a call. With the reload removed, an `=` case now fails under stress every time, and a `cn` case fails in a plain run here. The first cases proved nothing: large frames did not get those registers, and two equal literal lists are one
+  constant, so `=` never reached C.
+
+## Images and executables
+
+- **2026-11-01.** An image loads only into the build that wrote it, and holds no native code: code compiles at first entry.
+  First kernel image, Apple silicon: 1.26 MB, startup 3.4 ms against Shen/Scheme 0.52's 188 ms, resident memory 3.6 MB
+  against 57.
+- **Byte-identical round trip.** An image written from a loaded image must match it. This found 28 words from transient roots
+  (2026-11-01), and made the weak table rebuild the same way from any layout of the same symbols (2026-11-02). Large objects
+  are copied into the heap first, so the format stayed.
+  - **Not for the FFI's roots** (2026-11-10, found by a review). What only guards, the values of dead pointers, pointers'
+    owners or roots held by C reach is written, but nothing in the image reaches it, so a second image leaves it out: 34
+    words for a 257-byte buffer kept by a guard. **Rejected:** clearing the guards, the dead values and every owner before
+    writing, about 8 lines, safe only because every save ends the process, and C's roots would stay, as exit handlers may
+    still use them. The claim was narrowed instead; the kernel image holds none of these.
+- **Size.** Dictionaries ignore the requested size, so the property vector has 256 buckets instead of 20,000: image 1.27 to
+  1.12 MB (2026-11-01). Bytecode as variable-length integers: 699 to 181 KB, image 1.22 to 0.70 MB, live heap at startup 1.1
+  to 0.6 MB, with startup and collections unchanged (2026-11-02, M3 Max). 16-bit operands, considered first, would have
+  roughly halved it.
+- **Executables.** A trailer gives an image's length, so one appended to the runtime is found from the end of the file
+  (2026-11-02). `save-executable` (2026-11-03) is about 90 lines of C and gives 1.0 MB on macOS. It ends the process, as an
+  image holds no frames, and writes beside the path and renames, so a binary can replace itself.
+- **A save refused at the heap limit** (2026-11-10). To copy large objects into the heap, `write_image` asked `vm_collect`
+  for their size as room in the area, where it had already counted them live. So at `SHEN_JIT_MAX_HEAP` a heap that fitted
+  was refused: a 500,000-word vector and the kernel in a semispace of a million words. The room is needed in to-space, which
+  the check after the collection measures, so the collection's answer is ignored there now.
+- **Images read and written in chunks** (2026-11-22, Apple M3 Max, load 2.5 to 4.3, 5 interleaved rounds, against
+  main). From an outside agent's branch, reviewed and measured that day. Heap words and relocation bitmaps moved a
+  word at a time; they move in chunks, root arrays are read straight into their chunks, and code objects take their
+  constant slots as they are restored rather than in a second walk. Startup, about 4 ms, read 0.94 of main before this
+  and 0.82 with it. The first version restored the program's objects before the heap's, so a heap original would have
+  marked the constant slots it shares with its promoted copy as its own, and a collection that dropped it would have
+  cleared the copy's; no image holds both today, as a save collects first, but the order is the old one again.
+
+- **Closed programs** (2026-11-23, Apple M3 Max, against the sealed executables). `build --closed` writes an
+  executable of what the entry point can reach: 432 KB for the typed test program, not 2,013, 543 for
+  `tests/bench/tcp-window`, not 5,296, 678 for an HTTP server, not 3,671, and 817 for `shen-git`, not 3,847, 424 of each
+  being the runtime. A program that prints a line has an image of 1.4 KB, and starts in 1.7 ms, not 2.1. They print what
+  the sealed ones do, also with a collection at every allocation and under the sanitizers, and `shen-git` closed passes
+  its own suite, with Git as the oracle. Closing adds about 10 ms to a build, or 0.1 s with a list of a million elements.
+  - **Marking in C, not in Shen.** The first version had a worklist in Shen, in a VM of its own, that took facts from
+    C, and C then checked every edge of its answer again, so that C could have marked. In C alone there are about 450
+    lines fewer in `src/` and `tools/`, though they do more, and images were of the same size where nothing else
+    changed. A Datalog report over the edges that the worklist followed agreed with it, and could not have
+    disagreed: the worklist wrote an edge for each node as it kept it, and only once C had accepted the answer.
+  - **Reading straight through code, forgetting every slot at a label, a capture or a handler,** was not enough: a
+    literal worker's name was lost in a lambda that captured anything, or where an argument had an `if`. Now it is a
+    forward analysis with joins. Folding `shen-jit.arity?` of a known name, to drop the branch that calls `fn`, found
+    nothing more, as sealed code has no such test: there a call of a function that a later source defines goes
+    through `fn`. Folding `shen-jit.builder?` (below) is what folds.
+  - **Names given to functions that call them** were refused in the library's function, as `isolate.spawn-in`'s was in
+    `shen-jit.spawn-each-h`, whose name a program then gave `--dispatch`. Parameters are followed through calls, with a
+    bit for each that a function uses as a name, and another for a list whose head it uses so, as handlers and
+    `parallel.map`'s functions may be named with arguments. `fn` needs nothing more: before, it was refused for any
+    name, as it also read the whole property table.
+  - **Names in messages** were the rest of it: `parallel.map` and `http.listen` send their isolates the name to call,
+    which where it arrives could be any, and each of their own three or four places needed a `--dispatch`. They sent the
+    function instead, as a definition's crosses by pointer, which the build could check, but messages are to hold data and
+    names alone, so that no closure has a way across, and a server had to keep the name outside closed programs, as its
+    handler may be defined again before it next runs. So the name is followed where it is sent, through
+    `shen-jit.target`, and `shen-jit.call-target` is trusted to be given only those. Not built: names only at spawn, as
+    `[F | Names]`, which could be checked, but changes spawning, its types and what is read here; a library declaring
+    which parameters are names, which trusts every name it computes; and a worker made for each name by a macro.
+  - **What only the builder does.** `json`, `grammar` and `http` were refused, as a rule's loops are stubs that compile
+    when first called, and `http.listen` finishes grammars as it starts. They ask `shen-jit.builder?` first, since an
+    isolate cannot compile, and a closed program cannot either: it is false there, when read and when run, so what only
+    the builder does is not followed. That replaced a substitute for `fn`'s making of forms, which asks too. And a build
+    compiles what a library leaves for later before it saves (`shen-jit.before-save`): a sealed program that decodes one
+    JSON text runs in 3.5 ms, not 6.9, for 229 KB more, and closed, at 463 KB and not 3,239, in 2.6. What is
+    still a stub then is refused, with `shen-jit.unprepared`, not left to raise as it runs.
+  - **Properties by name.** Keeping the subjects that `get` names, and the whole table for any other use, refused
+    every `put` and every `get` of a computed subject, since the table always reaches the macros, and `eval`. The
+    properties named are kept instead, whatever the subject, or of it alone if it is named too: without that a
+    program that read one property of its own kept what the port records of every definition under that name.
+  - **Printers.** There were the registered structs' printers, the kernel's own in a list, and others by `--keep`. A
+    vector whose first element named any other function was printed otherwise, though the function might be there.
+    The names that code or data put first in a vector are kept instead, which covers all of those.
+  - **`--dispatch`** was for the code object that a name is computed in: never a lambda, and, where its function had
+    been inlined, its callers' names. It is for the functions inlined at that point and those the code is in as well.
+  - **C functions** were refused. Plain ones cannot reach Shen, and C written for Shen is asked for with `--keep`. With
+    that and names, all 55 functions that `io` exports can be in a closed program, where 38 could, all 28 of `socket`
+    where 7 could, and all 17 of `io/file` where 7 could.
+  - **Inline bodies** were 9 to 38% of an image. Besides the lowerer only guards of open calls read them, which then
+    call.
+  - **Left out:** `datalog`, which finds the functions it makes by names it computes, in isolates too, so a program
+    shared as it loads (`datalog.share`) gets past compiling and no further.
+- **One format for root arrays** (2026-11-23, Apple M3 Max, load 4, 60 runs each, three rounds). Every image stores the
+  ranges of slots in use, where closed ones had a format of their own: the default image is 19 KB smaller than main's,
+  and starts in the 3.0 ms that did. A gap no longer than a range's own two words is stored, so there are fewer ranges
+  to read.
+
+## What a future collector should know
+
+- **Costs** (2026-11-04, M3 Max). A root pass is about 0.7 ns per word, 7 µs with the kernel loaded and 25 µs during the
+  kernel suite. A copied word is 2–4 ns. Live kernel data is about 660 KB. x86-64 allocation is bound by memory: about 14 GB/s
+  on the Ryzen virtual machine against about 28 on the M3 (2026-11-03).
+- **The C API leaves room for a collector like OCaml's** (2026-11-05). C stores values only through `shen_vector_set` and
+  `shen_root_set`, where `caml_modify` would go, and holds nothing across an allocation outside roots. The header names no
+  layout beyond the fixnum encoding and a few constants. One assumption is left: the heap does not move while a thread holds
+  the lock and makes no API call, which `bytes_data` and `string_bytes` need.
+- **Each step lands alone,** with stress tests, the image round trip, the benchmark comparison and a line count, and deletes
+  what it replaces. The set of barrier sites stays closed and documented.
+
+## Not tried yet
+
+**A generational nursery:** sized and deliberately left out for now (2026-11-04), with a collector revision wanted someday.
+Real programs would gain 6–15% and allocation loops on x86-64 15–27%, against about twice the time where data lives and a
+barrier every C store must honour for good. About 200 lines by estimate: today's semispaces as the old space, survivors
+promoted at once, remembered slots in a fixed buffer, no barrier on cells and constants. Nothing below ran with a real one.
+One allocation area (2026-11-05) has since given part of this, staying in the cache, with no barrier, so these figures overstate what is left.
+
+- **Survivors at 4 and 16 MB** (M3 Max, throwaway build): kernel suite 2.9%, 1.5%; stlib install 23%, 24%; short lists 1.0%,
+  0.3%; a long list kept 100%; an old vector filled with new pairs 38%, 10%.
+- **1 MB does not work** (M3 Max). Short lists fill it every 77 µs, root passes take 9% of their time, and projected collection
+  is three times today's (0.05 s against 0.017).
+- **The gate,** set before measuring: x86-64 time outside collection down 15% or more on the kernel suite and short lists. Ryzen
+  virtual machine, best of 9, collecting every 16, 4 and 1 MB: kernel suite 0.99, 0.98, 0.98; short lists 0.92, 0.85, 0.84;
+  tuples 0.86, 0.77, 0.76. Short lists reach it and the kernel suite does not.
+- **Projected whole time at 4 and 16 MB.** Ryzen: kernel suite 0.94, 0.94; stlib install 0.85, 0.89; short lists 0.84, 0.85;
+  tuples 0.73, 0.78. M3 Max, where data lives: a long list kept 1.9, 1.9; non-tail recursion over it 2.3, 2.0; an old vector
+  filled with new pairs 1.9–2.3, 1.5–1.9. Every survivor is copied once more.
+- **Risks.** C may store into an object it allocated before a later allocation, as `grow` in `dict.c` does, and with promotion
+  that object can be old by then. Stress finds a missed barrier only if a minor collection falls in that window. A failed
+  `address->` check under a quiet handler jumps straight to the handler, so a barrier leaving by that path loses stores under
+  `trap-error`, as a forced store did in the throwaway build. So keep the barrier inline.
+
+**Smaller ideas:**
+
+- A port override of `shen.record-kl` that skips the source of the kernel's `shen.consume*` helpers: about 5 lines, about 0.5 MB
+  per run in the workload above.
+- A kernel hook for Prolog's big vector. Lazy Prolog state was measured and left out (2026-11-04, M3 Max): queries use a mean of
+  53 of 10,000 slots in the kernel suite, yet lowering `prolog-memory` to 1000 reads 1.00, as a dead vector is never copied.
+- Shrinking the semispaces or the guest stack, and walking frames instead of scanning the stack linearly.

@@ -407,17 +407,19 @@ check-generated: generated
 check-docs:
 	python3 tools/check-docs.py
 
-# The guide, docs/guide.md, with the documents that have a page of their own, as GitHub Pages
-# serves them and release archives carry them.
-GUIDE_PAGES := design semantics bytecode ffi performance structs modules numbers floats word words bignum smt refine prop egraph option result buffers bytes layout codec grammar regex io fs processes parallel tree-sitter framing io-sockets git hyperloglog networking net-udp net-tcp net-tun deadlines http-head http http-streaming http-listener json datalog curl
+# docs/guide.md lists the topics. check-docs checks it against the source files.
+GUIDE_DOCS = $(filter-out docs/guide.md docs/development-log.md docs/overrides.md,$(wildcard docs/*.md))
 PANDOC ?= pandoc
 GUIDE_PANDOC := $(PANDOC) -f gfm -t html --standalone --toc --toc-depth=2 --section-divs --wrap=none \
   --template=site/template.html --lua-filter=site/guide.lua
 guide:
 	rm -rf $(BUILD)/guide && mkdir -p $(BUILD)/guide/assets
-	$(GUIDE_PANDOC) --shift-heading-level-by=-1 -o $(BUILD)/guide/index.html docs/guide.md
-	for page in $(GUIDE_PAGES); do $(GUIDE_PANDOC) -M doc -M page=$$page -o $(BUILD)/guide/$$page.html docs/$$page.md || exit 1; done
-	python3 tools/guide-index.py $(BUILD)/guide/search-index.js docs/guide.md $(foreach p,$(GUIDE_PAGES),docs/$(p).md)
+	$(GUIDE_PANDOC) -o $(BUILD)/guide/index.html docs/guide.md
+	for src in $(GUIDE_DOCS); do \
+	  page=$$(basename "$$src" .md); \
+	  $(GUIDE_PANDOC) -M doc -M page=$$page -o $(BUILD)/guide/$$page.html "$$src" || exit 1; \
+	done
+	python3 tools/guide-index.py --check $(BUILD)/guide/search-index.js docs/guide.md $(GUIDE_DOCS)
 	cp assets/*.png $(BUILD)/guide/assets/
 
 # A release tarball: the tracked files, generated/, which builds without a host,

@@ -87,7 +87,7 @@ for an operand that is not a fixnum.
 The vector functions are `<-vector`, `vector->` and `limit` with fixnum indices. `buffer.storage` is the type
 `lib/buffer.shen` gives a byte buffer or a pointer to memory, and the module `memory` types `memory.alloc` as
 `fixnum --> buffer.storage`, so a typed program reads and writes memory with no declarations of its own. The
-libraries over bytes type what counts bytes as `fixnum` too ([Libraries](guide.md#libraries)). A typed
+libraries over bytes type what counts bytes as `fixnum` too ([Libraries](libraries.md)). A typed
 program keeps an offset in a register, and reads or writes an integer or a float there too. The module `floats` gives arrays
 of doubles indexed by element ([Arrays of doubles](floats.md)).
 

@@ -52,7 +52,7 @@ then proportional to what is allocated, whatever the heap holds; what grows with
 - Vectors, strings and buffers of 256 KB or more are never copied: a collection marks them and scans them in
   place. Keep a large table in one vector or buffer rather than in many small objects.
 - `SHEN_JIT_SEMISPACE` starts the heap larger, which collects less often until the heap would have grown that far
-  anyway ([Environment variables](guide.md#environment-variables)).
+  anyway ([Environment variables](cli.md#environment-variables)).
 - A collection copies a list's pairs one after another, so a list it has copied is contiguous in memory, and
   walking it reads memory in order.
 
@@ -73,7 +73,7 @@ Measured as above, in untyped code:
 | | A lambda passed to a small sealed function that only applies it |
 
 The last row needs the function to be sealed. A definition is open unless it was sealed: calls to it are inlined
-and patched when it is redefined, so for first-order code sealing gains little ([Sealing](guide.md#sealing)).
+and patched when it is redefined, so for first-order code sealing gains little ([Sealing](language.md#sealing)).
 What it adds is that a small function that takes a function and applies it, `apply1` below, is inlined with the
 lambda in place, so no closure is made:
 
@@ -264,13 +264,13 @@ On these programs typed Shen took 1.0 to 2.0 times as long as C, and untyped She
 
 Many programs spend more time loading than running: reading, typechecking and compiling their sources.
 `shen-jit build` does that once and writes an executable that starts with the program loaded ([Building a
-program](modules.md#building-a-program)), and so does saving an image ([Saving a program](guide.md#saving-a-program)).
+program](modules.md#building-a-program)), and so does saving an image ([Saving a program](programs.md#saving-a-program)).
 A source whose types need no checking can load with `tc-`, and a module typechecks against its own rules and those
 of the modules it requires, not every rule loaded ([Rules](modules.md#rules)).
 
 ## Parallel work
 
-[Isolates](guide.md#isolates) run on several cores, each with its own heap, so what one allocates and holds does
+[Isolates](isolates.md) run on several cores, each with its own heap, so what one allocates and holds does
 not lengthen the others' collections. A channel copies what is sent, a large byte buffer or string once, so send
 work in pieces large enough to be worth the copy. [`parallel.map`](parallel.md) maps a function over a list with
 them.

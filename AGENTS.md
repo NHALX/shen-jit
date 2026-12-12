@@ -192,16 +192,21 @@ x86-64, and runs the fast suites on them. GC stress, the sanitizers and the muta
 
 Keep these current with each change:
 
-- [docs/development-log.md](docs/development-log.md): every significant change or rejected experiment gets an entry in the same commit, under its topic: what was done or rejected, why, and the numbers,
-  with the date, the machine and what it was compared against, so that none reads as a current claim. It must answer "did anyone try X?" quickly. Rejected ideas are the most valuable part.
+- [docs/development-log.md](docs/development-log.md) indexes the files in `docs/development-log/`.
+  Record a significant change or rejected experiment in its topic file in the same commit. Describe what
+  was tried and why. Give the date, machine and baseline for measurements. The log should make it easy
+  to answer “did anyone try X?”.
 - [docs/design.md](docs/design.md): how it works now.
 - [docs/bytecode.md](docs/bytecode.md): the lowerer's rules and the instructions.
 - [docs/semantics.md](docs/semantics.md): the behaviour, with the contract examples.
 - [docs/overrides.md](docs/overrides.md): overrides in the port.
 - [docs/ffi.md](docs/ffi.md) and `include/shen.h`: calling C.
-- [docs/guide.md](docs/guide.md): what a user sees. `make guide` renders it with pandoc, `site/template.html` and `site/guide.lua`, with design, semantics, bytecode and ffi as pages of their own, whose links `site/guide.lua` points at those pages; `.github/workflows/pages.yml` publishes them when any of those change, and release archives carry them. Don't mention the development log or the overrides in a rendered document. Run the guide's examples when you change them.
-- Library API references belong on their own pages in `docs/`, linked from a brief guide entry. Register rendered pages in
-  `GUIDE_PAGES` in the Makefile, `PAGES` and `GROUPS` in `site/guide.lua`, and the path filter in `.github/workflows/pages.yml` (`make check-docs` verifies all of these).
+- [docs/guide.md](docs/guide.md) is the landing page and navigation catalog. For each new rendered topic, add
+  `docs/NAME.md` with one title, then start a list item with a link to that file under a `##` heading in the catalog.
+  Follow the link with a short description if useful. The empty HTML anchors keep old guide bookmarks working.
+- `make check-docs` checks registration, links and library coverage. `make guide` renders the pages with Pandoc,
+  `site/template.html` and `site/guide.lua` for GitHub Pages and the offline release guide. Keep the development log
+  and overrides out of rendered pages. Run examples you change.
 - The README stays minimal and points to the guide, so that they don't say the same things twice. What a user should know goes in the guide.
 - [CHANGELOG.md](CHANGELOG.md), in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format: what a user would notice, under "Unreleased" until a release.
 

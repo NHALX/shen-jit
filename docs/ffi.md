@@ -70,7 +70,9 @@ floating-point registers, where the program keeps its floats: a direct call, wit
 Such a call does not save `errno` for `shen-jit.errno`, and the function must not call back into Shen, as through a
 `shen_vm` kept from another call, since the program's frame is not published to it.
 
-**Pointers** have a kind, a symbol, for reading and for messages.
+### Pointers
+
+A pointer's kind is a symbol used when reading the pointer and printing messages.
 
 | Function | What it does |
 | --- | --- |

@@ -23,9 +23,9 @@ make
 build/shen-jit
 ```
 
-[Example applications](docs/guide.md#example-applications) include an HTTP service backed by SQLite,
+[Example applications](docs/examples.md) include an HTTP service backed by SQLite,
 a local Git client and tools for tracing calls in Shen and C. To explore this repository, see
-[Reviewing changes](docs/guide.md#reviewing-changes).
+[Reviewing changes](docs/changes.md).
 
 [docs/](docs/) has how it works, [AGENTS.md](AGENTS.md) how to work on it, and [CHANGELOG.md](CHANGELOG.md) what each
 release changed.

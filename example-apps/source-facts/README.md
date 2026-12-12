@@ -17,7 +17,7 @@ build/shen-jit script example-apps/source-facts/main.shen ./build/tree-sitter-c.
 ```
 
 On Windows use `tree-sitter-c.dll`. To find callers and callees, pass `facts.ndjson` to
-[source-deps](../source-deps/README.md). It can run on a different machine.
+[source-deps](../../example-apps/source-deps/README.md). It can run on a different machine.
 
 A binary archive has the adapter sources and fetch script. From its root on a POSIX system, run
 

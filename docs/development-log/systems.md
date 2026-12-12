@@ -1,0 +1,312 @@
+# Framing, subprocesses, source analysis and the filesystem
+
+[Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
+
+## Binary framing and socket endpoints (2026-11-07, M3 Max, macOS arm64)
+
+- Added `lib/frame.shen`: a two-byte tag and four-byte payload length, both big-endian, over the
+  existing I/O reader. Decode the header once, reject the length before allocating a payload, then
+  fill it across short reads. The reader's one bounded queue preserves following frames. Returned
+  payloads own their bytes. Clean EOF is allowed only between frames; errors and EOF are terminal,
+  and transport errors keep their native details with progress measured within the current frame.
+- Added `lib/io-socket.shen` above the existing integer socket API. Adoption transfers ownership of
+  an already connected, configured socket; it does not add a new connection/listener framework or
+  alter that API. Native send/recv stay nonblocking with the VM lock held, and existing poll FFI
+  calls wait in 100 ms slices with the lock released. Native error codes are captured before cleanup,
+  through WSAGetLastError on Windows. Existing pointer invalidation protects saved socket identities.
+- Write shutdown first drains the writer. Failure retains the pending suffix and leaves the write
+  direction open; success detaches the drained writer and still permits reading a response. Explicit
+  close remembers its result. Raw integer aliases remain outside this ownership protocol. There is
+  no deadline/cancellation option, descriptor-inheritance change or concurrent-close protocol yet.
+- `tools/frame-echo.shen` is the first complete connection handler over these pieces: echo each bounded
+  frame, flush before accepting another, return a message count at EOF, and close on malformed input.
+  Loopback tests send a 1 MiB frame and an empty message without waiting for EOF. This is a concrete
+  framing workload, not a general parser compiler or a throughput improvement claim.
+- The new checks pass: 51 framing cases, 33 loopback/ownership cases, a typed client, 3 managed
+  image/GC/type checks and 2 socket image/GC checks. Framing covers every split and truncation point;
+  native tests cover large transfers, half-close, failed flush, native errors and stale identities.
+  The independent Python TCP oracle passes 3 binary wire cases using its own struct encoder/decoder.
+- The full fast tier, guide rendering, examples, page links and publication scan pass. CI's existing
+  `test-io` target includes the new suites, with native socket cases explicitly skipped on static
+  builds. API references live on their own framing and socket pages linked from the guide.
+
+## Child processes and bounded pipelines (2026-11-08, M3 Max, macOS and Linux arm64)
+
+- Added optional process libraries over our own I/O, with explicit executable/arguments, child
+  environment and cwd, owned handles, status, bounded capture, streaming and pipelines. There was
+  no earlier subprocess library to compare against; these checks establish behavior and storage
+  bounds, rather than a throughput improvement. No shell is inserted. Shen owns orchestration,
+  quotas, deadlines, cancellation and cleanup; a public-C-API adapter owns platform structures.
+- One Shen pump feeds stdin and drains all outputs, using nonblocking parent pipe ends and finite
+  waits that release the VM lock. Windows uses named byte pipes in nonblocking wait mode, with
+  blocking child ends. This needs neither per-stream threads/channels nor a new scheduler. Short
+  sink writes retain the current suffix and apply backpressure without another output queue.
+- Spawn allocates the managed child, endpoint wrappers, success result and pipeline registry node
+  before starting the OS child. POSIX reserves the leader PID with `waitid(WNOWAIT)` until close,
+  so group cleanup cannot target a reused identifier. Cleanup escalates even when its budget expires
+  before the requested grace period. macOS reports EPERM when signaling a group containing only
+  zombies; a bounded native process snapshot distinguishes that case from a live permission failure.
+- POSIX uses spawn file actions and explicit signal defaults/masks. Linux runtime files and library
+  sockets now acquire close-on-exec atomically. Older glibc closes a descriptor snapshot where its
+  newer close-from spawn action is unavailable; arbitrary foreign-library descriptors must honor
+  close-on-exec too. Windows uses strict Unicode paths, CRT argument quoting, explicit inherited
+  handles and atomic job assignment. Its adapter needs a published job-list constant missing from
+  older MinGW headers. Cross-compilation also caught a DWORD conditional turning pipe retry -1
+  into 4294967295; both conditional arms now have the intended signed type.
+- The subprocess suite passes 140 checks on macOS and Linux arm64 with gcc 10, including independent
+  argument/binary oracles, simultaneous full stdout/stderr, cancellation, inherited descriptors,
+  descendants holding pipes open, partial pipeline startup, types, saved images and concurrent GC.
+  Streaming 8 MiB and 64 MiB under a 16 MiB heap cap retains about 2455 KiB on macOS. Holding the
+  first sink write lets the child produce only 69632 bytes of an 8 MiB output before it blocks.
+  These are bounded-storage checks under the available host load, not timing benchmarks.
+- `tools/process-filter.shen` runs a real file filter and publishes output through filesystem
+  replacement only after successful I/O and exit status. A 2 MiB binary filter passes under the
+  same heap cap; a child that writes output then exits 17 preserves the original destination.
+- The fast tier and ASan/UBSan pass on macOS. Linux static builds pass 40 pure checks and explicitly
+  skip native work before compiling fixtures. The Windows adapter and Unicode child cross-compile
+  with MinGW gcc 10.2; Windows execution awaits CI. The reference has its own guide page, executable
+  examples and release-package coverage.
+- Cleanup read its budget twice a round: once to decide whether to force, and again to give up. A
+  budget that expired between the two readings gave up after SIGTERM alone, and a child ignoring it
+  kept running; `make test-process` failed so once in seven runs. With 40 to 64 busy processes
+  beside it, 2 of 1500 cancellations with a 1 ms budget left the child running a second later. Now
+  one reading decides both, so it forces before it gives up: none of 900 failed, under the same
+  load. A test with a clock that advances at each reading puts the expiry between each pair in turn;
+  without the fix it fails for two of its six budgets.
+- **2026-11-10, found by a review of the process and filesystem libraries:** run and pipeline first
+  called the cancel option in the pump, after the child had started, so a value that was not a frozen
+  boolean, such as `1`, started a child, which cleanup then terminated, and returned `[error Error
+  Partial]`. Now they ask it once before starting anything: such a value raises, as other bad
+  arguments do, and a cancellation already requested returns `[error Error]` without a child.
+  Three checks in `tests/process.shen` failed before.
+
+## Windows command-line encoding (2026-11-08, macOS checks and Windows CI)
+
+- The native source-dependency CLI exposes a runtime boundary bug: Windows' narrow CRT argument
+  list turns the fixture's Unicode data filename into `facts ?.ndjson` before our UTF-8 I/O sees it.
+  Parser/profile/reference checks already pass on Windows; the saved program cannot open that
+  corrupted name. The input fixture stays Unicode rather than weakening the test to ASCII.
+- The Windows executable now uses the wide CRT entry point and converts each UTF-16 argument to
+  UTF-8 with checked allocations and cleanup on failure/normal return. The Makefile selects the
+  wide startup only for the runtime executable; test binaries retain their own entry points.
+  Scripts and saved programs share the same conversion. POSIX keeps its existing byte arguments.
+- Added direct script/saved-program regressions for a Greek character, a supplementary Unicode
+  scalar and an empty argument. The source-dependency driver also exercises Unicode data paths in
+  both launch forms. Core/library checks pass on macOS; the CI matrix checks native Windows behavior.
+
+## Source-analysis stabilization (2026-11-08, M3 Max, macOS and Linux arm64)
+
+- Rebased the three source-analysis commits onto the current runtime/CI changes, including process
+  timeout cleanup and the core/library test split. Kept the batch application scope fixed: existing
+  raw/configured exports, graph/reach/impact queries and explicit partial coverage. The new code
+  remains Shen over the existing libraries; there are no new runtime primitives or native adapters.
+- The C grammar rejects SDK nullability qualifiers, some GNU attributes and block-pointer types.
+  Added the explicit `c-facts-v1` parser profile for configured units: a bounded byte scanner blanks
+  attribute groups and three nullability qualifiers and substitutes pointer syntax for block-pointer
+  declarators. It preserves byte positions, line breaks, literals, comments, directives, XOR and
+  block expressions. Only a private parser input changes; compiler arguments/output stay original.
+  Exports/reports count each normalization category. Annotation semantics remain outside the model.
+- File records carry total parser errors/missing tokens, at most eight located samples with bounded
+  ASCII-escaped excerpts, and counts of annotation/preprocessor captures omitted from executable-call
+  facts. Reports preserve this metadata across machines and distinguish outside-function captures
+  from missing/ambiguous legacy owners. Older exports without metadata remain accepted. Strict
+  shape/range/count validation and existing publication/output bounds apply to the new fields.
+- The complete twelve-unit macOS runtime audit improves from eleven exclusions/no usable functions
+  to zero exclusions, 3689 functions and 2404 edges; all 98 compiler-emitted global function symbols
+  are represented. Only one outside-function capture remains. Linux/GCC 12 reports 674 functions,
+  1073 edges and four excluded units, with all 51 compiled global function symbols in usable units
+  represented. Its exclusions now expose GNU `__const` vector parameters, `__signed__` aliases and
+  unnamed bitfields with locations/excerpts. Broader grammar/semantic coverage remains separate work.
+- A checked-in reference driver derives actual Make compilation commands, checks the graph against
+  an independent oracle, compiles each usable unit and compares global symbols. The ordinary suite
+  requires heap/reader/dictionary units to parse without exclusions; `--all` additionally audits the
+  remaining units with explicit diagnostics. This avoids making future SDK coverage implicit.
+- 224 application checks and 152 Tree-sitter/application checks pass on macOS and Linux, including
+  27 configured compiler-byte/behavior/profile/diagnostic checks and the three reference checks.
+  Static Linux passes 158 managed application checks and 26 binding checks with the compiler disabled,
+  skipping native work before adapter compilation. The 1000-function chain still fits a 32 MiB heap
+  cap, leaving 5290 KiB live. Saved-model collection at every allocation also passes; it now follows
+  the test split's `TEST_GC_STRESS=1` contract and is included in `test-lib-stress`. Core/library tiers,
+  source/binary package checks, guide and the publication scan pass. The CI matrix includes Windows.
+- The first Windows CI attempt reaches the source graph assertions successfully, then Python's
+  CP1252 stdout rejects a Unicode arrow in the status label. The label now uses ASCII; facts and
+  filesystem paths retain UTF-8 handling. This is a test-console fix rather than a data-format change.
+- Windows passes the functional suites but the saved-model reload reaches its 120-second limit
+  with a collection at every allocation. It saved the entire regression suite and reran the full
+  matching model under stress. A dedicated three-function cycle now saves the parsed facts, matching
+  database and recursive walker, with update plans warmed before saving. Normal reload updates both
+  models; every-allocation reload checks both saved states and updates the small native walker.
+  The focused image check takes about 16 seconds on the M3 Max, with the same 120-second guard.
+
+## Configured C translation units (2026-11-08, M3 Max, macOS and Linux arm64)
+
+- Added an optional compilation-database mode to the source-fact application. Shen validates argv
+  arrays, preserves preprocessing flags/order, cwd and source spelling, strips compilation and
+  dependency outputs, and runs GCC/Clang preprocessing through the bounded subprocess library.
+  Shell command strings, response files, wrappers and unsupported driver escapes fail explicitly.
+  The compiler inherits the environment; a caller's configuration label is not a build fingerprint.
+  Raw scans load no subprocess libraries. There are no new C adapters or runtime changes.
+- Schema version 3 records effective commands, a configuration label and preprocessed coordinates.
+  Each translation unit owns included definitions and file-scope function declarations. Datalog
+  requires a preceding external declaration before a cross-unit name match; late, internal or absent
+  declarations cannot authorize a guess. Unresolved records explain missing targets, unknown scope
+  or missing external declarations. Mixed raw/configured inputs and different labels are rejected.
+  These remain syntactic checks: types, variable/block scope, inline/linker rules and source mapping
+  are outside this implementation. Byte offsets never claim to index the original source file.
+- Input has at most 1000 commands in 8 MiB, 256 original arguments, 4096 bytes per argument and
+  32 KiB encoded effective argv per command. Sequential compiler capture has 8 MiB stdout, 64 KiB
+  stderr, 30 seconds per child and a five-minute batch compiler-phase budget. Expanded units needed
+  an explicit 1048576-node/128 MiB serialized-result budget: the original 262144-node raw-file cap
+  rejected the runtime's expanded hash implementation. Fact/output limits remain unchanged.
+- A database from the runtime's 12 object-compilation commands on Debian Bookworm/GCC 12 produces
+  20279 records: 5490 definitions, 4188 declarations and 10589 syntactic calls. Four erroneous units
+  are excluded, leaving 673 functions and 1070 edges. All 51 global function symbols emitted by the
+  compiler in usable units have exported definitions. This is partial coverage, not proof of every
+  edge or declaration: 513 unscoped captures include header syntax that is not an executable call.
+  The macOS database produces 22560 records but SDK extensions, including nullability annotations,
+  make 11 units erroneous and leave no usable functions. Automatic annotation stripping was not
+  added; explicit exclusion exposes this grammar limit instead of silently changing the build.
+- The application passes 199 checks on macOS (133 managed plus 66 native/GC checks); Linux passes
+  the native application checks and all 133 managed checks, also with the static compiler disabled
+  to verify the native skip. Twenty-two configured-project checks pass with Clang and GCC: both
+  configurations agree with independent preprocessed bytes and compiled behavior, prototype/pointer
+  classification, declaration guards, argument fidelity, output preservation, late failure and
+  output quotas. The Tree-sitter suite totals 143 checks. The full fast tier, guide rendering,
+  publication scan and source/binary package checks pass. Windows execution remains for CI.
+
+## Caller identity and linkage hints (2026-11-08, M3 Max, macOS)
+
+- Extended the C source export to schema version 2: exact enclosing-definition name offsets and
+  conservative internal/external/unknown linkage hints. Static prototypes, including multiple and
+  pointer/parenthesized declarators, can mark a later unqualified or extern definition internal.
+  The scan honors static hints across preprocessor branches and declaration order, which can exclude
+  valid cross-file matches in mutually exclusive configurations. Nested definitions remain unknown;
+  this is deliberately smaller than a C preprocessor, scope resolver or compiler frontend.
+- Datalog uses exact caller identity, excludes private/unknown cross-file targets and leaves unknown
+  local targets unresolved. Invalid caller references abort before output replacement, including
+  references in syntax-error files. Legacy exports retain name-based ownership and eligibility,
+  exposed by the summary's legacy-file count and each function's linkage. An optional definition byte
+  selects duplicate file/name roots for reachability or impact.
+- Compared the same 20-file runtime export and 5361 records with the previous name-only policy:
+  749 edges become 455. All 294 removed edges pointed to private definitions in other files.
+  Unowned calls fall from 14 to zero, matched calls from 1379 to 740, and unresolved calls rise
+  from 404 to 1057; the same five syntax-error files remain excluded. This is a correction to the
+  syntactic policy, not evidence of complete semantic coverage. The 1000-function/999-edge version 2
+  chain still fits a 32 MiB heap cap and leaves 5201 KiB live after collection, versus 5070 KiB for
+  the earlier format. The real runtime report also fits that cap. No throughput claim is made.
+- The application passes 169 checks: 103 managed reader/model checks, independent Python graph/BFS
+  oracles, mixed/legacy formats, exact callers, visibility, invalid-reference rollback, byte selectors,
+  executables, the bounded chain and images/GC. The Tree-sitter suite adds six checks with real C
+  prototypes, private duplicate names, nested functions and preprocessor-branch callers. All 121
+  Tree-sitter checks pass. The fast tier, guide, publication scan and release-package checks pass;
+  Windows execution remains for CI.
+
+## Source facts in Datalog (2026-11-08, M3 Max, macOS and Linux arm64)
+
+- Added `example-apps/source-deps/`, a complete Shen application reading the Tree-sitter export through
+  our I/O/JSON libraries. It validates bounded NDJSON one record at a time, shares canonical paths/names,
+  deduplicates identical sites and rejects inconsistent ranges/flags, duplicate file headers and
+  conflicting site records. Input closes before analysis; output uses bounded buffering and filesystem
+  replacement only after successful encoding, writes and close. No runtime or C changes were needed.
+- Function identity keeps file, name and definition byte. Datalog counts candidates, matches a unique
+  same-file target before a unique name across the input, and retains unresolved, ambiguous and
+  unowned calls explicitly. Syntax-error files are excluded as a whole. These are syntactic matches,
+  without C linkage/preprocessing or symbol resolution. Reports expose that policy rather than
+  classifying every missing target as an external function.
+- Reachability and reverse impact use a separate Datalog program with one root/direction. The default
+  graph report never materializes all-pairs transitive closure. It emits function/call/file edges and
+  diagnostics as bounded NDJSON; databases and validated facts still grow with graph size. A 1000-function,
+  999-edge chain, including its 999 reachability answers, passes under a 32 MiB heap cap and leaves
+  5070 KiB live after collection on macOS. This is storage evidence, not a throughput improvement claim.
+  A real export of 20 runtime files supplies 5361 records: the analyser keeps 252 usable functions and
+  749 matched edges, excludes five syntax-error files and reports 404 unresolved, two ambiguous and
+  14 unowned calls. Those counts describe the chosen partial/syntactic policy, not compiler coverage.
+- The new application passes 97 checks on macOS and Linux arm64, including all model relations against
+  the naive evaluator, an independent Python name-matching/BFS oracle, cycles, same-named functions,
+  exact chunk boundaries, quotas, malformed input, Unicode paths, saved executables and images/GC.
+  Static Linux passes 69 managed checks and skips native work before compilers/Python. The Tree-sitter
+  suite adds four complete C-to-facts-to-Datalog checks for graph edges, exclusions, reach and impact.
+- The full fast tier, guide rendering/examples, publication scan and release-package checks pass.
+  Windows execution is left to CI. The application has its own README, linked from the library pages
+  and guide, and can run as a script or saved executable without Tree-sitter at analysis time.
+
+## Tree-sitter batch snapshots (2026-11-08, M3 Max, macOS and Linux arm64)
+
+- Added optional `lib/tree-sitter.shen` and a public-C-API adapter over Tree-sitter 0.25 or later.
+  Complete byte views produce managed source/tree snapshots; structural queries add captures referring
+  to those nodes. Parsers, trees, queries and cursors are destroyed before returning. This takes the
+  batch route without introducing live node aliases, close dependencies or edit versions. Incremental
+  parsing, predicate evaluation and a comparison with live wrappers remain separate work.
+- Each preorder node has 48 record bytes: parent, first child, next sibling, kind/field IDs, flags,
+  byte range and byte row/column coordinates. Captures have 16 bytes plus shared names. Query mapping
+  uses an operation-local native hash table of node identities; Shen traversal reads records directly,
+  without a foreign call per node. Source and name tables count toward the result payload budget.
+  This does not count managed overhead or impose a hard limit on Tree-sitter's parser allocations.
+- Managed input ranges are copied before releasing the VM; foreign views first become checked managed
+  ranges. Native result conversion roots vectors across allocation and frees buffers on every return,
+  including managed allocation failure. Language handles retain reloadable FFI entries, rather than
+  pointers in images. Syntax errors/missing nodes stay in the tree, and an explicit ERROR kind handles
+  Tree-sitter's out-of-table error symbol. Every query predicate/directive is rejected explicitly,
+  since the C matcher does not evaluate them.
+- The adapter checks input/query/result/node/capture/match budgets and native monotonic deadlines,
+  including upstream progress callbacks. It detects the query engine's active-state overflow rather
+  than publishing incomplete matches. Query compilation/destruction are not preemptible; upstream
+  allocation failure retains Tree-sitter's abort policy. Pinned optional sources are runtime 0.26.13
+  and C grammar 0.24.2, fetched explicitly with archive hashes and their licenses. Ordinary builds
+  need neither. The source and installed-runtime build routes use the same adapter.
+- The suite passes 111 checks on macOS and Linux arm64 with gcc 10. An independent C client walks
+  with child accessors and checks all node fields/captures; Python independently checks coordinates
+  and reconstructed links for Unicode/CRLF, malformed and NUL input. Other checks cover exact limits,
+  duplicate captures, rejected grammars/predicates, types, foreign storage, timeout during a large
+  parse, images and concurrent collection while parsing a 256 KiB comment.
+- `example-apps/source-facts/` walks C headers/sources through our filesystem/I/O libraries and writes
+  bounded NDJSON with file/error records, definitions, direct calls, containers and ranges. It keeps
+  one file snapshot at a time and replaces output only after success. Processing 103 fixture files
+  under a 16 MiB heap cap leaves 3032 KiB live on macOS and about 3035 KiB on Linux. A real run over
+  19 runtime files produces 5355 records: 504 definitions and 4832 direct calls, with every name range
+  independently checked. Five files retain syntax-error flags, so these are syntactic facts rather
+  than a complete semantic C dependency graph. No throughput improvement is claimed.
+- The fast tier, ASan/UBSan, executable reference examples, guide rendering and release-package checks
+  pass on macOS. Static Linux runs 26 pure checks and skips before compilers/dependencies/Python.
+  Windows x86-64 cross-compiles with warnings treated as errors; explicitly selecting the Windows API
+  version before headers fixes an undeclared `GetTickCount64` return type in old MinGW headers.
+  Windows execution awaits CI. The API reference is its own page linked from the guide.
+
+## Filesystem operations (2026-11-08, M3 Max, macOS and Linux arm64)
+
+- Added optional `lib/fs.shen` over our I/O endpoints, with paths, owned metadata, sorted bounded
+  listings, a bounded walker, directory creation/removal, temporary files, rename, replacement and
+  copying. Shen owns traversal, budgets, temporary-file policy and cleanup. A small adapter uses
+  native headers for metadata/directory layouts, Unicode paths and rename operations; it depends
+  only on the public C API and the system libraries. No runtime or kernel I/O changes were needed.
+- Resolution shares the file module's home-prefix helper, snapshots the home setting once, and
+  prepares absolute paths without changing the native cwd. POSIX keeps dot components; Windows
+  uses its native full-path API. Metadata keeps exact sizes and seconds/nanoseconds, including
+  negative seconds. The adapter copies inputs before releasing the VM lock, closes native directory
+  resources before allocating results, and roots values across collection while building lists.
+- Listing budgets fail without returning truncated success. Walk budgets count scheduled siblings
+  across all directories; traversal skips links/reparse points and supports pruning and early stop.
+  This is a changing-tree traversal, without a confinement guarantee against concurrent replacement.
+  No-overwrite rename uses native exclusion rather than an existence check; replacement does not
+  fall back to a cross-filesystem copy. Linux's optional adapter needs glibc 2.28 for `renameat2`.
+- Temporary names use 128 random bits, exclusive creation, 64 collision attempts and the existing
+  binary, non-inheritable file backend. Scoped output closes before replacement and preserves primary
+  errors, secondary cleanup errors and acknowledged byte counts. Copying uses 64 KiB chunks and a
+  total quota. Replacement provides native name semantics, without metadata preservation or crash
+  durability. A 20 MiB copy passes byte-for-byte comparison under a 16 MiB heap cap on both platforms;
+  this checks bounded storage, rather than claiming a throughput improvement over an earlier version.
+- The filesystem suite passes 117 checks on macOS and 118 on Linux arm64 with gcc 10 in Docker,
+  including typing, independent metadata/byte oracles, sparse sizes above 32 bits, Unicode paths,
+  symlink loops, permission errors, failed cleanup, images and concurrent collection. Linux also
+  exercises raw non-UTF-8 names, which the macOS filesystem rejects. The pure checks pass on static
+  Linux and explicitly skip native cases before adapter compilation. The Windows x86-64 adapter
+  cross-compiles with MinGW gcc 10.2; declaring the Windows version before any headers exposes its
+  strict Unicode conversion flags. Windows execution awaits CI.
+- The fast tier and ASan/UBSan pass on macOS, with the new adapter instrumented. The copy application
+  and adapter build work from an extracted release package. API documentation has its own page,
+  linked from the guide and included in source and binary archives.
+- **2026-11-10, found by the same review:** `fs.walk` passed its root to `lstat` as given, and POSIX
+  follows a link to resolve a trailing slash, so `tree/loop/` walked the linked directory, 6 entries,
+  where `tree/loop` visits the link alone. The walk now drops the root's trailing separators, as
+  `fs.name` does; a root such as `/` keeps its own. A check in `tests/fs.shen` failed before.
+  `fs.lstat` of `link/` still reports the directory, which is what POSIX means by the slash.

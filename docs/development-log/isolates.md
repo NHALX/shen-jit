@@ -1,0 +1,862 @@
+# Threads, isolates, shared storage and parallel execution
+
+[Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
+
+Times are from an Apple M3 Max under macOS unless an entry names another machine. "The Ryzen VM" is a Hyper-V virtual
+machine on a Ryzen 5 5600X with Ubuntu 20.04, gcc 9.4 and glibc 2.31. A bare ratio is new time over old time.
+
+## Threads
+
+- **Real threads under one global lock (2026-11-04).** Programs written for Shen/Scheme call `thread`, which is Chez's
+  `fork-thread`, as in `(thread (freeze (tk.event-loop)))`, and failed here with an undefined function. We started with
+  the simple case: one thread runs at a time, which gives concurrency for work that waits and no speed-up from more
+  cores. Join, mutexes and channels are left out, as in Shen/Scheme. `thread` is defined after sealing ends, so that
+  programs may define their own.
+- **No measurable cost until the first thread.** Each thread's guest stack and handlers are swapped into the VM's fields
+  at a switch, so emitted code and hot paths do not change. Against the build before: benchmark campaign 0.997, workloads
+  outside the benchmarks 1.00. About 355 lines in all, against an estimate of 120 to 200.
+- **Loop checks are needed once threads exist.** A 10 ms ticker asks the way Ctrl-C does, and a thread gives way at a
+  frame or loop check, or while it waits on stdin. Without loop checks a spin-wait on a global would hold the lock for
+  ever, so the first thread has all code compile again with them. On the Ryzen VM an empty loop then takes 0.54 ns
+  against 0.43, and building short lists 1.08 times as long.
+- **`exit` could hang:** it flushes every stream, and waits on one that another thread is blocked reading. With threads
+  the process flushes what was written and calls `_exit`, so `SHEN_JIT_STATS` prints nothing then.
+- **A release woke the whole queue (2026-11-07, Apple M3 Max, against the build before).** Waiters sleep on one of 16
+  condition variables, by ticket, in place of one that every release broadcast to. Threads waiting on a socket take the
+  lock 10 times a second, so this grew much faster than their number. CPU seconds during a 6 s wait, old then new:
+  100 threads 0.56, 0.29; 300 threads 2.25, 1.60; 1000 threads 595, killed at 40 s without finishing, then 21, finishing
+  in 6.2 s. Handoffs did not change: 4 threads polling 50000 times each 0.57 to 0.60 s, 0.58 to 0.59 s; 4 busy threads
+  under the ticker 0.51 s, 0.52 to 0.53 s. 1024 variables did no better than 16 (1024 then 16: 300 threads 1.25, 1.39;
+  1000 threads 23.4, 21.5), so collisions are not what is left at 1000. What is left there is 10000 lock round trips a
+  second, which we did not take further, as 1000 idle threads is not the frequent case. Longer poll slices would cut it,
+  and would slow the response to Ctrl-C.
+- **A closed pipe ended the process (2026-11-07).** SIGPIPE was at its default, so `write-byte` to a pipe nobody read
+  died with status 141, and only sockets avoided it, with their own flags. A review of an I/O library found this, as its
+  contract promises an error. It now has a handler that does nothing, set at startup, and the write fails and raises.
+  `SIG_IGN` was rejected: an ignored signal stays ignored across exec, so a child such as `yes | head` would see EPIPE, and
+  every spawn would have to reset it. A handler is reset by exec, as a test checks. Dying quietly when the uncaught error
+  is a broken stdout was left out: `| head` now prints one error and exits with status 1, as Python does, and that
+  would take a special case at the top level. The flags in `lib/socket.shen` are now redundant, and stay until someone
+  changes that file.
+- **Not changed: a loop already running when the first thread starts (2026-11-10).** It keeps the code compiled
+  without loop checks, so a call that starts the first thread and then spins on it never gives way, and hangs, where
+  Shen/Scheme finishes. Compiling the checks in from the start would cost every program without threads what they
+  cost with them, as above; patching the jumps of running code would mean recording every loop's back edge. The
+  guide says to start a thread before such a loop, or to spin in a function called after.
+- **A backtrace shared by every thread (2026-11-10).** A thread kept its handlers, roots and, since that morning, its
+  exception, but `vm->trace` was one for all, and a trace is not captured over another: once one thread's error had
+  one, every later thread's error showed it. A thread keeps its own now, as it keeps its exception.
+
+- **Removed (2026-11-12),** with isolates in its place, which run in parallel (design D). Nothing in the runtime
+  swaps a thread's stack, handlers and roots any more, collections scan one stack, and the ticker and `PREEMPT` are
+  gone, with `thread.c`'s 355 lines; what stayed of it, the C stack bounds and leaving with `_exit` while other
+  threads may be blocked on a stream, moved to `isolate.c`. A `blocking` foreign call no longer copies its byte
+  buffers, as nothing else moves the heap during it. Until isolates serve HTTP connections, the listener serves
+  them one at a time, in the program that calls `http.run`, until a handler stops it. Tests that ran a peer in a
+  thread take turns instead, a loopback connection waiting in the listen backlog and a short message in the socket,
+  or run the peer in an isolate where waiting is the point, as for an 8 MB send; those that had another thread collect
+  while C waited were dropped, as no other thread collects an isolate's heap.
+  Against the build with isolates, alternating, the benchmark suite's geometric means were 0.99 and 1.00 over two
+  rounds; `make test-libs` took 39 s against 92 s, the worker suites gone.
+
+## Structured workers (2026-11-08 to 2026-11-10, Apple M3 Max)
+
+Parallel Datalog queries, as fork/join over a relation split in shards, with the whole lookup relation in each.
+8000 facts give 2,208,520 pairs; warm medians of three shuffled rounds.
+
+- **Rejected: processes supervised from Python** (2026-11-08). 393 ms sequentially, 397, 338 and 321 ms with 1, 2
+  and 4 workers: evaluation scaled, but turning the results into Python values took most of the time.
+- **Processes under a Shen parent, over nonblocking pipes** (2026-11-08). 94 ms sequentially, 97, 49 and 28 ms with
+  1, 2 and 4 workers; a cold scope of 4 workers 44 ms against 104 locally. Kept as the baseline, not as code.
+- **A runtime per OS thread** (2026-11-09). 4 workers 28.15 ms, against 93.81 sequentially and 27.44 with 4
+  processes; starting a scope 4.34 ms against 6.01. No clear warm advantage over processes. Making it possible
+  moved the equality depth, the JIT's slow-primitive flag and the list of deleted C roots out of process globals.
+- **One read-only index shared by all workers** (2026-11-09). An 18 MiB graph index and 65536 queries: 4 workers
+  sharing it 3.42 times serial throughput warm and 1.74 times over a whole scope, at a peak of 102 MiB against 174
+  MiB with a private copy each. Small jobs are faster serially. This is what threads give over processes. The view
+  has a type of its own, as a pointer type would let it become writable; a byte read tests for it only after the
+  test for a pointer has missed, so ordinary reads keep their path. Adding the type to `obj_words`'s switch made
+  `=` on trees 1.25 to 1.35 times as slow, by where the compiled comparator's code fell, which the equality change
+  under "Equality" fixed and more.
+- **Single-threaded cost** (2026-11-10, against main's lowered-node walker fix). Three interleaved rounds give
+  a 1.004 geometric mean worker/main time over 98 rows. Numeric and nested-tree equality span 0.961-1.040 and
+  0.980-1.043 across 32/64-byte C function alignment and 0/5/32 unrelated Shen definitions compiled first;
+  independent workloads span 0.974-1.052, excluding startup. Results remain workload and placement dependent.
+- **Supported range:** 1-64 workers. Core/library and normal/stress worker checks pass on macOS arm64,
+  Linux x86-64 and Windows x86-64, with static Linux worker checks, both bootstrap hosts and a full 64-worker
+  scope. Worker, map and codec suites pass ThreadSanitizer and Rosetta; 20,882,371 differential checks find
+  no primitive failures.
+- **Not kept from the experiment:** a barrier, primitives for timing, thread CPU time and counts, which only the
+  benchmarks used, and reading the shared input by index, which the view replaced; 6 primitives remain.
+- **Source-deps batches** (2026-11-09). The call graph of the runtime's own C, exported once as integer indexes in
+  the shared buffer, 4096 reach and impact queries: 4.211 ms sequentially and 1.967 ms with 4 workers warm, but
+  8.133 and 7.253 ms per batch with the export and a scope of four batches. Writing the report outweighs both, so
+  the CLI stays sequential by default. The indexes beat the recursive Datalog walk on their own, apart from threads.
+  Byte and value reports agree with sequential execution at 32 and 64 workers. Each child's heap cap is at least
+  64 MiB so the application image fits; the 64-worker maximum therefore has 4 GiB of configured child capacity.
+  Contiguous shards are this workload's limit: interleaving the same uneven queries took 4 workers from 2.592 to
+  1.072 ms. **Rejected for now:** scheduling smaller jobs, which this balanced workload does not need.
+- **`parallel.map` over copied values** (2026-11-09, 2026-11-10). 16 coarse jobs 16.053 ms sequentially and 4.528
+  ms with 4 workers, 16.098 and 5.791 ms per batch over a scope of four. The first codec wrote each number through
+  a temporary buffer view, 78,475 of them per result: writing into one buffer the encoder owns took encoding a
+  real result from 10.001 to 1.225 ms, and 4 workers on the source-deps queries from 8.527 to 3.912 ms warm, still
+  above packed bytes, which that example's CLI keeps.
+
+- **Removed (2026-11-12),** with `parallel.map`, parallel Datalog and the `source-deps` example's batches over them,
+  to come back over isolates: `worker.c`'s 447 lines, six primitives, the shared view's object type and its two
+  branches in the JIT's byte paths, three libraries and their tests and page.
+
+## Isolates (2026-11-12, Apple M3 Max with 16 cores, against foreign functions in the program space)
+
+Step 3 of design D: isolates on OS threads over the builder's program, spawned by name, with one copier for
+arguments and messages, channels, `receive-any`, monitors, `kill`, the compile lock, installs by rendezvous, and
+publication hooks, which the grammar library uses. About 1,310 lines in `isolate.c`, comments included, and 350
+elsewhere, against an estimate of 850 in all.
+
+- **Parallel work:** `fib 32` eight times took 105 to 122 ms in sequence, 13 to 15 ms in one isolate, and 15 to 18 ms
+  in eight at once, with the machine at a load of 3.
+- **Messages:** a small message there and back 3.4 to 4.1 µs; a list of 40,000 elements, numbers, strings and reals,
+  there and back 3.1 to 3.4 ms.
+- **Spawning:** a spawn with a reply and the isolate's end first took 285 to 311 µs, nearly all in reserving and
+  releasing three 64 GiB heap regions: alone, reserving, touching and releasing 192 GiB took 202 µs, and 24 GiB 32 µs.
+  An isolate reserves 8 GiB a region, and the whole took 42 to 48 µs. What is left is mostly address space, clearing a
+  new stack and global slots, and starting a thread. **Not tried:** keeping ended contexts for new isolates.
+- **Channels:** a profile of 200,000 spawns, each leaving its reply channel open, showed the search for a free slot,
+  linear then. A free list replaced it. Such channels stay until their receiver ends, as the spec says; freeing a
+  channel once its receive endpoint is dropped would need the collector to track endpoints, as it tracks files.
+- **Defining beside isolates:** 200 definitions took 4.8 ms beside four busy isolates and 0.7 ms alone, about 20 µs a
+  rendezvous.
+- **Without isolates,** nothing in emitted code changes: the growth stub compares one more value, and compiling at a
+  first call takes a lock only once isolates exist. Benchmark suite, alternating with the build before, geometric
+  means 1.01 and 1.00 over two rounds, a 1.20 on one compile-pipeline row in the first round reading 1.01 in the second.
+- **Deadlocks found before running:** an isolate waiting for the compile lock, which the builder holds for a whole
+  rendezvous, counted as running, so the builder would wait for it for ever; it now waits inside a blocking region,
+  and the lock is recursive, as the builder collects while it holds it. An isolate starting during a rendezvous counted
+  as running too; it is counted from its first turn. An isolate clearing its interrupt just as the builder set it could
+  keep the limit the builder cleared, and frame checks would miss it, so the builder asks again every millisecond.
+- **The fix-up:** a name published while an isolate holds its own symbol for it must not give that isolate two symbols.
+  The isolate collects once with the fix-up on before anything published can reach it: at its next safe point, and as
+  it receives or interns, which may collect anyway.
+- **Handles print themselves:** an endpoint or isolate is an absvector whose first element is a tag. With the
+  primitive's name as a tag, printing one failed, as the printer calls an absvector's first element when it names a
+  function; the tags are now port functions that print them.
+- **A bug on the way:** a collection raised the count of function cells to cover cell 0, the reserved one, even in a VM
+  that had made none, and its next collection read a chunk that did not exist; `test_runtime` caught it.
+- **Checks:** 34 cases, 20 runs in a row, under a collection at every allocation (10 s), and under ThreadSanitizer,
+  which reports only the builder's writes of an isolate's interrupt and limit, the protocol Ctrl-C and the thread
+  ticker use.
+- **Rejected: letting `(fn F)` cross.** Made in the builder, it is a closure compiled into the builder's heap, which
+  the spec had crossing by pointer; that would need the builder's lambda forms in the program space. Passing the name
+  is enough, as the isolate gets the function with `fn` itself, so a function crosses by its name.
+- **Open:** a definition whose promotion failed stays in the builder's heap, where an isolate must not call it, though
+  none of 2,611 does with the libraries loaded.
+- **The name:** isolates, as what sets them apart is a heap, globals and a property list of their own, with values
+  crossing only as copies or shared immutable data, and the name does not tie them to OS threads. Rejected: process,
+  which `lib/process.shen` uses for the operating-system processes it starts, with its own `process.kill` and `make
+  test-process`; thread, the name of the global-lock feature they replace, which also suggests a shared heap; worker,
+  after the worker scopes they replace; actor, since messages go to channels, not to the isolate; fiber or task, which
+  suggest many cheap cooperative ones on one thread, a name kept for that if it ever comes.
+
+## Isolates made simpler (2026-11-12, Apple M3 Max, against the build without threads)
+
+The owner's decisions after step 3 (design D's spec, "Simplifications"), each taking machinery out:
+
+- **The program is fixed while isolates run.** Defining, foreign definitions and arities raise in the builder until
+  every other isolate has ended. Gone: the rendezvous, the blocking regions around foreign calls, C's release, stdin
+  and the compile lock, the re-asking every millisecond, and the publication counter. Few programs need to define
+  beside running isolates; one that does defines first, or waits for its isolates' ends.
+- **One table of symbols for every isolate.** At the first spawn the builder's own symbols are published, and from
+  then on a new name's symbol is made in the program space under a lock, by whichever isolate interns it; any
+  isolate numbers globals under the same lock. Gone: isolates' heap symbols, the fix-up collection, the per-isolate
+  dictionary of unnumbered globals with its sweep, and symbols crossing by name. **Cost:** no symbol is freed once
+  isolates exist. Two races ThreadSanitizer found in the lock-free lookup, on a test of eight isolates interning
+  and numbering 3,000 shared names each: a lookup re-read the empty entry where its probe stopped, which another
+  isolate could have filled with a different name, and without ordering; it now returns what the probe read. The
+  count of global numbers is read atomically by collections. With those, it reports nothing.
+- **`kill` at channel operations only.** A safe-point `kill` would need a loop check compiled into every loop once an
+  isolate exists, which cost 0.54 ns against 0.43 an empty loop turn on the Ryzen VM when threads needed it (under
+  "Threads"). A killed isolate now raises at its next send or receive, or before it starts, and is woken if it
+  waits; `ATTEND` and the recompiling at the first spawn are gone. A bug on the way: `send` checked only while the
+  channel was full, so a killed isolate sending into room went on; GC stress showed it.
+- **A definition's code holds only what the reader makes.** One holding a vector, closure or other value with no
+  syntax is refused rather than left in the builder's heap, where an isolate calling it would have crashed. So
+  function cells point only into the program space, and collections no longer scan them. Rejected: copying such
+  constants as read-only values, which would have needed the store check on every vector store. Native code's
+  `(const E)` follows the same rule.
+- **Grammars compile after the form that defines them.** Compiling at the end of the outermost load, decided first,
+  fails for a script, which is one load: an isolate it spawns would find loops not compiled, and the builder cannot
+  compile beside it. Compiling at definition, during macro expansion, comes before any of the file's functions exist,
+  as the kernel expands a whole file before evaluating it, so every guard calling one would lose its table. So a load
+  runs functions registered with `shen-jit.after-form` after each form, and the grammar library compiles there the
+  loops of rules whose forms have run. No guard in the libraries loses its table; two test grammars whose guards are
+  defined after them are now tested in place. Laziness had saved about 10 ms of an 80 ms load of the HTTP and JSON
+  libraries, 92 loops.
+- **Size and speed:** the runtime lost about 220 lines net, `isolate.c` going from 1,377 to 1,182. Benchmark suite,
+  alternating: geometric means 0.99 and 1.00 over two rounds. A spawn with its reply and end 47 to 48 µs against 49
+  to 52, a small message's round trip 4.1 µs against 4.2 to 4.3, a 40,000-element list's 3.17 to 3.20 ms against 3.37
+  to 3.45.
+
+## The HTTP listener on isolates (2026-11-12, Apple M3 Max with 16 cores, against the listener serving in turn)
+
+Step 4 of design D. `http.run` supervises, in its caller, an isolate for each connection, at most `max-connections`,
+given the accepted descriptor, which it alone then uses. A handler goes by name, `f` or `[f Arg ...]`, as closures do
+not cross, and stops its server with `(http.stop (http.current-server))`, a copy that holds the supervisor's channel.
+The supervisor asks a connection to stop by closing a channel the connection looks at, and kills those left once the
+grace has passed. The runtime gained `shen-jit.wait-any`, a wait on several receive endpoints with a time limit that
+receives nothing, and `shen-jit.check-kill`, which the I/O library's socket waits call between their slices of
+100 ms, so that a kill reaches a connection waiting on its socket. The listener has 387 lines, against 327 over
+threads in 0.7 and 233 in turn; `isolate.c` 77 more.
+
+- **Requests:** 64 from 8 Python clients, each on a connection of its own, in milliseconds, three runs each:
+
+  | Handler | In turn | One connection at a time | 8 at once |
+  | --- | --- | --- | --- |
+  | `GET /health` of the `sqlite-http` example | 9 to 13 | 10 to 15 | 12 to 13 |
+  | A handler computing `fib 25`, about 0.5 ms | 35 to 37 | 39 to 41 | 12 to 13 |
+  | `POST /counters/x`, a SQLite write | 26 to 29 | 32 to 35 | 75 to 150 |
+
+  A connection costs about 30 µs more, its isolate's spawn. Concurrent writes to one SQLite database wait for each
+  other in SQLite's busy handler, which sleeps between its attempts; that is the application's to arrange, with WAL or
+  one writer (below). Serving in turn, a client that stalls holds every other back until its own timeout.
+- **Found on the way: a supervisor that sleeps when full.** Waiting 50 ms between looks once `max-connections` were
+  open, as the listener over threads did, made each request at one connection at a time cost 52 ms, 3.3 s for the 64,
+  as the next connection waited for the sleep to end. So the supervisor waits on its channel and the connections'
+  monitors with `wait-any`, which returns as soon as one ends or tells, and polls the listener only while there is
+  room.
+- **Rejected: an acceptor isolate** feeding the supervisor accepted descriptors through a channel, which would let the
+  supervisor wait on channels alone and never poll: one more isolate, and the descriptor would cross twice, for no
+  gain in latency, as the poll returns as soon as a connection arrives.
+- **Rejected: the supervisor in an isolate of its own**, so that `http.listen` returns with the server running, as in
+  0.7. `http.state`, `http.stats` and `http.wait` would become requests and replies, and the program beside it could
+  not define anyway, as the program is fixed while isolates run.
+- **Rejected: counting failures from the monitors' reasons.** A connection that fails would have to end with an error,
+  which an isolate prints on stderr; it tells the supervisor's channel once instead, before it ends, so the
+  supervisor takes the messages after the ends it has seen.
+- **Foreign functions:** their address, found at the first call, is stored and read atomically, as connections in
+  several isolates may find it at once; they store the same value.
+- **`lib/handle.shen`** counts what its handles hold in globals, unbound in an isolate: it now starts each isolate's
+  count from nothing.
+- **Known:** a connection killed before its function has started leaves its descriptor open; only a grace of 0 can
+  kill one that young.
+- **Checks:** 43 listener cases, 15 runs in a row and 24 at once on a loaded machine, and under ThreadSanitizer with
+  the 42 isolate cases, which reports nothing. The listener's saved image passes under a collection at every
+  allocation. The `sqlite-http` example's test has its stalled connections back.
+
+## A write-ahead log for the `sqlite-http` example (2026-11-12, Apple M3 Max, against the listener on isolates above)
+
+Writes from connections in several isolates had become slower than serving in turn, so the example's database keeps
+a write-ahead log. 64 `POST /counters/x` from 8 Python clients, in milliseconds:
+
+| | In turn, rollback journal | Isolates, rollback journal | Isolates, write-ahead log |
+| --- | --- | --- | --- |
+| One connection at a time | 27 to 30 | 32 to 35 | 18 to 21 |
+| 8 at once, ten runs | 26 to 30 | 75 to 150 | 26 to 101, median 46 |
+
+Reads and `GET /health` are unchanged. The example's 32 concurrent increments took 8 ms, against 383.
+
+- **The log must stay open.** Each request opens a connection of its own, and the last connection to close
+  checkpoints the log and removes it: alone, a write took 2 ms with the log against 0.32 ms without, and 76 µs once
+  another connection held the database. `sqlite3_open` reads nothing, so the connection that the server holds while
+  it runs (`counter-app.await`) reads the database once.
+- **Rejected: `synchronous=NORMAL`.** It gained nothing measurable, 26 to 101 ms for the 64 at once, for a commit that
+  can be lost on a power loss.
+- **Left: concurrent writers.** SQLite takes one writer at a time and makes the others retry in its busy handler, which
+  sleeps 1 ms or more for a write of 76 µs, hence the spread at 8 at once. The fix is one isolate owning the database,
+  to which the others send their writes, which also holds it open; left for later.
+
+## Shared storage (2026-11-13, Apple M3 Max, against the write-ahead log above)
+
+Step 5 of design D: `(shen-jit.share X)` copies `X` into the program space through the copier sends use, where any
+isolate reads it by pointer and nothing changes it. A fragment is laid out in one run of the program space, taken
+under the lock that guards making symbols there, so any isolate can share; the spec's rule that only the builder may
+share data holding its own symbols went with the one table of symbols. 77 lines more in the runtime, and the copier into a
+heap and into the program space are one function now.
+
+- **Immutable by a header bit, not a range test.** The spec had every store test whether its address lay in the
+  program space: the space's bounds, a subtraction and a comparison on every `address->` and byte store. Bit 7 of a
+  header, above the type's four bits (twelve types), marks a shared vector or byte buffer instead. Stores already
+  test the header's whole low byte, so a shared one fails that and goes to C, which refuses it; reads test it through
+  a mask, now without bit 7, with no more instructions. `absvector?`, which loads one byte, and `=` on two objects,
+  which compares headers before calling C, take one instruction more each, and a loop keeping a buffer's base and
+  length in registers compares once more on entry. C refuses stores through `is_read_only`, `address->`, Prolog's
+  binding vectors and dictionaries, whose entries are pairs that only they change.
+- **Cost:** benchmark suite, alternating with the build before, geometric means 1.00 and 0.99, no group outside 0.91
+  to 1.04. `absvector read` read 1.07 in one round; alone, alternating four times, 30 million reads of three
+  elements took 76 to 77 ms on both, `=` on two equal lists of a vector 29 to 30 against 30 to 32 ms, and 50
+  million `absvector?` 49.9 ms on both.
+- **Sharing:** a list of 40,000 numbers, strings and reals took 3.2 to 3.4 ms to share. A spawn with it there and back
+  took 49 to 56 µs shared, against 6.2 to 6.4 ms copied each way.
+- **Found on the way:** `tests/source_reference.py` counts calls outside functions in three of the runtime's files,
+  which include `value.h`, so a `_Static_assert` there that the type field stays below the bit counted three times; a
+  comment holds the rule instead. Two of the new isolate cases waited for ever on an isolate that had failed, the
+  suite's documented way of hanging.
+- **Checks:** 54 isolate cases, under a collection at every allocation too, an image that keeps shared data shared,
+  and ThreadSanitizer on the cases and on eight isolates sharing 2,000 values each while making new symbols, which
+  reports nothing.
+- **C may still write into a shared byte buffer it is given:** the FFI's `bytes` has no read-only form, and refusing
+  shared buffers there would refuse sending a shared response body to a socket; the documentation says C must not.
+
+## A parallel map, and Tree-sitter in isolates (2026-11-13, Apple M3 Max with 16 cores, against `map`)
+
+First part of step 6 of design D. `lib/parallel.shen` is back with one function, `(parallel.map N F Xs)`: at most `N`
+isolates, each mapping `F`, a name or `[F | Args]` as the HTTP listener's handlers are, over a run of `Xs`, with a
+channel for its reply and a monitor for its end, so that an isolate ending without a reply raises rather than waits.
+105 lines with comments, against 0.7's worker scopes, saved images and value codec. The number of isolates is explicit, as
+0.7's worker count was: the runtime has no count of cores, and the right number depends on the work.
+
+- **Speed:** `fib 30` eight times took 35 to 47 ms with `map`, 5.6 to 6.4 ms with 8 isolates and 9.5 to 11.3 ms
+  with 4. Incrementing 10,000 numbers took 35 µs with `map` and 0.7 to 1 ms in parallel, copying the runs there and
+  back and starting the isolates.
+- **Tree-sitter:** a language holds its foreign entry's name, and the library called it through `eval-kl`, which an
+  isolate refuses; it calls it with `shen-jit.apply` now, so a language loaded in the builder parses in any isolate,
+  each parse making its own parser.
+- **Left for later in step 6:** Datalog in isolates, which compiles plans and kernels as it runs and keeps state in
+  globals and property lists, and with it parallel Datalog and the `source-deps` batches.
+
+## Fixed or adaptive join orders, for Datalog in isolates (2026-11-13, Apple M3 Max, `make bench-datalog`)
+
+An isolate cannot compile, and Datalog chooses join orders as relations grow, compiling a plan for each, so the plans a
+run needs depend on its data. Measured before deciding how isolates get theirs: the same build, `*adaptive*` on and
+off, two rounds of the main workloads and one of the ordering cases.
+
+- **The main workloads do not care:** closures, same generation, mutual recursion, triangles, the skewed join, the
+  kernel's call graph and analysis, and the demand queries are within run-to-run noise both ways, the sparse closure
+  74 to 79 ms adaptive and 76 to 88 fixed, with 2 plans fixed against 11 adaptive. Their rules have little to
+  reorder.
+- **Rules with many atoms do, in their bad written order:**
+
+  | ms | Fixed | Adaptive |
+  | --- | --- | --- |
+  | Chain, order a / b | 4.8 / 6.8 | 4.9 / 4.9 |
+  | Points-to small, order a / b | 277 / 112 | 85 / 112 |
+  | Points-to large, order a / b | 5,189 / 506 | 372 / 424 |
+
+  Fixed orders cost up to 14 times as much, as on 2026-11-07, when the order a rule was written in is the bad one;
+  adaptive runs compiled 46 and 61 plans for points-to.
+- **So:** fixed orders alone would cost isolates up to that on such programs. Any order of a rule's atoms gives the
+  same tuples, so an isolate can choose among the plans compiled for it and fall back to one of them, at worst the
+  fixed order, when the one it would choose is missing: correct always, adaptive when the builder has met the plans,
+  and fixed at worst.
+
+## Datalog in isolates (2026-11-13, Apple M3 Max, against the builder's adaptive runs)
+
+The rest of step 6's design, on the hybrid chosen after measuring fixed against adaptive orders (above). An isolate
+cannot compile, so `(datalog.share Name)` prepares a program in the builder and gives it as a shared value, its plans
+included, and `(datalog.use Shared)` puts it in an isolate's own property list.
+
+- **Preparing:** a run on no facts with no sizes to go by compiles the plan of every rule and of every variant the
+  schedule has; the whole rule's plan with no sizes is compiled for every rule too, with the kernels and closures of the
+  indexes the plans look up, and those that loading facts, `holds?`, records, keyed relations, lattices and
+  equivalences call, for each arity.
+- **Choosing:** an isolate takes the plan the sizes choose if it was compiled, then the same with no sizes to go by, and
+  otherwise the whole rule's: `datalog.add` runs variants for whichever relations grew, which no run on no facts plans,
+  and the whole rule over all tuples gives what a variant does, with more derivations. A query on columns no prepared
+  index has reads every tuple, and a query by demand the builder never asked runs the whole program.
+- **Closures made with `eval-kl`:** six places made a closure of a kernel by evaluating a lambda, which an isolate
+  cannot. Each now installs a named function once, with its arity, and takes it with `fn`, in the builder as in an
+  isolate; plan functions are taken with `fn` too.
+- **Points-to, order a,** whose fixed order cost 3.3 and 14 times the adaptive one:
+
+  | ms | Builder, adaptive | Isolate, fixed plans only | Isolate, the builder's plans |
+  | --- | --- | --- | --- |
+  | Small | 86 | 299 | 85 |
+  | Large | 388 | 6,367 | 408; 379 with plans met on the small facts |
+
+  Plans the builder met on the small facts served the large ones.
+- **The builder pays nothing measurable:** the Datalog workloads with the library before and after, alternating, two
+  rounds, are within noise; `nonlinear, dense` read 3 to 4% slower in both, and alone, four times each, 130 to 133 ms
+  against 129 to 138.
+- **Found on the way:** an add's variants and the classes of an equivalence, laid out with an index kernel of their
+  own, needed what a run on no facts does not make; 60 generated programs, run, added to, removed from and queried
+  in isolates against the plain definition, showed both, and pass now, as 300 did once, also with a collection every
+  1,000 words.
+
+## Datalog runs in parts, and source-deps batches, over isolates (2026-11-13, Apple M3 Max with 16 cores, against `datalog.run` and batches in turn)
+
+The last of step 6. `(datalog.run-parallel N Name Facts)` takes 0.7's partition, a program whose derived relations
+share a first-column key that every rule keeps, with no negation, aggregate, record, equivalence or keyed relation,
+and runs it in at most `N` isolates: the builder defines and shares once a copy whose rules hold only for a part's
+keys, each isolate runs it on every input fact and its keys' derived facts, and sends back its database.
+
+- **Kept apart, not rebuilt:** 0.7 rebuilt one database in the parent, remapping each worker's interned values and
+  building every hash table again, which held its whole-call gain to 1.45 and 1.2 times on the closure and the skewed
+  join. Here a part's database is bytes but for its indexes, which hold closures and which it clears, so it crosses as
+  a copy of buffers, hash tables included, and the parent keeps the parts: counts add up, membership and queries read
+  them all, or the first for an input relation, which each part has whole. `add`, `remove`, `explain` and `stats`
+  raise on it, as merging or proving across parts would bring the rebuilding back. About 230 lines, with comments.
+- **Whole calls,** facts in memory, best of three after a warm-up, two rounds, in ms:
+
+  | | `datalog.run` | 4 parts | 8 parts | 12 parts |
+  | --- | --- | --- | --- | --- |
+  | Sparse closure, 1,388,324 paths | 72 to 76 | 28 to 30 | 21 to 22 | 15 to 16 |
+  | Dense closure, 88,803 paths | 4.9 to 5.1 | 3.3 to 3.9 | 3.5 to 3.7 | 4.9 to 5.6 |
+  | Skewed join, 2,222,705 pairs | 84 to 87 | 35 to 37 | 35 | 25 |
+
+  4.8 and 3.4 times at 12, against 1.45 and 1.2 in 0.7's whole call. The dense closure is too small to gain.
+- **source-deps batches:** the graph's adjacency is shared once (0.1 ms for 40,000 nodes), and `parallel.map` runs a
+  batch's BFS queries over it; 0.7's byte protocol, worker image and value transport are gone: 245 lines, against
+  370. 256 queries over 40,000 nodes and 60,000 edges: 133 ms in turn, 42, 22 and 16 ms in 4, 8 and 12
+  isolates.
+- **A bug on the way:** the partition's reasons are strings, and a test with `cons?` for one let every program through;
+  the tests that expected nonlinear and negated programs to run whole caught it.
+- **And one the namespace suite found:** the standard library, which `make stlib` loads, has a `partition` of its own,
+  with which `datalog.partition` clashed there; the library shadows it, and `lib/parallel.shen` joins that suite.
+- **Checks:** 17 runs in parts against `datalog.run`, with integer, symbol and string keys, constants, derived facts
+  given and programs that run whole; the batch's 108 checks against an independent BFS, with 0 to 5, 32 and 64
+  isolates giving the same ordered output.
+
+**Writing source-deps batches** (2026-12-12, macOS arm64). The walk already counted the IDs
+it marked. Find the next mark with `bytes.find` and stop once the answer is full. Keep the
+sorted IDs as packed 32-bit integers through to the writer, which checks them and looks up
+each function as it goes. Previously the program built lists of functions for every answer
+before writing the first row. Single and batch reports now share the graph rows and their order.
+
+Median CPU time of six alternating runs of each saved executable, serial, with a 256 MiB heap
+cap on a busy machine, before and after the changes. For 3,000 queries over 12,000 functions,
+226.5 to 187.5 ms with no edges and 369 to 332.5 ms with chains of four. For 250 queries over a
+chain of 1,000, 277.5 to 263.5 ms. A runtime export with 471 queries took about 102 ms either way.
+The 221,874-row chain report now fits under an 8 MiB cap in turn and with four workers, where
+both ran out of memory before. All four reports matched byte for byte. Under 32 MiB, a batch
+of 4,096 queries hit the report limit instead of exhausting the heap and left the destination
+intact.
+
+## Large messages taken over, and what was left before pushing (2026-11-13, Apple M3 Max, against the commit before)
+
+- **A received large buffer is taken, not copied.** A fragment gives an object of 256 KB or more a block of exactly
+  its size, the same shape as a heap's large object, so the receiver takes the blocks of byte buffers and strings into
+  its list of large objects as they are, and copies the rest; room for both is made first, so that nothing collects
+  once a block is taken. Before, a big message was copied into the young heap and copied again by each collection,
+  and the builder gathering a run in parts collected to make room for each part's database, copying the earlier ones
+  again. About 60 lines. Runs in parts, best of three, three rounds alternating: the sparse closure in 12 parts 14.7
+  to 14.8 → 11.9 to 12.0 ms, the skewed join in 12 parts 25.6 to 27.6 → 20.1 to 21.0, and in 4 parts 28 to 29 → 26
+  to 29 and 35 to 37 → 32 to 33.
+- **Ideas weighed with Fable**, which ranked the same first: taking the blocks of an isolate that is ending too, so
+  that not even the sender copies, would cut peak memory more than time, as the senders copy in parallel, and needs a
+  new operation; left until a measurement asks. Rejected: reference-counted buffers shared by the isolates, as an
+  Erlang binary is, which would freeze the sender's buffer at a send, need atomics and help only buffers; keeping the
+  parts' databases in their isolates, which makes every query N round trips and ties isolates' lives to
+  collections; and shared storage that can be freed, which needs every collector to report what it reaches, and still
+  copies once.
+- **Rejected: trimming a part's tuples to those it has before sending.** Relations grow by doubling, but the hash
+  tables, which cannot be trimmed, are most of what crosses: the builder kept 39.0 → 37.4 MB for the sparse closure
+  and 77.9 → 70.4 for the skewed join, at the same times within noise.
+- **An isolate that cannot start tells its monitors.** Without memory for its context it set its monitors to none, so
+  whatever waited on it waited for ever; it now queues `[down P ended]`, laid out by hand as no heap is there to make
+  it in. Checked once with the context's creation made to fail by hand after 50 ms, so that the monitor came first.
+- **A kill before an isolate started** raised before its function ran, so what its argument held was never cleaned
+  up: the HTTP listener, at a grace of 0, could leave a connection's socket open. Now it raises at the first channel
+  operation or `check-kill`, as any kill does, and the special case is gone.
+- **Ctrl-C at a REPL running an HTTP server**, which the listener's page said stopped it as a failure does, was not
+  tested; tested, it returned to the prompt with the server still listening: an interrupt is raised again until the
+  REPL's handler is the innermost, so the supervisor's cleanup cannot finish. The page now says what happens, that
+  running the server again goes on, and that a stop then a run closes it, which a CLI case checks.
+- **Found by ThreadSanitizer:** a new isolate took the GC-stress setting from the builder's record while the builder
+  set it to 0 for a moment, receiving; runs in parts start isolates as the builder receives. Isolates now read the
+  builder's settings from the isolates' own record, written as they start.
+- **`docs/semantics.md`** still listed the removed workers' shared view; it describes shared values now.
+
+## The isolates branch against main (2026-11-13, Apple M3 Max, against 0.7)
+
+The whole of design D's six steps, timed once against `main` at 0.7, which each step had only been timed against the
+commit before it, so that small losses would not add up unseen.
+
+- **Benchmark suite,** two rounds alternating: geometric means 0.99 and 0.98, medians 1.00. No row was more than 3%
+  slower in both rounds. Faster in both: `vector create (big)` and `absvector create (big)` 0.80 to 0.81, `match
+  string (multiple clauses, matching)` 0.83 to 0.90, `string (long) prepend long` 0.92.
+- **Independent workloads,** seven rounds, medians in ms, 0.7 then the branch: the kernel's test suite 179 → 175,
+  its extension tests 31 → 30, installing the standard library 56 → 56, the contract examples 14 → 13, startup 4 →
+  4, and THORN 237 → 233 (set), 200 → 184 (L), 202 → 186 (schubert) and 242 → 221 (ec). Loading and compiling did not
+  get slower for promoting definitions into the program space, and THORN, which mostly runs, is 2 to 8% faster.
+
+## Images under a limit on address space (2026-11-13, CI's Linux jobs and Linux arm64 in Docker)
+
+The branch's first CI run failed one CLI case on every Linux job: `limited-address-space`, which starts the
+executable under `ulimit -v 2000000` and expects it to run, crashed. The program space reserves 8 GB, halving until
+the reservation fits, and its objects start an eighth of the way in; an image stored every pointer into it as an
+offset from its start, so with the 1 GB that fit there, every pointer into the objects, symbols' names among them,
+landed past where they were. macOS does not enforce `ulimit -v`, so it never showed there. An image now stores a
+pointer into the symbols with bit 62 set and one into the objects with bit 61, each from its own start, and its
+version is 5. It starts at 2 GB, 1 GB and 600 MB of address space, and `test-kernel` passes in the container.
+
+## A monitor after an end, GC stress and a leak in CI (2026-11-13, CI's Linux jobs, Linux arm64 in Docker and x86-64)
+
+The branch's second CI run failed in three places, none of them the program space.
+
+- **A monitor made after an isolate ended was told `ended`,** not why it ended, as its record kept no reason.
+  Every caller spawns, then monitors, so an isolate that ends in between loses its reason: on arm64 a joined Datalog
+  run of a small generated program finished in every isolate before the builder monitored the last, and the
+  builder took `ended` for a failure; under GC stress on static arm64, the isolates test of an uncaught error got
+  `ended` for "failing with 5", the builder being slow to monitor; `parallel.map` could have reported an error so.
+  An isolate's record now keeps why it ended, the symbol or the error's text, until it is used again, and a monitor
+  that comes after is told that at once; `ended` is left for one that could not start, or whose record is used
+  again. The isolates tests monitor an ended isolate again for each reason, which no timing decides; on Linux
+  arm64 in Docker they pass plain and under GC stress, and the parallel Datalog suite passed 30 runs of 30.
+- **The CLI's Ctrl-C server case under GC stress** took 40 s to load the HTTP libraries, past its waits of 10 s,
+  so its interrupt came before the server ran. It runs without GC stress now, as the other slow cases do.
+- **And in the third run, a leak,** which only the static x86-64 job looks for, as macOS's AddressSanitizer does not:
+  the KL eval cases start isolates, and destroying the builder's VM freed the program but not the isolates'
+  record, their table and channels, 6,640 bytes. They are freed with it now, if no other isolate runs, as none does
+  when a program ends; one that ran would still use them. Reproduced and checked with LeakSanitizer on Linux arm64
+  in Docker, then CI's whole static x86-64 sequence ran on an Ubuntu 24.04 container on a Ryzen 5 5600X.
+
+## What a review of the branch found (2026-11-13, Apple M3 Max, against the branch before)
+
+A review of the whole branch, by a second model reading it cold, found no flaw in the symbol table, channels,
+monitors, kill, global numbering, adoption or the Datalog joins' partition and termination, and these at the edges.
+
+- **Loop checks were per VM, but code is shared.** An isolate's context compiled every loop with an interrupt test
+  and without tail-call leaves, even in a script, where nothing sets the flag it tests. Whether loops test is now
+  the program's, set once the REPL catches Ctrl-C, when everything is compiled again: under the compile lock and the
+  lock under which isolates add to the program space, which the walk reads and which a REPL started beside running
+  isolates left unlocked. Code first called in an isolate, in a script, three rounds alternating: a counting loop
+  89 to 94 → 75 to 78 ms, a list walk 95 to 103 → 93 to 96.
+- **Ctrl-C did not reach a builder waiting on a channel,** as a signal handler cannot wake a condition variable: a
+  parallel map or a Datalog run in isolates left the REPL dead. The builder now waits in slices of 50 ms and
+  raises "interrupted" between them; a CLI case checks receive, wait-any and a parallel map.
+- **Isolates left behind.** `shen-jit.spawn-each` and `shen-jit.stop-each` start a call's isolates and stop them,
+  waiting for each to end, if one cannot start or the call's wait raises; the parallel map, runs in parts and joins
+  use them. Not for Ctrl-C, though: the interrupt is raised again at every function entry until the REPL's handler
+  has it, so no cleanup runs. The REPL's handler kills them instead: each input notes how many isolates had been
+  spawned (a counter that numbers them already, for gensyms), and an interrupt kills those numbered after it, which
+  a dozen lines of C and four in the port do; earlier inputs' isolates go on. A CLI case defines after an
+  interrupted parallel map, which raised while its isolates were left waiting. Running cleanups with the
+  interrupt held back would also close what they hold, but needs the interrupt kept apart from the checks that
+  raise it; not tried.
+- **Smaller holes:** a given endpoint is recorded with its generation, so one of a channel closed since cannot move
+  the channel that took its place; the builder's collection writes a constant slot of shared code back only if what
+  it holds moved, as an isolate may bind it meanwhile; `--save` beside running isolates writes under the lock under
+  which they add to the program space, so the image is whole.
+- **Joins judged by what they share.** The count of isolates went by every derivation of the last run, but only
+  recursive rounds are shared out: a non-recursive rule of 4 million derivations beside a small nonlinear closure
+  chose 8 isolates and four times the time. It now goes by the derivations and new tuples of recursive rounds,
+  which `fixpoint` counts: that program runs whole, 66.7 ms against 68.8 for the call that now runs it so.
+- **Simpler:** the test-only start of an isolate in the builder's VM went, with `vm->builder`, whose four tests are
+  the program's owner, and its 20 checks run in a real isolate; one map from address to copy for the copier and
+  promotion; wait-any's scan of endpoints is the helper for its waits; `alloc_large` makes room through
+  `vm_large_room`; an isolate's state is whether it ended; the symbol count for `SHEN_JIT_STATS` is computed, as
+  isolates made it stale. Left as it is: a shared check of "a function's name, or a list of one and its first
+  arguments" for the parallel map and the HTTP listener, which would add to the port's API for a dozen lines each.
+- **And ThreadSanitizer,** run on the isolates, parallel map and Datalog suites after these, found two reads of
+  how many globals are numbered, by an isolate starting, unlocked against an isolate numbering one: harmless, as the
+  start commits again under the isolates' lock, but now atomic. Then 12 runs of the Datalog suite and the others
+  reported nothing.
+- **Left from the review,** low: allocation failures that raise nothing or tell no monitor, a walk of the symbol
+  table on an error path outside its reading protocol, and copying a message in without the map, estimated at 20 to
+  35% of large structured messages and not measured.
+
+## The isolate and channel interface (2026-11-13, Apple M3 Max, against the branch before)
+
+The functions were `shen-jit.spawn`, `shen-jit.channel` and so on, named after the runtime rather than what they do.
+They are two namespaces of the image now, `isolate` (`spawn`, `self`, `kill`, `monitor`, `check-kill`, `share`,
+`spawn-each`, `stop-each`) and `channel` (`new`, `sender`, `give`, `send`, `receive`, `next`, `receive-any`,
+`wait-any`, `close`), over the same primitive. Two namespaces, as messages go to channels and not to isolates.
+
+- **Typed.** An isolate is of type `isolate`, endpoints `(receiver A)` and `(sender A)`, and results have datatypes.
+  A typed function crosses by its name, which typechecks as the function. The types are Shen source that
+  `shen-jit.initialise` evaluates as the image is built, as the tool that compiles the port's Shen source takes
+  definitions only; what the datatypes define is left off `shen.*userdefs*`, where the kernel had put it.
+- **System functions.** Published exports alone left them qualified inside a library's namespace, `channel.new`
+  becoming `http.channel.new`, as `shen-jit.*` needed `(use shen-jit)`. As system functions, as the kernel's are,
+  every namespace names them as they are. The plain types and the tags stay ordinary words, kept with `externals`:
+  as system symbols, no program could define a function named `receiver`, `sender` or `isolate`.
+- **The end of a stream.** A receive gave a marker that `shen-jit.end?` recognised, which a typed receive could not
+  give, a `(receiver string)` handing back a symbol. `channel.receive` and `receive-any` now raise "channel closed"
+  there, as they did on the next receive, which suits replies, whose count is known; `channel.next` gives `[ok X]`
+  or `[closed]` for streams. `channel.wait-any` gives `[ready R]` or `[timeout]` for an endpoint or `()`. The
+  primitive is unchanged; the port tests for the marker. A million sends and receives in one isolate took 47.5 to
+  50.4 ms before and 47.5 to 50.2 after, five rounds alternating, under a load of 2 to 7.
+- **Found by reading the documents against the code:** `lib/socket.shen` said a kill reached an isolate between its
+  100 ms poll slices, but only `lib/io-socket.shen`'s waits checked; an isolate killed while waiting in
+  `socket.accept` never ended. Its waits call `isolate.check-kill` now, and a case kills one there. The rest were
+  documents: the HTTP listener said Ctrl-C left its connections served, where the REPL kills them, and two
+  libraries said their cleanup ran on Ctrl-C, where the REPL's kill does it.
+- **Rejected:** `lib/isolate.shen`, keeping the image's names to the kernel's and `shen-jit.*`: every program that
+  spawns, and four libraries, would load it, and the REPL's Ctrl-C and monitors are the runtime's anyway. One
+  `receive` giving `[ok X]` or `[closed]` always: a pair for every message, and every reply taken apart.
+
+## The review's leftovers (2026-11-13, Apple M3 Max, against the interface above)
+
+What the review of the branch had left as low, and what reading the documents against the code found after it.
+
+- **Copying in by forwarding.** A message was copied into the receiver's heap through a table from fragment
+  addresses to copies, for sharing and cycles. The fragment is the receiver's and is freed next, so its objects
+  are forwarded now, as a collection forwards; a large buffer the heap took over is recognised by its block, marked
+  taken. Receiving 200,000 lists of a number and a string took 17.4 to 18.7 ms and now 5.0 to 5.7, best of 10, three
+  rounds alternating; 100,000 tuples the same; `parallel.map` over 8 isolates each giving 40,000 rows, whole call,
+  65 to 68 ms and now 46 to 50. The review had guessed 20 to 35%. It also takes away the table's own failure.
+- **Out of memory.** A spawn, `channel.new`, `channel.sender`, `channel.give` and `isolate.self` could give the
+  unraised failure of a constructor; they raise "out of memory" now, and `channel.new` frees its channel then. An
+  isolate whose down message cannot be made tells its monitors `[down I ended]`, laid out by hand, and if even that
+  cannot be made, closes them, where they waited for ever. A global gets no number unless its slot is committed in
+  every isolate, where a failed commit faulted later. The first spawn says "out of memory" for that, not that
+  isolates start in the builder.
+- **Smaller:** `cell_symbol`, for "undefined function" errors and backtraces in isolates, reads the shared symbol
+  table as `table_find` does; an isolate that ends the program with `SHEN_JIT_STATS` no longer counts the builder's
+  heap, which a census would collect while the builder may run; the builder's `vm_destroy` leaves the program to the
+  system while isolates run it, as it left their records; and generations start from a seed per run, so an endpoint
+  saved in an image matched the next run's first channel, and now raises "channel closed". A case each for the last
+  two.
+- **Not done:** a cheaper check of ended connections in the HTTP supervisor, which the review gave as mattering only
+  near 1,024 connections at once, the exceptional case.
+
+## One owner for the `sqlite-http` example's database (2026-11-13, Apple M3 Max, against the leftovers above)
+
+- **One owning isolate.** Each request opened a connection of its own, in its connection's isolate, and concurrent
+  writers waited in SQLite's busy handler, which sleeps a millisecond or more for a write of tens of microseconds
+  (above, "A write-ahead log"). The database now belongs to one isolate, which holds it open while the server runs and
+  does each request's work in turn: a handler sends it `[Job Reply]` and waits for `[ok Result]` or `[error Message]`.
+  A path alone still works, each job opening the database, as the in-builder tests use it; an export keeps a
+  connection of its own, which the write-ahead log lets it hold while the owning isolate writes. 64 `POST /counters/x`
+  from 8 Python clients, the same binary, two rounds alternating with the version before: one at a time 15 to 26 ms
+  before and 11 to 17 after; 8 at once, ten runs, 9 to 31 ms with a median of 13 to 15 before, and 6 to 7 with a
+  median of 6 after.
+- **A request waits on the owning isolate's end too,** through a monitor of it, so that one queued to an owner that
+  then ended raises rather than waits for ever; 64 writes from 8 clients took a median of 6 ms with the monitor and
+  without. The owner drops only "channel closed" from a reply's send, so a kill still ends it.
+- **Starting and stopping it.** `counter-app.open` and `counter-app.start` keep what they make, the stream, the owning
+  isolate, its monitor and the server, in a vector made first, by stores, which do not allocate, under one cleanup
+  that covers making the result too: before the owning isolate starts it closes the channel; after, it closes the
+  stream, which ends that isolate, and waits for its end once it is monitored; a server made is stopped and run, which
+  closes its listener before allocating anything, and the owning isolate is ended however that ends. Cases: a start
+  that cannot listen ends the owning isolate, and the cleanup given a live one and a server that never ran ends it and
+  gives back the port.
+
+**Sharing the counter queries** (2026-12-12, macOS arm64, SQLite 3.43.2 and 3.54.1).
+POST and PUT share the transaction that inserts zero if absent, updates the counter and reads
+it back with the same query as GET. The list and NDJSON export share the ordered SELECT and its
+limit. Each of the nine SQL statements now appears once. The request target, port and JSON error
+message can be read directly as strings, saving three conversions to byte buffers.
+
+Updating first and inserting only on a miss saved a few milliseconds per 2,000 database jobs,
+with little difference over HTTP. On a new counter this skipped an UPDATE trigger that rejected
+the write. An upsert returning the PUT input also gave 4 where a trigger had stored 5. The shared
+transaction preserved the order of writes and returned the stored value. In six alternating rounds
+on a busy machine with SQLite 3.43.2, 1,600 local HTTP requests took a median of 155 ms before
+and 158 after for POST, 157 and 154 for PUT.
+
+The old rollback test caught an undefined function. It now increments to the limit, checks that
+another increment fails, checks that a failed creation leaves no row, and writes again on the
+same connection. The HTTP test checks the 500 response and reads back the unchanged counter.
+
+## What reviews of the isolates found (2026-11-13 and 14, Apple M3 Max, each against the commit before)
+
+After the review of the branch and its leftovers, above, twelve more rounds: mostly another model, which traced each
+finding through the code, and a Fable review cut short, which reproduced two. Each finding was checked against the
+code and fixed, with a case that fails before where one could be made; none found a speed-up worth its code. By topic,
+with what was tried and rejected:
+
+- **Handles as an isolate ends.** What an isolate registers with `shen-jit.at-end` runs once as it ends; then what it
+  registers with `shen-jit.at-guards-dead`, the handle library's sweep, runs in rounds: a collection finds dead the
+  guarded pointers nothing reaches, and a release that uses another handle keeps it alive until it has run, so only
+  what dies is released, in that order, with the globals a release may read still there. The argument slots of calls
+  to C and the last error caught are cleared before each collection, the rounds go on while one finds a guard dead,
+  and what a release's own collection finds stays queued for the next round. What the globals still hold is left to
+  the system, as a program's is when it ends. Before it, all counted dead at once, oldest first, ran a release after
+  the one it used (`[inner outer]`); the hooks ran only inside the rounds, so never for an isolate with no guards; and
+  dropping the isolate's globals, so that the collector would order what they held, did too little and too much: the
+  argument slots of its last call to C kept a handle reached, which the forced last step then released out of order,
+  and releases run after the globals went lost what they read, as `mmap.close` lost `*os*` and never unmapped.
+  Rejected: ordering what is left by tracing which handles each release reaches, apart from the isolate's other roots,
+  a reachability pass of 60 to 100 lines for an isolate that ends holding handles in globals. Cases, each `[outer]` or
+  out of order before and `[outer inner]` after: a release that uses the inner handle, passes it to C, catches an
+  error naming it, or lets go of it and collects; and a hook with no guards runs, and handles a global holds are left.
+- **Monitors.** One is closed once told, so a second receive raises "channel closed": `isolate.stop-each` waited for
+  ever on one already read, which the cut-short review reproduced. One made while its isolate ends waits for the end,
+  and all are told in one hold of the isolates' lock, so a first one is never read while the isolate still counts as
+  running. One that cannot be listed raises "out of memory" rather than being told at once; one whose endpoint cannot
+  be made frees its channel; and closed ones leave their isolate's list, where the `sqlite-http` owner, watched once
+  by each request, kept one per request for its life.
+- **Races in the runtime.** `isolate.share` fills its room in the program space under the lock a save and the REPL's
+  walk hold; `h_compile` reads the native entry it returns under the compile lock, which the REPL's recompiling could
+  clear; a spawn reads the child's generation under the isolates' lock, as a child that ended at once could have its
+  record reused; the start and end functions, and the C API's names, are looked up once at the first spawn, as a
+  lookup could miss while another isolate grew the symbol table. A shared exception, whose message slot kept the text
+  `error-to-string` made, a pointer from the program space into a heap, is formatted each time. Isolates calling
+  `shen-jit.exit` at once each ran the end-of-program reports, so `SHEN_JIT_STATS` printed twice or not at all in 19
+  of 200 runs of eight; the first exit takes a lock it keeps until the process ends, and 200 printed once, which a
+  case runs 50 times. The profiler's report sorted the names of compiled code while an isolate compiling added to
+  them, and read samples a handler still running after the timer stopped could write: the names have a lock of their
+  own, as the report has no VM to take the compile lock with, and samples take their slots and store into them
+  atomically, the report sorting a copy of those stored; no crash was seen in 40 runs before or after. The curl
+  adapter's initialized flag, which two isolates' first calls could read and write at once, is atomic.
+- **Starting, and failures to allocate.** An isolate whose slots could not catch up with globals numbered meanwhile
+  ran on without them; it ends as one that could not start, as does one whose context cannot be made, its context
+  going before it is told ended, and both free the channels given to them. A spawn made the handle it returns after
+  the child ran, so a failure there left a child no one could stop; the handle is made first. Growing a root array or
+  a shared symbol table keeps the moved list of retired tables at once; promotion and interning give back the program
+  space, and the symbol slot, they took before failing, which a save and the REPL's walk read as pairs, and an image
+  would bring back as a second symbol; a message's large blocks and small objects are checked against
+  `SHEN_JIT_MAX_HEAP` together. Destroying the builder while isolates ran left its record pointing at the freed
+  context, which the next global's commit wrote to; the record lets go of it.
+- **Writes into shared storage.** `shen_vector_set` stored into a shared vector, which no collection scans, and a
+  dictionary checked only its own wrapper, so an unshared copy of a shared one's wrapper, made with `absvector`, could
+  change its buckets; both refuse now, on paths that already test their argument, and stores from compiled code are
+  unchanged.
+- **What a call starts, kept where its cleanup finds it.** `isolate.spawn-each` kept what it had started in its
+  arguments, and `parallel.map` and Datalog's parts and joins built on its result before their cleanup took hold, so a
+  failure to allocate in between lost isolates that would wait on each other for ever, and keep the program fixed.
+  Each keeps what it started in a vector made before the first spawn, by stores, under one cleanup that covers making
+  the result. Spawns that failed left the channels made for replies, and for joins the grid, until the builder ended;
+  they are closed. A join isolate that replied and ended before its monitor was made, its record then taken by another
+  spawn, is told `ended`, which the joins took for a failure though its reply was in; the monitor's isolate is matched
+  with the replies, and one that replied did its part. Tried: a test that lands an allocation failure in a gap, by
+  filling the heap under `SHEN_JIT_MAX_HEAP` and freeing a pair at a time, which failed four times, none after a
+  spawn, as the reserve kept for the error and the collection after it move the failure further than a pair; a hook to
+  fail the Nth allocation would do it, and is not worth its code for this.
+- **The HTTP listener.** A connection's stop channel was made before its socket was guarded, and neither closed on
+  every failure, and a running connection could go unlisted; a failure before the spawn closes both, and after it
+  kills the connection, and a monitor whose listing fails is closed. A connection's isolate set up its handler's state
+  before its socket became an endpoint, so a failure there left the peer open; it does so inside the endpoint now,
+  which closes the socket however it ends; another closer around `io.socket` would close the socket twice when making
+  the endpoint fails, as `io.socket` closes it then, and the number could by then be another isolate's. `http.run` of
+  a server stopped before it ran closes the listener and finishes before allocating anything, which a case checks by
+  the events channel it no longer makes.
+- **Ctrl-C and kills that waited.** Isolates take turns reading standard input under a mutex, which the one whose turn
+  it is held while it waited for input, so the builder, waiting on the mutex, saw no Ctrl-C until input came. One that
+  cannot have the mutex tries it every 10 ms, raising "interrupted", or "killed" in an isolate, between tries, and the
+  one waiting for input waits in slices of 100 ms while isolates exist, so a kill reaches it; output is flushed before
+  either wait. Keeping the mutex only around the buffer would need a second state, whose reader fills it, and a way to
+  wait on it. `socket.connect`'s wait for a pending connection checks for a kill each slice, and a kill at one address
+  is passed on rather than taken for that address failing. Cases: the REPL interrupted while waiting for its turn, a
+  kill reaching a reader without input, one reaching a pending connection, for which a listening socket stands in, and
+  one at the first of two addresses.
+- **Printing in isolates.** `shen.tuple`, `shen.pvar` and `shen.dictionary` had lambda forms but no arity, so an
+  isolate, whose `fn` makes forms from templates, could not print a tuple, a Prolog variable or a dictionary; their
+  arities are recorded.
+- **Left as they are.** On Windows a kill reaches an isolate waiting for standard input only once input comes, as the
+  read waits in `ReadFile`; ending it needs `CancelSynchronousIo` from the killing thread, with a retry around the
+  read and a race at its start to close, about 30 to 60 lines testable only on Windows, and the guide and the design
+  say so instead. In an isolate, `read-from-string` fails with "shen.*source-form-handlers* has no value" rather than
+  saying it is the builder's; that reader expands, which only the builder does. Freeing a channel whose receive
+  endpoint is dropped would need each heap to track its endpoints weakly, as guards are, and to free a channel once
+  none survives in its receiver's heap; but a channel can have two endpoints there, the receive endpoint and one
+  marked by `channel.give`, and must stay until a spawn takes the marked one, after which the child's copy must be
+  tracked: tracking in the collector, the copier and the channel table, for a leak that closing the endpoint, or the
+  receiver ending, avoids. It stays a documented limit.
+
+## Less code for isolates (2026-11-14, Apple M3 Max, against the commit before)
+
+Two reviews read the branch for size, not bugs, and found it proportionate to going from a global lock to parallel
+isolates, with about 250 lines to spare; what went is below, and the suites pass as before.
+
+- **Down messages, one way.** They were made in the ending isolate's heap and copied out, between two holds of the
+  lock, with an `ending` flag for monitors made in between, and laid out by hand only for an isolate that could not
+  start. They are all laid out by hand now, from the record that keeps why it ended, as a symbol or text, in one hold
+  of the lock that tells the monitors, frees the channels and marks it ended; an isolate that could not start ends the
+  same way, and so does a monitor of one that has ended. Monitoring what is not an isolate raises, where it gave
+  `[down X ended]`.
+- **Smaller pieces.** One `grow_array` for the doubling arrays, nine of them; a message's blocks keep their use alone,
+  as one larger than a block is alone in it, so a large string or byte buffer is found without a search; one scan of
+  endpoints serves receive, receive-any and wait-any; one `stopped` for a kill or an interrupt; promotion derives its
+  slot ranges from the code it copied, keeps one undo array, and ends through one function, which gives the foreign
+  path the undo it lacked; loading an image no longer rebuilds the list of free global numbers, which cells never had
+  either, at the cost of numbers dead at the save staying unused. With the down messages, the runtime is 152 lines
+  shorter, `isolate.c` 1,614 lines to 1,496.
+- **`isolate.spawn-each` takes the function to run over what it started**, inside its own cleanup, so that the vector
+  `parallel.map`, Datalog's parts and joins and the SQLite example kept for their cleanups goes, and no caller has a
+  gap between the spawns and its cleanup. `http.wait`, which since `http.run` supervises only gave `[pending]` before
+  it or the result it returned, is removed, and the listener's two 19-field server constructors became one.
+- **Grammar loops compile at their first call, or when `grammar.finish` is called.** A load ran hooks after each form,
+  through overrides of `shen.load-help`, `shen.eval-and-print` and `shen.work-through`, so that loops compiled as soon
+  as their guards' functions existed, for isolates, which cannot compile. They compile at their first call in the
+  builder now, and `(grammar.finish)` compiles what is still pending and prepares the reads that code names: a program
+  that parses in isolates calls it before it spawns them, and `http.listen` does. The three overrides,
+  `shen-jit.after-form` and `shen-jit.loading?` go. Loading the HTTP stack with JSON and grammars took 124 to 135 ms,
+  against 138 to 147 for the build of the sixth review's commit, alternating, six runs each. Tried first: a hook the
+  builder ran before each spawn, `shen-jit.before-spawn`. A saved image then carried its loops uncompiled, to compile
+  at each start, and the listener's image test, which loads one under GC stress, compiled them with a collection at
+  every allocation, taking 22 minutes instead of 50 seconds. Running the hook before a save as well would have needed
+  calls in `--save` and in `shen-jit.save-executable`, the first primitive to call Shen code; the explicit call needs
+  neither, and leaves it to the program. With `spawn-each` and `http.wait`, the port, the libraries and the example
+  are 102 lines shorter.
+- **Rejected:** always waking a channel's receiver, dropping `receiver_waiting` (15 lines, but an isolate blocked in a
+  send would wake for every message to any of its channels); receive-any in the port over wait-any and receive (one
+  more lock round trip a message); running Datalog's parts through `parallel.map` (a library dependency); dropping
+  parts mode (about 170 lines, but measured 3.4 and 4.8 times faster on the skewed join and the sparse closure); and
+  dropping the check that a definition can be promoted before any of it is (about 50 lines, leaving published symbols
+  and partial copies behind a refused one).
+
+## A balanced parallel map (2026-11-14, Apple M3 Max, against the map with one run for each isolate)
+
+`parallel.map` gave each isolate one run of `Xs`, so the map waited for the slowest run, however idle the others.
+It now cuts `Xs` into up to four runs for each isolate and sends an isolate the next as it replies, on a channel of
+its own that the spawn gives it; replies come back on one channel, with the monitors behind it, as before. Once a
+run fails no further run starts, and an isolate whose run failed ends; the first error in the order of `Xs` is still
+the one raised, as every run before a failed one was sent before it. 86 lines of code became 134, without comments
+and blank lines.
+
+- **Checked:** with 2 isolates, 16 elements and the first taking 100 ms, the isolate with the slow element ran 2,
+  its own run, where one run each gave it 8; the map took 0.101 s. A case in `tests/parallel.shen` checks it.
+- **A kill caught as `F` runs:** the first version went back to wait for a run after replying with the error, so an
+  interrupted map, which kills its isolates, left them waiting and the REPL could not define again; `tests/cli.sh`
+  caught it. Ending an isolate after a failed run fixed it.
+- **Timed** (the best of 5 in a process, three processes for each library in alternation): 64 elements, each
+  counting down from 100,000 times its value, took 33.9 ms with 4 isolates for rising values where one run each
+  took 47.9, 30.2 against 48.0 for falling ones, and 17.7 against 26.4 with 8 isolates; a plain `map` over the
+  rising values took 105 to 113 ms. 64 equal elements took 45.9 against 45.1, within the noise. Incrementing
+  1,000,000 numbers took 29.5 against 35.4 with 4 isolates and 29.4 against 30.3 with 8, probably because copying
+  smaller runs overlaps the isolates' work.
+
+## Typed isolates and channels (2026-11-18, Apple M3 Max, against the port before)
+
+- **Endpoints and reasons widened where expected.** The port's three widening rules, a receiver or a sender to a
+  `channel.endpoint` and a string to an `isolate.reason`, conclude in input mode, so they apply only where the
+  caller expects that type, as the libraries' outcome rules do ("Outcome rules that widen only where expected",
+  under the lowerer's "Declaration lookup and proof search"). A mixed list `[R S]` takes its element type from its
+  context, and `channel.close` still takes either endpoint. 300 fresh typed identity
+  functions after `grammar` took 59,400 inferences against 211,500, and the grammar client 18,299 against 48,722,
+  each counted from just before the typed source.
+- **Workers by name.** The spawn declarations gave the worker an arrow type, which accepted procedures the runtime
+  refuses and refused bare worker names; loading the typed isolate clients with checking on showed it.
+  `isolate.spawn` and `isolate.spawn-each` take an `(isolate.worker A)`, a name whose unary function's signature is
+  checked against the payload, and the rule leaves its conclusion open, so that a `let` can bind the worker before
+  the payload's type is known. It costs one inference more for each fresh definition, measured on 300 after `http`
+  or `grammar`, and the grammar client took 18,360 against 18,299. Fixtures refuse wrong payloads, closures,
+  function values and binary workers, and pass names through namespaces and local bindings.
+
+## Scopes over isolates (2026-11-21, Apple M3 Max, load about 3, against `spawn-each`)
+
+- **Why:** a bare spawn's isolate can outlive the call and the isolate that spawned it, and `spawn-each` stops its
+  isolates only when something raises: if `G` returns, they go on. `parallel.map` and the Datalog runs waited for
+  theirs by hand; other code had nothing to keep a call's isolates within it.
+- **Built:** `isolate.scope` and `isolate.spawn-in`, about 80 lines of the port's KLambda and nothing in the runtime.
+  The scope waits for its isolates once its function returns, kills the rest at the first failure, and on an error
+  kills, waits and raises the same. An isolate's end unwinds through its scopes, however it ends, so isolates
+  spawned only in scopes never outlive the isolate that spawned them, with no parent recorded anywhere. A server's
+  long-lived scope reads ended monitors when its entries double, keeping 100 sequential spawns under 32 entries. 2000
+  rounds of four isolates that return at once: 0.357 to 0.379 s through scopes, 0.370 to 0.389 s through `spawn-each`
+  with each monitor read, three rounds alternating, so the scope costs nothing next to a spawn.
+- **The `sqlite-http` example** lost its `Cell`, `kept` and `undo-start`: its owner is spawned in the caller's
+  scope, which ends it if the start fails, so only stopping a server already made is left to do by hand.
+- **Rejected: kills at any call, through the check Ctrl-C uses.** Clearing an isolate's `check_limit` would raise
+  "killed" at its next frame entry with no change to emitted code, so no cost on hot paths, and loops that only
+  tail-call would still run on. But a kill could then fall between a library's opening a socket, file or child
+  process and its handler for it, which `lib/` was written not to expect: kills land at channel operations and
+  `isolate.check-kill` only, as `lib/socket.shen` relies on. Making that safe needs a mask around acquiring, which
+  is more machinery than a faster stop after a failure is worth. Loop checks were rejected earlier ("`kill` at
+  channel operations only", above).
+- **Rejected: a second kill doing nothing,** to keep it from cutting a scope's wait short. An isolate that caught
+  the first kill could then never be stopped. The scope's wait catches a kill instead, tries the read again, and
+  raises "killed" once all have ended; a test kills twice while an inner scope waits for a counting isolate, and
+  fails when the wait gives up on the kill as `stop-each` does.
+- **Left alone:** `parallel.map` and the Datalog runs read their own monitors, to tell an isolate that ended without
+  replying, so a scope would add a second monitor to each isolate and remove no code. `spawn-each` keeps not waiting
+  when `G` returns, as code may hand its isolates out. Raising a failure in the scope's owner while its function
+  still runs would need the runtime to raise into the builder, which a kill does not reach; the owners here already
+  wait on monitors, so they see a failure as it happens. A parent recorded in the runtime would only police bare
+  spawns.
+
+## Small messages without a block (2026-11-22, Apple M3 Max, load 2.5 to 4.3, against main)
+
+From an outside agent's branch, reviewed and measured that day. Every fragment, the copy of a message between
+isolates, allocated a block of 4,096 words, 32 KB, even for a list of two numbers. A fragment now has 32 words of its
+own, used before any block, and an address map 16 entries before it allocates; copying a fragment in lays a list's
+spine out contiguously, in a loop rather than a recursion per pair. 1,000,000 sends of `[N N]` from an isolate to the
+builder through a channel of 64, best of 3: 0.674 to 0.211 s.
+
+- **Rejected: waking one sender per dequeue,** in place of all. It passed over a sender marked killed, and an isolate
+  stays marked once killed: one that catches "killed" and sends again, as handlers may, waited for good on a full
+  channel. A sender that took a slot without being woken also stays listed, so the one signal could go to it while
+  another waits. Waking all costs a spurious wakeup at worst, and the time above is the same either way.
+- **Rejected: reading `kill_pending` without the lock,** with atomic stores, in `sj_isolate_killed`, which input waits
+  call every 100 ms.

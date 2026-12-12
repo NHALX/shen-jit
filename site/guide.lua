@@ -2,72 +2,27 @@
 -- for Shen, so this marks what the page colours itself: a transcript's prompts and output, and
 -- comments. It also gives each document's page its title, and points links at the pages.
 
--- The documents with a page, and how a link that only names one reads there.
-local PAGES = {
-  design = 'How Shen/JIT works',
-  semantics = 'Shen/JIT semantics',
-  bytecode = 'Shen/JIT instructions and frames',
-  ffi = 'Calling C',
-  performance = 'Writing fast programs',
-  structs = 'Managed structs',
-  modules = 'Modules',
-  numbers = 'Numbers by kind',
-  floats = 'Arrays of doubles',
-  word = '64-bit words',
-  words = 'Arrays of words',
-  bignum = 'Bignums',
-  smt = 'Formulas over the integers',
-  prop = 'Property-based testing',
-  egraph = 'E-graphs',
-  refine = 'Conditions, proved',
-  option = 'Optional values',
-  result = 'Results',
-  buffers = 'Buffers and cursors',
-  bytes = 'Byte scans and conversions',
-  layout = 'Binary layouts',
-  codec = 'Binary codecs',
-  grammar = 'Grammars over bytes',
-  regex = 'Regular expressions',
-  io = 'Chunk I/O',
-  fs = 'Filesystem operations',
-  processes = 'Subprocesses and pipelines',
-  parallel = 'Parallel map',
-  ['tree-sitter'] = 'Tree-sitter bindings',
-  framing = 'Binary framing',
-  git = 'Local Git repositories',
-  hyperloglog = 'HyperLogLog++ sketches',
-  ['io-sockets'] = 'Socket I/O endpoints',
-  ['networking'] = 'Networking',
-  ['net-udp'] = 'In-memory IPv4 and UDP',
-  ['net-tcp'] = 'In-memory TCP',
-  ['net-tun'] = 'Linux TUN and TAP packet I/O',
-  deadlines = 'Operation deadlines',
-  ['http-head'] = 'HTTP head framing',
-  http = 'HTTP requests and responses',
-  ['http-streaming'] = 'Streaming HTTP responses',
-  ['http-listener'] = 'HTTP servers',
-  json = 'JSON',
-  datalog = 'Datalog',
-  curl = 'HTTP clients with libcurl',
-}
-local GROUPS = {
-  { label = 'Internals & performance', pages = { 'design', 'semantics', 'bytecode', 'performance', 'ffi' } },
-  { label = 'Language & types', pages = { 'structs', 'modules', 'numbers', 'floats', 'word', 'words', 'bignum', 'smt', 'refine', 'prop', 'egraph', 'option', 'result' } },
-  { label = 'Bytes & parsing', pages = { 'buffers', 'bytes', 'layout', 'codec', 'grammar', 'regex', 'json', 'tree-sitter' } },
-  { label = 'I/O & systems', pages = { 'io', 'framing', 'deadlines', 'fs', 'processes', 'io-sockets', 'parallel' } },
-  { label = 'Networking', pages = { 'networking', 'net-udp', 'net-tcp', 'net-tun' } },
-  { label = 'HTTP', pages = { 'http-head', 'http', 'http-streaming', 'http-listener', 'curl' } },
-  { label = 'Data & Git', pages = { 'datalog', 'hyperloglog', 'git' } },
-}
+-- The guide's level-two headings and the first link in each list item
+-- are the section names and pages in the navigation on every page.
+local PAGES, GROUPS = {}, {}
+for line in io.lines('docs/guide.md') do
+  local group = line:match('^## (.+)')
+  local title, page = line:match('^%- %[(.-)%]%(([%w-]+)%.md%)')
+  if group then
+    GROUPS[#GROUPS + 1] = { label = group, pages = {} }
+  elseif page then
+    PAGES[page] = title
+    table.insert(GROUPS[#GROUPS].pages, page)
+  end
+end
+
 local REPOSITORY = 'https://github.com/tizoc/shen-jit/blob/main/'
 
 local function escape(text)
   return (text:gsub('[&<>]', { ['&'] = '&amp;', ['<'] = '&lt;', ['>'] = '&gt;' }))
 end
 
--- A link to a document with a page goes there, the guide's being index.html, and any other into the
--- repository goes to GitHub, as the page is not next to it. A document's own links are relative to
--- docs/, and the guide's are to GitHub, so that each also works where it is read in the repository.
+-- Render local documentation links offline and send source links to GitHub.
 function Link(link)
   local path, fragment = link.target:match('^([^#]*)(#?.*)$')
   if path == '' then return nil end
@@ -95,24 +50,23 @@ function Link(link)
   return link
 end
 
--- Sibling pages in the same topic group, for the contents rail of a document page.
-local function group_nav(page)
+local function navigation(page)
+  local html = {}
   for _, group in ipairs(GROUPS) do
-    local found = false
+    local items, open = {}, ''
     for _, slug in ipairs(group.pages) do
-      if slug == page then found = true; break end
-    end
-    if found then
-      local items = {}
-      for _, slug in ipairs(group.pages) do
-        local cls = slug == page and ' class="here"' or ''
-        items[#items + 1] = '<li><a' .. cls .. ' href="' .. slug .. '.html">' .. escape(PAGES[slug]) .. '</a></li>'
+      local current = ''
+      if slug == page then
+        open = ' open'
+        current = ' aria-current="page"'
       end
-      return '<div class="siblings"><p class="group-label">' .. escape(group.label) .. '</p><ul>'
-        .. table.concat(items, '') .. '</ul></div>'
+      table.insert(items, '<li><a href="' .. slug .. '.html"' .. current .. '>'
+                   .. escape(PAGES[slug]) .. '</a></li>')
     end
+    table.insert(html, '<details' .. open .. '><summary>' .. escape(group.label)
+                 .. '</summary><ul>' .. table.concat(items) .. '</ul></details>')
   end
-  return nil
+  return pandoc.MetaBlocks({pandoc.RawBlock('html', table.concat(html, '\n'))})
 end
 
 -- A document's first heading is its page's title, as the guide's already is. In the page, the
@@ -139,12 +93,7 @@ function Pandoc(doc)
   end
   doc.meta.pagetitle = pandoc.utils.stringify(doc.meta.title)
   doc.meta.title = pandoc.MetaInlines(with_slash(doc.meta.title))
-  if doc.meta.page then
-    local html = group_nav(pandoc.utils.stringify(doc.meta.page))
-    if html then
-      doc.meta.siblings = pandoc.MetaBlocks({ pandoc.RawBlock('html', html) })
-    end
-  end
+  doc.meta.navigation = navigation(pandoc.utils.stringify(doc.meta.page or ''))
   return doc
 end
 

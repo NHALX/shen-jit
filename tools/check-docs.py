@@ -45,79 +45,32 @@ def strip_fenced_code(text: str) -> str:
 def main() -> int:
     errors: list[str] = []
 
-    # 1. Guide page registration across docs/, Makefile, site/guide.lua, and pages.yml.
-    docs_pages = {
-        os.path.basename(p)[:-3]
-        for p in glob.glob(os.path.join(ROOT, "docs", "*.md"))
-    }
-    expected_pages = docs_pages - NON_RENDERED_DOCS
+    # Each top-level page gets one entry in the guide's navigation.
+    pages = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ROOT, "docs", "*.md"))}
+    pages -= NON_RENDERED_DOCS
+    guide = os.path.join(ROOT, "docs", "guide.md")
+    with open(guide, encoding="utf-8") as f:
+        catalog = strip_fenced_code(f.read())
+    listed = re.findall(r"^- \[[^\]]+\]\(([\w-]+)\.md\)", catalog, re.M)
+    if len(listed) != len(set(listed)):
+        errors.append("docs/guide.md: duplicate navigation entry")
+    for page in sorted(pages - set(listed)):
+        errors.append(f"docs/guide.md: missing navigation entry for {page}.md")
+    for page in sorted(set(listed) - pages):
+        errors.append(f"docs/guide.md: unknown navigation entry {page}.md")
 
-    with open(os.path.join(ROOT, "Makefile"), encoding="utf-8") as f:
-        mk = f.read()
-    m = re.search(r"^GUIDE_PAGES\s*:=\s*(.+)$", mk, re.M)
-    if not m:
-        errors.append("Makefile: could not find GUIDE_PAGES")
-        makefile_pages: set[str] = set()
-    else:
-        makefile_list = m.group(1).split()
-        makefile_pages = set(makefile_list)
-        if len(makefile_list) != len(makefile_pages):
-            errors.append("Makefile: duplicate entries in GUIDE_PAGES")
+    history = os.path.join(ROOT, "docs", "development-log")
+    with open(history + ".md", encoding="utf-8") as f:
+        log_index = f.read()
+    logs = glob.glob(os.path.join(history, "*.md"))
+    for path in logs:
+        name = os.path.basename(path)
+        if f"](development-log/{name})" not in log_index:
+            errors.append(f"docs/development-log.md: missing link to {name}")
 
-    with open(os.path.join(ROOT, "site", "guide.lua"), encoding="utf-8") as f:
-        lua = f.read()
-    pages_m = re.search(r"local PAGES = \{(.*?)\n\}", lua, re.S)
-    if not pages_m:
-        errors.append("site/guide.lua: could not find PAGES table")
-        lua_pages: set[str] = set()
-    else:
-        entries = re.findall(r"(?:\['([^']+)'\]|(\w+))\s*=", pages_m.group(1))
-        lua_list = [a or b for a, b in entries]
-        lua_pages = set(lua_list)
-        if len(lua_list) != len(lua_pages):
-            errors.append("site/guide.lua: duplicate entries in PAGES")
-
-    groups_m = re.search(r"local GROUPS = \{(.*?)\n\}", lua, re.S)
-    if groups_m:
-        group_list = re.findall(r"'([\w-]+)'", "\n".join(
-            re.findall(r"pages\s*=\s*\{([^}]+)\}", groups_m.group(1))
-        ))
-        group_pages = set(group_list)
-        if len(group_list) != len(group_pages):
-            errors.append("site/guide.lua: duplicate entries in GROUPS")
-        for p in sorted(makefile_pages - group_pages):
-            errors.append(f"site/guide.lua: page '{p}' missing from GROUPS")
-        for p in sorted(group_pages - makefile_pages):
-            errors.append(f"site/guide.lua: unknown page '{p}' in GROUPS")
-
-    with open(os.path.join(ROOT, ".github", "workflows", "pages.yml"), encoding="utf-8") as f:
-        yml = f.read()
-    yml_pages = set(re.findall(r"-\s*docs/([\w-]+)\.md", yml)) - {"guide"}
-
-    for p in sorted(expected_pages - makefile_pages):
-        errors.append(f"docs/{p}.md: missing from Makefile GUIDE_PAGES")
-    for p in sorted(makefile_pages - expected_pages):
-        errors.append(f"Makefile GUIDE_PAGES: docs/{p}.md does not exist")
-    for p in sorted(makefile_pages - lua_pages):
-        errors.append(f"site/guide.lua: page '{p}' missing from PAGES")
-    for p in sorted(lua_pages - makefile_pages):
-        errors.append(f"site/guide.lua: unknown page '{p}' in PAGES")
-    for p in sorted(makefile_pages - yml_pages):
-        errors.append(f".github/workflows/pages.yml: docs/{p}.md missing from paths")
-    for p in sorted(yml_pages - makefile_pages):
-        errors.append(f".github/workflows/pages.yml: docs/{p}.md not in GUIDE_PAGES")
-
-    # 2. Every rendered sub-page must be linked from docs/guide.md.
-    guide_path = os.path.join(ROOT, "docs", "guide.md")
-    with open(guide_path, encoding="utf-8") as f:
-        guide_text = f.read()
-    for p in sorted(makefile_pages):
-        if f"{p}.md" not in guide_text:
-            errors.append(f"docs/guide.md: does not link to {p}.md")
-
-    # 3. Check all links and anchors in markdown docs.
     md_files = sorted(
-        glob.glob(os.path.join(ROOT, "docs", "*.md"))
+        logs
+        + glob.glob(os.path.join(ROOT, "docs", "*.md"))
         + [
             os.path.join(ROOT, "README.md"),
             os.path.join(ROOT, "AGENTS.md"),
@@ -126,8 +79,18 @@ def main() -> int:
         + glob.glob(os.path.join(ROOT, "example-apps", "*", "README.md"))
     )
     anchor_cache = {p: extract_anchors(p) for p in md_files}
+    # A section bookmark on the old landing page forwards the same fragment.
+    destination = ""
+    for line in catalog.splitlines():
+        item = re.match(r"^- \[.*?\]\(([\w-]+\.md)\)", line)
+        if item:
+            destination = os.path.join(ROOT, "docs", item[1])
+        alias = re.search(r'<a id="([^"]+)" class="section-link">', line)
+        if alias and alias[1] not in anchor_cache.get(destination, set()):
+            errors.append(f"docs/guide.md: missing bookmark target {os.path.basename(destination)}#{alias[1]}")
+
     rendered_paths = {
-        os.path.join(ROOT, "docs", f"{p}.md") for p in (makefile_pages | {"guide"})
+        os.path.join(ROOT, "docs", f"{p}.md") for p in (pages | {"guide"})
     }
 
     for md in md_files:
@@ -160,48 +123,14 @@ def main() -> int:
                 errors.append(f"{rel_md}: broken anchor '#{frag}' in '{rel_target}'")
 
         if md in rendered_paths:
-            if re.search(r"development-log\.md|overrides\.md", cleaned):
+            if re.search(r"development-log(?:\.md|/)|overrides\.md", cleaned):
                 errors.append(
                     f"{rel_md}: rendered document must not mention development-log.md or overrides.md"
                 )
 
-    # 4. Check docs/development-log.md Topics line covers every ## heading.
-    devlog_path = os.path.join(ROOT, "docs", "development-log.md")
-    with open(devlog_path, encoding="utf-8") as f:
-        devlog_lines = f.readlines()
-    topics_block = ""
-    h2_slugs: list[str] = []
-    in_code = False
-    for line in devlog_lines:
-        if line.strip().startswith("```"):
-            in_code = not in_code
-            continue
-        if in_code:
-            continue
-        if line.startswith("## "):
-            h2_slugs.append(slugify(line[3:]))
-    for idx, line in enumerate(devlog_lines):
-        if line.startswith("Topics:"):
-            j = idx
-            while j < len(devlog_lines) and devlog_lines[j].strip():
-                topics_block += devlog_lines[j]
-                j += 1
-            break
-    if not topics_block:
-        errors.append("docs/development-log.md: missing Topics line")
-    else:
-        linked_topics = set(re.findall(r"\(#([\w-]+)\)", topics_block))
-        for slug in h2_slugs:
-            if slug not in linked_topics:
-                errors.append(
-                    f"docs/development-log.md: Topics line missing '#{slug}'"
-                )
-
-    # 5. Check every .shenmod module in lib/ is mentioned somewhere in docs/.
+    # Library coverage comes from the published pages alone.
     all_docs_text = ""
-    for p in glob.glob(os.path.join(ROOT, "docs", "*.md")):
-        if os.path.basename(p) == "development-log.md":
-            continue
+    for p in sorted(rendered_paths):
         with open(p, encoding="utf-8") as f:
             all_docs_text += "\n" + f.read()
 
@@ -221,7 +150,7 @@ def main() -> int:
         return 1
 
     print(
-        f"check-docs: ok ({len(md_files)} markdown files, {len(makefile_pages)} guide pages)"
+        f"check-docs: ok ({len(md_files)} markdown files, {len(pages)} guide topics, {len(logs)} history files)"
     )
     return 0
 

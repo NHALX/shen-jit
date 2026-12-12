@@ -1,0 +1,197 @@
+# Platforms, releases, documentation and test infrastructure
+
+[Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
+
+## x86-64 and Linux (2026-11-03)
+
+Every suite ran in Docker (arm64 with gcc 15, x86-64 through Rosetta with gcc 14, from the release tarball), then natively on
+the Ryzen VM, in 214 s. macOS had hidden everything below. Timing is in the JIT and benchmark sections.
+
+- **Found in Docker:**
+  - glibc hides `clock_gettime` under `-std=c11`; x86-64 needs `-lm` for `floor`, which arm64 inlines.
+  - Two test programs read a value as an argument before another argument's allocation moved it, an order gcc on x86-64
+    evaluates in and clang does not. The runtime itself had no such order.
+  - `jit_destroy` left the call-site table and perf map allocated, which Linux's AddressSanitizer reports.
+- **Found only on the real machine:**
+  - The JIT could not start. glibc also hides `MAP_ANON` under `-std=c11`, so SLJIT mapped `/dev/zero` for its code, which
+    fails where `/dev` is mounted noexec, as on Ubuntu. Docker's `/dev` is not, so every container had passed. SLJIT is
+    now compiled with `_DEFAULT_SOURCE`.
+  - The profiler's `dladdr` needs `-ldl` before glibc 2.34.
+  - The kernel checks used `tee /dev/stderr`, which on Linux reopens a redirected log and truncates it.
+  - `check-generated` depended on a glob's order, which follows the locale where `/bin/sh` is bash, and reported drift
+    in unchanged files. It now uses C order.
+
+## Native Windows (2026-11-04)
+
+- **Toolchain:** gcc in MSYS2's UCRT64, which keeps one Makefile and the GNU tools, linked statically to need nothing installed.
+- **Rejected: MSVC.** The JIT's code does not depend on the C compiler, so users would see nothing, at the cost of a second
+  build system, replacements for GCC builtins and a second compiler to test. Worth reconsidering only to embed Shen/JIT in
+  a Visual Studio project.
+- **Rejected: WSL as the answer for users.** It means enabling a Windows feature and installing a distribution.
+- **No JIT change was needed:** the Win64 convention worked at the first run, and its eight saved registers give loops four
+  registers against Linux's two. Threads stay on pthreads through winpthreads.
+- **A failed save lost the executable** (2026-11-10). As `rename` does not replace a file there, `save-executable`
+  removed the old one before writing the new one, so a write that failed, on a full disk say, left neither. The new
+  file is now written whole and then moved over the old one with `MoveFileExA`. Untested: it needs Windows and a
+  full disk.
+- **A pipe read only at the end stops a child there** (2026-11-10, Windows 10, MSYS2 UCRT64, Ryzen 5 5600X). The
+  curl fixture's back-pressure check started its client with `stdout=PIPE` and read it only after the sink was
+  reached. A Windows pipe holds 4 KB, and a child printing more without a reader blocks: loading ffi, buffer, io
+  and curl printed 5,531 bytes before the libraries became namespaces and structs and 8,425 after, and only the
+  second stopped before its first request, so `make test-curl` failed on Windows from that push on. Linux and macOS
+  pipes hold 64 KB. The fixture now gives that child files. A test that waits on a child must read its pipes as it
+  goes, or not use them.
+- **What it found:**
+  - `select` works only on sockets, so the read of stdin waits by itself, without the lock.
+  - Ctrl-C runs on a thread of its own and ends the main thread's read with `CancelSynchronousIo`, only during a read:
+    cancelling a write would lose what was being written.
+  - `clock()` and `gettimeofday` tick once a millisecond, too coarse for rows of a few ms. `get-time` uses
+    `QueryPerformanceCounter` and `GetSystemTimePreciseAsFileTime`, 0.1 us between two reads. `get-time run` is elapsed
+    time there, as `clock()` is: the processor-time counter ticks only every 15.6 ms.
+  - `*os*` said "Unix" there until 2026-11-05.
+- **Tests:** every suite passes on Windows 10 from the tarball, GC stress included, but MSYS2's `kill` ends a native program, so CLI
+  tests that send a signal do not run. A driver through a real console (2026-11-05) saw Ctrl-C end `accept` and `recv` in 92 ms. It became `tests/ctrlc_windows.py`, 8 checks in 3.3 s on the Windows 10 machine, which CI runs too.
+- **Timing:** Windows 10 Pro with gcc 16 on a Ryzen 5 5600X, against the Linux VM it hosts: all rows 0.961 open and 0.939 sealed,
+  applications 1.10; the kernel test suite 309 ms against 277, startup 7 against 2.
+- **Its slower rows are a fixed cost per process.** Long application rows read 0.86 to 1.00; short ones at 1.2 to 1.7 lose 6 to
+  10 ms each. Allocating 39 MB per pass takes 10.2, 7.2, then 2.4 ms there and 4.3, 3.8, then 2.4 on Linux: first writes to the
+  semispaces, 16,000 small page faults where Linux has huge pages. A process that does nothing takes 2.3 ms against 0.26.
+- **Rejected for that cost:** a smaller starting semispace on Windows, which trades one payment for more collections; large
+  pages, which need a privilege a user must be granted.
+
+## Release builds, static linking, CI and the standard library
+
+- **Generated files ship only in tarballs (2026-11-03).** The repository stays free of 1.6 MB that changes with every lowerer
+  edit. `make dist` writes a 0.95 MB tarball that builds with a C compiler and `make`; `SHEN_SCHEME=false` shows nothing runs
+  Shen/Scheme. A manifest of the 51 generated files' hashes makes any other difference drift.
+- **SLJIT without its debug checks (2026-11-02):** runtime 307 to 225 KB, executable 1,030 to 948 KB, JIT compilation about 13%
+  faster (9,000 lambda forms, 34 to 30 ms). A first try compiled only `sljitLir.c` without them, so `jit.c` read the code size
+  at the wrong offset, as the compiler struct changes with those options. The profiler's test caught it.
+- **`make release` (2026-11-03)** strips the runtime before appending the image, which `strip` would drop: 0.96 MB against 1.0
+  on macOS and 2.07 on Linux, where gcc's debug information takes 1.1 MB. The code is the same.
+- **Static Linux, then both kinds (2026-11-04, 2026-11-05).** Linux release jobs were static at first. Static glibc `dlopen` works
+  but loads a second libc (`/proc/self/maps` shows it), and a library calling into a static executable gets `undefined symbol`.
+  So a static build refuses to load libraries, and says so. Release jobs became dynamic, built on an old glibc to run on newer
+  ones, with static ones beside them until they cost more than they give.
+- **Curl checks on static Linux (2026-11-08).** Both static CI jobs passed the 29 pure checks, then failed the library probe:
+  the shell searched for "a static build", while the runtime says "this static build". The probe now catches only the
+  static-build error in Shen and prints an explicit marker; other loading errors still fail. On Linux arm64 with gcc 10
+  in Docker on an M3 Max, the old harness fails and the new one skips native checks after all 29 pure checks pass, with
+  adapter compilation disabled and neither Python nor pkg-config installed. The 191 dynamic curl checks and fast tier pass
+  on macOS arm64; an intentionally missing native symbol still fails the probe.
+- **CI (2026-11-04).** One job makes the tarball, the only one to run Shen/Scheme, and each platform builds it with a C compiler
+  alone and runs every suite and GC stress. CI runners are not used for timing.
+- **CI was rehearsed** with actionlint, in containers and on the Mac, before any run on GitHub. That found the
+  `save-executable` bug below, and stray `\r` in five extensions' strings in the KLambda in use, unlike the 43.2 release and a
+  fresh build of its tag.
+- **Found later (2026-11-05):** release archives left out `lib/` and `include/`, so a binary could not have loaded `lib/ffi.shen`.
+- **A flaky test, not a lost Ctrl-C (2026-11-05).** `thread-survives-interrupt` failed under GC stress on two runners of one CI run, with one `interrupted` in `spin` and another in the expression after it, which could have been the runtime delivering one signal twice. It
+  was not: on Linux arm64 in a container of 1 to 3 CPUs, with up to 32 copies at once, all 287 rounds that sent more than one signal failed, and 472 of the 481 that sent one passed. The test's loop sent a second signal when the first had not shown in the output yet, and it reached the next expression. The
+  failures with one signal whose output was kept had it land early, once, as the wait for the REPL ran out under that load. The next expression now waits in a FIFO until the interrupt has been seen.
+- **Release notes come from the changelog, and releases start as drafts (2026-11-05).** `v0.1` went out at once, with GitHub's generated
+  notes, which with one commit are only a link to the tag. A release is now a draft that someone makes public by hand, and carries its
+  section of `CHANGELOG.md`, as Shen/Scheme's and the kernel's do. A tag with an empty section makes no release: those two fall back to
+  a line pointing at the file.
+- **A release job that checks `main`: rejected (2026-11-05).** One version failed at once if `main`'s run on the commit had not passed yet, which `v0.2` met when `main` and the tag were pushed together, and another waited for that run. Neither is needed: a tag only makes a draft, and whoever
+  makes it public can see `main`'s run.
+- **Tag runs leave out the heavy suites (2026-11-05).** In a run on `main`, GC stress took 176 to 312 s per job, the sanitizers 43 to
+  59 s and the mutated code objects 69 s, and a tag repeated them on the same commit. A tag's run now builds and runs the fast suites,
+  10 to 19 s, on what it publishes. `v0.2`'s tag took 2.2 minutes against about 8.
+- **bullseye moved to Debian's archive (2026-11-05).** The first run on GitHub failed both dynamic Linux jobs at `apt-get install`:
+  `deb.debian.org` still lists bullseye's security updates but answers 404 for their files, which `archive.debian.org` has. The jobs
+  use the archive rather than a newer Debian, to keep the executables needing only glibc 2.17, on both architectures.
+- **Two faults behind that, found by replaying the job in Docker (2026-11-05).** Without perl there is no `shasum`, so the build id
+  compiled in empty and the check that an image matches its build compared nothing: it now uses `sha256sum` where there is one. And
+  the test of `[]` looked up `cos`, but Debian's gcc drops an unused `libm`, and the runtime uses nothing from it on either
+  architecture: it looks up `strlen` now. The pinned images of `make test-linux` hid both, having perl and keeping `libm`.
+- **The guide became Markdown (2026-11-05).** A hand-written page beside a 550-line README said most things twice, each with details
+  the other lacked. `docs/guide.md` now holds them, pandoc renders it, and the README only points to it. It is read as GitHub's
+  Markdown, so that it reads the same in the repository and its anchors match. The tarball carries the page, so that every release
+  archive has it without each platform needing pandoc.
+- **Guide search anchors (2026-12-12, macOS arm64).** The index and the link checker both removed
+  punctuation before combining spaces. That lost a hyphen in `semantics--engine` for “Semantics & engine”.
+  They now share the heading rules and handle spaces first. Against 46 pages rendered by pandoc,
+  one of 337 search targets was missing before the change and all resolved afterwards.
+- **pandoc from its own release (2026-11-19).** Publishing the guide took 35 to 598 s a run, of which `make guide` took
+  2: the rest was installing Ubuntu's pandoc, `apt-get update` 20 to 33 s and the 26.9 MB package 11 s at best and
+  8 min 47 s at 51 kB/s at worst, from Ubuntu's mirror. The tarball job did the same on every push. Both now fetch
+  pandoc's own Linux release from GitHub, pinned with its hash in `tools/ci-deps.sh`, and pass it as `PANDOC`:
+  in Ubuntu 24.04 containers on an M3 Max, fetching took 2.8 s and rendering 1.5 s on arm64, 3.0 s and 6.8 s on
+  x86-64 under emulation. CI renders with 3.12.1, as here, where Ubuntu's was 3.1.3.
+- **The standard library is left out of the default image (2026-11-01), optional since 2026-11-03.** The names it exports become
+  system functions, so a program on it cannot define its own `take`. It also defines `min` twice, so it cannot be loaded sealed.
+- **`make stlib`** loads the kernel's precompiled `stlib.kl` and saves a binary: a 1.7 MB image, starting in 3.4 ms against 2.8.
+- **Found in its tests:** the first "typed code" test checked nothing. `load` decides whether to type check when it starts, so
+  `(tc +)` inside a file does not apply to the rest of it.
+
+## Differential testing of the primitives (2026-11-06, Apple M3 Max)
+
+Nobody had tried it, and an outside report had just found bugs past 1,062 eval cases. `tests/differential.shen` runs 81
+primitives over 114 values, with up to 18 ways to compile a call: constants, captures, a function value, a loop, handlers, as a
+branch's test, after a type test. `SHEN_JIT_SLOW_PRIMS` sends every primitive to `sj_primitive`, a few lines in the JIT,
+and the results must match; under it the 1,062 eval cases, the 154 of the kernel and the 157 contract examples pass.
+Then properties: `=` an equivalence that `hash` respects, the comparisons agreeing, and so on. 20.6 million checks, about a minute. `copy-bytes` has its own arguments, as five positions of every value would be too many, and copies within and between buffers are checked byte by byte against a model; a forward loop in place of `memmove` and an unchecked source range, both planted, failed.
+
+- **Found, in the first full run:** `absvector` at the heap limit gave handlers `[]`, as the C case returned without
+  raising, which `cons` also did there. A length from 2^56 lost its top bits in the header, a crash, in `absvector` and
+  `filled-vector`. `pvar` and `pvar-offset` count as allowed under a handler that is never pushed, and their errors went past it.
+  All three in paths the eval cases never took. Compiled code and C otherwise agreed on every check, on arm64 and
+  on x86-64 under Rosetta, whose results differ only in NaN's sign, and under `SHEN_JIT_GC_STRESS=1000`.
+- **Does it notice?** Planted: inline `<=` as `<`, `hd` without its jump to a quiet handler, and the 2^53 bug in `=`
+  (compared as doubles). All three failed, the last as "`=` is not transitive" and a differing hash, with nobody having
+  chosen those values.
+- **Against Shen/Scheme 0.54** (`make differential-scheme`, a report, as either may be wrong). The comparisons, `pos`, `<-address`,
+  `address->`, `cn` and the type tests match. Left: bignums against `integer overflow`, how numbers and opaque values print, `hash`.
+  Also `(/ 1 r)` with a real zero, an infinity there and an error here, which the semantics wrongly gave as the same,
+  now a contract deviation; `(* 0 r)` is an exact 0 there, as in Chez, even for an infinity or NaN, and a real here; and `(+ 0 -0.0)` is
+  -0.0 there. Its reader makes `1e200` an exact integer, so a value meant to be NaN or an infinity must be built from a real, or the differences are in the test: `(= 0 nan)` looked true there at first for that reason.
+- **Left as it is: integer division past 2^53.** Both operands round to doubles first, so `(/ 9007199254740992 9007199254740993)` gives
+  1.0, where Shen/Scheme gives the nearest double, 0.9999999999999999. Comparisons are exact because `=` broke without it; a
+  quotient 1 unit in the last place off breaks nothing that was found, and exact division needs 128-bit arithmetic.
+- **Pointers.** From `lib/memory.shen`, two blocks filled again for each value, so a call sees what the last one saw; a static build, which cannot load libraries, leaves them out. Each width at each offset of each length is checked against a model of the whole block, stores through read-only and killed pointers raise and change nothing, and copies go within and between blocks. `pointer->string` and `pointer->bytes` are unchecked by nature and `pointer-guard` holds what it is given, so those get a few checks in range and not the sweep. No bugs. An inline bound off by one, a dropped read-only check and `pointer-kill` leaving the address, all planted, failed.
+- **Not covered:** what needs a whole program around a call, as generated calls don't reach register allocation across a long function.
+
+## Differential testing of the overrides (2026-11-07, Apple M3 Max)
+
+The port replaces 50 kernel functions, and nothing compared them with what they replace, beyond what the kernel's suite happens to run and `tests/prolog-unify.shen` for the unifiers. `tests/overrides.shen` reads each definition from the kernel's KLambda, loads it renamed beside the override, and runs both over generated values: the 100 of the primitives' test, every byte in a name, 2,000 lists of bytes for the reader's rules, digits and exponents, files, random Prolog terms, random operations on dictionaries. 70,304 checks in 0.16 s, and 0.72 s for all of `make test-overrides`, which runs them again with `SHEN_JIT_SLOW_PRIMS`. Under `SHEN_JIT_GC_STRESS=1000` they pass in 81 s, which the target leaves out.
+
+A renamed definition calls the port's everything else, so a difference belongs to that function. Prolog variables and dictionaries are represented differently, so those functions are loaded whole with their helpers, each side builds its own terms from one description, and results print alike. A difference on purpose is a clause of `o.known`, with its reason, narrow enough to check the value where it can: a literal past the fixnum range must be within rounding of the real it should read as.
+
+- **Found and fixed:** `shen.record-and-evaluate`, copied into the port, lost the newline that ends the kernel's message "hd is not a legitimate function name". It is the one place the text differs, on a look at every pair of messages; the test itself does not compare them.
+- **Listed, as they cannot be reached or are as meant.** `integer?` raises "integer overflow" at 2^60 or more and on an infinity or NaN in the kernel's, which doubles a fixnum up to the number. `symbol?` is true in the kernel's of anything that `str` describes, as `#<procedure>` reads as a name, and `variable?` of a Prolog variable, as `Var3` does. `shen.misc?` is true of 35.5, between two codes, and takes bytes. `read-file` skips `#!`. `hash` refuses a real bound, as Shen/Scheme does, where the kernel's gives a real; and it takes a one-element absvector tagged as a tuple, which the kernel's cannot print to hash. `shen.dict` takes sizes and reals that the kernel's cannot allocate. `shen.compute-integer` and `shen.compute-E` give a real past the fixnum range, and 0.0 for what is not a number, which the reader never passes. `shen.compute-fraction-h` gives an exact number for a zero digit. `shen.make-prolog-variable` refuses what is no offset. `shen.bindv` and `shen.unwind` refuse a tuple, whose element 1 the kernel's takes for an offset. `shen.record-kl` lists a name twice if `shen.source` was removed by hand.
+- **In the kernel's own code:** a dictionary of size 1 has one bucket at index 3 and `hash` never gives 0, so the first access looks at index 4: `(shen.dict-> (shen.dict 1) a 1)` raises `<-address: 4 is not a valid index`. The port's has no such size, so the test starts at 2.
+- **The same in both, not an override's doing:** `(let F zero (fn F))` for a function of no arguments raises "zero is not a function", since `(F)` applies a symbol, as on Shen/Scheme. `(fn zero)` works, as the lowerer calls it by name.
+- **Does it notice?** Sixteen bugs planted in the port, one at a time, each failed: no undo in the unifier, no occurs check, a binding order swapped, `shen.deref` stopping at a pair, the gensym count, `shen.record-kl` always adding, a wrong exponent past the fixnum range in `shen.compute-integer` and in `shen.compute-E`, a zero digit's place lost in `shen.compute-fraction-h`, a missed code in `shen.misc?`, a missed `+` in `shen.<atom>`, the dictionary's count, `read-file-as-string` giving bytes, `fn`'s error as a value, what `shen.record-and-evaluate` returns, a dropped free-variable check. Three more broke the reader the test itself is read with: that fails too. A new override that the test does not name fails, as does a listed difference that no longer shows.
+- **Left out:** `shen.read-evaluate-print`, `shen.toplevel-display-exception` and `shen.x.launcher.main`, which read the REPL's input, display what reaches the top and end the process, as `tests/cli.sh` checks. `hash` at a bound below 1, where the kernel's never ends. Values of `hash`, which differ by design, so only its range. Running the rules together: `shen.<atom>` runs on the port's number functions, each checked alone.
+
+## A limit on every test's heap (2026-11-23, Apple M3 Max, 64 GB, macOS arm64)
+
+Bugs planted in two libraries as they were written, `smt` and `refine`, were run with a timeout that killed `sh` and left `shen-jit` under it allocating,
+and four at once ended in a kernel panic, twice: the compressor's segments ran out, with 62 swap files. Nothing had limited them:
+without `SHEN_JIT_MAX_HEAP` a heap grows to what it reserves, 64 GiB, and its area is five times what is live, so 12.8 GiB live is enough.
+
+- **Not a regression.** A program with 91 MB live peaks at 464 MB in 0.1 and 433 MB in 0.12. Physical memory was never considered.
+- **The limit is in the Makefile,** 1 GB for `test-%`, `check-lowerer`, `fuzz-native` and `differential-scheme`, and not for benchmarks.
+  A variable set for a pattern of targets reaches what they run, their prerequisites and a `make` within: a shell in place of make's
+  saw it in every line of 18 test targets and in none of 6 that time something (GNU make 3.81). `native_fuzz.py` sets 256 MB, as
+  what it runs is mutated, and `curl.py` kills what it stops waiting for.
+- **Room to spare.** `test-core` and `test-libs` pass at 256 MB too. At 1 GB the stress suites and the fuzzer pass as well.
+- **Does it stop one?** A program that keeps everything it makes ended in 0.9 s, at 2.2 GB, with "out of memory". A process peaked at
+  2.2 to 2.8 times the limit, from 64 MB to 1 GB.
+- **A limit does not end a loop.** One planted bug, whose tests trap errors, ran past 25 s at 256 MB. Only killing its process group ends it.
+- **CI stays without one,** to run what people run. With any limit, however far off, a large object takes its words from the area's
+  room (`vm_alloc_object`), so collections come at other times: not only near the limit.
+- **Left for later:** a default from physical memory, which every isolate would have for itself, and an area that grows by less
+  than five times for a large heap. Neither was measured.
+
+## Organizing the guide and development log (2026-12-12, macOS arm64)
+
+The guide had grown to 1,459 lines, with installation, examples, API tables and contributor
+instructions on the same page. Its topic list now supplies the sidebar on every page. New
+topics have one entry in Markdown. The site keeps the previous page names and routes old
+front-page bookmarks to the sections that moved. Search and navigation still work from a
+release archive without a server.
+
+The development log had 10,916 lines. Its index keeps the topic headings and measurement
+conventions. The entries now live in files grouped by subject so a reader can follow a single
+line of experiments or search the entire directory.

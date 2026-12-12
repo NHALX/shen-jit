@@ -217,7 +217,7 @@ shen-jit eval -m datalog -m io/file -l deps.shen -l imports.shen
 ```
 
   After what `deps.shen` prints, this prints `#<result.ok 8>`, the bytes written, and the facts read back, in no particular order.
-- **Isolates:** an [isolate](guide.md#isolates) cannot compile, and a run compiles its plans as it goes, so the builder
+- **Isolates:** an [isolate](isolates.md) cannot compile, and a run compiles its plans as it goes, so the builder
   prepares a program for isolates and shares it. `(datalog.share Name)` compiles the plan of every rule with no sizes to
   go by, the variants a run uses too, and what loading facts, queries, records and keyed relations call, and gives the
   program, with every plan made so far, as a shared value. An isolate passes it to `(datalog.use Shared)`, which gives the

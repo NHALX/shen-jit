@@ -164,7 +164,7 @@ the rules the typechecker has to try.
 
 ## The libraries and tools
 
-Each library in `lib/` is a module, its descriptor beside its sources (the guide's [Libraries](guide.md#libraries)
+Each library in `lib/` is a module, its descriptor beside its sources (the guide's [Libraries](libraries.md)
 lists them): a library of several parts is a directory, such as `http/server`, and a module can have several
 sources, as `buffer` has `buffer-view.shen`, `buffer-typed.shen` and `buffer.shen`. Each tool in `tools/` that
 uses them has a descriptor of its own, so that it runs as `shen-jit script tools/fs-copy.shenmod SOURCE DESTINATION`.
@@ -184,7 +184,7 @@ a function of no arguments:
 ```
 
 `shen-jit build app/app.shenmod -o hello` loads it, and what it requires, then writes an executable, `hello`, as
-[`shen-jit.save-executable`](guide.md#saving-a-program) does, which runs `app.main` with its arguments in `*argv*`.
+[`shen-jit.save-executable`](programs.md#saving-a-program) does, which runs `app.main` with its arguments in `*argv*`.
 
 - **The file** is the last part of the module's name in the current directory, `app`, or `app.exe` on Windows;
   `-o OUTPUT` names another, as it must when the descriptor is in a directory of that name, as `app/app.shenmod`
@@ -224,7 +224,7 @@ which apply macros. If the entry point can reach any of that, the build fails an
 shen-jit: closed build: app.main -> app.settings -> requires eval
 ```
 
-What a library compiles only in the builder, as [an isolate cannot](guide.md#isolates), it does not compile in a
+What a library compiles only in the builder, as [an isolate cannot](isolates.md), it does not compile in a
 closed program either: `(shen-jit.builder?)` is false there. A program's [grammars](grammar.md), and so `json` and
 `http`, are compiled before it is saved. `datalog` finds the functions it makes by names it computes, and cannot be
 in a closed program.

@@ -6,7 +6,7 @@ direction. Input and output are newline-delimited JSON (NDJSON). The analyser us
 
 ## Run a report
 
-Start with [the extractor's directory example](../source-facts/README.md#extract-a-directory)
+Start with [the extractor's directory example](../../example-apps/source-facts/README.md#extract-a-directory)
 or an existing `facts.ndjson`. From the checkout or source tarball root, run
 
 ```sh
@@ -77,7 +77,7 @@ declarations. Their matching policy is `caller-id-local-then-declared-external`:
 also requires an external declaration of that name preceding the call in the caller's preprocessed
 input. A late, internal or missing declaration blocks the global guess. Same-unit candidates still
 take precedence. These are name/declaration checks, without C type compatibility or block scope.
-See [configured extraction](../source-facts/README.md#configured-translation-units)
+See [configured extraction](../../example-apps/source-facts/README.md#configured-translation-units)
 for database requirements and toolchain limits.
 
 The reader rejects mixed raw/configured exports and different configuration labels in one input.
@@ -111,7 +111,7 @@ forward/reverse integer adjacency indexes, then run independent queries:
 ```
 
 The queries run in turn by default (`--workers 0`), and with `--workers N`, from 1 to 64, in at most that many
-[isolates](../../docs/guide.md#isolates), through `parallel.map`. Parallel execution is explicit; there is no
+[isolates](../../docs/isolates.md), through `parallel.map`. Parallel execution is explicit; there is no
 automatic threshold.
 
 The query file is NDJSON, in the desired answer order:

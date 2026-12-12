@@ -1,0 +1,448 @@
+# Lowering, bytecode and inlining
+
+[Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
+
+Terms used below. Before → after numbers and bare ratios compare a change with the build just before it, unless the
+entry says otherwise, and a ratio is new time over old, so 0.76 is faster. The campaign is an earlier prototype's
+benchmark set of 156 timed rows: canonical micro-benchmarks, and "other drivers" for calls, applications and Prolog.
+"× Shen/Scheme" is a multiple of the campaign's recorded Shen/Scheme time. Open code can be redefined; sealed code
+cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install loads the standard library.
+
+## Bytecode and lowering rules
+
+- **Wide closure captures** (2026-11-19, macOS arm64). The loader accepts up to 4096 captures using the existing
+  bytecode representation and encodes the operands of `closure` and `prim` in one pass. With the raised cap
+  in both builds, the median of five alternating runs of 40 installs of a 4096-capture code object went from
+  93.02 to 0.57 ms. **Rejected:** switching the lowerer's capture list to a dictionary after 24 entries. The
+  median of three alternating runs of capture bookkeeping for 400 builders with 257 entries went from
+  89.31 to 6.32 ms. Loading, calling and collecting a generated Shen closure with 4096 distinct captures took
+  about 2.20 s in both builds, so the lowerer keeps the ordered list.
+
+- **Register bytecode, lowerer in Shen** (design, 2026-11-01). An earlier bytecode VM's profiles had constant, stack and global traffic
+  dominating retired instructions, so the JIT's only input is register bytecode with resolved slots and literal
+  operands, with no interpreter. The lowerer emits symbolic Shen lists that C encodes by name, so no encoder is
+  generated. Semantic decisions stay in Shen: that VM had removed a C pass that found match plans in bytecode.
+- **Constant operands** (2026-11-01, Apple M3 Max, campaign). A literal used to be copied to a slot and read back.
+  Overall 1.14 → 1.00 × Shen/Scheme.
+- **Tail-call arguments in place** (2026-11-01, Apple M3 Max, campaign). A named tail call uses window 0, so each
+  argument goes straight to its parameter slot. 0.93 → 0.85 × Shen/Scheme open, 0.89 → 0.77 sealed.
+- **Closures removed by rule** (2026-11-01, Apple M3 Max, campaign). `((lambda X Body) A)` is a `let`: a call to
+  another package's function 23 → 2.2 ns. A freeze thawed once becomes its body: `lexical-known thunk` 8.5 → 2.7 ms
+  (Shen/Scheme 1.1). The factoriser's `GoTo` freezes become labels when every thaw is in tail position.
+- **Calls with all arguments at once.** Rejected on 2026-11-01: closures linking to parents, or multi-argument calls,
+  looked like a large change for one row at 2.6 × Shen/Scheme. Done on 2026-11-02 in a smaller way (Apple M3 Max): a
+  lambda returning lambdas, lowered at runtime, gets a second copy of its innermost body, at most 400 nodes. `lambda
+  with many arguments` 14.9 → 2.5 ms (Shen/Scheme 6.5, earlier prototype 7.8), image +6.8 KB. Stage 0 code gets none:
+  the kernel does not apply its own chains that way, and it would have added 35 KB.
+- **List literals as constants** (2026-11-02, Apple M3 Max). `list equality (true)` 0.326 → 0.107 s (earlier prototype
+  0.108). Lists of 64 nodes or more stay code, or the kernel's start-up tables would be kept alive by their code.
+- **Packed bytecode** (2026-11-02, Apple M3 Max). Variable-length integers, where 16-bit operands had been the earlier
+  idea. Kernel bytecode 3.9 times smaller, image 1.22 → 0.70 MB, startup and benchmarks unchanged.
+- **Calls through `fn`.** Sealed F became a direct call (2026-11-01, Apple M3 Max, campaign: 3.1 ms sealed against
+  23.8 open). For open F a cache per call site was rejected, as it needs a hook in `put`. An inline arity test did it
+  instead (2026-11-03, Apple M3 Max): `cross-unit-global-unary-ordinary` 18.1 → 2.7 ms (earlier prototype 1.7).
+- **Checking normalization's output** (2026-11-07, Apple M3 Max). `check-lowerer` checked only the code objects, so a
+  bug in normalization showed only if it made bad bytecode. It now also checks, for every definition it lowers and every
+  unit case, that `norm` gives the emitter's language: only its nodes, of their shapes, `apply` with at most one argument,
+  each variable bound where used, a bound name never a constant, primitive arities. 35 lines in `check.shen`, on 954
+  definitions; the run's 0.9 s of user time did not move. Planted bugs, with the stage 0 output made again by the same
+  mutant so that only the checks judge: a binder left out of `bound-now`'s scope, which turns its uses into symbol
+  constants, passed every old check and failed 6 definitions here; a two-argument `apply` and a `trap` handler outside
+  its variable's scope passed the structural and dataflow checks and failed only a unit's expected output, and here; an
+  unbound variable and a wrong primitive arity were already failing as a stray `capture` and a bad `prim`. A misshapen
+  node makes the emitter loop, so the check cannot report it before stage 0 hangs.
+- **Seven rewrites that lost scope or order, found by a review** (2026-11-10). Each turned valid KLambda into code
+  that ran and gave another value, in shapes the kernel never makes, so neither the structure checks nor the suites
+  could see them: the combined entry of `(lambda X (lambda X X))` bound the outer X last; sharing the factoriser's
+  selectors moved a then branch inside a condition's `let` of a name it used; `deref=` dereferenced the first term
+  after evaluating the second; a query's Lock, Key and Cont moved inside its B, L and K; a frozen argument went in
+  through a parameter the body bound again; thaw substitution went inside literal lists; and integer arguments were
+  substituted as if a parameter named `lambda` were the binder. Each now falls back to the plain lowering, with an
+  eval-kl case that failed before. The kernel's lowered code is byte-identical: only `lower.shen`'s own output moved.
+  - **Walkers that took a node's tail for a node** (2026-11-10, a review of emission). Twelve functions over
+    normalised code recursed into a list's tail as if it were a node, and a tail can look like one: that of
+    `[lambda apply Body]` is an `apply`, that of `[lambda var X]` a variable, and that of `[call var Args]` too.
+    So with a parameter or a function named like a node tag, a thaw was substituted into a lambda's parameter, a
+    capture was missed and a closure read a slot already overwritten. They visit a node's parts one by one now, and
+    `vars-of` and `reads?` stop at constants. The kernel's lowered code is byte-identical.
+  - **Then two more** (2026-11-10). A query's vector went back to the pool while a `freeze` in it could outlive the
+    query and read it. Refusing every `freeze` would have ended pooling for nearly every query, so one is allowed only
+    where the Prolog compiler puts a continuation: the last argument of a call after the query's own B, L and K. Every
+    kernel query still pools (its lowered code is byte-identical), and so does a `defprolog` query compiled at run time.
+  - **Documented, not changed:** `((fn F) A1 ... An)` for an open F that takes fewer than n arguments evaluates every
+    argument before applying F to A1. Shen/Scheme applies it first: 1 against 0 for a `defun` whose call reads, as
+    its second argument, what applying F to the first set. Code compiled from Shen gave 1 on both, a call to a
+    function defined later included. Applying in order would mean lowering each argument twice, once for the named
+    call and once for the curried one, on every open `fn` call; `docs/semantics.md` lists it as a deviation instead.
+    And a variable named like the lowerer's own, `shen-jit.lower.arg1`, can be captured: those names are the lowerer's.
+- **An `if` in a test** (2026-11-14, Apple M3 Max, against the build before, three alternating rounds, best of 5). An
+  inlined call's guard is an `if`, which `test` did not take, so a predicate inlined as a test made a Boolean that was
+  tested again: 9 of the 26 instructions of `(if (view? V) ...)`. Its branches are now tests themselves, as those of
+  `and` and `or` are. 10,000 passes over 1,000 values: a predicate of two tests, `(and (integer? X) (< X 10))`,
+  33.5 → 23.4 ms, and 29.3 → 23.4 with the code shifted by four unrelated definitions; a struct predicate
+  19.1 → 18.7 (19.4 → 18.5 shifted); a struct pattern 21.3 → 21.0. The independent workloads were within 1%, THORN
+  schubert 0.96, and the benchmark suite 1.00 to 1.01 over four rounds; its equality rows that moved by 3 to 5% compile
+  to the same bytecode as before, so they moved with placement.
+  - **Constant branches stay values.** At first a constant branch was a test too, a jump for `false` and nothing for
+    `true`, which made `not` two jumps. `(not (number? X))` then went 14.2 → 15.4 ms: the JIT already follows the
+    Boolean `not` makes to the one jump it takes, where a test, with no jump-if-true, needs a jump over a jump.
+- **Linear call and thaw checks, and registers given back** (2026-11-22, Apple M3 Max, load 2.5 to 4.3). From an
+  outside agent's branch, reviewed and measured that day. Whether code keeps nothing across a call was a forward
+  search from each call with a limit of 4,000 instructions, past which code was made boxed; one backward pass gives
+  the same answers within the limit, on 85,000 generated sequences, and the exact one past it. `thaws` no longer
+  counts the thaws of a frozen binding's own variable when its code does not mention the one asked about, which was
+  exponential on `share`'s chains of `[let G [freeze Else] ...]`. The helpers that compute a register give back what
+  their operands took in the other bank, and an `if` to a register goes through `into-if`: four functions in `net/tcp`
+  use fewer word registers, and the kernel's lowered code is the same.
+- **An `if` for its effect** (2026-12-02, Apple M3 Max and the Ryzen VM pinned to a core, against the commit before,
+  with the code shifted by 0 to 6 unrelated definitions, three rounds each). In typed code an `if` run only for its
+  effect, as the first of a `do`, was computed into a slot that nothing read. `buffer.u8->`, inlined, gives back its
+  view, so a loop filling a view moved it each round: a load and a store into the frame, which cost the Ryzen more
+  than a cycle a byte and the M3 little. Each branch now runs for its effect, one that raises jumps nowhere after,
+  and a variable or a constant for its effect is nothing. Filling a view, ns a byte: Ryzen 1.16 → 0.66 at every
+  shift, M3 0.55 → 0.50. The other byte loops did not move, but at one shift of six, where the Ryzen's sum over the
+  storage, whose bytecode is the same, took 0.65 and not 0.51. The typed libraries have 412 functions lowered
+  otherwise, with 535 fewer jumps, mostly after a raise, 74 fewer moves and 18 fewer constants; the kernel's, the
+  port's and the typed programs' code is the same, and the independent workloads were within noise. The same shifts
+  confirmed the commit before, which turned typed loops' exit tests round, at every shift on both machines.
+  **Rejected first:** going through the exit target that an inlined loop's effect uses, which ends every branch
+  with a jump to the end: 568 jumps more over 400 functions, and a guard's `skip` arm jumping to the next
+  instruction on its common path. **Measuring:** while another user's build ran on the Ryzen's four cores, the same
+  build's byte loops took 0.53 to 1.11 ns a byte from run to run; quiet, within 2%. Look at its load before timing.
+- **Memory kept for an inlined loop** (2026-12-02, Apple M3 Max, against the commit before, with the code shifted by 0
+  to 6 unrelated definitions, three rounds each). Checking a view once, then looping over its storage, ran slower
+  than `buffer.u8` each round: 0.73 ns a byte against 0.50. The loop was inlined, and its storage stayed in the slot
+  its argument was computed into, which the inlined check had used for temporaries; the JIT keeps a slot's memory
+  in registers only where one move or primitive writes it before the loop, so each round loaded the storage and
+  tested its type. A parameter that an inlined loop going round passes on as it is and reads or writes bytes in now
+  moves to a slot nothing has written: 0.73 → 0.38, as fast as the loop over the storage, at every shift; the other
+  byte loops did not move. The typed libraries have 29 functions lowered otherwise, a move and a slot more each, as
+  `hyperloglog.promote` and `fs.join`: building a HyperLogLog sketch through its promotion 34.8 → 34.1 ns an item,
+  merging a sparse one into a dense one 7.35 → 7.45 ns a cell, within noise. The kernel's code is the same and the
+  independent workloads were within noise. Not for a loop that does not go round: `buffer.equal?` inlines
+  `equal-range?`, whose call of itself under `and` is tested, not gone round with, so it runs one round and calls.
+  - **Found on the way:** `buffer.equal?` takes 5.7 ns a byte, as `equal-range?` is no loop: `(and (= ...)
+    (equal-range? ...))` checks that its second argument gives a Boolean, so the call is not a tail call, and
+    comparing 1 MiB nests a million calls.
+- **A view loop's index tested once a round** (2026-12-02, Apple M3 Max and the Ryzen VM pinned to a core, against
+  the commit before, with the code shifted by 0 to 6 unrelated definitions, three rounds each). With the view's
+  check and fields out of the loop, a round still tested its index against the view's length, after the head's test
+  of its end, and jumped over the code that raises where it fails. Where the head finds I below N and the round tests I below some L, as unsigned words,
+  raising where it is not, with N and each L the same each round, the lowerer now computes before the loop the least
+  of N and each L, as unsigned words, 0 where N is not above 0, and tests I below that at the head: where it is, the
+  round runs without those tests, and else the body as it was. Summing a view 0.50 → 0.39 ns a byte and filling one
+  0.50 → 0.41, against 0.37 and 0.40 over the storage, at every shift; the other loops did not move. 84 lines of the
+  lowerer. Only six typed test loops are lowered otherwise: no library loop has this shape, as the libraries check
+  a view once and loop over its storage, as `grammar` does, or run native code, so it serves loops users write with
+  `buffer.u8`. The round's ordinary path is in the code twice, without the tests and with them. On the Ryzen, a sum
+  over a view 0.87 → 0.65 and a fill 0.65 → 0.48, against 0.51 and 0.43 over the storage, at every shift.
+  - **Not taken:** leaving the loop where the narrowed test fails and raising the index's error there, without the
+    body again. An index below 0 passes an unsigned test against an L below 0, so that error is right only where
+    each L is known not to be negative, which the lowerer does not know of a value computed before the loop. A test
+    of a constant index, as `buffer-loop.pairs` reads byte 0 each round, stays; and a loop whose step may raise
+    before the read, as `(fx- I 1)` may, keeps the view's check in the loop, so it is not narrowed either.
+- **`buffer.equal?` as a loop** (2026-12-02, Apple M3 Max, against the commit before, two equal views of 1 MiB, 100
+  comparisons, three runs). Its `equal-range?` called itself under `and`, which tests that its second argument gives
+  a Boolean, so the call was no tail call: a call for each byte. It is an `if` now, and counts up to the end
+  rather than down to 0, so the head's test bounds the index and the round falls through: 6.0 → 0.62 ns a byte
+  sealed under `(optimise +)`, as a typed program has it, now a loop in registers; 4.0 → 1.49 sealed without it and
+  4.4 → 2.4 open, as tail calls. The `if` alone, still counting down, gave 0.91, 1.75 and 2.7: the test of 0 jumps
+  each round and the steps are checked. On the Ryzen VM pinned to a core, against the build before the narrowing
+  above, sealed: 11.4 → 0.87 under `(optimise +)` and 8.7 → 1.62 without it. Its callers in `lib/` compare 20- or 32-byte digests in `git`.
+  `make test-buffer` runs `tests/buffer_registers.shen` with `SHEN_JIT_PATH=lib`, so that it can read the
+  library's code, which an installed library does not keep.
+- **A floor for steps down** (2026-12-02, Apple M3 Max at load about 3 and the Ryzen VM pinned to a core, against
+  the commit before, with the code shifted by 0 to 6 unrelated definitions, three rounds each). A loop that counts down over a view, `(if (fx< I 0)
+  Acc (Loop V (fx- I 1) (fx+ Acc (buffer.u8 V I))))`, checked the view, its storage and its length each round:
+  3.48 ns a byte, against 0.41 counting up. Its step comes before the read, and the walk that moves a check before
+  the loop passed only steps up of a parameter that the head's test bounds above. A test now also gives a floor,
+  as `(fx< I 0)` false finds I at or above 0, so that I less a constant that leaves it a fixnum is `word-`,
+  unchecked, and the walk passes it: 3.48 → 0.52; reading at I - 1 down to 0, 3.71 → 0.58, and down to a
+  variable, 3.69 → 0.56; a fill counting down, whose store already came before its step, 0.66 → 0.50, its step
+  unchecked. Loops counting up and the 16- and 32-bit sums did not move. 56 lines more of the lowerer, which
+  shares `shen-jit.lower.below`'s walk of a test through the lets of inlining. The kernel's and the port's code
+  is the same, and 15 functions of the typed libraries are lowered otherwise, a checked `fix-` now `word-`, as
+  `net-ipv4.sum-storage`, the checksum of IPv4, UDP and TCP, whose `(fx- Count 4)` follows `(fx>= Count 4)`:
+  checksumming 1 MiB 0.166 → 0.133 ns a byte, at every shift. A test that finds I at or above a variable gives
+  no floor, as the variable may be the least fixnum, which one less leaves: such a step stays checked, and raises
+  before the read, as it did. On the Ryzen, at every shift: 4.97 → 0.87, 5.19 → 1.08 and 5.19 → 1.08, the fill
+  0.87 → 0.65 and the checksum 0.216 → 0.162; counting up did not move, and a 32-bit sum, whose code is the same
+  byte for byte, 0.569 → 0.596, as where it lies moved.
+- **Steps that may raise run before the loop, and `=` of 0 turned round** (2026-12-02, Apple M3 Max, against the
+  commit before, with the code shifted by 0 to 6 unrelated definitions, three rounds each). A loop counting down to 0
+  by `=`, as `_ 0 Acc -> Acc` does, still checked its view each round: `(= I 0)` false gives no floor, so its step
+  `(fx- I 1)`, which comes before the read, may leave the fixnums, and the walk stopped there. 3.64 ns a byte, against
+  0.58 counting down with `(fx<= I 0)`. Such a step of a parameter by a constant now runs once before the loop, after
+  the head's test and before the check, in the order the branch meets them, so that it raises there as the first
+  round's would; the walk goes past it in the loop, where it stays checked, as the check holds from the first round
+  on. That alone gave 1.03, as `(= I 0)` jumped each round and the view's length was read in it. `=` of a fixnum and 0
+  is now turned round too, as an unsigned test of it at or above 1, so that a round falls through: 3.64 → 0.87 with a
+  pattern of 0, 3.63 → 0.86 with `(if (= I 0) ...)`, and 0.75 → 0.58 over the storage, where there is no view to
+  check. Counting down with `(fx<= I 0)` stayed 0.58 and counting up 0.41. 16 lines more of the lowerer. The kernel's
+  and the port's code is the same; 42 functions of the typed libraries and 25 of the typed test programs have an `=`
+  of 0 turned round, and the numeric typed programs took 0.97 to 1.00 of their time. What is left in such a loop is
+  its step and its index, both checked each round. On the Ryzen VM pinned to a core, at every shift: 5.19 → 1.30 by
+  `=` and by a pattern of 0; the 32-bit sum, its code the same, 0.569 → 0.596 again, as where it lies moved.
+- **A loop counting down tests its index once a round** (2026-12-02, Apple M3 Max at load about 3, against the commit
+  before, with the code shifted by 0 to 6 unrelated definitions, five rounds each). The narrowing above took only a
+  loop whose head finds I below some N. One counting down has none, but its head goes round wherever I is at or above
+  some constant C that is not negative: 0 for `(fx< I 0)`, 1 for `(fx<= I 0)` and `(= I 0)`. Where its round tests I
+  less C below some L, as a read at `(fx- I 1)` does where C is 1, the lowerer now computes before the loop the least
+  of the greatest fixnum and each L, as unsigned words, and tests I less C, a word, below that: where it is, I is at
+  or above C, so the head goes round, and steps down by up to C are unchecked. Summing a view counting down to
+  `(fx< I 0)` 0.513 → 0.439 ns a byte, to `(fx<= I 0)` 0.582 → 0.526, to 0 by `=` 0.857 → 0.521 and by a pattern of
+  0 0.855 → 0.529; a fill counting down 0.501 → 0.407. Counting up, down to a variable, the 16- and 32-bit sums and
+  the loops over storage did not move. 55 lines more of the lowerer. No function of the kernel, the port or the typed
+  libraries is lowered otherwise, as none counts down over a view: it serves loops users write. A round at I less 1
+  computes I − 1 three times, for the test, the step and the index, as the lowerer shares no computation between
+  them: that is most of what separates those loops from one that reads at I. On the Ryzen VM pinned to a core, at
+  every shift: 0.866 → 0.650 to `(fx< I 0)`, 1.082 → 0.866 to `(fx<= I 0)`, 1.30 → 0.866 by `=` and by a pattern of
+  0, and the fill 0.652 → 0.485.
+- **A 16- or 32-bit field's index tested once a round** (2026-12-02, Apple M3 Max at load about 4, against the commit
+  before, with the code shifted by 0 to 6 unrelated definitions, five rounds each). The narrowing above did not take
+  a loop over `buffer.u16-be` or `buffer.u32-be`, whose `field-offset` tests `(and (fx<= Width Length) (below? I
+  (fx- Length (fx- Width 1))))`: its L is the view's length less a constant, computed in the round, under an `and`.
+  An L may now be a value the narrowing takes less a constant K above 0, under an `and` whose first test finds the
+  value at least K + 1 or less: before the loop that difference is computed unchecked, and the limit is 0 where it
+  is negative, so that where I is below the limit the `and` holds. Summing a view's 16-bit fields 0.534 → 0.282 ns a
+  byte and its 32-bit fields 0.627 → 0.570; the other loops did not move. 28 lines more of the lowerer. No function
+  of the kernel, the port or the typed libraries is lowered otherwise. What is left of the 32-bit sum is
+  `shen-jit.bswap32`, which has no word form: its value is boxed and the sum is a boxed `+`. On the Ryzen VM pinned
+  to a core, at every shift: 0.869 → 0.550 and 0.596 → 0.408.
+- **A word form for `shen-jit.bswap32`** (2026-12-03, Apple M3 Max at load about 3, against the commit before, with the
+  code shifted by 0 to 6 unrelated definitions, five rounds each). `shen-jit.clz`, `ctz` and `popcount` of a fixnum in a
+  word register had instructions of their own, `bswap32` none, so typed code boxed its argument, called the primitive
+  and unboxed what it gave, or kept it boxed and added it with a boxed `+`, as a loop over `buffer.u32-be` did. It is
+  `fix-bswap32` now, SLJIT's `REV_U32` after an unsigned test that raises the primitive's error out of line. Summing a
+  view's 32-bit fields 0.547 → 0.134 ns a byte; the other loops did not move. 20 lines more: the instruction, its case
+  in the JIT and the lowerer's lists. 147 functions of the typed libraries are lowered otherwise, 32,478 → 31,592
+  instructions and 4,130 → 3,998 frame slots in them: `buffer.u32-be` and `u32-be->`, now with `fix-store32`, the
+  big-endian 16- and 32-bit fields of `layout`'s structs, which `frame`, `git`'s index and `net`'s headers read and
+  write, and `net`'s IPv6 addresses. Untyped code calling `buffer.u32-be` stays at 9.4 ns a call, the call's own
+  cost. On the Ryzen VM pinned to a core, at every shift of 0 to 6 unrelated definitions, three rounds: the 32-bit
+  sum 0.408 → 0.204, the other loops the same, but for the raw sum's 0.649 and 0.508, which went to the other build
+  as the shift moved, its code the same; the typed tests pass there.
+  - **Rejected:** `buffer.u16-be`'s byte swap as `bswap32` and a shift right by 16, for its five word operations: a
+    16-bit sum 0.276 → 0.291, as the test of 32 bits and a move cost more than they save.
+
+- **Negated tests** (2026-12-03, Apple M3 Max at load 2.5 to 4.5, against the commit before, three alternating
+  rounds). `(if (not P) X Y)`, with the kernel's `not` inlined, made a Boolean of P's test, two constant stores and
+  two jumps, and tested it again. The normaliser now swaps the branches, `(if P Y X)`, in a `cond`'s clauses too,
+  and the JIT joins P's comparison or type test to the branch. Where P may give something other than a Boolean, a
+  call or a variable, the test of its value stays in `not`'s inlined body, so that "X is not a boolean" still names
+  `not` in the backtrace. A loop of 50,000,000 rounds that leaves when `(not (< I N))` holds 51.5–52.4 → 38.1–40.5 ms,
+  and one that goes on while `(not (= I N))` holds 51.5–51.7 → 38.5–39.1, as fast as the same loops written without
+  `not`, which did not move. 16 lines more of the lowerer. 24 functions of the kernel, the port and the lowerer are
+  lowered otherwise, 4,268 → 4,148 instructions: grammar rules of the reader, `define`, `defcc` and `datatype`,
+  `defstruct`'s, and the lowerer's own `norm`, `call` and `effect`. The independent workloads were 0.98 to 1.01 over
+  7 and 9 rounds, but for startup, 4 ms, at 0.88 and 0.90, and THORN set at 1.02 and 1.03: 224.7 → 227.5 ms median
+  alone over 25 runs, and 0.99 to 1.00 with the code shifted by 1, 3 or 6 unrelated definitions, as THORN runs none
+  of the functions lowered otherwise. The benchmark suite was 1.00 over five rounds each, but for `match tuple
+  (single clause, matching)` at 1.07, 15.4 ms on both alone and 1.00 to 1.01 in the suite shifted, and `vector create
+  (big)` at 1.09 once, which moves with the heap pointer's parity. Counting an `and` or an `or` as a Boolean, as each
+  tests its last operand itself, took 4 instructions more out of the same functions; rechecked at load 17, the loops
+  were 51.5–55.7 → 40.8–42.2 ms, the plain ones 40 to 42 on both.
+  - **Left as it was:** `(and A (not B))` in a test, which tests A, then follows `not`'s Boolean to the one jump the
+    JIT takes. Making `not` a test there is a jump over a jump, which "An `if` in a test" above found slower. The
+    next entry places the else so that it needs neither.
+- **A negated test at the end of an `and`** (2026-12-03, Apple M3 Max at load 2.3 to 4, against the commit before,
+  three alternating rounds). `(if (and A (not P)) X Y)`, the shape of a `where` guard after a pattern, still made
+  `not`'s Boolean, as the swap above takes only an `if` whose whole test is `not`. Turning P's test round inside the
+  `and` would copy Y or jump over a jump. Emit now places Y right after P's test instead: the tests before it jump to
+  Y, and P's jumps to X where P is false and falls through to Y where it is true. A loop of 50,000,000 rounds guarded
+  by `(and (> N 0) (not (< I N)))` 57.5–60.4 → 50.6–51.5 ms, level with the same guard written with `(>= I N)`, 50.5
+  to 52.9 on both. 24 lines more of the lowerer, with the recognition of `not`'s body moved out of `norm-if` to be
+  shared. 46 functions of the kernel, the port and the lowerer lose 4 instructions each, among them
+  `shen.x.namespaces.qualify`, `shen.internal?` and `shen.free-variable?`, which reading code in a namespace runs:
+  loading `datalog`, `json`, `git`, `grammar`, `http` or `smt` ran up to 0.4% fewer instructions, their times 0.97
+  to 1.01. The independent workloads were 0.95 to 1.01 over 9 rounds, but for startup, 4 ms, at 0.86; the benchmark
+  suite 1.00 over three rounds each, its one row above 1.04 `number equality (true)` at 1.07, whose loop is
+  `symbol equality`'s, at 0.94 and 0.95.
+  - **Left as it was:** an `and` whose else is a jump to a label, as the factoriser's shared failures are, which
+    the first clause of `if` tests with jumps to that label: `not` there would need the jump over a jump. And a
+    `not` before the last test, as jumps go only forward.
+  - **A trap on the way:** each file of the lowerer lists its own externals, and `none` was one of `emit.shen`'s
+    but not `normalise.shen`'s, so the `none` that `negated-test` gave was not the one `negated-last` compared it
+    with. Every `and` then took the new clause, and stage 0 looped with `value-h` and `expr` handing
+    `shen-jit.lower.none` to each other. `normalise.shen` lists `none` now.
+- **Bounds at the edges of the fixnums, as the lowerer compiles** (2026-12-04). From an outside agent's review. The
+  floors that let typed code step a register unchecked, the narrowing's floor from a loop's head test, and its guard
+  of a field test, worked out E + 1, K + 1 and Low − K with the lowerer's own arithmetic, which raises past the
+  fixnums. A typed definition loaded sealed that tested `(fx> I 2305843009213693951)`, stepped 2305843009213693950
+  below a floor of −100, went round above the greatest fixnum, or tested a field as `field-offset` does with a
+  constant of the greatest fixnum failed with "integer overflow", where 0.13 loaded the first three. Each now tests
+  before it adds: above the greatest fixnum there is no floor, a guard compares W less 1 with K where W is above K,
+  and Low is compared with the least fixnum plus K. Only the lowerer's own functions are lowered otherwise.
+  `tests/typed/loops.shen` and `tests/buffer_loop.shen` have the four.
+  - **A trap on the way:** the least fixnum written as a literal, `-2305843009213693952`, is a float to a host that
+    is not Shen/Scheme, as its digits are past the fixnums before the sign applies (`docs/semantics.md`): the
+    lowerer compiled by the earlier release compared Low with `-2.3058430092136934e18`, 512 above it, and Shen/Scheme
+    with the integer, so the two hosts made different files, which CI's `shen-scheme-host` job checks. A second
+    review found it. It is `(- -2305843009213693951 1)` now.
+
+## Sealing and inlining
+
+- **What is sealed** (2026-11-01). First decided as in Shen/Scheme: a later `defun` of a kernel name changes open
+  calls only. Revised the same day: redefining a kernel, port or lowerer name raises, also through `eval-kl`, so that
+  user code can inline them. Extensions stay open, as their tests reload them. Sealing user code is an option, off by
+  default; a sealed call to an undefined name binds at its first call, so no file grouping is needed. With inlining
+  and slot sharing (Apple M3 Max, campaign): open 1.00 → 0.93 × Shen/Scheme, sealed 0.89.
+- **Limit of 15 nodes, two levels deep** (2026-11-01, Apple M3 Max, against 15). A limit of 40 grew the image 1.24 →
+  1.72 MB and slowed the kernel suite 0.40 → 0.47 s. Bodies with real literals are refused, since stage 0's host and
+  Shen/JIT may read their last bits differently.
+- **Slot sharing** (2026-11-01, Apple M3 Max, campaign). A `let` of one variable to another shares its slot. Without
+  it, sealed `realistic-call-heavy` took 0.29 s against 0.12 s open; with it, 0.073 s.
+- **Open callees inlined too** (2026-11-03, Apple M3 Max). Measured first: a build with no arity check timed the same,
+  and a call too large to inline costs the same open or sealed (1.5 against 1.6 ns), so entering past the arity check
+  and patching open call entries were rejected. Open calls inline behind a guard that a redefinition patches: a small
+  callee 1.4 → 0.76 ns, `realistic-call-heavy` 0.48, other drivers 0.845.
+- **Compile time, accepted** (2026-11-03, Apple M3 Max, re-evaluating eight definitions, against a build from earlier
+  that day). 253 → 310 µs a round, 269 without open inlining and 308 with one level of it, so taking it back means
+  inlining less. Compile-heavy workloads lost 3-5%; switching open inlining off takes 1% back.
+
+- **One-primitive bodies inlined at any depth** (2026-11-09, Apple M3 Max, load 3–5 with other work running,
+  old and new executables alternated). The lowerer inlines small bodies two levels deep; a body that is one
+  primitive over parameters and constants, such as a struct's reader, setter or predicate, now inlines at any
+  depth, as it calls nothing. A buffer view's `check`, inlined into `buffer.u8`, had left its readers as calls.
+  Library rows, medians of 9: `buffer.u8` 396 against 386 ms, `buffer.slice` 351 against 338, framing 402
+  against 386, the others 0.4–1.3% faster. `make bench`, three rounds: geomean 1.00, no result differences;
+  two pattern-matching rows at 1.15–1.18 timed 1.00 alone, a matter of placement. `make bench-independent`,
+  7 rounds: every row within 1% but startup (5 against 4 ms). Stage 0 output changes in `t-star` and `types`.
+
+- **Bodies of primitives alone inlined up to twice the size** (2026-11-09, Apple M3 Max, load 3–5 with other
+  work running, executables alternated against the commit before). A struct's constructor is now one nested
+  expression, `(address-> (address-> (address-> (absvector 3) 0 Tag) 1 A) 2 B)`, with no `let`, and a body made only of
+  primitives over parameters and constants inlines up to 32 atoms instead of 15, and at any depth: a
+  constructor of up to nine fields. 5M constructions: two fields 22.6 against 19.3 ms, four fields 94.3
+  against 91.9 (the loop keeps every record, so copying dominates). An equivalence run with Datalog's
+  union-find cell as a struct, 16 rounds: 30.62 ms with the constructor called, 30.35 inlined, against
+  29.89–29.91 with the plain vector, which stays: the word the tag adds remains. `make bench`, three rounds:
+  geomean 1.00; two equality rows at 1.06–1.07 timed 0.98–0.99 alone. `make bench-independent`, 7 rounds:
+  0.93–1.01. Stage 0 output changes in `yacc`, which now inlines a few more of its small functions.
+- **Up to 48 nodes** (2026-11-14, Apple M3 Max, load near 3, against the commit before). The spectral norm's
+  element function, typed with `fl` and `fx` operators, is 33 nodes, so its row loop called it and stayed boxed,
+  allocating a float per element. At 48 it inlines and the row loop keeps its floats in registers: 94.0 against
+  40.0 ms. `make bench`, three rounds: geomean 1.00, no result differences. `make bench-independent`, 7 rounds:
+  every row within 2% but startup, 5 against 4 ms in whole milliseconds. The executable is 2 KB larger, from the
+  kernel's own bodies of 33 to 48 nodes now inlined at stage 0.
+- **A lambda argument applied where an inlined body applies it** (2026-11-16, Apple M3 Max, load near 4, against the
+  commit before). A call to a small sealed function was inlined, but a lambda passed to it stayed a closure, made
+  before the body and called dynamically there: an inlined call binds its arguments after normalising the body, so
+  `let-lambda`, which drops such a closure for a `let` written in the source, never saw them, and only `(freeze E)`
+  arguments had a case of their own. `inline-frozen` now substitutes a lambda whose parameter the body only applies,
+  under `let-lambda`'s conditions. Found while trying a `let-ok` that expands to `(bind R (/. X Rest))`, as
+  `result.let-ok` does, with `bind` 11 nodes over two leaf helpers: 5,000,000 chains of three steps, four alternated
+  rounds, sealed, 87.8–90.9 ms, and 62.8–64.6 with a non-ok result, now 52.9–54.3 and 42.6–43.3, as the macro's own
+  code takes. Open, it is no faster: `open-call` binds each argument before the test that the definition is
+  unchanged, as the call after a redefinition needs the closure, and putting the lambda in both branches instead
+  would double the code at each level of a chain. Stage 0 output changes in the lowerer and in `tests/kl/ops.kl`, not
+  in the kernel or the benchmark programs. `make bench`, three alternated rounds, load near 3: geomean 1.01, no
+  result differences, rows from 0.95 to 1.08, the slower ones the `match` rows that do not match, `dict` and the
+  realistic pipeline. All 57 of the suite's definitions lower to the same code in both builds, and timed alone the
+  slowest row, `match tuple (single clause, not matching)`, took 66.2–69.5 ms against 66.0–68.1, and the pipeline at
+  depth 7 130.8–135.6 against 130.2–132.0, with one run at 142: where code lies, not what it runs.
+  `make bench-independent`, 7 rounds: every row within 1%, but those of a few milliseconds, startup 4 against 4 and
+  the contract examples 15 against 14.
+- **Contained bodies inlined at any depth, and errors' messages left cold** (2026-11-19, Apple M3 Max, load 3 to 4
+  with other work running, executables alternated against the commit before). The TCP stack being written on the
+  `net-dsl` branch spent 37% of its lossy run's samples in `buffer.u8`, called from typed loops that walk a byte map
+  bit by bit, such as `measure-sack-pipe`, through `sacked?` and `marked?`: at the third level the read stayed a call,
+  and so the loop stayed boxed. Every buffer accessor calls `shen.app` to make its error's message, which made its form
+  `calling`, two levels deep. Now a small sealed body whose code calls nothing, not even in tail position, but where an
+  error's message is made is marked `contained`, and inlines at any depth and is no level, as its own code inlined all
+  it calls. An error's message, the argument of `simple-error`, inlines only bodies of primitives, which keeps code no
+  correct run reaches small and keeps that argument true: with tail calls allowed, or with messages inlining contained
+  bodies, two small functions that call each other that way made the lowerer recurse without end, and the CLI test
+  has both. Stage 0 knows bodies only from their source, so lowering for it, and the self-hosting check, take a
+  contained body as any small one, and the kernel's own code is unchanged but for its messages. The TCP lossy run
+  (`tests/net_tcp.shen` there, mode 1) 262.4–264.0 against 248.9–250.0 ms, UDP's 25.8–25.9 against 25.7, the
+  first runs (mode `wire`) 12.0–12.7 against 12.5–13.1, the 301 networking functions 13,327 against 18,314
+  instructions, the executable 3.8 KB larger. The typed numeric programs of `make bench-numeric`, best of three:
+  matmul 40.1 against 40.2 ms, trace 411.8 against 408.7, the others within 2% but nbody, 1.69 against 1.60. `make
+  bench`, two alternated rounds: geomean 1.005, no result differences; `trap-error with get and handler that uses error
+  (error raised)` 4.7–4.9 against 5.1–5.4 ms, and alone, a million raises, 48.6–50.2 against 50.6–52.3, as `get`'s
+  message now calls `shen.app`. `make bench-independent`, 7 rounds: 0.97–1.01, startup 5 against 4. Stage 0 output
+  changes in most kernel files, for their messages.
+  **Rejected: three levels for every body** (against the commit before, load near 4). TCP 265.1 against 257.2 and
+  278.4 against 266.2 ms, UDP 26.3 against 25.8: most reads stayed calls, as a boxed caller inlines a `calling` body at
+  no depth. **Rejected: contained bodies of any size,** every accessor among them. TCP the same 6%, UDP 26.3 against
+  25.1, but the networking code 13,327 against 23,907 instructions, `tcp.hash-round` 1,010 for seven reads and
+  writes, its build 0.33 against 0.40 s and its first runs, startup aside, 4.6 against 7.0 ms. **Rejected: messages that inline as
+  before but for contained bodies,** enough for the argument above: `get`'s raise as before, but the networking code
+  18,773 instructions and the executable 1.5 KB larger, for a rule harder to state.
+  **Fixed on the way:** `registers.shen` did not declare `return`, the tail calls, `jump-if-false`,
+  `jump-unless-entry`, `closure` and `capture` external, so `exits-first?` compared instructions with names the
+  namespace had prefixed: code that kept values in registers and called before a return, a tail call or a branch was
+  made boxed, against what design.md says. Alone: the networking code 13,327 against 13,371 instructions, its timings
+  and the numeric programs the same.
+- **Functions that call each other, inlined a bounded number of times** (2026-11-24, Apple M3 Max, load 3 to 5 with
+  other work running, against the commit before). A typed module of `up`, whose tail call was of `up2`, and `up2`, whose
+  tail call was of `up`, with a caller of `(up 0 1)`, ran out of 512 MB in 5.8 s as it loaded, with nothing but
+  `numbers`. `up` was made first, so `up2` was not there to inline: its code kept the tail call and was `typed`, inlined
+  at any depth. `up2` inlined `up`, so that its own tail call was a loop's jump, its code called nothing and it was
+  `contained`, at any depth too. Nothing then stopped the caller. Both claims rested on "its own code inlined all it
+  calls", which a call of what is made later breaks. Written in place, with no `let`, `up` was 14 nodes rather than 18, so
+  small and no `typed` body, and two levels deep. Found with it, all older: two `typed` bodies, with the same end; two
+  untyped sealed functions, each `contained` as each calls the other outside a message but only on its way to a raise
+  (out of memory in 2.4 s); and two sealed bodies of primitives and each other, over which `leaf?` recursed (stack
+  overflow in 0.6 s). Now no contained or typed body or loop is inlined inside itself, which loops alone were
+  kept from; `leaf?` takes no body twice on one path; and a body whose tail call is of a function not made yet is
+  `calling`, two levels deep. The four load in 0.02 s and give what the same code gives open. Of 600 generated sets of
+  two to six functions that call each other, in tail position, under arithmetic, before a raise and in messages, each
+  loaded typed, sealed and open, all agree and load in 0.02 s, where 21 of them ran the build before out of memory.
+  Nothing else changes: of the 358,856 definitions that 31 suites, the typed numeric programs and every library loaded
+  sealed lower, none has other code, and one another mark, `tcp.connected`, whose tail call is of what is made after it.
+  Stage 0 output changes in the lowerer alone. Loading the networking and `git` libraries sealed and building
+  the numeric programs, instructions retired, median of 7: 0.999 to 1.002. The executable is 792 bytes larger.
+  **Rejected: the first two alone.** Functions that call each other were then inlined along every path that takes none
+  twice. Typed states over an index that each go on to four others, with a caller: eight of them loaded and ran in 0.15
+  s, ten in 2.8, twelve not in 60, and ten that go on to five in 36. With the third, twelve that go on to six take 0.05.
+  **Rejected: `calling` for any tail call,** a line shorter. 27 functions of `hyperloglog` and the networking change mark,
+  all but one with tail calls of what was made before them, which cannot come back. One has other code:
+  `hyperloglog.add!` takes `buffer.check` in and keeps registers, 127 instructions against 11, which was not timed.
+  **Rejected: "made already" for contained bodies too,** in place of "not inside itself". It would do for calls of sealed
+  functions, but an open function may be replaced by a sealed one that calls back, as a grammar rule's stub is, and
+  counting open calls changes `sqlite.fail`.
+- **Calls into a later file, and the kernel's calls one argument at a time** (2026-12-03, Apple M3 Max, load 3 to 11
+  while the runs went on, against main 233f8d2d). A library's file that calls into a file its module loads later, as
+  `fs.shen` calls `sized` and `io/io.shen` calls `finish`, gets `(((fn F) A) B)` from the kernel, which did not know
+  F's arity then. Two things kept that from a named call. Sealing takes in a name before its definition, so a sealed F
+  with no arity yet fitted neither `fn` rule and was `(fn F)` applied. And the open rule tested whether F takes one
+  argument, that of the innermost application, so a function of two never passed. Each such call went through `fn`,
+  a property lookup and the lambda form's closures, and the first in a process made the lambda form by `eval-kl`, which
+  in a saved executable JIT-compiled the lowerer: about 300 KB of native code and 2 ms. `shen-git` paid it in every
+  command, in `io.with-endpoint`'s call of `finish`. The nested form is now taken as `((fn F) A B)`, and a sealed F with
+  no arity yet is tested as an open one is; about 118 calls in `lib/` reach a later file of their module, by a count of
+  the sources. A sealed call into a later file, two million rounds: 20 → 1.7 ns, one argument or two. `shen-git`, 20
+  rounds alternated, medians: no command 5.9 → 3.8 ms, `status` 21.8 → 19.1, `log --oneline -n 50` 12.4 → 10.0,
+  `diff --name-status` over 30 commits 16.1 → 13.8, `show` 9.1 → 6.8. Stage 0 output changes in the lowerer alone.
+  Where F takes fewer arguments than the call gives, every argument is now evaluated before F is applied to the first,
+  as `((fn F) A1 ... An)` already was (`docs/semantics.md`), with a CLI case.
+
+## Factorisation
+
+- **No factoriser in the lowerer** (design, 2026-11-01). That VM's bytecode compiler took about 3.4k lines with
+  factorisation and pattern work. The lowerer uses the kernel's `shen.factor`, as Shen/Scheme does.
+- **`define`'s output factorised** (2026-11-02, Apple M3 Max, without `(factorise +)`). Only that output, since
+  `shen.factor` raises on a `cond` with no final `true` clause; `ps` still shows it as written. A 12-element list
+  pattern 17.4 → 3.6 ns, twelve clauses 263 → 5.9 ns.
+- **Bodies reuse what tests bound** (2026-11-03, Apple M3 Max). The factoriser binds parts of the argument inside the
+  `and` chain, out of the body's reach, so the lowerer makes the chain nested ifs failing to a label: `nested list
+  pattern (matching)` 9.2 → 6.4 ns. This first made the kernel's failure continuation a closure on every call:
+  `realistic-pipeline` 1.15-1.22 times as slow, caught by a campaign rerun and fixed that day.
+- **That rule made clause chains cubic** (2026-11-04, Apple M3 Max). One `defprolog` of 400 facts loaded in 23.3 s,
+  now 0.23 s (Shen/Scheme 0.30). 5000 facts take 43 s against 24; the rest is the kernel's compiler, left alone.
+- **Documented, not fixed: what the factoriser changes** (2026-11-10, found by a review of the port). Factorising
+  every definition is `(factorise +)` always on, and Shen/Scheme 0.53 with it gives the same answers as here in
+  three cases where the kernel as written, and Shen/Scheme by default, do not. A guard that consecutive clauses
+  share runs once, as `define` puts a guard's tests in the same `and` chain as the patterns'; a guard that changes
+  the vector matched leaves later clauses a read made before it; and `factor-selectors` reads `(hdv V)` before a
+  clause that ignores the first element, so a vector whose first element was never set raises. The first two are
+  effects in guards, which should have none. The third is a bug in the kernel's factoriser, the same in
+  S43/Sources/core.shen. Rejected: marking each guard so that none is shared, and here, a port override
+  of `factor-selectors` that moves `tlv` but not `hdv`, costing a read of the first element for each clause tried
+  that uses it. Upstream, `factor-selectors` would give `factor-selectors-h` `[[tlv X]]` for `@v`. `semantics.md`
+  had said this factorises as Shen/Scheme's compiler does, which these cases disprove.
+- **Rejected: testing shared clause tests once before the chain** (2026-11-03, Apple M3 Max, trial build). A
+  12-element pattern went from 22 compares to 12, and `match list (multiple clauses, matching)` stayed at 5.1 ns
+  (earlier prototype 4), as the compares are predicted.

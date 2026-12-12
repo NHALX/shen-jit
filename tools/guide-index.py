@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 from guide_headings import plain_title, slugify
 
@@ -17,7 +18,10 @@ def extract_terms(body: str) -> str:
     seen_set: set[str] = set()
     for c in codes:
         # Take the first token of an s-expression like "(isolate.scope F)" -> "isolate.scope"
-        token = c.strip().lstrip("(").split()[0] if c.strip() else ""
+        tokens = c.strip().lstrip("(").split()
+        if not tokens:
+            continue
+        token = tokens[0]
         token = token.strip("()[]{}.,;:'\"")
         if len(token) < 2 or len(token) > 40:
             continue
@@ -37,6 +41,7 @@ def index_file(path: str) -> list[dict[str, str]]:
         lines = f.readlines()
 
     page_title = base
+    intro = ""
     sections: list[tuple[str, str, list[str]]] = []
     counts: dict[str, int] = {}
     in_code = False
@@ -45,8 +50,11 @@ def index_file(path: str) -> list[dict[str, str]]:
     cur_lines: list[str] = []
 
     def flush() -> None:
+        nonlocal intro
         if cur_title:
             sections.append((cur_title, cur_anchor, list(cur_lines)))
+        else:
+            intro = extract_terms("".join(cur_lines))
 
     for line in lines:
         if line.strip().startswith("```"):
@@ -83,7 +91,7 @@ def index_file(path: str) -> list[dict[str, str]]:
     flush()
 
     entries: list[dict[str, str]] = [
-        {"u": html, "p": page_title, "t": page_title, "k": base}
+        {"u": html, "p": page_title, "t": page_title, "k": (base + " " + intro).strip()}
     ]
     for title, anchor, body_lines in sections:
         terms = extract_terms("".join(body_lines))
@@ -94,14 +102,39 @@ def index_file(path: str) -> list[dict[str, str]]:
     return entries
 
 
+def check_rendered(directory: Path, entries: list[dict[str, str]]) -> None:
+    """Check the generated index and sidebar against Pandoc's actual output."""
+    pages = {entry["u"] for entry in entries if "#" not in entry["u"]}
+    topics = pages - {"index.html"}
+    anchors = {}
+    for page in sorted(pages):
+        html = (directory / page).read_text(encoding="utf-8")
+        anchors[page] = set(re.findall(r' id="([^"]+)"', html))
+        nav = html.partition('<nav aria-label="Guide">')[2].partition("</nav>")[0]
+        links = re.findall(r'href="([^"]+)"', nav)
+        if len(links) != len(topics) or set(links) != topics:
+            raise SystemExit(f"{page}: sidebar must list each guide topic once")
+        if page != "index.html" and f'href="{page}" aria-current="page"' not in nav:
+            raise SystemExit(f"{page}: missing current page in sidebar")
+    for entry in entries:
+        page, _, anchor = entry["u"].partition("#")
+        if anchor and anchor not in anchors[page]:
+            raise SystemExit(f"missing search target {entry['u']}")
+
+
 def main(argv: list[str]) -> int:
+    check = argv[1:2] == ["--check"]
+    if check:
+        argv = argv[1:]
     if len(argv) < 3:
-        print("usage: guide-index.py OUTPUT docs/guide.md [docs/PAGE.md ...]", file=sys.stderr)
+        print("usage: guide-index.py [--check] OUTPUT docs/guide.md [docs/PAGE.md ...]", file=sys.stderr)
         return 2
     out_path = argv[1]
     entries: list[dict[str, str]] = []
     for path in argv[2:]:
         entries.extend(index_file(path))
+    if check:
+        check_rendered(Path(out_path).parent, entries)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("window.SHEN_JIT_SEARCH=")

@@ -1,6 +1,6 @@
 # Parallel map
 
-[lib/parallel.shen](../lib/parallel.shen) maps a function over a list in [isolates](guide.md#isolates), which run
+[lib/parallel.shen](../lib/parallel.shen) maps a function over a list in [isolates](isolates.md), which run
 on several cores at once. It needs no other library and works in static builds.
 
 ```shen

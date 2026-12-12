@@ -9563,6 +9563,18 @@ Best of two runs each, alternating, at a load of about 4 from other work, so tha
 - **Reading is the same code,** but timing it showed how much the collector's moments weigh: passing the bytes before the program's checks, in place of after them, took a second read in one process from 155 to 187 ms, the first going from 169 to 165, the same in three rounds. Making the bytes after the checks, as before, gave 158 to 172.
 - **Scans by `bytes`** (2026-12-05, Apple M3 Max, against main 006b824b with its `lib/`). A field's end, a quote, and whether a field written needs quotes or cannot be written are `bytes.span` and `bytes.find` over classes made as the code is read, where they were loops in Shen a byte at a time. 100,000 rows of an integer, a symbol and a string with a comma, best of five, three rounds alternated: reading tsv 27.9 to 28.9 → 23.5 to 24.2 ms and csv 28.2 to 29.4 → 24.5 to 25.5, writing tsv 34.1 to 35.6 → 20.2 to 20.5 and csv 32.3 to 33.8 → 24.4 to 24.8. Three lines fewer.
 
+- **Read strings directly** (2026-12-11 and 12, macOS arm64, against c25f5948). The parser can scan
+  the string read from a file and `copy-bytes` can take a formatted row as its source. Dropping the two
+  `string->bytes` calls took five TSV encodes of 126,304 kernel call graph rows from 79.9 to 67.3 ms
+  (median of six alternating rounds). Reading showed no consistent gain. The whole `depends --out`
+  command on 23 kernel files took 127.2 to 123.1 ms (medians of twelve rounds). All 13 files matched.
+- **Left out** (same runs). Summing the lengths directly took 123.3 ms. Keeping the lines in reverse
+  with their byte count and filling the buffer from the end took 121.4 ms. The two edits above saved
+  most of the time and kept the forward copy. **Rejected** gathering spans between escaped quotes.
+  Over the latter exporter this took 16 exports of ten rows containing 1,024 quotes each from 61.3
+  to 4.2 ms, but 50 exports of 5,000 rows with two quotes each from 31.8 to 39.8 ms. Reading those
+  ordinary rows also slowed from 37.4 to 40.3 ms (medians of eight rounds).
+
 ### Negation and aggregates over classes (2026-11-08, Apple M3 Max, against the commit before)
 
 A negated atom of an equivalence and an aggregate over one were KL, which asks for a list of the pairs it reads. Kernels now do both over the classes: a negation leaves its block when a value has a position, or two values' classes start at one place, or for no column known when there is any position; an aggregate walks a value's class, every position and its class, or checks two values' one pair. About 30 lines of code.

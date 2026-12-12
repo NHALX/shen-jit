@@ -1023,7 +1023,7 @@
   (relation row [symbol string integer point])
   (relation copy [symbol string integer point])
   (rule (copy A B C D) <-- (row A B C D)))
-(set dt.file-facts [[row a "plain" 1 [pt 1 2]] [row b "with, comma" -2147483648 [no-point]]
+(set dt.file-facts [[row a "a c#0; and café" 1 [pt 1 2]] [row b "with, comma" -2147483648 [no-point]]
                     [row c "with c#34;quotesc#34; and c#9;tab" 2147483647 [pt -3 4]] [row d "" 0 [pt 0 0]]])
 (let Db (datalog.run dt.files (value dt.file-facts))
   (do (dt.check "a file written" (datalog.write-facts Db copy "build/datalog-facts.csv") 4)

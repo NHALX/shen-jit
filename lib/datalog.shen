@@ -4239,7 +4239,7 @@
   Name Rel B Format -> (parse-facts Name Rel (freeze B) (separator Format) (make-string "bytes of ~A" Rel)))
 
 (define read-facts
-  Name Rel Path -> (parse-facts Name Rel (freeze (shen-jit.string->bytes (read-file-as-string Path)))
+  Name Rel Path -> (parse-facts Name Rel (freeze (read-file-as-string Path))
                      (separator (format-of Path)) Path))
 
 \\ The bytes are made once the relation is known to be there.
@@ -4361,7 +4361,7 @@
 (define relation->bytes
   Db Rel Format
   -> (let Csv (= (separator Format) 44)
-          Lines (map (/. T (shen-jit.string->bytes (line T Csv))) (tuples Db Rel))
+          Lines (map (/. T (line T Csv)) (tuples Db Rel))
        (join-bytes Lines (shen-jit.bytes (datalog.sum (map (function shen-jit.bytes-length) Lines) 0)) 0)))
 
 (define join-bytes

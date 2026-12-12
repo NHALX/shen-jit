@@ -21,6 +21,18 @@ The commands come from the kernel's launcher (`shen-jit --help`), with `-m` and 
 | `build FILE.shenmod [-o OUTPUT] [--open]` | Writes an executable of the module FILE describes, which runs the function its `main` names: see [Modules](modules.md) |
 | `build FILE.shenmod [-o OUTPUT] --closed [--keep FUNCTION] [--dispatch CALLER FUNCTION]` | The same, with only what `main` can reach: see [Closed builds](modules.md#closed-builds) |
 
+When a definition takes too many inferences to check, the message gives the name, the
+file if loaded from one, and the limit in effect during that check.
+
+```text
+maximum inferences exceeded while checking client.read in client.shen (limit 1000000)
+```
+
+Programs that trap this error can match the prefix `maximum inferences exceeded`.
+The checker can exhaust its budget while looking for a way to type an invalid expression.
+Check the named definition first. The count covers the whole file in a
+[module](modules.md#descriptors), so earlier definitions can also contribute.
+
 An error that nothing catches, or an unknown argument, ends the process with status 1.
 
 Options for Shen/JIT itself go before the command:

@@ -40,3 +40,43 @@ grep -qx 'maximum inferences exceeded' "$work/out"
     -e '(datatype decl.rewritten if (number? X) ____ X : number;)' \
     -e '(undefmacro decl.rewrite)' -e '(declare decl.macro-target [string --> string])' > "$work/out" 2>&1
 grep -qx 'warning: changing the type of decl.macro-target may create errors' "$work/out"
+
+# The file and limit belong to the failed check, even after another file
+# has loaded and before module loading restores the caller's lower limit.
+echo '(define decl.inner {number --> number} X -> X)' > "$work/inner.shen"
+cat > "$work/client.shen" <<EOF
+(load "$work/inner.shen")
+(define decl.bad {(result.t (string * number)) --> boolean}
+  (:result.ok X) -> (and (> X 0) (> X 1) (> X 2) (> X 3) (> X 4) (> X 5) (> "bad" 1))
+  (:result.err _) -> false)
+EOF
+cat > "$work/client.shenmod" <<'EOF'
+(shen.module (version 1) (name client) (requires result)
+  (extension shen-jit (maxinferences 20000)) (sources tc+ "client.shen"))
+EOF
+
+check_limit() {
+    limit=$1
+    shift
+    if "$shen" eval "$@" > "$work/out" 2>&1; then exit 1; fi
+    grep -Fq "maximum inferences exceeded while checking decl.bad in $work/client.shen (limit $limit)" "$work/out"
+}
+check_limit 1000000 -m result -e '(tc +)' -l "$work/client.shen"
+check_limit 20000 -e '(maxinferences 15000)' -m "$work/client.shenmod"
+
+# After a failed load, checking the same definition in the REPL has no file.
+{
+    printf '(tc +)\n(load "%s/client.shen")\n' "$work"
+    tail -n +2 "$work/client.shen" | tr '\n' ' '
+    echo
+} | "$shen" eval -m result --repl > "$work/out" 2>&1
+grep -Fq 'maximum inferences exceeded while checking decl.bad (limit 1000000)' "$work/out"
+
+# Ordinary errors still identify the rule. Errors from running a checked
+# form are not diagnostics from the checker, even with the same text.
+echo '(define decl.bad {number --> number} X -> "bad")' > "$work/client.shen"
+if "$shen" eval -m "$work/client.shenmod" > "$work/out" 2>&1; then exit 1; fi
+grep -q 'type error in rule 1 of decl.bad' "$work/out"
+echo '(simple-error "maximum inferences exceeded")' > "$work/client.shen"
+if "$shen" eval -m "$work/client.shenmod" > "$work/out" 2>&1; then exit 1; fi
+grep -q 'maximum inferences exceeded$' "$work/out"

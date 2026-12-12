@@ -38,7 +38,8 @@ a nonnegative integer. A module without this option uses the limit in effect bef
 module load. Dependencies and modules loaded from source code use their own settings.
 Loading restores the caller's limit and count, including when a source raises.
 The kernel checks the limit at specific points in proof search. Some proof paths
-can finish above the configured count.
+can finish above the configured count. When checking a definition exhausts the budget,
+the [diagnostic](cli.md#debugging) names the source and the limit in effect for that file.
 
 Anything else is refused, naming the descriptor: another field, a field given twice, a version other than 1, a
 source that is not a relative path (one that starts with `/` or a drive such as `C:`, or holds a backslash), or a

@@ -22,7 +22,8 @@
     read-from-string-unprocessed module use path set-path loaded main typed list symbol string -->])
 
 (define initialise
-  -> (do (shen.x.namespaces.publish module
+  -> (do (set *checking-file* "")
+         (shen.x.namespaces.publish module
            [[use | module.use] [load | module.load] [path | module.path] [set-path | module.set-path]
             [loaded | module.loaded]])
          (map (/. F (systemf F)) [module.use module.load module.path module.set-path module.loaded])
@@ -379,13 +380,42 @@
   Name -> (let Entry (assoc Name (requires-list))
             (if (cons? Entry) (tl Entry) [])))
 
+\\ The kernel's load, with the source name available while checking. Scope it
+\\ around the whole file so a nested load restores the outer name on either exit.
+(define load
+  File -> (let Checked (value shen.*tc*)
+               _ (time (load-forms File Checked (read-file File)))
+               _ (if Checked (output "~%typechecked in ~A inferences~%" (inferences)) shen.skip)
+            loaded))
+
+(define load-forms
+  File false Forms -> (shen.load-help false Forms)
+  File true Forms -> (let Outer (value *checking-file*)
+                       (shen-jit.finally
+                         (freeze (do (set *checking-file* File) (shen.load-help true Forms)))
+                         (freeze (set *checking-file* Outer)))))
+
+\\ Only a failure of the checker gets this context. A checked form may itself
+\\ run a proof search at evaluation time, outside its definition's check.
+(define check-error
+  Form E -> (let Message (error-to-string E)
+              (if (and (= Message "maximum inferences exceeded") (> (inferences) (maxinferences -1)))
+                  (let File (value *checking-file*)
+                    (error "~A~A~A (limit ~A)" Message (checking Form)
+                           (if (= File "") "" (cn " in " File)) (maxinferences -1)))
+                  (simple-error Message))))
+
+(define checking
+  [define Name | _] -> (cn " while checking " (str Name)) where (symbol? Name)
+  _ -> " while checking a form")
+
 \\ Module sources use the same evaluation as load, without its type reports or timing.
 (define load-source
   [Mode | File] -> (let Checked (= Mode tc+)
                        _ (tc (if Checked + -))
                        Forms (without-home-directory (freeze (read-file File)))
                     (if Checked
-                        (shen.check-eval-and-print Forms)
+                        (load-forms File true Forms)
                         (map (/. Form (eval-kl (shen.shen->kl Form))) Forms))))
 
 \\ -m on the command line: a descriptor's path, or a module's name.

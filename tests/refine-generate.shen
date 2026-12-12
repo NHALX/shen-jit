@@ -302,6 +302,8 @@
 (define refine-generate.refused
   (@s "type error in rule" S) _ -> (set refine-generate.*refused* (+ 1 (value refine-generate.*refused*))) where (refine-generate.unproved? S)
   (@s "type error in rule" _) _ -> (set refine-generate.*ill-typed* (+ 1 (value refine-generate.*ill-typed*)))
+  (@s "maximum inferences exceeded while checking refine-generate." _) Form
+    -> (refine-generate.refused "maximum inferences exceeded" Form)
   "maximum inferences exceeded" _ -> (set refine-generate.*slow* (+ 1 (value refine-generate.*slow*)))
   (@s "refine: a where that is no guard in" _) _ -> (set refine-generate.*ill-typed* (+ 1 (value refine-generate.*ill-typed*)))
   Message Form -> (refine-generate.broke (make-string "~A: ~R" Message Form)))

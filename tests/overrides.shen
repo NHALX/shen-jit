@@ -1150,7 +1150,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
       eval shen.execute-store-arity update-lambda-table
       shen.update-lambda-table/precompiled
       \\ They typecheck and evaluate, which tests/typed.shen, tests/smt.sh and the kernel's tests run.
-      shen.work-through shen.input-h+])
+      load shen.work-through shen.input-h+])
 
 (define o.tested
   -> (append (o.single-names) (append (o.dict-group) (append (o.prolog-group) [integer?]))))

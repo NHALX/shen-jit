@@ -400,3 +400,13 @@ Reuse `io.finish` for process and file cleanup, preserving the progress count on
 transfer. Share HTTP limit builders while keeping validation at each entry point. Group equal numeric signatures
 in declaration order. Typed HTTP request, request metadata, streaming response and grammar clients each kept
 their earlier counts at 7,146, 3,400, 3,640 and 12,663 inferences on one executable.
+
+## Inference limits in typed sources (2026-12-12, macOS arm64)
+
+After matching a result, three valid comparisons followed by a bad one gave the rule and
+definition. With six valid comparisons the only diagnostic was `maximum inferences exceeded`.
+Keep the search and the budget unchanged. The port's `load` and the module loader keep the
+file name for the duration of a checked load. Only a failure from checking a form, before
+evaluating it, gets the definition and current budget. A nested load restores the previous
+file even on failure. `tests/declarations.sh` covers both loaders, a return to the REPL,
+an ordinary type error and an evaluated expression raising the same text.

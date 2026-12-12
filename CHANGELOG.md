@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- When type checking exceeds the inference limit, the diagnostic includes the definition, source file when available and active limit.
 - The guide now groups topics by task and has a collapsible sidebar on every page. Existing guide bookmarks follow the moved sections, including in offline copies.
 - Datalog reads fact files without copying the whole input and exports CSV and TSV without a temporary byte buffer for every row.
 - HTTP scans header strings directly and encodes a complete response into one output buffer.

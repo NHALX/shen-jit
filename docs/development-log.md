@@ -1658,6 +1658,14 @@ all that Shen/Scheme and the earlier prototype replace.
     walks a pattern chain's then-branch once for each variable the chain binds. Merging them might save 1 to 2 ms of
     datalog's 44, not measured.
 
+- **Strings as the source of byte reads and writes** (2026-12-11, macOS arm64, against c25f5948).
+  `pr` passes the string directly to `shen-jit.write-bytes` and `shen.str->bytes` reads it backwards
+  with `shen-jit.u8`. As hosts running the same stage 0 sources, the original and changed executables
+  wrote the same 48 files in 114.7 and 100.4 ms respectively. The whole command took 265.4 and
+  250.9 ms (medians of eight alternating runs). The build still uses the pinned host. Converting a
+  line to a byte list 100,000 times took 8.9 to 8.1 ms. Parsing 25,000 expressions hardly changed
+  at 76.9 and 76.4 ms.
+
 ### Prolog
 
 - **`shen-jit.deref` follows a chain inline** (2026-11-07, A/B against the build before). Past one step it called C, which THORN `ec` did 1.08 million times a run. Three lines more. Ryzen 5 5600X cycles, median of 9: `ec` 0.970, L 0.989, schubert 1.004, set 1.003, kernel suite 1.000, where each run's spread is 1% to 3%. Apple M3 Max, 11 rounds: `ec` 0.98, L 0.993 to 0.997, schubert and set about 1.00.

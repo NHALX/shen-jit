@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - Datalog reads fact files without copying the whole input and exports CSV and TSV without a temporary byte buffer for every row.
 - HTTP scans header strings directly and encodes a complete response into one output buffer.
+- `pr` writes a string directly to a byte stream and `read-from-string` builds its byte list without an intermediate buffer.
 
 ## [0.16] - 2026-12-09
 

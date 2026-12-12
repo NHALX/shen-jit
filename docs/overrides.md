@@ -22,7 +22,7 @@ The functions that Shen/Scheme 0.54 replaces in its `src/overrides.shen`, with w
 | `integer?` | Chez `integer?` | a primitive, inline for fixnums | Done |
 | `not`, `boolean?` | native | the kernel's, small enough to inline | Not needed |
 | `shen.numbyte?`, `shen.byte->digit` | native | the kernel's `shen.digit?` and `shen.byte->digit`, small enough to inline | Not needed |
-| `pr` | writes the string at once | the port's: the string's bytes copied to a buffer and written by one `shen-jit.write-bytes`, where the kernel's takes a `write-byte` and a `pos` under a handler for each byte | Done |
+| `pr` | writes the string at once | One `shen-jit.write-bytes` reads directly from the string. The kernel uses `write-byte` and `pos` under a handler for each byte | Done |
 | `read-file-as-bytelist`, `read-file-as-string` | native | C (`shen-jit.read-file`) | Done |
 | `char-stream?`, `read-unit-string`, `write-string` | no character streams | the same | Done |
 | `input+` | `shen.input-h+` | the port's | Done |
@@ -49,7 +49,7 @@ The functions that Shen/Scheme 0.54 replaces in its `src/overrides.shen`, with w
 | `update-lambda-table`, `shen.update-lambda-table/precompiled` | Record the arity and take any lambda form away, for `fn` to make again; the second still runs its adapter's factory, so its errors are seen |
 | `eval` | Refuses in an isolate, before it would reach the builder's globals; otherwise the kernel's |
 | `read-file` | Skips a `#!` line |
-| `shen.str->bytes` | Copies the string into one byte buffer and reads it backwards to build the list, avoiding repeated copies of the remaining string in `read-from-string` |
+| `shen.str->bytes` | Reads the string backwards by byte index to build the list for `read-from-string` without copying the string |
 | `shen.make-prolog-variable`, `shen.deref`, `shen.bindv`, `shen.unwind` | A variable is an immediate value holding its binding's offset, so these use `shen-jit.pvar` and `shen-jit.pvar-offset` |
 | `shen.newpv` | `shen-jit.newpv` inlines the work of `shen.ticket-number`, `shen.make-prolog-variable` and `shen.nextticket` for one variable. The lowerer uses `shen-jit.reserve-pvars` for consecutive clause variables |
 | `shen.prolog-vector` | Takes a vector that an earlier query gave back, if one has the size `(prolog-memory N)` gives now, with its next offset set back to 2, and makes one only otherwise. The lowerer gives a query's vector back when it ends ([bytecode.md](bytecode.md)). What an earlier query left above the offset is never read, since making a variable stores its binding |

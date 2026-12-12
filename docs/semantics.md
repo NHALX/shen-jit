@@ -380,13 +380,11 @@ come before those arguments.
   cannot complete.
 - **The heap's size,** what a collection keeps and the room for new objects
   together, starts at 32 MiB, or at `SHEN_JIT_MAX_HEAP` if that is less, and
-  grows after a collection to five times what is live, if that is more. It
-  never shrinks.
-- **Large objects:** vectors, strings and byte buffers of 32K words or more are allocated
-  apart and copied only into an image; collections mark them, scan them in place and
-  free the dead ones. They count as live data for that rule, and once
-  toward `SHEN_JIT_MAX_HEAP`, which is on what the heap holds, small and large
-  objects together, and not on the room it has grown to. An image holds them inside its heap.
+  grows after a collection if the [growth target](design.md#collection) is larger. It never shrinks.
+- **Large objects** of 32K words or more occupy separate blocks. The collector scans
+  vectors in place and skips the contents of strings and byte buffers. The latter two
+  can reduce the growth target. All live objects, small and large, count once at their
+  full size toward `SHEN_JIT_MAX_HEAP`. Saving an image copies the large objects into its heap.
 - **Guest stack.** It starts at 64K slots, filled with the cleared value, and
   doubles on overflow up to a maximum of 1 GiB. Exceeding
   the maximum raises a catchable "stack overflow" error. The stack never shrinks

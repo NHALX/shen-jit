@@ -42,15 +42,16 @@ low.
 
 ## What the collector costs
 
-Allocating moves a pointer. A collection copies everything still live, and the heap grows to stay at least five
-times what is live, so a collection copies at most a word for every four allocated. Allocation's total cost is
-then proportional to what is allocated, whatever the heap holds; what grows with the live data is each pause.
+Most allocations move a pointer. The collector normally allows four words of new allocations for
+each word it needs to copy or scan. Keeping more of these objects alive makes each pause longer.
 
 - A program with little live data can allocate freely.
 - One that holds a lot, or must answer within a bound, as a server must, gains most from running without
   allocating: each collection it avoids is a pause in proportion to all it holds.
-- Vectors, strings and buffers of 256 KB or more are never copied: a collection marks them and scans them in
-  place. Keep a large table in one vector or buffer rather than in many small objects.
+- The collector marks vectors, strings and byte buffers of 256 KiB or more in place. It scans the
+  elements of a vector but can skip the contents of a string or byte buffer. When those blocks dominate
+  live data, the [heap grows more slowly](design.md#collection). This saves memory and can mean more
+  frequent collections for a program that also allocates many temporary objects.
 - `SHEN_JIT_SEMISPACE` starts the heap larger, which collects less often until the heap would have grown that far
   anyway ([Environment variables](cli.md#environment-variables)).
 - A collection copies a list's pairs one after another, so a list it has copied is contiguous in memory, and

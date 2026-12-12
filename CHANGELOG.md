@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The collector grows the heap more slowly when large byte buffers and strings dominate live data. They still count in full against `SHEN_JIT_MAX_HEAP`.
 - When type checking exceeds the inference limit, the diagnostic includes the definition, source file when available and active limit.
 - The guide now groups topics by task and has a collapsible sidebar on every page. Existing guide bookmarks follow the moved sections, including in offline copies.
 - Datalog reads fact files without copying the whole input and exports CSV and TSV without a temporary byte buffer for every row.

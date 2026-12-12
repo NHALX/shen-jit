@@ -405,16 +405,24 @@ instruction runs again. There are no write barriers or remembered sets.
 
 New objects always go in one area, from its start after every collection, and what a collection keeps goes back and forth
 between two spaces. So the memory written to is the same each time and stays in the cache, where two semispaces taking turns
-would be twice as much. Every collection still copies all that is live, as there are no generations. The area's room is what the
+would be twice as much. Each collection copies all live objects in these regions. The area's room is what the
 kept data leaves of a semispace's size, so collections come as often as with two semispaces, and at worst as much memory is
 touched. The three lie in one reserved block of address space, with the area between the spaces, so that one range holds what a
-collection may move and not where it copies to. They grow in place to keep a semispace's size at least five times what is live, so that a
-collection copies at most a word for every four allocated. With its own area the heap need not grow in steps, which would make the cost of what is live a sawtooth.
+collection may move and not where it copies to. The three regions grow in place.
+
+After a collection, the target size of each region is normally five times the live data plus
+any pending allocation, counting both at the same rate. Large strings and byte buffers
+in separate blocks cost little to mark. When they exceed twice the rest, each word above
+that threshold contributes two words to the target instead of five. For example, with 48 MiB
+of such buffers, 4 MiB of other data and no pending allocation, the first 12 MiB count
+five times and the remaining 40 MiB twice, giving a target of 140 MiB. The heap never shrinks.
+The [heap limit](cli.md#environment-variables) still counts every live word in full.
 
 - **Lists stay contiguous.** Cheney's breadth-first order scatters a list's pairs among everything else live, so when a pair is
   copied, the pairs of its tail are copied right after it.
-- **Large objects:** vectors, strings and byte buffers of 32K words or more are allocated apart and copied only into an image. Collections mark
-  them, scan them in place and free the dead ones, whose blocks wait one collection for an object of the same size.
+- **Large objects** of 32K words or more live in separate blocks and are copied only into an image.
+  Collections mark them and scan vectors in place. Strings and byte buffers contain no pointers.
+  The sweep counts live blocks by kind as it sets dead blocks aside for reuse. It frees unused spares on the next collection.
 - **Weak things:** symbols that are not published are held weakly, and those nothing needs are dropped, their slots, cells and
   global numbers reused, and those above the last one kept taken out of the ranges that collections walk; streams nothing reaches are closed; the
   constant slots of dead code are reused; and a guarded pointer nothing reaches has its value put on a list for Shen. That value is a root until then, so nothing has to come back

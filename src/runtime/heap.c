@@ -81,8 +81,7 @@ static bool commit_space(uint64_t *space, size_t words)
 #endif
 }
 
-/* What holds this much live data: four times as much room for new objects. A collection then copies
-   a word for every four allocated, at most. */
+/* Allow four words for new allocations per word copied or scanned. */
 size_t vm_semispace_for(size_t live_words) { return live_words * 5; }
 
 /* Empties the area, whose room is what the space's contents leave of a semispace. */
@@ -636,10 +635,16 @@ static void drain(Copy *c, uint64_t *s)
     }
 }
 
+/* Only live blocks influence growth. Strings and byte buffers have no pointers to scan. */
+typedef struct {
+    size_t words, raw_words;
+} LargeLive;
+
 /* Dead large objects become spares, and the spares from the last collection
    go back to the system. */
-static void sweep_large(VM *vm)
+static LargeLive sweep_large(VM *vm)
 {
+    LargeLive live = {0};
     size_t kept = 0;
     vm->large_words = 0;
     for (size_t i = 0; i < vm->nlarge; i++) {
@@ -648,6 +653,12 @@ static void sweep_large(VM *vm)
             free(l.object);
             continue;
         }
+        if (l.reached) {
+            live.words += l.words;
+            unsigned type = hdr_type(l.object[0]);
+            if (type == T_STRING || type == T_BYTES)
+                live.raw_words += l.words;
+        }
         l.spare = !l.reached;
         l.reached = false;
         vm->large[kept++] = l;
@@ -655,6 +666,7 @@ static void sweep_large(VM *vm)
     }
     vm->nlarge = kept;
     vm->large_since = 0;
+    return live;
 }
 
 static void free_spares(VM *vm)
@@ -769,7 +781,7 @@ static V *clear_above_top(const VM *vm, V *stack, size_t words, V *fp, V *top, V
     return mark > top ? mark : top;
 }
 
-static void collect_into(VM *vm, uint64_t *to)
+static LargeLive collect_into(VM *vm, uint64_t *to)
 {
     uint64_t *from = vm->space < vm->area ? vm->space : vm->area;
     uint64_t *from_end = vm->space < vm->area ? vm->hp : vm->live_end;
@@ -829,7 +841,7 @@ static void collect_into(VM *vm, uint64_t *to)
     if (owner && !vm->program->isolates) /* once isolates exist, every symbol stays (objects.c) */
         sweep_symbols(vm, &c);
     free(c.pending);
-    sweep_large(vm);
+    LargeLive large = sweep_large(vm);
     if (owner)
         sweep_code(vm);
 
@@ -870,6 +882,7 @@ static void collect_into(VM *vm, uint64_t *to)
     vm_fresh_area(vm);
     vm->collections++;
     vm_set_limit(vm, clear_above_top(vm, vm->stack, vm->stack_words, vm->fp, vm->top, vm->stack_limit));
+    return large;
 }
 
 static double seconds(void)
@@ -883,7 +896,7 @@ bool vm_collect(VM *vm, size_t need_words)
 {
     double start = seconds();
     uint64_t *old = vm->space, *old_end = vm->live_end, *area_from = vm->area_from, *area_end = vm->hp;
-    collect_into(vm, vm->other);
+    LargeLive large = collect_into(vm, vm->other);
     vm->other = old;
     /* Under stress nothing is left to read where objects were, so that a stale pointer
        fails at once instead of finding what it pointed to still there. Not an address
@@ -895,16 +908,14 @@ bool vm_collect(VM *vm, size_t need_words)
             *p = UINT64_C(0xDEADDEADDEADDEAD);
     }
 
-    /* Grow so that live data and the request are a fifth of a semispace at most, up to
-       the limit. Live large objects count: every collection scans them. With its own
-       area the heap need not grow in steps, which made the cost of what is live a
-       sawtooth: right after a doubling, half of what it is just before. */
-    size_t kept = (size_t)(vm->live_end - vm->space);
-    size_t live = kept;
-    for (size_t i = 0; i < vm->nlarge; i++)
-        if (!vm->large[i].spare)
-            live += vm->large[i].words;
-    size_t want = vm_semispace_for(live + need_words);
+    /* Keep the usual growth for mixed heaps. When large strings and buffers
+       exceed twice the rest, allow two words per extra word instead of five.
+       This leaves room for allocations and the error reserve even when almost
+       everything is a buffer. The heap limit below still counts every word. */
+    size_t live = (size_t)(vm->live_end - vm->space) + large.words;
+    size_t other = live + need_words - large.raw_words;
+    size_t excess = large.raw_words > 2 * other ? large.raw_words - 2 * other : 0;
+    size_t want = vm_semispace_for(live + need_words - excess) + 2 * excess;
     size_t limit = vm->max_words && vm->max_words < vm->reserved_words ? vm->max_words : vm->reserved_words;
     if (want > limit)
         want = limit;

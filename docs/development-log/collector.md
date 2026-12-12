@@ -593,3 +593,36 @@ had a geometric mean ratio of 1.00 and the same results. Across seven rounds of 
 independent workloads the largest median slowdown was 2%. The trial collects more often
 with large buffers (eight times instead of four with one 48 MiB buffer). Check the
 tradeoff on other systems and on sustained allocations before changing the default.
+
+## Adopting slower growth for large strings and buffers (2026-12-12, Apple M3 Max)
+
+Adopted the last trial above. Count the live words and the subset in large strings
+and byte buffers during the sweep that already visits each block. This removes
+the second walk over large blocks. Only the growth target changes. Live bytes still
+count in full against the limit, vectors still need scanning and a spare block
+contributes nothing to growth.
+
+Against `3440310e`, medians from six alternating runs in fresh processes with no
+heap limit. Peak resident memory in MiB and CPU time in milliseconds. The sustained
+pair workloads allocate 536,870,912 temporary pairs (8 GiB) while holding a 48 MiB
+buffer. One also holds 660,000 pairs (about 10 MiB). The block workload allocates
+4,096 temporary 1 MiB buffers while retaining the same 48 MiB buffer.
+
+| Workload | Peak before | Peak after | CPU before | CPU after |
+| --- | ---: | ---: | ---: | ---: |
+| Sustained pairs | 296 | 154 | 477 | 470 |
+| Sustained pairs with the live list | 357 | 275 | 579 | 598 |
+| Temporary blocks | 306 | 159 | 53 | 43 |
+| Three isolates with 24 MiB each | 440 | 224 | 161 | 137 |
+| Read 63,256 NDJSON records | 211 | 142 | 237 | 227 |
+
+The extra collections cost most with the live list, which had to be copied 42
+times instead of 30. That cost 3% more CPU for 23% less peak memory. The two
+change maps matched their reference JSON byte for byte and kept the same
+collection counts. All 66 timed benchmarks together gave a geometric mean time
+ratio of 1.00 with matching results. Across seven independent rounds the largest
+median slowdown was 1%.
+
+The 48 MiB buffer test passed and failed at the same limits as in the trial.
+The runtime tests cover aliases, spares, a pending allocation, a vector keeping
+a movable pair alive, and allocation after a large block is refused at the limit.

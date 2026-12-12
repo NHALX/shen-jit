@@ -151,6 +151,49 @@ static void test_long_list(void)
     vm_destroy(vm);
 }
 
+/* Each buffer occupies exactly one large block, header included. Aliases
+   count once. A pending allocation or a live vector needs ordinary room. */
+static void test_large_growth(void)
+{
+    const size_t block = LARGE_WORDS, len = (block - 1) * sizeof(V);
+    VM *vm = vm_create(3 * block, 64);
+    V *s = slots(vm, 4);
+    s[0] = make_string(vm, NULL, len);
+    s[1] = s[2] = make_bytes(vm, NULL, len);
+    CHECK(make_bytes(vm, NULL, len) != V_CLEARED); /* becomes a spare */
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->large_words == 3 * block);
+    CHECK(vm->space_words == 4 * block);
+    CHECK(s[1] == s[2]);
+    CHECK(vm_collect(vm, block / 2));
+    CHECK(vm->space_words == vm_semispace_for(3 * block / 2) + 2 * block);
+
+    /* The vector holds the only reference to a movable pair. */
+    s[3] = make_vector(vm, block - 1, make_pair(vm, fix(42), V_NIL));
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->space_words == vm_semispace_for(3 * block + 2));
+    CHECK(ptr(ptr(s[3])[block - 1])[0] == fix(42));
+    vm_destroy(vm);
+}
+
+/* A buffer occupying three quarters of the limit must leave room for
+   small allocations and the error reserve. It still counts in full. */
+static void test_large_limit(void)
+{
+    const size_t block = LARGE_WORDS;
+    VM *vm = vm_create(block, 64);
+    vm->max_words = 4 * block;
+    V *s = slots(vm, 1);
+    s[0] = make_bytes(vm, NULL, (3 * block - 1) * sizeof(V));
+    CHECK(s[0] != V_CLEARED);
+    CHECK(vm_collect(vm, 2));
+    CHECK(make_bytes(vm, NULL, (block - 1) * sizeof(V)) == V_CLEARED);
+    CHECK(make_pair(vm, fix(1), V_NIL) != V_CLEARED);
+    s[0] = V_NIL;
+    CHECK(make_bytes(vm, NULL, (block - 1) * sizeof(V)) != V_CLEARED);
+    vm_destroy(vm);
+}
+
 /* One value of every family, with sharing and a cycle. */
 static V build_world(VM *vm, V *s)
 {
@@ -560,6 +603,8 @@ int main(void)
     test_file_sweep();
     test_loader();
     test_long_list();
+    test_large_growth();
+    test_large_limit();
     test_world_under_stress();
     test_stale_under_stress();
     test_clear_above_top();

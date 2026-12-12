@@ -229,3 +229,34 @@ Nightly, manual and tag runs retain stress coverage on every platform.
 The sanitizer build compiled the runtime and SLJIT five times. The four drivers
 and the executable now link the same instrumented objects. Suite times in the
 job summary let us compare subsequent runs without timing the whole matrix.
+
+## Parallel differential tests (2026-12-12, macOS arm64)
+
+At `f95d13ab` the shell expanded the multiplication primitive into filenames. Each
+unknown name ran zero checks and passed. On macOS, sed also stopped at invalid UTF-8
+in binary results, so two truncated files could compare equal. With globbing disabled
+and the C locale, the serial driver took 51.04 s. Four workers took 13.85 s for the
+same 23,062,619 checks, including 169,062 for multiplication. All 99 primitives and
+the properties agreed with the corrected baseline in both modes, comparing results
+as bytes after ignoring addresses. A final run of the new driver took 47.40 s with
+one worker and 14.01 s with four.
+
+Each worker launches separate compiled and C processes for one primitive at a time.
+The list ends with the highest arities, so scheduling it backwards starts the largest
+argument products early. Reporting still follows the original order.
+
+### Other suites
+
+One local trial per configuration, in seconds, using the same checkout. The serial
+runs logged case or command times. Temporary two-way splits kept all tests and waits.
+
+| Suite | Serial | Two groups | Work run alongside the rest |
+| --- | ---: | ---: | --- |
+| Fault proxy | 37.55 | 18.85 | Alternate cases in separate Python processes, 29 each |
+| SMT | 19.70 | 11.15 | The main SMT script alongside type rejection and optimizer tests |
+| Tree-sitter | 21.63 | 14.03 | The change map fixture |
+| Datalog | 12.94 | 7.24 | The source-deps example |
+
+The longest fault proxy case took 2.37 s. The waits test timing, so cutting them
+would weaken coverage. The splits remain experiments pending repeat runs, especially
+for timing-sensitive network tests under load.

@@ -112,7 +112,7 @@ make test-core test-libs
 | `make test-lib-stress` | The libraries' saved images reloaded with a collection at every allocation, which their own suites leave out |
 | `make test-san` | `test`, `test-jit`, `test-ops`, `test-kl`, FFI, isolates, typed programs, closed executables, and the libcurl, filesystem, subprocess and Tree-sitter adapters under AddressSanitizer and UBSan |
 | `make test-x86` | `test`, `test-jit`, `test-ops`, `test-kl`, FFI and typed programs, built as x86-64 code (under Rosetta on Apple silicon) |
-| `make test-differential` | Each primitive over generated values, however it is compiled and through C, and properties they must keep. `make differential-scheme` lists what differs from Shen/Scheme, to read and not to pass |
+| `make test-differential` | Each primitive over generated values, however it is compiled and through C, and properties they must keep. Python 3 runs up to four primitives at once by default. Use `make test-differential DIFFERENTIAL_JOBS=1` for a serial run. `make differential-scheme` lists what differs from Shen/Scheme, to read and not to pass |
 | `make fuzz-native` | Mutated code objects, run if the checker accepts them |
 | `make test-ctrlc-windows` | A real Ctrl-C to the REPL on Windows, through a console |
 | `make test-linux` | Every suite on Linux arm64 and x86-64, in Docker, from a source tarball. Needs pandoc, as `make dist` does |

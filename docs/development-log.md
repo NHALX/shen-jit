@@ -4549,6 +4549,18 @@ Next experiments: batch NDJSON rows within the existing chunk bound; compare sma
 capacities before changing defaults; repeat on other platforms and with a separate load generator.
 The current required fast tier, raw-record invariants and publication scan pass.
 
+### HTTP headers and the final response buffer (2026-12-11 and 12, macOS arm64, against c25f5948)
+
+The parser scans field values in place. The encoder checks names and values as strings and copies the lines
+directly into the final buffer, reserving space for the body bytes it will send. A stream reserves none.
+In eight alternating rounds, 40,000 small JSON responses with three fields took a median 28.3 ms before,
+22.2 with the string copies removed, 26.1 with only the second buffer removed and 19.9 with both changes.
+Parsing 20,000 GETs and encoding the replies took 35.4 to 30.9 ms.
+
+In the SQLite example, 15,000 in-memory health requests took 16.6 to 14.6 ms. Over loopback, 2,000
+requests on 40 connections took 69.0 to 65.8 ms for `/health` and 90.3 to 92.0 ms for `/counters/hits`.
+The ranges overlapped for both. There was no clear gain on the database route.
+
 ### Shared HTTP response metadata (2026-11-18, Apple M3 Max, macOS arm64, against the preceding commit)
 
 A response has one struct for status, ordered fields, its body and the close flag. The body holds a

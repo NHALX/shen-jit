@@ -180,9 +180,8 @@
          (not (= (decimal B (+ At 1) End 65535) too-large))))
 
 (define host?
-  Text ->
-    (let B (shen-jit.string->bytes Text)
-         N (shen-jit.bytes-length B)
+  B ->
+    (let N (shen-jit.bytes-length B)
       (and (> N 0)
            (if (= (shen-jit.u8 B 0) 91)
                (let Close (bytes.find B 1 N 93)
@@ -199,9 +198,8 @@
 
 (define token-values
   [] Acc -> (reverse Acc)
-  [Value | Rest] Acc ->
-    (let B (shen-jit.string->bytes Value)
-         Tokens (token-parts B 0 (shen-jit.bytes-length B) Acc)
+  [B | Rest] Acc ->
+    (let Tokens (token-parts B 0 (shen-jit.bytes-length B) Acc)
       (token-values Rest Tokens)))
 
 (define token-parts
@@ -222,9 +220,8 @@
 
 (define http.length
   [] _ -> 0
-  [Value] Limit ->
-    (let B (shen-jit.string->bytes Value)
-         N (shen-jit.bytes-length B)
+  [B] Limit ->
+    (let N (shen-jit.bytes-length B)
          _ (if (and (> N 0) (digits? B 0 N)) true (invalid "invalid Content-Length"))
       (decimal B 0 N Limit))
   _ _ -> (invalid "duplicate Content-Length"))
@@ -319,10 +316,9 @@
 (define syntax-error
   X ->
     (let Text (error-to-string X)
-         B (shen-jit.string->bytes Text)
-         N (shen-jit.bytes-length B)
-      (if (and (>= N 13) (= (http.text B 0 13) "http syntax: "))
-          (let Message (http.text B 13 N) (http.problem (head-status Message) Message))
+         N (shen-jit.bytes-length Text)
+      (if (and (>= N 13) (= (http.text Text 0 13) "http syntax: "))
+          (let Message (http.text Text 13 N) (http.problem (head-status Message) Message))
           (simple-error Text))))
 
 (define head-status

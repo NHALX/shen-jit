@@ -68,19 +68,17 @@
 (define response-field
   Name Value Budget ->
     (let _ (if (and (string? Name) (string? Value)) true (error "http: response fields must be strings"))
-         B (shen-jit.string->bytes Name)
-         V (shen-jit.string->bytes Value)
-         N (shen-jit.bytes-length B)
-         M (shen-jit.bytes-length V)
-         _ (if (and (> N 0) (token-range? B 0 N)) true (error "http: invalid response field name"))
+         N (shen-jit.bytes-length Name)
+         M (shen-jit.bytes-length Value)
+         _ (if (and (> N 0) (token-range? Name 0 N)) true (error "http: invalid response field name"))
          Lower (bytes.lower Name)
          _ (if (element? Lower ["content-length" "transfer-encoding" "connection" "trailer"
                                "upgrade" "keep-alive" "proxy-connection" "te"])
                (error "http: response framing field is managed by the encoder") true)
-         _ (if (value-range? V 0 M) true (error "http: invalid response field value"))
+         _ (if (value-range? Value 0 M) true (error "http: invalid response field value"))
          _ (if (and (<= (+ N M 2) 8192) (<= (+ N M 4) Budget)) true
                (error "http: response head exceeds limit"))
-      (shen-jit.string->bytes (cn Name (cn ": " (cn Value "c#13;c#10;"))))))
+      (cn Name (cn ": " (cn Value "c#13;c#10;")))))
 
 (define response-fields
   [] _ _ Acc Total -> (@p (reverse Acc) Total)
@@ -98,8 +96,10 @@
          _ (shen-jit.copy-bytes (buffer.owner Out) At Chunk 0 N)
       (response-copy Out (+ At N) Rest)))
 
+\\ Reserve the body in the same allocation for a complete response. A stream
+\\ writes the head alone.
 (define encode-head
-  Method Response Framing Close HeadLimit ->
+  Response Framing Close HeadLimit Send ->
     (let _ (response-check Response)
          MaxHead (buffer.index HeadLimit)
          _ (if (and (>= MaxHead 4) (<= MaxHead 1048576)) true
@@ -108,15 +108,14 @@
          _ (if (and (element? Status [204 205 304]) (not (= Framing [length 0])))
                (error "http: bodyless status requires zero length") true)
          Connection (if Close "Connection: closec#13;c#10;c#13;c#10;" "c#13;c#10;")
-         TailText (if (element? Status [204 304])
-                      Connection
-                      (cn (framing-field Framing) Connection))
-         Tail (shen-jit.string->bytes TailText)
-         Start (shen-jit.string->bytes (make-string "HTTP/1.1 ~A ~Ac#13;c#10;" Status (reason Status)))
+         Tail (if (element? Status [204 304])
+                  Connection
+                  (cn (framing-field Framing) Connection))
+         Start (make-string "HTTP/1.1 ~A ~Ac#13;c#10;" Status (reason Status))
          Base (+ (shen-jit.bytes-length Start) (shen-jit.bytes-length Tail))
          _ (if (<= Base MaxHead) true (error "http: response head exceeds limit"))
          Fields (response-fields (response.fields Response) 0 (- MaxHead Base) [Start] Base)
-         Out (buffer.new (snd Fields))
+         Out (buffer.new (+ (snd Fields) Send))
          _ (response-copy Out 0 (append (fst Fields) [Tail]))
       Out))
 
@@ -135,11 +134,9 @@
          N (buffer.length Body)
          Maximum (buffer.index BodyLimit)
          _ (if (<= N Maximum) true (error "http: response body exceeds limit"))
-         Head (encode-head Method Response [length N] Close HeadLimit)
          Send (if (suppressed? Method (response.status Response)) 0 N)
-         Out (buffer.new (+ (buffer.length Head) Send))
-         _ (buffer.copy-into! Out 0 Head 0 (buffer.length Head))
-      (do (buffer.copy-into! Out (buffer.length Head) Body 0 Send) Out)))
+         Out (encode-head Response [length N] Close HeadLimit Send)
+      (buffer.copy-into! Out (- (buffer.length Out) Send) Body 0 Send)))
 
 (define encode-for
   Method Response HeadLimit BodyLimit -> (encode-mode Method Response HeadLimit BodyLimit true))
@@ -352,7 +349,7 @@
                _ (source-claim S)
                Framing (stream-body.framing Body)
                _ (length-limit Framing (output-limits.body-limit Limits))
-               Head (encode-head Method Response Framing Close (output-limits.head-limit Limits))
+               Head (encode-head Response Framing Close (output-limits.head-limit Limits) 0)
                First (if (suppressed? Method (response.status Response)) [suppressed]
                          (pull S Framing Limits 0 0 D))
             (:plan

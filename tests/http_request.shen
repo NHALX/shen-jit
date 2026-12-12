@@ -190,6 +190,16 @@
   "HTTP/1.1 200 OKc#13;c#10;X: ac#13;c#10;Content-Length: 5c#13;c#10;Connection: closec#13;c#10;c#13;c#10;hello"
   (freeze (buffer.string (http.encode-response (value request-test.get)
             (http.response 200 [["X" "a"]] (buffer.from-string "hello")) 1024 5))))
+(let Head "HTTP/1.1 200 OKc#13;c#10;X: caféc#13;c#10;Content-Length: 3c#13;c#10;Connection: closec#13;c#10;c#13;c#10;"
+     Limit (shen-jit.bytes-length Head)
+     Body (buffer.slice (buffer.from-string "_ac#0;b_") 1 3)
+     Reply (http.response 200 [["X" "café"]] Body)
+     Wire (http.encode-response (value request-test.get) Reply Limit 3)
+     _ (buffer.u8-> Body 0 88)
+  (do (request-test.check "exact head budget and independent body slice"
+        (cn Head "ac#0;b") (freeze (buffer.string Wire)))
+      (request-test.raises "head one byte over budget"
+        (freeze (http.encode-response (value request-test.get) Reply (- Limit 1) 3)))))
 (request-test.check "persistent encoding frames the body"
   "HTTP/1.1 200 OKc#13;c#10;Content-Length: 5c#13;c#10;c#13;c#10;hello"
   (freeze (buffer.string (http.encode-response-with-close (value request-test.get)

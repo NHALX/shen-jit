@@ -1,9 +1,5 @@
-# Every platform builds and tests the same release tarball, with a C compiler
-# alone, as tests/linux.sh does; optional libcurl tests install their own dependencies.
-# One job makes the tarball, since only it runs
-# a Shen and pandoc. A tag vM.N makes a draft release of what those jobs built,
-# after the fast suites only, as the heavy ones run on main. Someone then makes
-# the draft public, on GitHub.
+# Pushes test every branch. Forks need a pull_request run in this repository.
+# Tags, nightly builds and manual runs exercise GC stress on every platform.
 name: CI
 
 on:
@@ -11,6 +7,9 @@ on:
     branches: ['**']
     tags: ['v*']
   pull_request:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,19 +17,46 @@ permissions:
 env:
   # No limit, unlike the Makefile's: what people run has none.
   SHEN_JIT_MAX_HEAP: ''
+  CI_DOWNLOAD_CACHE: .ci-downloads
 
 jobs:
   tarball:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Make the generated files, the guide and the tarball
+        with:
+          fetch-depth: 2
+      - id: select
+        name: Select checks
+        env:
+          BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          mode=$(sh tools/ci-mode.sh "$BASE")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .ci-downloads
+          key: guide-${{ steps.select.outputs.mode }}-${{ hashFiles('tools/ci-deps.sh') }}
+      - name: Check and render the guide, build source archive for platform tests
         run: |
           pandoc=$(sh tools/ci-deps.sh pandoc "$RUNNER_TEMP/pandoc")
+          if [ "${{ steps.select.outputs.mode }}" = docs ]; then
+            make PANDOC="$pandoc" check-docs guide
+            exit
+          fi
           kernel=$(sh tools/ci-deps.sh kernel "$RUNNER_TEMP/kernel")
           host=$(sh tools/ci-deps.sh shen-jit "$RUNNER_TEMP/host")
           make BOOTSTRAP="$host" KERNEL_KL="$kernel/klambda" PANDOC="$pandoc" check-docs check-lowerer dist
+      - name: Check offline guide layout
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
+          chrome=$(command -v google-chrome)
+          CHROME="$chrome" NODE_PATH="$RUNNER_TEMP/browser/node_modules" node tests/guide-layout.cjs
       - uses: actions/upload-artifact@v7
+        if: steps.select.outputs.mode != 'docs'
         with:
           name: tarball
           path: build/shen-jit-*.tar.gz
@@ -38,10 +64,15 @@ jobs:
 
   # Shen/Scheme is the way in if no release of Shen/JIT runs: it must keep making the same files.
   shen-scheme-host:
-    if: github.ref_type != 'tag'
+    needs: tarball
+    if: needs.tarball.outputs.mode != 'docs'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/cache@v4
+        with:
+          path: .ci-downloads
+          key: scheme-${{ hashFiles('tools/ci-deps.sh') }}
       - name: Make the generated files under Shen/Scheme
         run: |
           kernel=$(sh tools/ci-deps.sh kernel "$RUNNER_TEMP/kernel")
@@ -50,6 +81,12 @@ jobs:
 
   build:
     needs: tarball
+    if: needs.tarball.outputs.mode != 'docs'
+    # Replace a platform run only when the new commit tests that platform.
+    # A subsequent guide-only push must not cancel a pending runtime check.
+    concurrency:
+      group: ci-${{ matrix.platform }}-${{ github.event_name }}-${{ needs.tarball.outputs.mode == 'full' && github.run_id || github.ref }}
+      cancel-in-progress: ${{ needs.tarball.outputs.mode == 'regular' }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,18 +132,41 @@ jobs:
         run: |
           tar -xzf shen-jit-*.tar.gz --strip-components=1
           rm shen-jit-*.tar.gz
-          echo "KERNEL_DIR=$(sh tools/ci-deps.sh kernel "$PWD/.kernel")" >> "$GITHUB_ENV"
       - name: Release build
-        run: make ${{ matrix.static && 'STATIC=1' || '' }} release stlib
+        # Both targets can write build/shen-jit. Finish stripping it before stlib.
+        run: |
+          make -j4 ${{ matrix.static && 'STATIC=1' || '' }} release
+          make ${{ matrix.static && 'STATIC=1' || '' }} stlib
+      - name: Package and test the archive
+        run: |
+          archive=$(sh tools/package.sh ${{ matrix.platform }})
+          python3 tests/package.py "$archive"
+      - uses: actions/cache@v4
+        with:
+          path: .ci-downloads
+          key: tests-${{ matrix.platform }}-${{ hashFiles('tools/ci-deps.sh', 'tools/tree-sitter-deps.sh') }}
+      - name: Kernel tests dependency
+        run: |
+          kernel=$(sh tools/ci-deps.sh kernel "$PWD/.kernel")
+          echo "KERNEL_DIR=$kernel" >> "$GITHUB_ENV"
       - name: Optional Tree-sitter test dependencies
         if: '!matrix.static || matrix.heavy'
         run: make deps-tree-sitter
       - name: Tests
         run: |
+          {
+            echo '### ${{ matrix.platform }}'
+            echo '| Suite | Seconds |'
+            echo '| --- | ---: |'
+          } >> "$GITHUB_STEP_SUMMARY"
           for suite in check-generated test test-jit test-ops test-kl test-kernel test-stlib test-thorn test-native test-buffer test-bytes test-layout test-hyperloglog test-json test-io test-net-udp test-net-tcp test-net-interface test-net-clients test-net-ipv6 test-net-multicast test-fs test-process test-isolates test-parallel test-bignum test-smt test-prop test-egraph test-regex test-codec test-tree-sitter test-http test-datalog test-ffi test-curl test-shen-git test-fault-proxy test-namespaces test-modules test-closed test-typed test-structs test-overrides; do
             echo "::group::$suite"
-            make "KERNEL_DIR=$KERNEL_DIR" "$suite"
+            start=$SECONDS
+            status=0
+            make "KERNEL_DIR=$KERNEL_DIR" "$suite" || status=$?
+            echo "| $suite | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
             echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then exit "$status"; fi
           done
       # A real Ctrl-C, which tests/cli.sh cannot send there. The runner's own Python, for ctypes.windll.
       - name: Ctrl-C
@@ -114,24 +174,19 @@ jobs:
         shell: pwsh
         run: python tests/ctrlc_windows.py build/shen-jit.exe
       - name: Differential
-        if: github.ref_type != 'tag'
         run: make test-differential
       - name: GC stress
-        if: github.ref_type != 'tag'
-        run: make "KERNEL_DIR=$KERNEL_DIR" test-kernel-stress test-kl-stress test-lib-stress
+        if: matrix.platform == 'linux-x86_64' || needs.tarball.outputs.mode == 'full'
+        run: make -j2 "KERNEL_DIR=$KERNEL_DIR" test-kernel-stress test-kl-stress test-lib-stress
       # Ubuntu's address space layout has more random bits than AddressSanitizer accepts.
       - name: Sanitizers
-        if: matrix.heavy && github.ref_type != 'tag'
+        if: matrix.heavy
         run: |
           if [ "$RUNNER_OS" = Linux ]; then sudo sysctl -q vm.mmap_rnd_bits=28; fi
-          make test-san
+          make -j4 test-san
       - name: Mutated code objects
-        if: matrix.platform == 'linux-x86_64-static' && github.ref_type != 'tag'
+        if: matrix.platform == 'linux-x86_64-static'
         run: make fuzz-native
-      - name: Package and test the archive
-        run: |
-          archive=$(sh tools/package.sh ${{ matrix.platform }})
-          python3 tests/package.py "$archive"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
@@ -142,6 +197,7 @@ jobs:
 
   linux-networking:
     needs: tarball
+    if: needs.tarball.outputs.mode != 'docs'
     runs-on: ubuntu-24.04
     env:
       MAKEFLAGS: BOOTSTRAP=false
@@ -160,8 +216,8 @@ jobs:
           sudo unshare --net env MAKEFLAGS=BOOTSTRAP=false make test-net-tun test-net-tap
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, linux-networking, shen-scheme-host]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

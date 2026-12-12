@@ -135,7 +135,12 @@ make deps-tree-sitter
 make KERNEL_DIR=/path/to/kernel test-core test-libs
 ```
 
-Windows CI runs these suites and GC stress. `tests/cli.sh` leaves out the tests that
+Documentation-only changes run the guide checks, including a browser check for overflowing tables.
+Code changes run the platform suites and differential tests. CI checks each binary archive before
+the longer suites and lists the time for each suite in the job summary. GC stress runs on Linux
+x86-64 for code changes and on all six platforms nightly, on manual runs and for release tags.
+
+On Windows, `tests/cli.sh` leaves out the tests that
 send a signal, which `make test-ctrlc-windows` covers, or use the profiler. The sanitizers stay on Linux and macOS.
 
 [AGENTS.md](https://github.com/tizoc/shen-jit/blob/main/AGENTS.md) has more on working on it.

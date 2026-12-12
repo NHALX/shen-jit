@@ -25,7 +25,12 @@ PANDOC_URL=https://github.com/jgm/pandoc/releases/download/$PANDOC/pandoc-$PANDO
 fetch() { # url, hash, directory
     mkdir -p "$3"
     name=${1##*/}
-    curl -fsSL --retry 3 -o "$3/$name" "$1"
+    # Cache archives by digest. Verify restored bytes just like a fresh download.
+    if [ -n "${CI_DOWNLOAD_CACHE:-}" ] && [ -f "$CI_DOWNLOAD_CACHE/$2" ]; then
+        cp "$CI_DOWNLOAD_CACHE/$2" "$3/$name"
+    else
+        curl -fsSL --retry 3 -o "$3/$name" "$1"
+    fi
     echo "$2  $3/$name" | { command -v sha256sum > /dev/null && sha256sum -c - || shasum -a 256 -c -; } > /dev/null
     case "$name" in
     *.zip)
@@ -39,7 +44,12 @@ fetch() { # url, hash, directory
         tar -C "$3" --strip-components=1 -xzf "$3/$name"
         ;;
     esac
-    rm "$3/$name"
+    if [ -n "${CI_DOWNLOAD_CACHE:-}" ]; then
+        mkdir -p "$CI_DOWNLOAD_CACHE"
+        mv "$3/$name" "$CI_DOWNLOAD_CACHE/$2"
+    else
+        rm "$3/$name"
+    fi
 }
 
 case "$1" in

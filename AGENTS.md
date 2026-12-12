@@ -78,7 +78,7 @@ A commit message says what changed and what it measured.
 
 ## Testing
 
-Run what the change can break, and nothing more: CI runs everything on every push.
+Run what the change can break. CI selects checks as described below.
 
 | What changed | What to run |
 | --- | --- |
@@ -146,7 +146,7 @@ A change that alters the generated files (the lowerer, the port, or the lowered 
 `tests/bench/programs.kl` and `tests/kl/ops.kl`) updates `generated.sha256` in the same commit, with `make
 update-generated`; `check-generated` fails until it does. Any other difference in them is drift: a different kernel or host.
 
-CI runs the heavier suites on every push, or the same thing natively, so leave them to it, before a release too. Run one here only to debug what it guards, one at a time:
+Leave the heavier suites to CI, including before a release. Run one here only to debug what it guards, one at a time.
 
 - `make test-kernel-stress test-kl-stress` (GC stress, about 4 minutes): changes to allocation, the collector, the heap pointer or startup.
   Under `test-kl-stress` every allocation collects, so keep allocation loops in eval cases short, and under `test-kernel-stress` every 1000 words. The old space is overwritten after each collection, so a stale pointer fails at once. `test-kernel-stress` also runs `test-stage1-stress` (about 2 minutes): stage 1 with a collection before every allocation, as nothing else runs startup under stress.
@@ -165,15 +165,19 @@ On macOS, Guard Malloc finds a write past a block or into a freed one at once:
 
 New behaviour gets cases in `tests/kl/eval-cases.kl` (KL) or `tests/cli.sh` (the executable). Note that the readers turn `8.0` into the integer 8, as Shen's reader does.
 
-CI (`.github/workflows/ci.yml`) follows `tests/linux.sh`: one job makes the tarball, with the pandoc, kernel and host releases that `tools/ci-deps.sh` checks by hash, and each platform builds and
-tests it with a C compiler alone. Moving the kernel, the host, Shen/Scheme or pandoc updates the hashes there.
+CI (`.github/workflows/ci.yml`) checks the rendered guide, including table widths in Chrome.
+`tools/ci-mode.sh` selects the guide alone for documentation changes. Code pushes and fork PRs
+also build and test the same source archive on six platforms. They run the differential tests,
+sanitizers and mutated code checks, with GC stress on dynamic Linux x86-64. Nightly runs,
+manual runs and release tags extend GC stress to all six. `tools/ci-deps.sh` verifies archive
+hashes even on cache hits. Moving the kernel, the host, Shen/Scheme or pandoc updates the hashes there.
 
 `make test-thorn` runs THORN, from the kernel, with its wall-clock limit taken away. `tests/thorn.expected` holds each problem's inference count and what went unproved, which Shen/Scheme also gives. Moving the kernel may change them: compare with Shen/Scheme, then run `tests/thorn.sh` with `UPDATE_THORN=1`.
 
 ## Releasing
 
 Move what is under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) to a heading with the version and the date, then push `main` and a tag `vM.N` that matches `VERSION`, together if you like. CI builds Linux x86-64 and arm64 (dynamic, in a container with an old glibc, and static, which cannot load libraries), macOS arm64 and Windows
-x86-64, and runs the fast suites on them. GC stress, the sanitizers and the mutated code objects ran on `main`, so a tag leaves them out. It then makes a draft release of those archives (`tools/package.sh`), each with the rendered guide, the source tarball and `SHA256SUMS`, with the tag as the title and the version's section of the changelog as the notes, and refuses if that section is empty (`sh tools/release-notes.sh VERSION` shows them). A tag with a hyphen is a prerelease. Making a draft public is done by hand, on GitHub, and only by the project's owner, once `main`'s run on that commit has passed.
+x86-64, and runs the full checks above before creating a draft. It then makes a draft release of those archives (`tools/package.sh`), each with the rendered guide, the source tarball and `SHA256SUMS`, with the tag as the title and the version's section of the changelog as the notes, and refuses if that section is empty (`sh tools/release-notes.sh VERSION` shows them). A tag with a hyphen is a prerelease. Making a draft public is done by hand, on GitHub, and only by the project's owner, once `main`'s run on that commit has passed.
 
 ## Measuring performance
 

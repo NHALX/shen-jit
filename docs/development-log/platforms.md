@@ -216,3 +216,16 @@ and keep numeric comparisons side by side.
 
 All 126 tables fit at eight window widths from 320 to 1280 pixels. The text and link
 targets in every cell matched the original guide.
+
+## CI time and GC stress (2026-12-12, GitHub-hosted runners)
+
+In the five main runs through the 0.17 release commit, Windows finished last at
+20 to 22 minutes. Its GC stress step took 698 to 743 seconds. In the release
+commit's run the archive check found a missing executable after all that work.
+Check each archive immediately after building it. Run the stress targets with
+two make jobs and use dynamic Linux x86-64 for that check on ordinary code pushes.
+Nightly, manual and tag runs retain stress coverage on every platform.
+
+The sanitizer build compiled the runtime and SLJIT five times. The four drivers
+and the executable now link the same instrumented objects. Suite times in the
+job summary let us compare subsequent runs without timing the whole matrix.

@@ -11,10 +11,18 @@ fetch() {
     mkdir -p "$root"
     temp=$(mktemp -d "$root/.tree-sitter.XXXXXX")
     trap 'rm -rf "$temp"' EXIT HUP INT TERM
-    curl -fsSL --retry 3 "https://codeload.github.com/tree-sitter/$name/tar.gz/refs/tags/v$version" -o "$temp/source.tar.gz"
+    if [ -n "${CI_DOWNLOAD_CACHE:-}" ] && [ -f "$CI_DOWNLOAD_CACHE/$checksum" ]; then
+        cp "$CI_DOWNLOAD_CACHE/$checksum" "$temp/source.tar.gz"
+    else
+        curl -fsSL --retry 3 "https://codeload.github.com/tree-sitter/$name/tar.gz/refs/tags/v$version" -o "$temp/source.tar.gz"
+    fi
     echo "$checksum  $temp/source.tar.gz" | {
         if command -v sha256sum > /dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi
     } > /dev/null
+    if [ -n "${CI_DOWNLOAD_CACHE:-}" ]; then
+        mkdir -p "$CI_DOWNLOAD_CACHE"
+        cp "$temp/source.tar.gz" "$CI_DOWNLOAD_CACHE/$checksum"
+    fi
     mkdir "$temp/source"
     tar -C "$temp/source" --strip-components=1 -xzf "$temp/source.tar.gz"
     echo "$checksum" > "$temp/source/.shen-dependency"

@@ -26,8 +26,8 @@ endif
 SLJIT_FLAGS := -DSLJIT_DEBUG=0 -DSLJIT_VERBOSE=0
 # MAP_ANON, which glibc hides under -std=c11: without it SLJIT maps /dev/zero
 # for its code, which fails where /dev is mounted noexec, as on Ubuntu. Empty,
-# as the runtime sources define it, so test-san and test-x86, which compile
-# them in one command, see no redefinition.
+# as the runtime sources define it, so test-x86, which compiles them
+# in one command, sees no redefinition.
 SLJIT_SRC_FLAGS := -D_DEFAULT_SOURCE=
 BUILD := build
 # The library that C written for Shen is tested with, for test-ffi and test-kernel.
@@ -896,11 +896,22 @@ TEST_ARGS_test_jit := bench/programs.sbc
 TEST_ARGS_test_ops := kl/ops.sbc
 TEST_ARGS_test_kl := stage0 ../tests/kl/eval-cases.kl
 
-test-san: $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stage0/.done $(FFI_TEST_LIB) | $(BUILD)
+# Share instrumented objects across the four test drivers and the executable.
+# Keep them separate from release objects, including SLJIT with assertions on.
+SAN_OBJ := $(RUNTIME_OBJ:.o=-san.o) $(BUILD)/sljitLir-san.o
+$(BUILD)/%-san.o: src/runtime/%.c $(RUNTIME_HDR) Makefile | $(BUILD)
+	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
+
+$(BUILD)/image-san.o: $(RUNTIME_SRC)
+$(BUILD)/objects-san.o: vendor/xxhash/xxhash.h
+$(BUILD)/sljitLir-san.o: vendor/sljit/sljit_src/sljitLir.c Makefile | $(BUILD)
+	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -c $< -o $@
+
+test-san: $(SAN_OBJ) $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stage0/.done $(FFI_TEST_LIB) | $(BUILD)
 	for t in $(TESTS); do \
-	  $(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -o $(BUILD)/$$t-san tests/$$t.c $(RUNTIME_SRC) vendor/sljit/sljit_src/sljitLir.c $(LDLIBS) || exit 1; done
+	  $(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -o $(BUILD)/$$t-san tests/$$t.c $(SAN_OBJ) $(LDLIBS) || exit 1; done
 	cd $(BUILD) && ./test_runtime-san && ./test_jit-san $(TEST_ARGS_test_jit) && ./test_ops-san $(TEST_ARGS_test_ops) && ./test_kl-san $(TEST_ARGS_test_kl)
-	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -DSJ_VERSION='"$(VERSION)"' -o $(BUILD)/shen-jit-san src/runtime/main.c $(RUNTIME_SRC) vendor/sljit/sljit_src/sljitLir.c $(LDLIBS)
+	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -DSJ_VERSION='"$(VERSION)"' -o $(BUILD)/shen-jit-san src/runtime/main.c $(SAN_OBJ) $(LDLIBS)
 	cd $(BUILD) && ./shen-jit-san --stage1 stage0 shen-jit-san.img && \
 	  $(call FFI_SUITES,ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=shen-jit-san.img ./shen-jit-san)
 	cd $(BUILD) && ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=shen-jit-san.img \

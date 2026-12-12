@@ -4,10 +4,9 @@
   (use io)
   (import result ok => success err)
   (use shen-jit)
-  (externals [!= *argv* at calls count cycle cyclic datalog.sort datalog.unique datalog.value< dead defdatalog defined
+  (externals [!= *argv* at calls count cycle cyclic datalog.sort datalog.unique dead defdatalog defined
     deepest defines depth equivalence external-call fact fan-in file-depends file-uses in-file integer live max min ok
-    place
-    reaches recursive relation root rule some-root some? tsv var])
+    place reaches recursive relation root rule some-root some? target tsv var])
 
 \* depends: what calls what among Shen and KL source files, worked out by lib/datalog.shen.
 
@@ -62,6 +61,15 @@
   (rule (depth G D) <-- (depth F D0) (calls F G) (defined G) (= D (+ D0 1)))
   (rule (deepest F D) <-- (depth F D) (= D (max E (depth _ E)))))
 
+\* For a proof only the last edge has to end at the target. The recursive rule
+   still gives a proof in call order, starting from the requested function. *\
+(defdatalog proof
+  (relation calls [symbol symbol])
+  (relation target [symbol])
+  (relation reaches [symbol symbol])
+  (rule (reaches F G) <-- (calls F G) (target G))
+  (rule (reaches F H) <-- (calls F G) (reaches G H)))
+
 \* ---- Facts from source. *\
 
 (define special?
@@ -76,20 +84,15 @@
   File [Form | Forms] I Acc -> (forms-facts File Forms (+ I 1) (form-facts File Form I Acc)))
 
 (define form-facts
-  File [define F | Body] I Acc -> (calls-of F Body [[defines F [at File I]] | Acc]) where (symbol? F)
-  File [defun F _ Body] I Acc -> (calls-of F Body [[defines F [at File I]] | Acc]) where (symbol? F)
+  File [define F | Body] I Acc -> (heads F Body [[defines F [at File I]] | Acc]) where (symbol? F)
+  File [defun F _ Body] I Acc -> (heads F Body [[defines F [at File I]] | Acc]) where (symbol? F)
   File [package _ _ | Forms] I Acc -> (forms-facts File Forms I Acc)
   _ _ _ Acc -> Acc)
 
 \* The calls in a body: each symbol heading a form, and what (function F) or (fn F) names. *\
-(define calls-of
-  F Body Acc -> (heads F Body Acc))
-
 (define heads
   F [Op G] Acc -> [[calls F G] | Acc] where (and (element? Op [function fn]) (symbol? G))
-  F [Op | Args] Acc -> (heads-of F Args (if (or (not (symbol? Op)) (variable? Op) (special? Op))
-                                                  Acc
-                                                  [[calls F Op] | Acc]))
+  F [Op | Args] Acc -> (heads-of F Args (if (or (variable? Op) (special? Op)) Acc [[calls F Op] | Acc]))
                        where (symbol? Op)
   F [X | Xs] Acc -> (heads-of F [X | Xs] Acc)
   _ _ Acc -> Acc)
@@ -123,11 +126,13 @@
    data, as F is a value here: datalog.query would read it as a Datalog variable. *\
 (define act
   Roots [] [F] _ Files -> (print-reach F (datalog.solve program (facts Files Roots) [reaches F [var "X"]]))
-  Roots Why _ Out Files
+  _ [F G] _ _ Files
+  -> (let Calls (mapcan (/. A (if (= (hd A) calls) [A] [])) (facts Files []))
+          Db (datalog.run proof [[target G] | Calls])
+       (print-why (datalog.explain Db [reaches F G]) [F G]))
+  Roots [] _ Out Files
   -> (let Db (datalog.run program (facts Files Roots))
-       (cases (cons? Why) (print-why (datalog.explain Db [reaches | Why]) Why)
-              (cons? Out) (write-all Db (hd Out))
-              true (report Db Roots))))
+       (if (cons? Out) (write-all Db (hd Out)) (report Db Roots))))
 
 (define print-reach
   F Tuples -> (do (output "~A reaches ~A functions~%" F (length Tuples))
@@ -139,6 +144,7 @@
   Proof _ -> (print-proof Proof ""))
 
 (define print-proof
+  [[target _] fact] _ -> ok
   [[Rel | Values] fact] Indent -> (output "~A~A~%" Indent (tuple [Rel | Values]))
   [[Rel | Values] _ | Proofs] Indent
   -> (do (output "~A~A, as~%" Indent (tuple [Rel | Values]))
@@ -172,8 +178,7 @@
            (output "~A file dependencies, ~A files in cycles~%" (datalog.count Db file-uses) (datalog.count Db cyclic))
            (map (/. Group (output "  cycle: ~A~%" (words Group))) (cycles Db))
            (output "~A recursive functions~%" (datalog.count Db recursive))
-           (output "most called: ~A~%" (words (map (/. T (make-string "~A (~A)" (hd T) (hd (tl T))))
-                                                          (take 5 (by-count (datalog.tuples Db fan-in))))))
+           (output "most called: ~A~%" (words (most-called (datalog.tuples Db fan-in))))
            (if (empty? Roots)
                ok
                (do (output "from ~A: ~A live, ~A dead, ~A deepest at ~A calls~%"
@@ -202,21 +207,10 @@
   [X] -> (make-string "~A" X)
   [X | Xs] -> (make-string "~A, ~A" X (words Xs)))
 
-(define by-count
-  Tuples -> (reverse (sort-by-count Tuples)))
-
-(define sort-by-count
-  [] -> []
-  [X | Xs] -> (let Smaller (filter (/. Y (before? Y X)) Xs)
-                   Larger (filter (/. Y (not (before? Y X))) Xs)
-                (append (sort-by-count Smaller) [X | (sort-by-count Larger)])))
-
-(define before?
-  [F N] [G M] -> (or (< N M) (and (= N M) (datalog.value< G F))))
-
-(define filter
-  _ [] -> []
-  F [X | Xs] -> (if (F X) [X | (filter F Xs)] (filter F Xs)))
+\\ Ascending by negative count, then by name, as datalog.sort orders tuples.
+(define most-called
+  Tuples -> (let Ranked (datalog.sort (map (/. T [(- 0 (hd (tl T))) (hd T)]) Tuples))
+              (map (/. T (make-string "~A (~A)" (hd (tl T)) (- 0 (hd T)))) (take 5 Ranked))))
 
 (define take
   0 _ -> []

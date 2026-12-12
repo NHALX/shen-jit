@@ -9566,6 +9566,18 @@ Soufflé chooses a few sorted orders so that one serves several searches: an ord
 - **What it found:** nothing in the library needed a change. One thing in its use: `datalog.ask` and `datalog.query` read their pattern as written, so `(datalog.query P Facts (reaches F X))` inside a function treats `F` as a Datalog variable and answers for every function; the analyser builds the pattern for `datalog.solve` instead, and the reference now says so. Read through Shen's reader, a file's macros are applied before the analysis sees it: `(input+ number)` is two calls.
 - **Tested** by `example-apps/depends/test.sh`, which `make test-datalog` runs: it builds the executable, checks the report, a demand query, two explanations, the files written and a bad option over a fixture whose answers are written by hand, and that it finds every function, by name, the kernel's KL defines. It adds about 0.9 s.
 
+**Explaining one dependency** (2026-12-12, macOS arm64, against `5cbbeacb`). For
+`depends --why F G`, start with calls to `G` and follow callers back. The recursive rule still
+explains the calls in order from `F`. On the 23 kernel KL files the report derives 201,795 reachable
+pairs. An explanation ending at `cn` needs 622, at `pr` 578, at `map` 574 and at an absent name none.
+Across 16 questions the prototype's median CPU for the whole command fell from 119 to 89 ms,
+alternating the order on a busy machine. Sorting by negative count and name with `datalog.sort`
+also removes the private sort. This alone saved no time.
+
+All 16 explanations and all 117 pairs on two fixtures matched the original, including cycles,
+missing names and equal length alternatives. The reports with and without roots, a reach query,
+mixed options and all 13 exported relations also matched byte for byte.
+
 ### Against Soufflé after the gaps (2026-11-08, Apple M3 Max, Homebrew's Soufflé 2.5 on one thread)
 
 `make bench-datalog-souffle` on the branch's last commit, its interpreter left out, at a load of 3 to 5 from other work, so that each time is a little high. Every result Soufflé finished matches ours.

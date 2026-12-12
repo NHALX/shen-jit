@@ -46,12 +46,16 @@ rest.
 
 ## What it uses
 
-The rules are in `main.shen`, as one `defdatalog`: a record for where a function is defined, `[at File Index]`, taken
-apart to find its file; recursion for what reaches what and which files depend on which; an equivalence for the files
-that are in one cycle; negation for what is dead and external; a count for the most called; and a relation of one tuple
-a key, `min`, for the depth of each function from the roots, which needs no bound to end, though calls go round in
-cycles. `datalog.solve` and `datalog.explain` answer the questions, and `--out` writes each relation's bytes, from
-`datalog.relation->bytes`, with the [I/O library](../../docs/io.md), which a static build cannot use for files.
+Two `defdatalog` programs in `main.shen` share the same call facts. The report uses a record
+`[at File Index]` for a definition's location, recursion for reachability and file dependencies,
+an equivalence for files in the same cycle, negation for dead and external functions, and a count
+for the most called. A `min` relation gives each function's depth from the roots even in a cycle.
+`--reach` queries this program with `datalog.solve`.
+
+For `--why F G` the second program starts with calls to `G` and works backwards through their
+callers. It computes only paths ending at `G`. `datalog.explain` gives the calls in order from `F`.
+`--out` writes the report relations with `datalog.relation->bytes` and the
+[I/O library](../../docs/io.md), which a static build cannot use for files.
 
 ## Test
 

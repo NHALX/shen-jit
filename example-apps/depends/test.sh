@@ -41,6 +41,20 @@ check why "main reaches b.stop, as
   run reaches b.stop, as
     run calls b.stop" "$("$dir/depends" --why main b.stop a.shen b.shen c.kl)"
 check "why not" "c.alone does not reach main" "$("$dir/depends" --why c.alone main a.shen b.shen c.kl)"
+check "self call" "c.alone reaches c.alone, as
+  c.alone calls c.alone" "$("$dir/depends" --why c.alone c.alone c.kl)"
+# Equal length paths, a cycle and a function named like the proof's target relation.
+cat > "$dir/ties.kl" << 'EOF'
+(defun alpha (X) (if X (left X) (right X)))
+(defun beta (X) (if X (right X) (left X)))
+(defun left (X) (if X (target X) (alpha X)))
+(defun right (X) (if X (target X) (beta X)))
+(defun target (X) (if X (left X) (right X)))
+EOF
+check "which path" "alpha reaches target, as
+  alpha calls right
+  right reaches target, as
+    right calls target" "$("$dir/depends" --why alpha target --reach left --root beta "$dir/ties.kl")"
 "$dir/depends" --root main --out "$dir" a.shen b.shen c.kl > "$dir/out.log" 2>&1
 if ! grep -q 'this static build cannot load libraries' "$dir/out.log"; then # files need the FFI
     check out "c.alone

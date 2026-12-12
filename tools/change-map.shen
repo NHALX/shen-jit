@@ -102,13 +102,14 @@
   0 S -> S
   N S -> (drop (- N 1) (tlstr S)))
 
+\\ Split at one byte and keep empty fields, including the last one.
 (define split-on
-  Sep S -> (split-from Sep S "" []))
+  Sep S -> (split-from (string->n Sep) S 0 0 (shen-jit.bytes-length S) []))
 
 (define split-from
-  _ "" Piece Pieces -> (reverse [Piece | Pieces])
-  Sep S Piece Pieces -> (split-from Sep (tlstr S) "" [Piece | Pieces]) where (= (pos S 0) Sep)
-  Sep S Piece Pieces -> (split-from Sep (tlstr S) (cn Piece (pos S 0)) Pieces))
+  _ S Start N N Acc -> (reverse [(between S Start N) | Acc])
+  B S Start I N Acc -> (split-from B S (+ I 1) (+ I 1) N [(between S Start I) | Acc]) where (= (shen-jit.u8 S I) B)
+  B S Start I N Acc -> (split-from B S Start (+ I 1) N Acc))
 
 (define lines-of
   Path -> (remove "" (split-on "c#10;" (read-file-as-string Path))))
@@ -3143,13 +3144,7 @@
   S I N K -> (newlines S (+ I 1) N (if (= (shen-jit.u8 S I) 10) (+ K 1) K)))
 
 (define text-lines
-  S -> (text-lines-from S 0 0 (shen-jit.bytes-length S) []))
-
-(define text-lines-from
-  S Start I N Acc -> (reverse [(shen-jit.bytes->string S Start (- N Start)) | Acc]) where (>= I N)
-  S Start I N Acc -> (text-lines-from S (+ I 1) (+ I 1) N [(shen-jit.bytes->string S Start (- I Start)) | Acc])
-    where (= (shen-jit.u8 S I) 10)
-  S Start I N Acc -> (text-lines-from S Start (+ I 1) N Acc))
+  S -> (split-on "c#10;" S))
 
 (define trimmed
   S -> (let N (shen-jit.bytes-length S)
@@ -3215,23 +3210,12 @@
               _ (map (/. L (if (element? (hd L) Failed) (map (/. N (shen.dict-> Left N true)) (nth 3 L)) [])) (append Base Head))
            [Left (append (alone "base" Base Head) (alone "head" Head Base))]))
 
-\\ [What Reason Names] for each line of a side's file of loads, split by index, as split-on takes a second
-\\ for a library's thousands of names.
+\\ Each load as [What Reason Names], keeping an empty reason.
 (define loads-of
-  Dir Side Name -> (map (/. L (let Fs (tab-fields L) [(hd Fs) (nth 2 Fs) (byte-split (nth 3 Fs) [32])]))
+  Dir Side Name -> (map (/. L (let Fs (split-on "c#9;" L) [(hd Fs) (nth 2 Fs) (byte-split (nth 3 Fs) [32])]))
                         (byte-split (trap-error (read-file-as-string (path-in Dir (make-string "lower-~A/build/~A" Side Name)))
                                                 (/. E ""))
                                     [10])))
-
-\\ The pieces of S between tabs, the empty ones kept.
-(define tab-fields
-  S -> (tab-fields-from S 0 0 (shen-jit.bytes-length S) []))
-
-(define tab-fields-from
-  S Start I N Acc -> (reverse [(shen-jit.bytes->string S Start (- I Start)) | Acc]) where (>= I N)
-  S Start I N Acc -> (tab-fields-from S (+ I 1) (+ I 1) N [(shen-jit.bytes->string S Start (- I Start)) | Acc])
-                       where (= (shen-jit.u8 S I) 9)
-  S Start I N Acc -> (tab-fields-from S Start (+ I 1) N Acc))
 
 \\ The loads that failed at Side and not at the other, a line for each reason.
 (define alone
@@ -3254,20 +3238,23 @@
   Dir Files -> (let Fns (mapcan (/. F (lowered-file Dir F)) Files)
                     Seen (shen.dict 8192)
                     _ (map (/. F (if (= (hd F) "typed tests") skip (shen.dict-> Seen (nth 2 F) true))) Fns)
-                 (filter (/. F (or (not (= (hd F) "typed tests"))
-                                   (and (not (dict-get Seen (nth 2 F) false)) (do (shen.dict-> Seen (nth 2 F) true) true))))
-                         Fns)))
+                 (filter (/. F (or (not (= (hd F) "typed tests")) (first-name? Seen (nth 2 F)))) Fns)))
 
-\\ For each function of a file, [Corpus Name BaseCode HeadCode BaseForm HeadForm], each the bytes of its
-\\ line, [] where a side has none.
+(define first-name?
+  Seen Name -> (if (cons? (shen-jit.dict-find Seen Name)) false (do (shen.dict-> Seen Name true) true)))
+
+\\ For each function of a file, [Corpus Name BaseCode HeadCode BaseForm HeadForm], each the text of its
+\\ line, "" where a side has none. Visit head names first, then base-only names. Index
+\\ each list backwards so the first definition of a repeated name wins.
 (define lowered-file
   Dir F -> (let Corpus (corpus F)
                 Side (/. S X (sbc-lines (path-in Dir (make-string "lower-~A/build/~A.~A" S F X))))
                 BaseCode (Side "base" "sbc") HeadCode (Side "head" "sbc")
                 BaseForm (Side "base" "forms") HeadForm (Side "head" "forms")
-                Names (dedupe (append (map (fn hd) HeadCode) (map (fn hd) BaseCode)))
-             (map (/. N [Corpus N (line-of N BaseCode) (line-of N HeadCode) (line-of N BaseForm) (line-of N HeadForm)])
-                  Names)))
+                Seen (shen.dict 512)
+                Names (filter (first-name? Seen) (append (map (fn hd) HeadCode) (map (fn hd) BaseCode)))
+                Lines (map (/. Ls (by-first (reverse Ls))) [BaseCode HeadCode BaseForm HeadForm])
+             (map (/. N [Corpus N | (map (/. D (dict-get D N "")) Lines)]) Names)))
 
 \\ What a file of the generated ones holds.
 (define corpus
@@ -3280,15 +3267,11 @@
   F -> "typed tests" where (starts-with? "typed/test-" F)
   _ -> "kernel")
 
-(define line-of
-  _ [] -> []
-  N [[N L] | _] -> L
-  N [_ | Ls] -> (line-of N Ls))
-
 (define compare-lowered
-  Fns -> (let Added (filter (/. F (empty? (nth 3 F))) Fns)
-              Gone (filter (/. F (empty? (nth 4 F))) Fns)
-              Both (filter (/. F (and (cons? (nth 3 F)) (cons? (nth 4 F)) (not (= (nth 3 F) (nth 4 F))))) Fns)
+  Fns -> (let Added (filter (/. F (= (nth 3 F) "")) Fns)
+              Gone (filter (/. F (= (nth 4 F) "")) Fns)
+              Both (filter (/. F (and (not (= (nth 3 F) "")) (not (= (nth 4 F) ""))
+                                      (not (= (nth 3 F) (nth 4 F))))) Fns)
               Source (filter (/. F (not (= (nth 5 F) (nth 6 F)))) Both)
               Lowered (filter (/. F (= (nth 5 F) (nth 6 F))) Both)
               Shapes (map (/. F [(nth 2 F) (code-shape (nth 3 F)) (code-shape (nth 4 F)) F]) Lowered)
@@ -3298,7 +3281,7 @@
               SlotsBefore (sum-of (map (/. S (hd (tl (nth 2 S)))) Shapes))
               SlotsAfter (sum-of (map (/. S (hd (tl (nth 3 S)))) Shapes))
               Name (/. F (nth 2 F))
-           [obj ["functions" (length (filter (/. F (cons? (nth 4 F))) Fns))]
+           [obj ["functions" (- (length Fns) (length Gone))]
                 ["lowered" (length Lowered)]
                 ["corpora" (map (/. C [obj ["corpus" C] ["count" (length (filter (/. F (= (hd F) C)) Lowered))]])
                                 (dedupe (map (fn hd) Lowered)))]
@@ -3345,7 +3328,7 @@
 \\ A function's code: [Ops Slots Instructions], the instructions' heads, in the code and the code nested
 \\ in it, the frame slots of all of them, and all of their instructions, for comparing.
 (define code-shape
-  Line -> (let Form (hd (sbc-form Line))
+  Line -> (let Form (hd (sbc-form (shen.str->bytes Line)))
             (code-parts (nth 3 Form))))
 
 (define code-parts
@@ -3395,10 +3378,11 @@
 \\ least else: each its name, its corpus, its code at each side and its KLambda, as text. The first is
 \\ there however large; the others while the code drawn stays under some hundred thousand bytes.
 (define specimens
-  Ss -> (let Sized (sort-sized (map (/. S [(+ (length (nth 3 (nth 4 S))) (length (nth 4 (nth 4 S)))) S]) Ss) [])
+  Ss -> (let Size (/. F (+ (shen-jit.bytes-length (nth 3 F)) (shen-jit.bytes-length (nth 4 F))))
+             Sized (sort-sized (map (/. S [(Size (nth 4 S)) S]) Ss) [])
           (map (/. S (let F (nth 4 S)
-                       [obj ["name" (hd S)] ["corpus" (hd F)] ["before" (bytes->text (nth 3 F))]
-                            ["after" (bytes->text (nth 4 F))] ["form" (bytes->text (nth 5 F))]]))
+                       [obj ["name" (hd S)] ["corpus" (hd F)] ["before" (nth 3 F)]
+                            ["after" (nth 4 F)] ["form" (nth 5 F)]]))
                (within-size (take 4 Sized) 0))))
 
 (define within-size
@@ -3486,21 +3470,15 @@
   [B | Bs] [C | Cs] -> (or (< B C) (and (= B C) (bytes< Bs Cs))))
 
 \\ Reading the stage 0 files: one (defun Name Code) to a line, or (defun Name Params Body) in a .forms
-\\ file, lists in parentheses, strings in double quotes with \ escaping the next byte. [Name Bytes] for
+\\ file, lists in parentheses, strings in double quotes with \ escaping the next byte. [Name Line] for
 \\ each line; none for a file that is not there.
 (define sbc-lines
-  Path -> (let Bytes (trap-error (read-file-as-bytelist Path) (/. E []))
-            (map (/. L [(defun-name L) L]) (byte-lines Bytes [] []))))
-
-(define byte-lines
-  [] [] Lines -> (reverse Lines)
-  [] Line Lines -> (reverse [(reverse Line) | Lines])
-  [10 | Bs] [] Lines -> (byte-lines Bs [] Lines)
-  [10 | Bs] Line Lines -> (byte-lines Bs [] [(reverse Line) | Lines])
-  [B | Bs] Line Lines -> (byte-lines Bs [B | Line] Lines))
+  Path -> (let Lines (trap-error (lines-of Path) (/. E []))
+            (map (/. L [(defun-name L) L]) Lines)))
 
 (define defun-name
-  [40 100 101 102 117 110 32 | Bs] -> (hd (sbc-token Bs []))
+  S -> (token-value (shen.str->bytes (between S 7 (word-end S 7 (shen-jit.bytes-length S)))))
+         where (and (>= (shen-jit.bytes-length S) 7) (= (between S 0 7) "(defun "))
   _ -> "")
 
 (define sbc-form

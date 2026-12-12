@@ -3937,6 +3937,14 @@ with 4 GiB. The writer's final semispace fell from 2.87 GiB to 67 MiB. Writing t
 directly saved about 14 ms more over six runs on a busy machine, too little for a second escape
 loop. A function containing a 16 KiB comment exhausted 64 MiB before and now fits.
 
+**Comparing generated code** (2026-12-12, macOS arm64, against `5cbbeacb`). On the map from
+`9cde2bf5`, comparing 4,633 functions took 360 ms of CPU. Keeping each line as text and parsing
+instructions only where the code changed and the KLambda stayed took 176 ms. Indexing each side's
+code and forms by name, keeping the first definition, brought that to 46 ms. One splitter for paths,
+lines and tab fields, keeping empty fields, took 47 ms. These are medians of six alternating runs
+of the prototypes on a busy machine, with the inputs already gathered. The full reports for that
+change and for the last commit alone matched byte for byte.
+
 ### The REPL and small decisions
 
 - **End of input ends the process, status 0 (2026-11-01).** The kernel's REPL, and so Shen/Scheme, prints "empty stream" at every

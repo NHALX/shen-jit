@@ -670,6 +670,9 @@ put src/lowerer/made/core.forms << 'EOF'
 (defun c () 1)
 (defun k (X) X)
 EOF
+# Keep the first code and form for f. Ignore blank lines and accept a final line without a newline.
+printf '\n(defun f (code f 0 1 () ((return 0)) () ()))' >> src/lowerer/made/core.sbc
+printf '\n(defun f () 99)' >> src/lowerer/made/core.forms
 put src/lowerer/made/shen-jit.sbc << 'EOF'
 (defun shen-jit.tick (code shen-jit.tick 1 3 () ((move 2 1) (return 2)) () ()))
 EOF

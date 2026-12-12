@@ -1433,7 +1433,7 @@
          _ (pr ") " Stream)
          _ (write-quoted (if (and Full (not (= Body 0))) (spaced (leaves Body)) []) Stream)
          _ (pr " " Stream)
-         _ (write-quoted (if Full (explode (node-text Def)) []) Stream)
+         _ (write-quoted (if Full (map (fn n->string) (shen.str->bytes (node-text Def))) []) Stream)
          _ (write-arms Body Path Statics Full Stream)
          _ (write-names (if (= Body 0) [] (refs-in Body Def Path Statics Name)) Stream)
          _ (write-data (if (= Body 0) [] (data-in Body Def Path)) Stream)

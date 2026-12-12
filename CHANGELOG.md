@@ -11,6 +11,10 @@ All notable changes to this project are documented in this file. The format is b
 - HTTP scans header strings directly and encodes a complete response into one output buffer.
 - `pr` writes a string directly to a byte stream and `read-from-string` builds its byte list without an intermediate buffer.
 
+### Fixed
+
+- `make change-map` can include large C functions that previously exhausted the heap while writing their source and left the C analysis out of the report.
+
 ## [0.16] - 2026-12-09
 
 ### Added

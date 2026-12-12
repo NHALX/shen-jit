@@ -3929,6 +3929,14 @@ for the outcomes and the typed code, as a build takes 1.6 s, beside the head's; 
 the reader made rather than each capitalised symbol that ends in a digit, as in Shen such a symbol is a variable,
 and a constant would be renamed alike at both sides.
 
+**Writing the source of a C function** (2026-12-12, macOS arm64, against `5cbbeacb`). With a 1 GiB
+heap limit the map from `9cde2bf5` lost the C at both sides. `explode` in `check-roots.facts` copied
+each suffix of a long definition. Reading its bytes once with `shen.str->bytes` and mapping
+`n->string` over them kept all 765,421 bytes of the head's facts, identical to the original run
+with 4 GiB. The writer's final semispace fell from 2.87 GiB to 67 MiB. Writing the unescaped spans
+directly saved about 14 ms more over six runs on a busy machine, too little for a second escape
+loop. A function containing a 16 KiB comment exhausted 64 MiB before and now fits.
+
 ### The REPL and small decisions
 
 - **End of input ends the process, status 0 (2026-11-01).** The kernel's REPL, and so Shen/Scheme, prints "empty stream" at every

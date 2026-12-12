@@ -65,6 +65,16 @@ if [ -n "${TREE_SITTER_SOURCE:-}" ]; then TREE_SITTER_SOURCE=$(cd "$TREE_SITTER_
 if [ -n "${TREE_SITTER_C_SOURCE:-}" ]; then TREE_SITTER_C_SOURCE=$(cd "$TREE_SITTER_C_SOURCE" && pwd); export TREE_SITTER_C_SOURCE; fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
+# A long C function used to exhaust the heap converting its text to characters.
+built=$(sh tools/tree-sitter-c.sh build/tree-sitter-c)
+adapter=$(echo "$built" | sed -n 1p)
+grammar=$(echo "$built" | sed -n 2p)
+awk 'BEGIN { printf "int large(void) { /*"; for (i=0; i<16384; ++i) printf "x"; print " c#34; */ return 12345; }" }' > "$dir/large.c"
+SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -e "(set treesitter.*adapter-files* [\"$adapter\"])" \
+    -m tools/check-roots.shenmod \
+    -e "(check-roots.facts \"$grammar\" [[\"$dir/large.c\" \"large.c\" true]] \"$dir/large.facts\")" > /dev/null
+grep -qF '*/ return 12345; }' "$dir/large.facts"
+
 repo="$dir/repo"
 mkdir -p "$repo/lib" "$repo/src/lowerer" "$repo/src/port" "$repo/src/runtime" "$repo/tests"
 cd "$repo"

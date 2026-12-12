@@ -22,7 +22,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- Long commands wrap between options in the command-line guide. On small screens, each description appears below its command.
+- Long commands and type signatures wrap in guide tables. On narrow screens, descriptions appear below their entries and wider tables repeat column headings beside each value.
 - The guide includes searchable copies of all six example READMEs. In binary archives the READMEs link back to the bundled guide and the dependency example runs from the archive root.
 - Guide search links to the correct “Semantics & engine” section of the regular expressions page.
 - `make change-history` can show the end of a long log or a long line without exhausting the heap on temporary strings.

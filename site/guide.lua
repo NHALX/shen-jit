@@ -141,7 +141,52 @@ function CodeBlock(block)
   return pandoc.RawBlock('html', '<pre><code>' .. table.concat(lines, '\n') .. '</code></pre>')
 end
 
--- A wide table scrolls by itself, not the page.
-function Table(wide)
-  return pandoc.Div({ wide }, pandoc.Attr('', { 'wide' }))
+-- A list of signatures can put each description directly under its signature.
+-- Keep comparisons side by side so the column headings still make sense.
+local function reference(rows)
+  for _, row in ipairs(rows) do
+    local first = row.cells[1].contents[1]
+    if not (first and first.t == 'Plain' and first.content[1] and first.content[1].t == 'Code') then
+      return false
+    end
+  end
+  return true
+end
+
+-- Keep numeric comparisons under their headings, even on a phone.
+local function numeric(columns)
+  for i = 2, #columns do
+    if columns[i][1] ~= 'AlignRight' then return false end
+  end
+  return true
+end
+
+-- A browser can otherwise break a type arrow at either hyphen.
+local function signature(code)
+  if code.text:find('-->', 1, true) then
+    local text = escape(code.text):gsub('%-%-&gt;', span('arrow', '-->'))
+    return pandoc.RawInline('html', '<code>' .. text .. '</code>')
+  end
+end
+
+function Table(t)
+  local heading = t.head.rows[1]
+  if heading and #t.bodies == 1 then
+    local rows = t.bodies[1].body
+    if #t.colspecs == 2 and reference(rows) then
+      t.classes:insert('reference')
+    elseif #t.colspecs > 2 and not numeric(t.colspecs) then
+      -- A stacked row needs the column names beside its values.
+      t.classes:insert('labelled')
+      for i, cell in ipairs(heading.cells) do
+        local label = pandoc.utils.stringify(cell.contents)
+        if label ~= '' then
+          for _, row in ipairs(rows) do
+            row.cells[i].attributes['data-label'] = label
+          end
+        end
+      end
+    end
+  end
+  return pandoc.Div({ t:walk({ Code = signature }) }, pandoc.Attr('', { 'wide' }))
 end

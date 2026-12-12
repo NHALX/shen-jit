@@ -204,3 +204,15 @@ from the same sources as the release, include them in search and change the Mark
 links to HTML only in the packaged copies. After packaging, CI unpacks the archive in
 a fresh directory, checks local links, runs both executables and builds and runs the
 dependency analyser on the fixture shipped with it.
+
+## Guide tables on narrow screens (2026-12-12, macOS arm64)
+
+With wrapping enabled only on the command-line page, six tables in the offline guide
+needed horizontal scrolling in Chromium at a window width of 1280 pixels. At 390 pixels,
+73 tables on 41 pages overflowed.
+Allow inline code to wrap and use the space available beside the sidebar to decide
+when to stack rows. Repeat the headings beside values in stacked multi-column tables
+and keep numeric comparisons side by side.
+
+All 126 tables fit at eight window widths from 320 to 1280 pixels. The text and link
+targets in every cell matched the original guide.

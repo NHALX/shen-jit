@@ -30,3 +30,16 @@ sh lib/build-fs.sh "$fs_adapter"
 python=python3
 if ! command -v "$python" > /dev/null; then python=python; fi
 "$python" tests/curl.py "$SHEN" "$adapter" "$fs_adapter"
+
+# Use the adapter just built, with no manual keep list.
+cat > "$dir/client.shenmod" <<'EOF'
+(shen.module (version 1) (name client) (requires curl) (main client.main) (sources tc- "client.shen"))
+EOF
+cat > "$dir/client.shen" <<'EOF'
+(define client.main
+  -> (output "closed curl: ~A~%"
+       (result.ok? (curl.with-client (/. C (:result.ok (curl.version)))))))
+EOF
+"$SHEN" build "$dir/client.shenmod" --closed -o "$dir/client"
+(cd "$dir" && ./client) > "$dir/client.out" 2>&1
+grep '^closed curl: true' "$dir/client.out"

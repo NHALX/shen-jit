@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Changed
 
 - `make shen-git` builds a smaller closed executable. It uses the same filesystem and Git adapters.
+- Closed builds using `process` or `curl` no longer need `--keep` for their native procedures.
 
 ## [0.17] - 2026-12-12
 

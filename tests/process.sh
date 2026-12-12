@@ -36,3 +36,20 @@ ${CC:-cc} -std=c11 ${CFLAGS:--O2 -g} -Wall -Wextra $helper_flags tests/process_c
 python=python3
 if ! command -v "$python" > /dev/null; then python=python; fi
 "$python" tests/process.py "$SHEN" "$adapter" "$helper" "$fs_adapter"
+
+# Use the adapter just built, with no manual keep list.
+cat > "$dir/client.shenmod" <<'EOF'
+(shen.module (version 1) (name client) (requires process/io) (main client.main) (sources tc- "client.shen"))
+EOF
+cat > "$dir/client.shen" <<'EOF'
+(define client.echoed?
+  (:result.ok Report) -> (and (process.success? Report) (= (buffer.string (process.output-bytes Report)) "hello"))
+  _ -> false)
+
+(define client.main
+  -> (output "closed process: ~A~%"
+       (client.echoed? (process.run (hd (tl (value *argv*))) ["echo"] (buffer.from-string "hello") []))))
+EOF
+"$SHEN" build "$dir/client.shenmod" --closed -o "$dir/client"
+(cd "$dir" && ./client "$helper") > "$dir/client.out" 2>&1
+grep '^closed process: true' "$dir/client.out"

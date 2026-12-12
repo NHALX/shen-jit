@@ -228,7 +228,8 @@ shen-jit: closed build: app.main -> app.settings -> requires eval
 What a library compiles only in the builder, as [an isolate cannot](isolates.md), it does not compile in a
 closed program either: `(shen-jit.builder?)` is false there. A program's [grammars](grammar.md), and so `json` and
 `http`, are compiled before it is saved. `datalog` finds the functions it makes by names it computes, and cannot be
-in a closed program.
+in a closed program. Tree-sitter also needs a regular build because `treesitter.load-language` binds a grammar
+under a name it generates at run time.
 
 **Names.** A function called by its name is followed. So is one whose name is given, where the code can be read,
 to a function that calls it, alone or with arguments for it in a list, as `[F X]`: to `fn`, `isolate.spawn`,
@@ -256,7 +257,8 @@ Where a declaration is missing, the message names the caller to give. The names 
 - **C functions** declared with `define-foreign` cannot look up Shen functions. For C written with
   `include/shen.h`, give `--keep` for each reachable procedure and the functions it looks up. A library can
   [declare a procedure with `no-lookup`](ffi.md#c-written-for-shen) when it needs no names. Such a procedure
-  needs no `--keep`, and the builder can omit it if no code calls it.
+  needs no `--keep`, and the builder can omit it if no code calls it. The filesystem, Git, process and curl
+  adapters all use this declaration. Their shared libraries must still be available when the program runs.
 
 `--keep` also keeps any other function, with what it can reach.
 

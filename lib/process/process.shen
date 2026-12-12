@@ -13,7 +13,7 @@
   (import struct defstruct)
   (externals [bool bytes cancel cancelled chunk-size cleanup-timeout clear-environment cwd deadline
     define-foreign define-foreign-procedure environment group inherit int32 library
-    pipe posix search-path setup spawn stderr stderr-limit stdin stdout
+    no-lookup pipe posix search-path setup spawn stderr stderr-limit stdin stdout
     stdout-limit terminate terminate-grace timeout transfer wait win32 write])
   (shadow limit stream unit)
   (export running running? exited exited? signalled signalled?
@@ -30,15 +30,15 @@
     (/. X ["./build/shen-process.so" "./lib/shen-process.so" "./shen-process.so"
            "./build/shen-process.dll" "./lib/shen-process.dll" "./shen-process.dll"])))
 (define-foreign c-abi adapter "shen_process_abi" () --> int32)
-(define-foreign-procedure c-environment adapter "shen_process_environment" 0)
-(define-foreign-procedure c-spawn adapter "shen_process_spawn" 2)
-(define-foreign-procedure c-poll adapter "shen_process_poll" 1)
-(define-foreign-procedure c-signal adapter "shen_process_signal" 2)
-(define-foreign-procedure c-close adapter "shen_process_close" 2)
-(define-foreign-procedure c-pipe-close adapter "shen_process_pipe_close" 2)
-(define-foreign-procedure c-read adapter "shen_process_read" 2)
-(define-foreign-procedure c-write adapter "shen_process_write" 2)
-(define-foreign-procedure c-pause adapter "shen_process_pause" 2)
+(define-foreign-procedure c-environment adapter "shen_process_environment" 0 no-lookup)
+(define-foreign-procedure c-spawn adapter "shen_process_spawn" 2 no-lookup)
+(define-foreign-procedure c-poll adapter "shen_process_poll" 1 no-lookup)
+(define-foreign-procedure c-signal adapter "shen_process_signal" 2 no-lookup)
+(define-foreign-procedure c-close adapter "shen_process_close" 2 no-lookup)
+(define-foreign-procedure c-pipe-close adapter "shen_process_pipe_close" 2 no-lookup)
+(define-foreign-procedure c-read adapter "shen_process_read" 2 no-lookup)
+(define-foreign-procedure c-write adapter "shen_process_write" 2 no-lookup)
+(define-foreign-procedure c-pause adapter "shen_process_pause" 2 no-lookup)
 (define-foreign c-compare io.file-win "CompareStringOrdinal" (bytes int32 bytes int32 bool) --> int32)
 
 (define domain

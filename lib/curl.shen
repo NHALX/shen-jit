@@ -12,7 +12,7 @@
   (use shen-jit)
   (import struct defstruct)
   (externals [body-limit ca-file callback chunk-size connect-timeout curl define-foreign
-    define-foreign-procedure header-limit int32 proxy redirect-limit request request-limit
+    define-foreign-procedure header-limit int32 no-lookup proxy redirect-limit request request-limit
     timeout write])
   (shadow get input open version)
   (export *adapter-files* body body-length client curl.close => close elapsed fetch get get-to
@@ -24,11 +24,11 @@
     (/. X ["./build/shen-curl.so" "./lib/shen-curl.so" "./shen-curl.so"
            "./build/shen-curl.dll" "./lib/shen-curl.dll" "./shen-curl.dll"])))
 (define-foreign c-abi adapter "shen_curl_abi" () --> int32)
-(define-foreign-procedure c-version adapter "shen_curl_version" 0)
-(define-foreign-procedure c-open adapter "shen_curl_open" 0)
-(define-foreign-procedure c-close adapter "shen_curl_close" 2)
-(define-foreign-procedure c-request adapter "shen_curl_request" 6)
-(define-foreign-procedure c-stream adapter "shen_curl_stream" 3)
+(define-foreign-procedure c-version adapter "shen_curl_version" 0 no-lookup)
+(define-foreign-procedure c-open adapter "shen_curl_open" 0 no-lookup)
+(define-foreign-procedure c-close adapter "shen_curl_close" 2 no-lookup)
+(define-foreign-procedure c-request adapter "shen_curl_request" 6 no-lookup)
+(define-foreign-procedure c-stream adapter "shen_curl_stream" 3 no-lookup)
 
 (define abi-check
   -> (if (= (c-abi) 2) true (error "curl: incompatible adapter ABI; rebuild with make curl")))

@@ -14,23 +14,40 @@
 \\ sealed, so this definition is refused there. Shen/Scheme's symbol? is exact.
 (trap-error (eval [define shen-jit.symbol? X -> [symbol? X]]) (/. E skip))
 
-\\ Whether calls to F may be sealed, and F's inline body: stage 0 sets these
-\\ tables from its input; elsewhere they are empty.
+(define shen-jit.host.files
+  -> ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
+      "writer" "macros" "declarations" "types" "t-star" "init"
+      "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
+      "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"])
+
+\\ The kernel files, then the port: its handwritten KLambda and the lowerer
+\\ compiled to KLambda by src/lowerer/tokl.shen.
+(define shen-jit.host.kernel-inputs
+  In -> (append (shen-jit.host.named In (shen-jit.host.files))
+                [["shen-jit" "build/port/shen-jit.kl"] ["lower" "build/port/lower.kl"]]))
+
+(define shen-jit.host.named
+  In Files -> (map (/. F [F (cn In (cn F ".kl"))]) Files))
+
+\\ A name defined by these inputs has an entry, even if it has no inline body.
 (define stage0.sealed?
-  F -> (element? F (trap-error (value shen-jit.host.sealed) (/. E []))))
+  F -> (trap-error (do (shen.<-dict (value shen-jit.host.table) F) true) (/. E false)))
 
 (define stage0.inline-body
-  F -> (let Entry (assoc F (trap-error (value shen-jit.host.inline) (/. E [])))
-         (if (cons? Entry) (tl Entry) [])))
+  F -> (trap-error (shen.<-dict (value shen-jit.host.table) F) (/. E [])))
 
-\\ Stage 0 and the checker set both tables from the definitions they lower.
-(define shen-jit.host.set-tables
-  Defuns -> (do (set shen-jit.host.sealed (mapcan (/. D (shen-jit.host.name D)) Defuns))
-                (set shen-jit.host.inline (mapcan (/. D (shen-jit.host.inline-entry D)) Defuns))))
+\\ Mark all the names first, as inline-form asks whether a callee is sealed.
+\\ Install bodies only after choosing them all, in reverse so the first eligible body wins.
+(define shen-jit.host.index-defuns
+  Forms -> (let D (shen.dict (+ 1 (length Forms)))
+                Names (mapcan (/. Form (shen-jit.host.mark D Form)) Forms)
+                _ (set shen-jit.host.table D)
+                Bodies (mapcan (/. Form (shen-jit.host.inline-entry Form)) Forms)
+             (do (map (/. P (shen.dict-> D (hd P) (tl P))) (reverse Bodies)) Names)))
 
-(define shen-jit.host.name
-  [defun F | _] -> [F]
-  _ -> [])
+(define shen-jit.host.mark
+  D [defun F | _] -> (do (shen.dict-> D F []) [F])
+  _ _ -> [])
 
 (define shen-jit.host.inline-entry
   [defun F Params Body] -> (let Inline (stage0.lower.inline-form F Params Body true)

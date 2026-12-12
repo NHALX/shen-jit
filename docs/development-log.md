@@ -2265,6 +2265,12 @@ that. Its readings decided nothing below.
   from 82 to 148 KB. Reading it as a string and then recursing over its bytes exhausted memory in
   `shen.str->bytes` on the earlier release at both 256 MB and 2 GB. Reading the byte list directly gave the
   same forms in milliseconds. Stage 0 and the checker now pass with a 256 MB heap and agree under both hosts.
+- **Index stage 0 definitions once** (2026-12-11, macOS arm64, against c25f5948). The host used to
+  search one list for a sealed name and another for its inline body. A dictionary holds both, with
+  an empty body for a sealed function that cannot be inlined. The driver and checker share the input
+  list and index builder. Over eight alternating runs on the pinned Shen/JIT host, median lowering time
+  fell from 40.0 to 28.6 ms and the whole stage 0 command from 311.1 to 298.3 ms. Writing still took
+  148 ms. Both Shen/JIT and Shen/Scheme produced the same files as before.
 
 ### Not tried yet
 

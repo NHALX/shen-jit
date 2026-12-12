@@ -28,37 +28,21 @@
 (load "build/tools/lower.shen")
 (set *hush* false)
 
-(define shen-jit.stage0.files
-  -> ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
-      "writer" "macros" "declarations" "types" "t-star" "init"
-      "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
-      "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"])
-
 (define shen-jit.stage0.main
-  [_ In Out] -> (shen-jit.stage0.run Out (shen-jit.stage0.kernel-inputs In))
-  [_ In Out | Files] -> (shen-jit.stage0.run Out (shen-jit.stage0.named In Files))
-  [_ In] -> (shen-jit.stage0.run "build/stage0/" (shen-jit.stage0.kernel-inputs In))
+  [_ In Out] -> (shen-jit.stage0.run Out (shen-jit.host.kernel-inputs In))
+  [_ In Out | Files] -> (shen-jit.stage0.run Out (shen-jit.host.named In Files))
+  [_ In] -> (shen-jit.stage0.run "build/stage0/" (shen-jit.host.kernel-inputs In))
   _ -> (shen-jit.stage0.run "build/stage0/"
-                              (shen-jit.stage0.kernel-inputs ".deps/kernel/klambda/")))
-
-\\ The kernel files, then the port: its handwritten KLambda and the lowerer
-\\ compiled to KLambda by src/lowerer/tokl.shen.
-(define shen-jit.stage0.kernel-inputs
-  In -> (append (shen-jit.stage0.named In (shen-jit.stage0.files))
-                [["shen-jit" "build/port/shen-jit.kl"] ["lower" "build/port/lower.kl"]]))
-
-(define shen-jit.stage0.named
-  In Files -> (map (/. F [F (cn In (cn F ".kl"))]) Files))
+                              (shen-jit.host.kernel-inputs ".deps/kernel/klambda/")))
 
 (define shen-jit.stage0.run
   Out Files
   -> (let Start (get-time unix)
           Read (map (/. F [(hd F) | (shen-jit.host.read-kl (hd (tl F)))]) Files)
           Inputs (shen-jit.host.select-overrides Read)
-          Sealed (shen-jit.stage0.defun-names Inputs)
           \\ What shen-jit.sealed? and shen-jit.inline-body give in
           \\ shen-jit, for the same definitions (src/lowerer/host.shen).
-          Tables (shen-jit.host.set-tables (mapcan (/. I (tl I)) Inputs))
+          Sealed (shen-jit.host.index-defuns (mapcan (/. I (tl I)) Inputs))
           Lowering (get-time unix)
           Outputs (map (/. I [(hd I) | (shen-jit.stage0.lower-file (tl I) Sealed)]) Inputs)
           Lowered (get-time unix)
@@ -75,13 +59,6 @@
            (output "files written: ~A, to ~A~%" (length Write) Out)
            (output "time: read ~As, lower ~As, write ~As~%"
                    (- Lowering Start) (- Lowered Lowering) (- End Lowered)))))
-
-(define shen-jit.stage0.defun-names
-  Inputs -> (mapcan (/. I (mapcan (/. X (shen-jit.stage0.defun-name X)) (tl I))) Inputs))
-
-(define shen-jit.stage0.defun-name
-  [defun F | _] -> [F]
-  _ -> [])
 
 \\ Top-level strings are copyright notices; anything else is unexpected.
 (define shen-jit.stage0.lower-file

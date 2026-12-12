@@ -64,15 +64,18 @@ Stage 0 lowers the 22 kernel files other than stlib, which is built apart (`make
 then the port: `build/port/shen-jit.kl`, assembled from `src/port/shen-jit.kl`,
 `src/port/struct.shen` and `src/port/module.shen`, the latter two compiled to KLambda by `tokl.shen`, and the lowerer itself,
 also compiled by `tokl.shen`, so it can run inside Shen/JIT for
-`eval-kl`. It reads KLambda with `read-from-string-unprocessed`,
-because `read-file` macroexpands (it turns `(input+ X Y)` into a
-`shen.input-h+` call), and the kernel's definitions are the raw forms. Besides
+`eval-kl`. The host reads KLambda with `read-file-as-bytelist` and
+`shen.<s-exprs>` to keep the raw forms. Ordinary `read-file` would expand
+macros, turning `(input+ X Y)` into a `shen.input-h+` call. Besides
 `<file>.sbc` it writes `<file>.forms`, the defuns exactly as read, which the
 self-hosting check in `tests/test_kl.c` lowers inside Shen/JIT and compares
-with the `.sbc` files. `host.shen` defines what the lowerer takes from Shen/JIT
-when it runs under a host: `shen-jit.symbol?` where the host has none, and the
-tables of sealed names and inline bodies that stage 0 and the checker fill from
-the definitions they lower.
+with the `.sbc` files.
+
+Stage 0 and the checker share the input list and definition index in `host.shen`.
+Each defined name has a dictionary entry, so it is sealed even when its inline
+body is empty. All names are marked before choosing any bodies, since that
+choice can depend on which callees are sealed. The file also supplies
+`shen-jit.symbol?` where the host has none.
 
 A host that is Shen/JIT has its own lowerer sealed in its image, so the tools load
 the one being built under other names. The Makefile writes `build/tools/lower.shen`,

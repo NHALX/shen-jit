@@ -46,12 +46,6 @@
              skip)
          false))
 
-(define shen-jit.check.files
-  -> ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
-      "writer" "macros" "declarations" "types" "t-star" "init"
-      "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
-      "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"])
-
 (define shen-jit.check.defuns
   Forms -> (mapcan (/. X (if (and (cons? X) (= (hd X) defun)) [X] [])) Forms))
 
@@ -377,11 +371,16 @@
 
 \\ Inlining: a call to a sealed g with an inline body becomes the body. The
 \\ argument goes to a fresh variable, then to g's parameter, both sharing its
-\\ slot, as any let of one variable to another does. Recursive bodies,
-\\ closures and float literals are never inlined.
+\\ slot, as any let of one variable to another does. At stage 0 recursive
+\\ bodies and bodies containing float literals are never inlined.
 (define shen-jit.check.inline-units
-  -> (do (set shen-jit.host.sealed [g k p])
-         (set shen-jit.host.inline [[g [y] [cons y y]] [k [x h] [h x]] [p [h] [cons h h]]])
+  -> (do (shen-jit.host.index-defuns
+           [[defun g [y] [g y]] [defun g [y] [cons y y]] [defun g [y] [cons y 2]]
+            [defun k [x h] [h x]] [defun p [h] [cons h h]] [defun r [x] [r x]]])
+         (shen-jit.check.assert (and (stage0.sealed? r) (empty? (stage0.inline-body r))
+                                     (not (stage0.sealed? f)))
+                                "unit" "sealed without an inline body" r)
+         \\ The first eligible definition of g wins.
          (shen-jit.check.unit ["(defun f (X) (g (hd X)))" [[g | 1]]
                                  "(code f 1 5 () ((prim 3 hd 2) (prim 4 cons 3 3) (return 4)) ())"])
          \\ A lambda argument the body only applies is applied where it is written: no closure.
@@ -393,7 +392,9 @@
                                     ((code lambda 1 5 () ((capture 4 0) (prim 3 cons 2 4) (return 3)) ())))"])
          (shen-jit.check.unit ["(defun f (X) (let Y X (let Z Y (cons Z Y))))" []
                                  "(code f 1 4 () ((prim 3 cons 2 2) (return 3)) ())"])
-         (shen-jit.host.set-tables [])
+         (shen-jit.host.index-defuns [])
+         (shen-jit.check.assert (and (not (stage0.sealed? g)) (empty? (stage0.inline-body g)))
+                                "unit" "fresh index" g)
          (shen-jit.check.assert (= [[] [[y] [lambda z y]] [] [[y] [cons y 2]]]
                                      [(stage0.lower.inline-form g [y] [g y] true)
                                       (stage0.lower.inline-form g [y] [lambda z y] true)
@@ -424,17 +425,14 @@
 (define shen-jit.check.all
   In Out
   -> (let Read (map (/. F [(hd F) | (shen-jit.check.defuns (shen-jit.host.read-kl (hd (tl F))))])
-                      (append (map (/. F [F (cn In (cn F ".kl"))]) (shen-jit.check.files))
-                              [["shen-jit" "build/port/shen-jit.kl"]
-                               ["lower" "build/port/lower.kl"]]))
+                      (shen-jit.host.kernel-inputs In))
           Inputs (shen-jit.host.select-overrides Read)
           Defuns (mapcan (/. I (tl I)) Inputs)
-          Sealed (map (/. D (hd (tl D))) Defuns)
           Arities (map (/. D (put (hd (tl D)) shen-jit.check.arity (length (hd (tl (tl D))))))
                        Defuns)
-          Tables (shen-jit.host.set-tables Defuns)
+          Sealed (shen-jit.host.index-defuns Defuns)
           Compared (map (/. I (shen-jit.check.compare-file I Out Sealed)) Inputs)
-          Units (shen-jit.host.set-tables [])
+          Units (shen-jit.host.index-defuns [])
        (do (shen-jit.check.run-units)
            (output "~A failures~%" (value shen-jit.check.*failures*)))))
 

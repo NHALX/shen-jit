@@ -5,8 +5,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.17] - 2026-12-12
+
 ### Changed
 
+- The compiler simplifies `(thaw (freeze E))` to `E` and skips redundant calls to `shen.lazyderef` on known atoms and cons cells.
+- The JIT collects information about calls and loops in a single pass over the bytecode.
 - The collector grows the heap more slowly when large byte buffers and strings dominate live data. They still count in full against `SHEN_JIT_MAX_HEAP`.
 - When type checking exceeds the inference limit, the diagnostic includes the definition, source file when available and active limit.
 - The guide now groups topics by task and has a collapsible sidebar on every page. Existing guide bookmarks follow the moved sections, including in offline copies.
@@ -1040,7 +1044,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - Initial release
 
-[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.16...HEAD
+[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.17...HEAD
+[0.17]: https://github.com/tizoc/shen-jit/compare/v0.16...v0.17
 [0.16]: https://github.com/tizoc/shen-jit/compare/v0.15...v0.16
 [0.15]: https://github.com/tizoc/shen-jit/compare/v0.14...v0.15
 [0.14]: https://github.com/tizoc/shen-jit/compare/v0.13...v0.14

@@ -111,6 +111,8 @@ table { border-collapse: collapse; width: 100%; font-size: 0.9375rem; line-heigh
 th { text-align: left; font: 600 0.8125rem var(--mono); color: var(--muted); }
 th, td { padding: 0.45rem 0.9rem 0.45rem 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
 td code { white-space: nowrap; }
+[data-page="cli"] th:first-child { width: 38%; }
+[data-page="cli"] td code { display: inline-block; max-width: 100%; white-space: normal; vertical-align: baseline; }
 blockquote { background: var(--mark); padding: 0.7rem 1rem; border-radius: 4px; margin: 0 0 1.1rem; font-size: 0.96875rem; }
 blockquote p:last-child { margin-bottom: 0; }
 footer { margin-top: 3.5rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); color: var(--muted); font-size: 0.9375rem; }
@@ -123,9 +125,15 @@ footer { margin-top: 3.5rem; padding-top: 1.25rem; border-top: 1px solid var(--r
   main > h1 { font-size: 1.75rem; }
   body:not(.doc) main > p:first-of-type { font-size: 1.125rem; }
 }
+@media (max-width: 39rem) {
+  [data-page="cli"] thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  [data-page="cli"] tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+  [data-page="cli"] td { padding: 0 0 0.75rem; }
+  [data-page="cli"] td:first-child { padding: 0.75rem 0 0.25rem; border: 0; }
+}
 </style>
 </head>
-<body$if(doc)$ class="doc"$endif$>
+<body$if(doc)$ class="doc" data-page="$page$"$endif$>
 
 <aside class="rail">
   <a class="brand" href="$if(doc)$index.html$else$#top$endif$" aria-label="Shen/JIT, $if(doc)$the guide$else$top of the guide$endif$">

@@ -68,6 +68,7 @@ def main() -> int:
         if f"](development-log/{name})" not in log_index:
             errors.append(f"docs/development-log.md: missing link to {name}")
 
+    examples = glob.glob(os.path.join(ROOT, "example-apps", "*", "README.md"))
     md_files = sorted(
         logs
         + glob.glob(os.path.join(ROOT, "docs", "*.md"))
@@ -76,7 +77,7 @@ def main() -> int:
             os.path.join(ROOT, "AGENTS.md"),
             os.path.join(ROOT, "src", "lowerer", "README.md"),
         ]
-        + glob.glob(os.path.join(ROOT, "example-apps", "*", "README.md"))
+        + examples
     )
     anchor_cache = {p: extract_anchors(p) for p in md_files}
     # A section bookmark on the old landing page forwards the same fragment.
@@ -122,7 +123,7 @@ def main() -> int:
                 rel_target = os.path.relpath(full, ROOT)
                 errors.append(f"{rel_md}: broken anchor '#{frag}' in '{rel_target}'")
 
-        if md in rendered_paths:
+        if md in rendered_paths or md in examples:
             if re.search(r"development-log(?:\.md|/)|overrides\.md", cleaned):
                 errors.append(
                     f"{rel_md}: rendered document must not mention development-log.md or overrides.md"

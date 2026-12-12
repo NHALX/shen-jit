@@ -205,8 +205,10 @@ Keep these current with each change:
   `docs/NAME.md` with one title, then start a list item with a link to that file under a `##` heading in the catalog.
   Follow the link with a short description if useful. The empty HTML anchors keep old guide bookmarks working.
 - `make check-docs` checks registration, links and library coverage. `make guide` renders the pages with Pandoc,
-  `site/template.html` and `site/guide.lua` for GitHub Pages and the offline release guide. Keep the development log
-  and overrides out of rendered pages. Run examples you change.
+  `site/template.html` and `site/guide.lua` for GitHub Pages and the offline release guide. Each example README
+  becomes a searchable page under Examples. CI unpacks each binary archive and checks its links and
+  executables with `python3 tests/package.py ARCHIVE`. Keep the development log and overrides out of rendered pages.
+  Run examples you change.
 - The README stays minimal and points to the guide, so that they don't say the same things twice. What a user should know goes in the guide.
 - [CHANGELOG.md](CHANGELOG.md), in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format: what a user would notice, under "Unreleased" until a release.
 

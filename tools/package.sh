@@ -18,6 +18,10 @@ fi
 # What programs load, what C written for Shen includes, the rendered guide, which make dist put
 # in the tarball, and the example applications and tests, to run or read beside them.
 cp -R lib include guide example-apps tests "build/$name/"
+# Only the binary archive lacks docs/. Point its README links at the matching rendered pages.
+for readme in example-apps/*/README.md; do
+    sed 's|\(](\.\./\.\./\)docs/\([a-zA-Z0-9-]*\)\.md|\1guide/\2.html|g' "$readme" > "build/$name/$readme"
+done
 mkdir "build/$name/tools"
 cp tools/curl-fetch.shen tools/curl-fetch.shenmod "build/$name/tools/"
 cp tools/fs-copy.shen tools/fs-copy.shenmod "build/$name/tools/"

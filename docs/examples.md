@@ -21,13 +21,14 @@ and [HTTP client](curl.md#downloader-and-tests) examples. For the tools that ana
 
 ## Trace a call in Shen
 
-From a checkout with `build/shen-jit`, build the analyser and ask how `main` reaches
-`b.stop` in its three sample files. This reads the sources without running them.
+From a binary archive, run the following commands at its root. In a checkout or source
+tarball, replace `./shen-jit` with `build/shen-jit`. This traces the calls from `main`
+to `b.stop` in the three sample files without running them.
 
 ```sh
-build/shen-jit build example-apps/depends/depends.shenmod -o build/depends
+./shen-jit build example-apps/depends/depends.shenmod -o depends
 sample=example-apps/depends/fixture
-build/depends --why main b.stop "$sample/a.shen" "$sample/b.shen" "$sample/c.kl"
+./depends --why main b.stop "$sample/a.shen" "$sample/b.shen" "$sample/c.kl"
 ```
 
 ```text

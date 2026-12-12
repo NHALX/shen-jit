@@ -35,7 +35,8 @@ def extract_terms(body: str) -> str:
 
 
 def index_file(path: str) -> list[dict[str, str]]:
-    base = os.path.basename(path)[:-3]
+    source = Path(path)
+    base = "app-" + source.parent.name if source.name == "README.md" else source.stem
     html = "index.html" if base == "guide" else f"{base}.html"
     with open(path, encoding="utf-8") as f:
         lines = f.readlines()
@@ -105,7 +106,7 @@ def index_file(path: str) -> list[dict[str, str]]:
 def check_rendered(directory: Path, entries: list[dict[str, str]]) -> None:
     """Check the generated index and sidebar against Pandoc's actual output."""
     pages = {entry["u"] for entry in entries if "#" not in entry["u"]}
-    topics = pages - {"index.html"}
+    topics = {p for p in pages if p != "index.html" and not p.startswith("app-")}
     anchors = {}
     for page in sorted(pages):
         html = (directory / page).read_text(encoding="utf-8")
@@ -114,7 +115,8 @@ def check_rendered(directory: Path, entries: list[dict[str, str]]) -> None:
         links = re.findall(r'href="([^"]+)"', nav)
         if len(links) != len(topics) or set(links) != topics:
             raise SystemExit(f"{page}: sidebar must list each guide topic once")
-        if page != "index.html" and f'href="{page}" aria-current="page"' not in nav:
+        active = "examples.html" if page.startswith("app-") else page
+        if page != "index.html" and f'href="{active}" aria-current="page"' not in nav:
             raise SystemExit(f"{page}: missing current page in sidebar")
     for entry in entries:
         page, _, anchor = entry["u"].partition("#")

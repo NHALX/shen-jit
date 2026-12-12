@@ -409,6 +409,7 @@ check-docs:
 
 # docs/guide.md lists the topics. check-docs checks it against the source files.
 GUIDE_DOCS = $(filter-out docs/guide.md docs/development-log.md docs/overrides.md,$(wildcard docs/*.md))
+GUIDE_APPS = $(wildcard example-apps/*/README.md)
 PANDOC ?= pandoc
 GUIDE_PANDOC := $(PANDOC) -f gfm -t html --standalone --toc --toc-depth=2 --section-divs --wrap=none \
   --template=site/template.html --lua-filter=site/guide.lua
@@ -419,7 +420,11 @@ guide:
 	  page=$$(basename "$$src" .md); \
 	  $(GUIDE_PANDOC) -M doc -M page=$$page -o $(BUILD)/guide/$$page.html "$$src" || exit 1; \
 	done
-	python3 tools/guide-index.py --check $(BUILD)/guide/search-index.js docs/guide.md $(GUIDE_DOCS)
+	for src in $(GUIDE_APPS); do \
+	  app=$$(basename "$$(dirname "$$src")"); \
+	  $(GUIDE_PANDOC) -M doc -M page=examples -o $(BUILD)/guide/app-$$app.html "$$src" || exit 1; \
+	done
+	python3 tools/guide-index.py --check $(BUILD)/guide/search-index.js docs/guide.md $(GUIDE_DOCS) $(GUIDE_APPS)
 	cp assets/*.png $(BUILD)/guide/assets/
 
 # A release tarball: the tracked files, generated/, which builds without a host,

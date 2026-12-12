@@ -10,10 +10,17 @@ From the repository root (requires a shared-capable Shen/JIT build):
 make fault-proxy
 ```
 
-Or directly:
+Or build directly in a checkout or source tarball:
 
 ```sh
 build/shen-jit build example-apps/fault-proxy/fault-proxy.shenmod -o build/fault-proxy
+```
+
+From the root of a dynamic binary archive, use its executable and create the output directory first.
+
+```sh
+mkdir -p build
+./shen-jit build example-apps/fault-proxy/fault-proxy.shenmod -o build/fault-proxy
 ```
 
 ## Quick CLI usage

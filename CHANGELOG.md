@@ -20,6 +20,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- The guide includes searchable copies of all six example READMEs. In binary archives the READMEs link back to the bundled guide and the dependency example runs from the archive root.
 - Guide search links to the correct “Semantics & engine” section of the regular expressions page.
 - `make change-history` can show the end of a long log or a long line without exhausting the heap on temporary strings.
 - `make change-map` can include large C functions that previously exhausted the heap while writing their source and left the C analysis out of the report.

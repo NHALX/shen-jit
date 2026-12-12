@@ -128,8 +128,10 @@ jobs:
       - name: Mutated code objects
         if: matrix.platform == 'linux-x86_64-static' && github.ref_type != 'tag'
         run: make fuzz-native
-      - name: Package
-        run: sh tools/package.sh ${{ matrix.platform }}
+      - name: Package and test the archive
+        run: |
+          archive=$(sh tools/package.sh ${{ matrix.platform }})
+          python3 tests/package.py "$archive"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}

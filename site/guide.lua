@@ -23,6 +23,7 @@ local function escape(text)
 end
 
 -- Render local documentation links offline and send source links to GitHub.
+local app = PANDOC_STATE.input_files[1]:match('^example%-apps/([%w-]+)/README%.md$')
 function Link(link)
   local path, fragment = link.target:match('^([^#]*)(#?.*)$')
   if path == '' then return nil end
@@ -30,13 +31,22 @@ function Link(link)
     path = path:sub(#REPOSITORY + 1)
   elseif path:match('^%a[%w+.-]*:') then
     return nil
+  elseif app then
+    if path:sub(1, 6) == '../../' then
+      path = path:sub(7)
+    else
+      path = 'example-apps/' .. app .. '/' .. path
+    end
   elseif path:sub(1, 3) == '../' then
     path = path:sub(4)
   else
     path = 'docs/' .. path
   end
   local page = path:match('^docs/([%w-]+)%.md$')
-  if page == 'guide' then
+  local example = path:match('^example%-apps/([%w-]+)/README%.md$')
+  if example then
+    link.target = 'app-' .. example .. '.html' .. fragment
+  elseif page == 'guide' then
     link.target = 'index.html' .. fragment
   elseif page and PAGES[page] then
     link.target = page .. '.html' .. fragment

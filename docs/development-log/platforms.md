@@ -195,3 +195,12 @@ release archive without a server.
 The development log had 10,916 lines. Its index keeps the topic headings and measurement
 conventions. The entries now live in files grouped by subject so a reader can follow a single
 line of experiments or search the entire directory.
+
+## Examples in release archives (2026-12-12, macOS arm64)
+
+Five example READMEs had 17 links to Markdown files absent from binary archives. The
+guide sent readers to the current versions of the READMEs on GitHub. Render the examples
+from the same sources as the release, include them in search and change the Markdown
+links to HTML only in the packaged copies. After packaging, CI unpacks the archive in
+a fresh directory, checks local links, runs both executables and builds and runs the
+dependency analyser on the fixture shipped with it.

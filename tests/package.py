@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as directory:
     for exe in ("shen-jit", "shen-jit-stlib"):
         if run(root, exe, "eval", "-e", "(+ 20 22)").strip() != "42":
             raise SystemExit(f"{exe} failed evaluation")
-    run(root, "shen-jit", "build", "example-apps/depends/depends.shenmod", "-o", "depends")
+    run(root, "shen-jit", "build", "example-apps/depends/depends.shenmod")
     fixture = "example-apps/depends/fixture/"
     output = run(root, "depends", "--why", "main", "b.stop",
                  fixture + "a.shen", fixture + "b.shen", fixture + "c.kl")

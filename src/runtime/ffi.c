@@ -30,7 +30,9 @@ enum {
    its result and every argument. */
 enum { F_VOID, F_INT64, F_INT32, F_UINT32, F_DOUBLE, F_STRING, F_POINTER, F_BYTES, F_BOOL, F_LIMIT };
 enum { MAX_PROCEDURE_ARGUMENTS = 8 };
-/* Flags: this bit, and above it the number of fixed arguments of a variadic function. */
+/* Procedures have their own flags. Plain functions use the blocking bit and,
+   above it, the number of fixed arguments of a variadic function. */
+enum { PROCEDURE_NO_LOOKUP = 1 };
 enum { FLAG_BLOCKING = 1, FLAG_FIXED_SHIFT = 1, MAX_FIXED = 3 };
 enum { MAX_WORDS = 6, MAX_DOUBLES = 8, MAX_ARGUMENTS = MAX_WORDS + MAX_DOUBLES };
 enum { STRING_SPACE = 1024 }; /* for a call's strings, before it needs malloc */
@@ -390,9 +392,15 @@ static V result_string(VM *vm, const char *s, bool may_be_in_heap)
 
 static V call_procedure(VM *vm, void *function, size_t n);
 
-/* The name a foreign function is defined by, and whether it is a procedure, C written for Shen. */
-V ffi_name(V f) { return ptr(ptr(f)[FOREIGN_DESC])[1 + DESC_NAME]; }
-bool ffi_procedure(V f) { return ptr(ptr(f)[FOREIGN_DESC])[1 + DESC_RESULT] == fix(F_LIMIT); }
+/* Only a procedure without a no-lookup declaration needs an explicit --keep.
+   Read the binding's descriptor so a replacement cannot inherit the promise. */
+V ffi_lookup_name(V f)
+{
+    const V *desc = ptr(ptr(f)[FOREIGN_DESC]) + 1;
+    if (desc[DESC_RESULT] == fix(F_LIMIT) && desc[DESC_FLAGS] != fix(PROCEDURE_NO_LOOKUP))
+        return desc[DESC_NAME];
+    return V_NIL;
+}
 
 /* Whether f is a C function of n doubles giving a double, neither blocking nor variadic, which
    typed code calls with its floats in registers (jit.c, float-call1 and the rest). */

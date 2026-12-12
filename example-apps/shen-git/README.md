@@ -21,10 +21,12 @@ From a binary archive, build the adapters and executable from the archive root:
 ```sh
 sh lib/build-fs.sh lib/shen-fs.so
 sh lib/git/build-native.sh lib/shen-git-native.so
-./shen-jit build example-apps/shen-git/shen-git.shenmod -o ./shen-git
+./shen-jit build example-apps/shen-git/shen-git.shenmod --closed -o ./shen-git
 ```
 
-When distributing the executable, put both adapters beside it or in a sibling `lib/` directory.
+Both `make shen-git` and the command above produce a closed executable. The filesystem and Git
+adapters need no Shen names at run time, so no `--keep` options are necessary. Distribute both
+adapters beside the executable or in a sibling `lib/` directory.
 
 ## Local commands
 

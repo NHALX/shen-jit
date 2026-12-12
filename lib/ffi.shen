@@ -43,7 +43,7 @@
 (shen.x.namespace shen-jit
   \\ This extends the runtime namespace, which stays open for its primitives and other libraries.
   (externals [blocking bool bytes define-foreign define-foreign-procedure double int32 int64
-    pointer skip uint32 unknown varargs void])
+    no-lookup pointer skip uint32 unknown varargs void])
   (shadow foreign)
 
 (define library
@@ -65,13 +65,14 @@
                               (element? blocking Flags) (ffi.varargs Flags)])
   [define-foreign | Form]
   -> (error "define-foreign: expected Name Library CName (Types) --> Result Flags, in ~R" Form)
-  [define-foreign-procedure Name Library CName Arity]
+  [define-foreign-procedure Name Library CName Arity | Flags]
   -> (do (if (and (symbol? Name) (not (variable? Name)) (= (arity Name) -1) (ffi.arity? Arity))
              (shen.store-arity Name Arity)
              skip)
-         [ffi.define-procedure Name Library CName Arity])
+         [ffi.install-procedure Name Library CName Arity (if (= Flags []) 0 1)])
+     where (or (= Flags []) (= Flags [no-lookup]))
   [define-foreign-procedure | Form]
-  -> (error "define-foreign-procedure: expected Name Library CName Arity, in ~R" Form))
+  -> (error "define-foreign-procedure: expected Name Library CName Arity and optional no-lookup, in ~R" Form))
 
 (define ffi.list
   [] -> []
@@ -145,11 +146,14 @@
 
 \\ A procedure has one type of its own, in place of every other.
 (define ffi.define-procedure
-  Name _ _ _ -> (error "foreign: ~A is a system function" Name) where (shen.sysfunc? Name)
-  Name _ _ Arity -> (error "foreign: ~A: ~S is not an arity from 0 to 8" Name Arity)
+  Name Library CName Arity -> (ffi.install-procedure Name Library CName Arity 0))
+
+(define ffi.install-procedure
+  Name _ _ _ _ -> (error "foreign: ~A is a system function" Name) where (shen.sysfunc? Name)
+  Name _ _ Arity _ -> (error "foreign: ~A: ~S is not an arity from 0 to 8" Name Arity)
       where (not (ffi.arity? Arity))
-  Name Library CName Arity
-  -> (let Fields [Name Library (ffi.files Library) CName 9 0 pointer | (ffi.repeat Arity 9)]
+  Name Library CName Arity Flags
+  -> (let Fields [Name Library (ffi.files Library) CName 9 Flags pointer | (ffi.repeat Arity 9)]
           Desc (ffi.fill (absvector (length Fields)) 0 Fields)
        (do (foreign Name Desc)
            (shen.store-arity Name Arity)
@@ -191,6 +195,7 @@
 (declare ffi.define
          [symbol --> [symbol --> [string --> [[list symbol] --> [symbol --> [boolean --> [number --> symbol]]]]]]])
 (declare ffi.define-procedure [symbol --> [symbol --> [string --> [number --> symbol]]]])
+(declare ffi.install-procedure [symbol --> [symbol --> [string --> [number --> [number --> symbol]]]]])
 (declare errno [--> number])
 (declare c-errno [--> number])
 

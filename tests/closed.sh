@@ -253,17 +253,24 @@ parts='(sources tc- "override.shen")'
 runs override 'replaced f replaced partial' main
 parts=
 
-# Plain C functions are kept, and C written for Shen if it is asked for.
+# The promise belongs to one binding, even for two names for the same C procedure.
+# A callback passed as a value needs no name lookup.
 if [ -n "$ffi" ] && "$SHEN" eval -e '(element? shen-jit/ffi (shen.x.features.current))' < /dev/null | grep -qx true; then
     cat > "$dir/foreign.shen" <<EOF
 (shen-jit.library c-library ["$ffi"])
 (define-foreign add64 c-library "add64" (int64 int64) --> int64)
 (define-foreign-procedure sum-list c-library "sum_list" 1)
+(define-foreign-procedure sum-direct c-library "sum_list" 1 no-lookup)
+(define-foreign-procedure call-direct c-library "call_in_c" 2 no-lookup)
+(define direct -> (output "~A~%" (sum-direct [1 2 3])))
+(define callback -> (output "~A~%" (tl (call-direct (/. X (+ X 1)) 41))))
 (define plain -> (output "~A~%" (add64 2 3)))
 (define procedure -> (output "~A~%" (sum-list [1 2 3])))
 EOF
     parts='(requires ffi) (sources tc- "foreign.shen")'
     runs plain '5' plain
+    runs direct '6' direct
+    runs callback '42' callback
     runs procedure '6' procedure --keep sum-list
     refused unkept-procedure 'a C procedure, which may look names up (--keep it, and those): sum-list' procedure
     # A server whose handler, named with an argument, runs in each connection's isolate, and its client.

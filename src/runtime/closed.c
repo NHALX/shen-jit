@@ -817,8 +817,8 @@ static void visit_closure(V value)
 /* A plain C function cannot reach Shen. One written for Shen can look names up. */
 static void visit_foreign(V value)
 {
-    V name = ffi_name(value), names = keeps, k = V_NIL;
-    while (ffi_procedure(value) && k != name)
+    V name = ffi_lookup_name(value), names = keeps, k = V_NIL;
+    while (k != name)
         if (!take(&names, &k))
             refuse("a C procedure, which may look names up (--keep it, and those): ", name, V_NIL);
 }

@@ -253,8 +253,10 @@ Where a declaration is missing, the message names the caller to give. The names 
   or the data puts that name there. `--keep FUNCTION` keeps one that a computed first element names, which is
   printed as other vectors are otherwise.
 - **Partial functions** raise `partial function F`, without asking whether to track F.
-- **C functions** are kept, as they cannot reach Shen. C written for Shen (`include/shen.h`) can look names up, so
-  `--keep` is needed for each such procedure that the program can reach, and for what it looks up.
+- **C functions** declared with `define-foreign` cannot look up Shen functions. For C written with
+  `include/shen.h`, give `--keep` for each reachable procedure and the functions it looks up. A library can
+  [declare a procedure with `no-lookup`](ffi.md#c-written-for-shen) when it needs no names. Such a procedure
+  needs no `--keep`, and the builder can omit it if no code calls it.
 
 `--keep` also keeps any other function, with what it can reach.
 

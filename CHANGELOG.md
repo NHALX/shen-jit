@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `define-foreign-procedure` accepts `no-lookup` for C procedures that need no Shen names at run time. Closed builds can follow these bindings without `--keep`.
+
+### Changed
+
+- `make shen-git` builds a smaller closed executable. It uses the same filesystem and Git adapters.
+
 ## [0.17] - 2026-12-12
 
 ### Changed

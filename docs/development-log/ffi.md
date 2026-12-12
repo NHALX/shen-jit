@@ -296,3 +296,14 @@ First libraries, to test whether declarations cover real use: 128 and 206 lines 
 
 Not run as of 2026-11-05: static musl, upstream clang's function sanitizer on the casts (Apple clang 17 does not check),
 the old-glibc container on GitHub's runners, and sockets beyond loopback.
+
+## Closed builds and native procedures (2026-12-12)
+
+On macOS arm64, the twelve native procedures reached by shen-git at c95bad02 needed twelve
+manual `--keep` options. The filesystem and Git byte adapters never look up Shen code by name.
+The bindings now say `no-lookup`, so the builder can follow ordinary calls and callbacks passed
+as values. Replacing a binding also replaces that promise.
+
+With the same runtime, the regular executable measured 4,103,976 bytes and the closed one
+856,360 bytes (79% smaller). Both still load the same two adapters, excluded from those sizes.
+The 18 Git integration checks passed with the closed build.

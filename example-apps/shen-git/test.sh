@@ -37,5 +37,5 @@ $compiler $(pkg-config --cflags zlib 2>/dev/null || true) -c "$dir/zlib.c" -o "$
     skip "no zlib headers"
 sh lib/build-fs.sh "$dir/shen-fs.so"
 sh lib/git/build-native.sh "$dir/shen-git-native.so"
-"$SHEN" build example-apps/shen-git/shen-git.shenmod -o "$dir/shen-git"
+"$SHEN" build example-apps/shen-git/shen-git.shenmod --closed -o "$dir/shen-git"
 python3 example-apps/shen-git/test.py "$dir/shen-git" "$SHEN"

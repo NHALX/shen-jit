@@ -98,7 +98,7 @@ $(SHEN_GIT_NATIVE): lib/git/native.c lib/git/build-native.sh include/shen.h | $(
 $(BUILD)/shen-git: $(BUILD)/shen-jit $(FS_ADAPTER) $(SHEN_GIT_NATIVE) \
                   $(SHEN_GIT_APP)/shen-git.shenmod $(wildcard $(SHEN_GIT_APP)/*.shen) \
                   $(wildcard lib/*.shen lib/*.shenmod lib/git/*.shen lib/io/*.shen)
-	$(BUILD)/shen-jit build $(SHEN_GIT_APP)/shen-git.shenmod -o $@
+	$(BUILD)/shen-jit build $(SHEN_GIT_APP)/shen-git.shenmod --closed -o $@
 
 test-shen-git: $(BUILD)/shen-jit
 	CC="$(CC)" sh $(SHEN_GIT_APP)/test.sh $(SHEN_JIT)

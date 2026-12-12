@@ -10,7 +10,7 @@
   (import result let-ok ok err)
   (use shen-jit)
   (import struct defstruct)
-  (externals [blocking bool bytes continue copy crt define-foreign define-foreign-procedure
+  (externals [blocking bool bytes continue copy crt define-foreign define-foreign-procedure no-lookup
     depth-limit directory done entry-limit int32 int64 library lstat mkdir
     name-byte-limit other posix random read-write readlink realpath rename replace resolve rmdir
     shen skip stat stop symlink temp-directory temp-file uint32 unlink void walk win32 write])
@@ -28,12 +28,12 @@
     (/. X ["./build/shen-fs.so" "./lib/shen-fs.so" "./shen-fs.so"
            "./build/shen-fs.dll" "./lib/shen-fs.dll" "./shen-fs.dll"])))
 (define-foreign c-abi adapter "shen_fs_abi" () --> int32)
-(define-foreign-procedure c-stat adapter "shen_fs_stat" 2)
-(define-foreign-procedure c-list adapter "shen_fs_list" 3)
-(define-foreign-procedure c-rename adapter "shen_fs_rename" 3)
-(define-foreign-procedure c-resolve adapter "shen_fs_resolve" 1)
-(define-foreign-procedure c-real-path adapter "shen_fs_real_path" 1)
-(define-foreign-procedure c-read-link adapter "shen_fs_read_link" 1)
+(define-foreign-procedure c-stat adapter "shen_fs_stat" 2 no-lookup)
+(define-foreign-procedure c-list adapter "shen_fs_list" 3 no-lookup)
+(define-foreign-procedure c-rename adapter "shen_fs_rename" 3 no-lookup)
+(define-foreign-procedure c-resolve adapter "shen_fs_resolve" 1 no-lookup)
+(define-foreign-procedure c-real-path adapter "shen_fs_real_path" 1 no-lookup)
+(define-foreign-procedure c-read-link adapter "shen_fs_read_link" 1 no-lookup)
 
 (define-foreign c-mkdir io.file-lib "mkdir" (string int32) --> int32 blocking)
 (define-foreign c-wmkdir io.file-lib "_wmkdir" (bytes) --> int32 blocking)

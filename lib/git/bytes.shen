@@ -9,7 +9,7 @@
   (use result)
   (use shen-jit)
   (import struct defstruct)
-  (externals [define-foreign-procedure posix crt file directory symlink other entry-limit name-byte-limit])
+  (externals [define-foreign-procedure no-lookup posix crt file directory symlink other entry-limit name-byte-limit])
   (export *adapter-files* after decimal ensure git-error prefix? some? switched would-overwrite untracked
     merged fast-forward conflict multiple-bases diverged committed nothing-to-commit updated
     changed-concurrently)
@@ -31,12 +31,12 @@
 (if (bound? *adapter-files*) true
     (set *adapter-files* ["build/shen-git-native.so" "lib/shen-git-native.so" "shen-git-native.so"]))
 (shen-jit.library adapter (value *adapter-files*))
-(define-foreign-procedure c-digest adapter "shen_git_digest" 4)
-(define-foreign-procedure c-crc32 adapter "shen_git_crc32" 3)
-(define-foreign-procedure c-deflate adapter "shen_git_deflate" 3)
-(define-foreign-procedure c-inflate adapter "shen_git_inflate" 4)
-(define-foreign-procedure c-stat adapter "shen_git_stat" 1)
-(define-foreign-procedure c-utc-offset adapter "shen_git_utc_offset" 1)
+(define-foreign-procedure c-digest adapter "shen_git_digest" 4 no-lookup)
+(define-foreign-procedure c-crc32 adapter "shen_git_crc32" 3 no-lookup)
+(define-foreign-procedure c-deflate adapter "shen_git_deflate" 3 no-lookup)
+(define-foreign-procedure c-inflate adapter "shen_git_inflate" 4 no-lookup)
+(define-foreign-procedure c-stat adapter "shen_git_stat" 1 no-lookup)
+(define-foreign-procedure c-utc-offset adapter "shen_git_utc_offset" 1 no-lookup)
 
 (define object-limit -> 134217728)
 (define pack-limit -> 536870912)

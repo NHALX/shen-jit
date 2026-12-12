@@ -137,11 +137,11 @@ loses the type of its earlier definition when the new one does not emit one.
 
 ## C written for Shen
 
-A procedure is declared with its arity alone, up to 8, and has one C shape, in which `args` is an array already rooted:
+Declare a procedure with its arity, up to 8. In C, `args` is an array already rooted.
 
 ```shen
 (shen-jit.library mine ["./libmine.so" "./libmine.dylib" "mine.dll"])
-(define-foreign-procedure on-each mine "on_each" 2)
+(define-foreign-procedure on-each mine "on_each" 2 no-lookup)
 
 (on-each [1 2 3] (/. X (output "~A~%" X)))
 ```
@@ -169,6 +169,16 @@ SHEN_EXPORT shen_value on_each(shen_vm *vm, shen_value *args)
 ```sh
 cc -shared -fPIC -I include -o libmine.so mine.c
 ```
+
+The optional `no-lookup` tells a [closed build](modules.md#closed-builds) that the procedure
+and the code it calls need no Shen functions or globals by name. The example calls a closure
+passed as an argument, so the builder can follow it. The declaration applies only to this
+binding. It leaves the C calling convention and the adapter files unchanged.
+
+The builder trusts this promise. Leave it off if the adapter uses `shen_function` or
+`shen_global` to find names at run time. Otherwise a closed executable may omit a name that
+the adapter needs. Without the promise, the builder requires an explicit `--keep` for the
+procedure. Also keep each Shen function it looks up.
 
 It links against nothing: `shen_vm` is a pointer to a table of functions, which the wrappers in `shen.h` call through. `shen.h` opens with the rules and lists every function.
 `SHEN_ADAPTER`, written once outside any function, exports the `SHEN_API_VERSION` the library was built against: a

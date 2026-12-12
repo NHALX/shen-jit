@@ -504,6 +504,16 @@ Lowering rules, the collector and the kernel port have their own sections.
   each other, and an instruction makes as many as it needs; the return addresses of raises in inlined bodies, which
   nothing points at, are an array that grows. `tests/kl/eval-cases.kl` defines one of twelve copies. The jumps to
   labels, 6 an instruction, still fit: a string equality branch makes the most, 6.
+- **One walk for calls and loops** (2026-12-11, macOS arm64, against c25f5948). The entry check,
+  loop alignment, register homes and cached memory now use the same scan of the instructions.
+  An explicit `loop` and a self tail call still differ. In particular, copying the arguments of a
+  self tail call can replace a buffer even when no store names its slot.
+  Over eight alternating loads, time inside `compile_code` fell from 22.9 to 21.9 ms for `http/server`,
+  11.7 to 10.9 for `datalog`, 23.7 to 22.4 for `git` and 30.1 to 28.5 for `http/server`, `datalog`,
+  `regex`, `fs` and `json` together. Without instrumentation all 98 benchmark results agreed.
+  The 66 timed rows gave geometric mean ratios of 1.00 and 0.99 in two rounds. The independent
+  kernel suite took 174 ms either way and THORN ratios were 0.99 to 1.02. Kept for the simpler
+  compiler, 39 lines shorter.
 
 ### Prolog and byte-buffer primitives
 

@@ -299,7 +299,11 @@ A sealed call loads P from a constant slot instead, with no test: it was bound a
 for that definition and every load shares, or, for a definition not there yet, in a slot of its load's own, bound once
 at its first call. A stage 0 definition is sealed, and with `--seal` a user's too.
 
-Some refinements are built on that:
+The JIT scans the instructions once for calls, handlers, alternate entries and the first explicit
+`loop`. The stack check, loop alignment and choice of slots and memory addresses to keep in
+registers share that information. A self tail call also makes the body a loop head. If it copies
+arguments from a call window, a parameter can change even when no instruction writes its slot,
+so the loop cannot cache memory addresses.
 
 - **The first argument also travels in a register,** CACHE, which holds the last result. A callee that reads slot 2 before
   its first branch starts with it cached. The slot, not the register, is the root, so whatever may collect

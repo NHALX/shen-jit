@@ -1090,6 +1090,23 @@
   1212
   (freeze (native-test.swapping (shen-jit.u8! (shen-jit.bytes 1) 0 1) (shen-jit.u8! (shen-jit.bytes 1) 0 2) 4 0)))
 
+\\ A self tail call can replace a buffer without any instruction writing its
+\\ parameter slot. Window 4 copies slots 6 and 7 back to slots 2 and 3.
+(shen-jit.install-code
+  [defun native-test.last-byte
+    [code native-test.last-byte 2 8 [0]
+      [[prim 4 cons? 3]
+       [jump-if-false 4 0]
+       [prim 6 hd 3]
+       [prim 7 tl 3]
+       [tail-call 4 native-test.last-byte 2]
+       [label 0]
+       [prim 4 shen-jit.u8 2 [const 0]]
+       [return 4]]
+      []]])
+(native-test.check "a tail-call window replaces the memory being read" 99
+  (freeze (native-test.last-byte "a" ["b" "c"])))
+
 (define native-test.replacing
   M 0 Acc -> Acc
   M N Acc -> (native-test.replacing (shen-jit.u8! (shen-jit.bytes 1) 0 N) (- N 1) (+ Acc (shen-jit.u8 M 0))))

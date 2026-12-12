@@ -637,7 +637,7 @@ typedef struct {
     /* A loop that keeps its slots in registers (home_count): slots 2 to
        homes + 1 live in S4 and up, and CACHE is not used. */
     uint32_t homes;
-    bool loops; /* whether it loops through a self tail call */
+    bool loops; /* self tail call or explicit loop */
     const uint32_t *words; /* the bytecode, and the next instruction's offset */
     size_t nwords, next;
     /* Slots below 64 known to hold a pair: set where a cons? test falls
@@ -995,7 +995,48 @@ static bool fused_only(const Emit *e, const uint32_t *words, size_t nwords, uint
     return true;
 }
 
-static bool raw_loop(const uint32_t *words, size_t nwords);
+/* One walk for the entry check, loop alignment and the two caches. Both caches
+   exclude indirect tail calls, handler pushes and alternate entries.
+   An ordinary call is allowed only with OP_LOOP. Copying arguments on a self tail
+   call rules out cached memory. A handler pop or exception rules out register homes. */
+typedef struct {
+    size_t first_loop; /* nwords if there is no OP_LOOP */
+    bool ordinary, tail, self, copies_args, no_cache, no_homes;
+} Calls;
+
+static Calls calls_in(const Emit *e, const uint32_t *words, size_t nwords)
+{
+    Calls a = {.first_loop = nwords};
+    for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
+        const uint32_t *p = words + i;
+        switch (p[0]) {
+        case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE:
+            a.ordinary = true;
+            break;
+        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED:
+            a.tail = true;
+            if (self_tail_call(e, p) != OTHER_CALLEE) {
+                a.self = true;
+                a.copies_args |= p[1] != 0;
+            }
+            break;
+        case OP_TAIL_CALL_VALUE:
+            a.tail = a.no_cache = true;
+            break;
+        case OP_PUSH_HANDLER: case OP_ENTRY:
+            a.no_cache = true;
+            break;
+        case OP_POP_HANDLER: case OP_EXCEPTION:
+            a.no_homes = true;
+            break;
+        case OP_LOOP:
+            if (a.first_loop == nwords)
+                a.first_loop = i;
+            break;
+        }
+    }
+    return a;
+}
 
 /* Loop arguments in registers:
    code that loops through a self tail call and makes no other call but tail
@@ -1010,32 +1051,10 @@ static uint32_t home_count(const Emit *e, const uint32_t *words, size_t nwords)
 {
     if (e->frame < 3)
         return 0;
-    bool loop = false, raw = raw_loop(words, nwords);
-    for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
-        const uint32_t *p = words + i;
-        switch (p[0]) {
-        case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE:
-            if (!raw)
-                return 0;
-            break;
-        case OP_TAIL_CALL_VALUE:
-        case OP_PUSH_HANDLER: case OP_POP_HANDLER: case OP_EXCEPTION:
-        case OP_ENTRY: /* its own start does not load them; only code written by hand has both */
-            return 0;
-        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED:
-            loop = loop || self_tail_call(e, p) != OTHER_CALLEE;
-            break;
-        case OP_LOOP:
-            loop = true;
-            break;
-        default:
-            break;
-        }
-    }
     uint32_t top = (uint32_t)e->frame;
-    while (loop && top > 2 + HOMES && fused_only(e, words, nwords, top - 1))
+    while (top > 2 + HOMES && fused_only(e, words, nwords, top - 1))
         top--;
-    return loop && top > 2 && top - 2 <= HOMES ? top - 2 : 0;
+    return top > 2 && top - 2 <= HOMES ? top - 2 : 0;
 }
 
 /* How many registers of each kind the code uses: one more than the highest. */
@@ -1129,37 +1148,9 @@ static int word_access_size(uint32_t op)
    what it held at entry, never memory another write gave it. Anything else gets length 0, so that
    its first access takes the slow path, which says what is wrong; and a read-only pointer gets 0
    for stores. */
-static void choose_cached_memory(Emit *e, const uint32_t *words, size_t nwords)
+static void choose_cached_memory(Emit *e, const uint32_t *words, size_t nwords, size_t first_loop)
 {
-    bool loop = false, raw = raw_loop(words, nwords);
-    size_t first_loop = nwords;
-    for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
-        const uint32_t *p = words + i;
-        if (p[0] == OP_LOOP && first_loop == nwords)
-            first_loop = i;
-        switch (p[0]) {
-        case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE:
-            if (!raw)
-                return;
-            break;
-        case OP_TAIL_CALL_VALUE: case OP_PUSH_HANDLER:
-        case OP_ENTRY:
-            return;
-        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED:
-            if (self_tail_call(e, p) != OTHER_CALLEE) {
-                if (p[1] != 0) /* its arguments are copied, and could be anything */
-                    return;
-                loop = true;
-            }
-            break;
-        case OP_LOOP:
-            loop = true;
-            break;
-        default:
-            break;
-        }
-    }
-    for (size_t i = 0; loop && i < nwords && e->nmemory < CACHED_MEMORY; i += insn_length(words + i)) {
+    for (size_t i = 0; i < nwords && e->nmemory < CACHED_MEMORY; i += insn_length(words + i)) {
         uint32_t m = memory_operand(words + i);
         bool usable = m != NONE && !(m & OPERAND_CONST) && m >= 2;
         for (uint32_t k = 0; usable && k < e->nmemory; k++)
@@ -1175,7 +1166,7 @@ static void choose_cached_memory(Emit *e, const uint32_t *words, size_t nwords)
             continue;
         if (m < e->arity + 2 && writes == 0)
             e->memory[e->nmemory++] = m;
-        else if (m >= e->arity + 2 && raw && writes == 1 && writer < first_loop
+        else if (m >= e->arity + 2 && first_loop < nwords && writes == 1 && writer < first_loop
                  && (words[writer] == OP_MOVE || words[writer] == OP_PRIM)) {
             size_t next = writer + insn_length(words + writer);
             if (next < nwords && !reads_slot(words + next, m)) {
@@ -1258,15 +1249,6 @@ static void emit_memory_caches(Emit *e)
     }
 }
 
-/* Whether the code has a loop instruction. */
-static bool raw_loop(const uint32_t *words, size_t nwords)
-{
-    for (size_t i = 0; i < nwords; i += insn_length(words + i))
-        if (words[i] == OP_LOOP)
-            return true;
-    return false;
-}
-
 /* Numbers each of n things by use, most used first, in the order they come among equals. */
 static void places_by_use(const uint64_t *use, uint8_t *place, uint32_t n)
 {
@@ -1306,7 +1288,7 @@ static uint32_t carried_words(const uint32_t *words, size_t head, size_t end)
    counts as used once more in a loop inside it. A loop runs from its head to its last jump back.
    Code that loops and has more than fits takes the saved registers too, which slots would otherwise
    have: its work is in these, and they need no saving around C. */
-static void assign_places(Emit *e, const uint32_t *words, size_t nwords)
+static void assign_places(Emit *e, const uint32_t *words, size_t nwords, bool explicit_loop)
 {
     if (!e->floats && !e->word_regs && !e->nmemory && !e->vectors)
         return;
@@ -1365,22 +1347,12 @@ static void assign_places(Emit *e, const uint32_t *words, size_t nwords)
     sljit_s32 used = 0;
     for (uint32_t k = 0; k < RAW_INTEGERS; k++)
         used += raw_use[k] != 0;
-    if (used > WORD_GPRS && raw_loop(words, nwords)) {
+    if (used > WORD_GPRS && explicit_loop) {
         e->homes = 0;
         e->raw_saved = SAVED_HOMES;
     } else if (used && e->homes > SAVED_HOMES) {
         e->homes = 0; /* R5 and up are taken */
     }
-}
-
-/* Whether the code loops to its own body, which is then a loop head. */
-static bool loops(const Emit *e, const uint32_t *words, size_t nwords)
-{
-    for (size_t i = 0; i < nwords; i += insn_length(words + i))
-        if ((words[i] == OP_TAIL_CALL || words[i] == OP_TAIL_CALL_SEALED) &&
-            self_tail_call(e, words + i) != OTHER_CALLEE)
-            return true;
-    return false;
 }
 
 /* Calls pass their first argument in CACHE as well as in its slot, so that
@@ -4222,23 +4194,6 @@ static void emit_slow_paths(Emit *e)
     }
 }
 
-/* Code that calls nothing. With tails, tail calls do not count: they run
-   their callee in this frame's place, and the callee checks its own frame.
-   Without, they do, since functions that call each other in tail position
-   loop, and the entry check is where such a loop sees an interrupt. */
-static bool leaf(const uint32_t *words, size_t nwords, bool tails)
-{
-    for (size_t i = 0; i < nwords; i += insn_length(words + i))
-        switch (words[i]) {
-        case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE:
-            return false;
-        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED: case OP_TAIL_CALL_VALUE:
-            if (!tails)
-                return false;
-        }
-    return true;
-}
-
 /* Takes the (inline F N) markers out of the n words, compacting them, and
    returns their regions in the code that remains, in the order of their
    starts (outer first): {start, end, cell} each, in a malloc'd *out. */
@@ -4361,7 +4316,8 @@ static void *compile_code(VM *vm, V code)
        below a caller's reservation, or jit_call's margin. Unless the REPL
        catches Ctrl-C, tail calls do not count. */
     Slow *grow = NULL;
-    if (!leaf(words, nwords, !vm->program->jit->interruptible) || e.frame > LEAF_FRAME) {
+    Calls calls = calls_in(&e, words, nwords);
+    if (calls.ordinary || (vm->program->jit->interruptible && calls.tail) || e.frame > LEAF_FRAME) {
         sljit_emit_op2(c, SLJIT_ADD, R0, FP, 0, IMM((e.frame + LEAF_FRAME) * sizeof(V)));
         grow = slow_path(&e, SLOW_GROW, sljit_emit_cmp(c, SLJIT_GREATER, R0, VMF(check_limit)));
         grow->words = e.arity;
@@ -4370,15 +4326,20 @@ static void *compile_code(VM *vm, V code)
        is where self tail calls loop to: aligned when they do, so that a
        tight loop's speed does not depend on where the code before it ends,
        and plain otherwise, so that a call runs no padding. */
-    e.homes = home_count(&e, words, nwords);
+    bool explicit_loop = calls.first_loop < nwords;
+    e.loops = calls.self || explicit_loop;
+    if (e.loops && !calls.no_cache && (explicit_loop || !calls.ordinary)) {
+        if (!calls.no_homes)
+            e.homes = home_count(&e, words, nwords);
+        if (!calls.copies_args)
+            choose_cached_memory(&e, words, nwords, calls.first_loop);
+    }
     count_registers(&e, words, nwords);
-    choose_cached_memory(&e, words, nwords);
-    assign_places(&e, words, nwords);
+    assign_places(&e, words, nwords, explicit_loop);
     e.keeps = !e.homes && !e.floats && !e.word_regs && !e.nmemory && !e.raw_saved && SAVED_HOMES >= KEPT;
     struct sljit_label *start = sljit_emit_label(c);
     enter(&e);
     emit_memory_caches(&e);
-    e.loops = loops(&e, words, nwords) || raw_loop(words, nwords);
     e.body = e.loops ? sljit_emit_aligned_label(c, LOOP_ALIGN, NULL) : sljit_emit_label(c);
     if (grow)
         grow->back = e.homes || e.nmemory ? start : e.body;
@@ -4388,7 +4349,7 @@ static void *compile_code(VM *vm, V code)
     e.next = 0;
     /* Not past a branch: the first branch of a loop usually leads to its
        exit, and what that reads does not count. */
-    e.cached = e.entry = e.arity && !raw_loop(words, nwords) && read_soon(&e, 2, false) ? 2 : NONE;
+    e.cached = e.entry = e.arity && !explicit_loop && read_soon(&e, 2, false) ? 2 : NONE;
     bool falls = true;
     size_t mark = 0;
     for (size_t i = 0; i < nwords; i += insn_length(words + i)) {

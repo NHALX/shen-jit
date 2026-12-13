@@ -22,6 +22,7 @@ int win_chmod(const char *path, int mode);
 char *win_getenv(const char *name);
 void *win_reserve(size_t bytes);
 bool win_commit(void *at, size_t bytes);
+bool win_grow_heap(void *space, void *area, void *other, size_t old_bytes, size_t new_bytes);
 void win_release(void *at);
 void win_catch_interrupts(void (*handler)(int));
 /* Bytes read from standard input; 0 at its end; -1 when a Ctrl-C ended the wait. */

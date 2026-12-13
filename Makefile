@@ -944,6 +944,17 @@ measure: $(BUILD)/test_jit $(BUILD)/bench/programs.sbc
 $(BUILD):
 	mkdir -p $(BUILD)
 
+ifeq ($(OS),Windows_NT)
+$(BUILD)/test_win_heap.exe: tests/test_win_heap.c $(BUILD)/win32.o src/runtime/win32.h
+	$(CC) $(CFLAGS) -o $@ tests/test_win_heap.c $(BUILD)/win32.o $(LDLIBS)
+
+.PHONY: test-win-heap
+test-win-heap: $(BUILD)/test_win_heap.exe
+	./$<
+
+test: test-win-heap
+endif
+
 test: $(BUILD)/test_runtime
 	cd $(BUILD) && ./test_runtime
 

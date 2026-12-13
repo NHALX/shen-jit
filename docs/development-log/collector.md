@@ -1138,3 +1138,42 @@ for byte on every run.
 Separate allocation probes measured 558 → 394 MiB for the JIT-only
 map and 679 → 482 MiB for the full map on both machines. The arm64
 bootstrap image grew by 3,400 bytes.
+
+## Commit only new heap pages on Windows (2026-12-13, Ryzen 5 5600X, Windows 10 UCRT64)
+
+After the buffer growth and reader changes, measured the same runtime
+with and without the change to Windows heap growth. Use GetSystemInfo to
+round each region's previous end up to a page boundary. Skip a range
+that already fits. If a later range fails, decommit just the new pages
+in earlier ones. The logical size still changes only after all three
+succeed. POSIX continues to call mprotect from each region's base.
+
+The Windows test gives the last region a short reservation to force a
+failure. VirtualQuery checks the rollback. The test reads the old data
+in the partial page and retries first within that page, then across it.
+
+Medians of fresh processes, measured with GetProcessMemoryInfo. The
+guide runs used 20 pairs in alternating order after one warm-up pair.
+Other runs used five pairs. Each row compares the same inputs and
+initial size on both builds. Sizes are MiB.
+
+| Workload | Peak commit before → after | Peak working set before → after |
+| --- | ---: | ---: |
+| Guide, default 32 MiB | 162.8 → 125.3 | 54.3 → 54.3 |
+| Guide, 48 MiB, no growth | 151.0 → 150.9 | 68.7 → 68.7 |
+| 400,000 pairs, 4 MiB | 68.1 → 64.2 | 13.0 → 13.0 |
+| 400,000 pairs, 4097 KiB | 68.2 → 64.2 | 13.0 → 13.0 |
+| Evaluate an addition, default | 102.1 → 102.1 | 7.8 → 7.8 |
+
+Both default guide builds collected four times, ended at 41,067 KiB
+per region and produced identical files. Wall time varied between
+batches. Medians in the longer run were 265 and 262 ms. The earlier
+137.6 MiB measurement used a different runtime and guide revision.
+
+The three initial commitments remain. Starting at 16 or 8 MiB reduced
+the addition's peak commit to 54 or 30 MiB. For the guide it increased
+the number of collections to six or eight and peak commit after the
+change to 127 or 139 MiB. Keep the default. Deferring commitment of
+copy space would need a failure path before moving any objects, including
+image saving and enabling JIT interrupt checks. Both rely on a
+completed collection to walk the heap.

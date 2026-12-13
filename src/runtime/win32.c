@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <io.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,6 +149,33 @@ bool win_executable(char *path, size_t size)
 void *win_reserve(size_t bytes) { return VirtualAlloc(NULL, bytes, MEM_RESERVE, PAGE_NOACCESS); }
 
 bool win_commit(void *at, size_t bytes) { return VirtualAlloc(at, bytes, MEM_COMMIT, PAGE_READWRITE) != NULL; }
+
+/* Recommitting the prefix can charge it again at peak. Start after the
+   last committed page, even if the logical end is partway through it.
+   Roll back only fresh pages if a later region fails, so a retry starts
+   with the same three committed prefixes. */
+bool win_grow_heap(void *space, void *area, void *other, size_t old_bytes, size_t new_bytes)
+{
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    uintptr_t mask = info.dwPageSize - 1;
+    void *regions[] = {space, area, other};
+    size_t bytes[3];
+    for (size_t i = 0; i < 3; i++) {
+        uintptr_t base = (uintptr_t)regions[i];
+        uintptr_t from = (base + old_bytes + mask) & ~mask;
+        uintptr_t end = base + new_bytes;
+        regions[i] = (void *)from;
+        bytes[i] = end > from ? end - from : 0;
+        if (bytes[i] && !win_commit(regions[i], bytes[i])) {
+            for (size_t j = 0; j < i; j++)
+                if (bytes[j])
+                    VirtualFree(regions[j], bytes[j], MEM_DECOMMIT);
+            return false;
+        }
+    }
+    return true;
+}
 
 void win_release(void *at) { VirtualFree(at, 0, MEM_RELEASE); }
 

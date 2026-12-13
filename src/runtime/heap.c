@@ -81,6 +81,16 @@ static bool commit_space(uint64_t *space, size_t words)
 #endif
 }
 
+static bool grow_heap(VM *vm, size_t words)
+{
+#ifdef _WIN32
+    return win_grow_heap(vm->space, vm->area, vm->other, vm->space_words * sizeof(uint64_t),
+                         words * sizeof(uint64_t));
+#else
+    return commit_space(vm->space, words) && commit_space(vm->area, words) && commit_space(vm->other, words);
+#endif
+}
+
 /* Allow four words for new allocations per word copied or scanned. */
 size_t vm_semispace_for(size_t live_words) { return live_words * 5; }
 
@@ -931,8 +941,7 @@ bool vm_collect(VM *vm, size_t need_words)
         want = limit;
     if (want < vm->space_words)
         want = vm->space_words;
-    if (want != vm->space_words && commit_space(vm->space, want) && commit_space(vm->area, want) &&
-        commit_space(vm->other, want)) {
+    if (want != vm->space_words && grow_heap(vm, want)) {
         vm->space_words = want;
         vm_fresh_area(vm);
     }

@@ -142,7 +142,7 @@
                   true (safe S (+ I 1)))))
 
 (define render-link
-  [From Names Pages] Xs Url ->
+  [From Names Pages] T Xs Url ->
     (let I (md.find Url 0 "#")
          Path (md.part Url 0 I)
          Frag (md.drop Url I)
@@ -154,7 +154,7 @@
                        (not (= Ids false)) (cn (page-file (base Full)) Frag)
                        true (cat [(repo) Full Frag]))
          Text (if (and (not (= Title false)) (or (= Label Full) (= Label (md.drop Full 5))))
-                  (esc Title) (inlines [From Names Pages] false Xs))
+                  (esc Title) (inlines [From Names Pages] T Xs))
       (cat ["<a href=c#34;" (attr Target) "c#34;>" Text "</a>"])))
 
 (define inlines
@@ -162,7 +162,7 @@
 
 (define render-inline
   _ T [code S] -> (tag "code" (if T (md.replace (esc S) "--&gt;" (span "arrow" "-->")) (esc S)))
-  C _ [link Xs Url] -> (render-link C Xs Url)
+  C T [link Xs Url] -> (render-link C T Xs Url)
   _ _ [anchor Id Class] ->
     (cat ["<a id=c#34;" (attr Id) "c#34;" (if (= Class "") "" (cat [" class=c#34;" (attr Class) "c#34;"])) "></a>"])
   C T [Kind Xs] -> (tag (str Kind) (inlines C T Xs))

@@ -38,4 +38,16 @@
 (check [[para ["<script>alert(1)</script>"]]]
        (markdown.parse "<script>alert(1)</script>"))
 
+(check [[link ["see " [code "]"] " here"] "https://example.org/(v1)"]]
+       (markdown.inlines "[see `]` here](https://example.org/(v1))"))
+
+(check [[strong ["before " [em ["inner"]] " " [code "**"]]]]
+       (markdown.inlines "**before *inner* `**`**"))
+
+(check [[code " padded "] " " [code "   "]]
+       (markdown.inlines "`  padded  ` `   `"))
+
+(check [[heading 2 ["Title"]] [para ["first"]] [para ["second"]]]
+       (markdown.parse "##  Title  ##c#10;firstc#10;  c#10;second"))
+
 )

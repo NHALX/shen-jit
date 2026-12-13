@@ -476,7 +476,7 @@ test-markdown: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -q -m markdown -l tests/markdown.shen
 
 test-guide-native: test-markdown check-docs guide guide-native
-	python3 tests/guide-native.py
+	PANDOC="$(PANDOC)" python3 tests/guide-native.py
 
 # A release tarball: the tracked files, generated/, which builds without a host,
 # and guide/, the rendered guide, which saves each platform from needing pandoc. The

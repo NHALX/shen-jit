@@ -322,7 +322,7 @@ Tested offline search and old bookmarks, and simulated a Pages project subpath.
 the subset. It rejects some unsupported forms, including block quotes, images,
 tilde fences and unsupported table alignment. Others can remain literal. It does
 not implement general HTML, Unicode case folding, full delimiter rules, nested
-link destinations or the whole Pandoc template language. Files and joined strings
+link labels or the whole Pandoc template language. Files and joined strings
 are limited to 16 MiB. A pipe even inside a table code span needs escaping in GFM.
 An unescaped pipe in the e-graph substitutions row already loses the rest of the
 cell in Pandoc. The prototype warns and keeps the same output. A shell comment
@@ -428,3 +428,30 @@ rebuild time is outside the generator.
 three rounds gave median Windows working sets of 50, 49 and 52 MiB.
 Linux RSS was 51, 49 and 52 MiB. The smaller initial sizes offered little
 and did not improve median time. Keep the runtime defaults.
+
+## Markdown combinations beyond the guide (2026-12-13)
+
+The first generated page differed from Pandoc 3.12.1 in 83 of 264 sections
+on the M3 Max, even though the published pages matched. A closing bracket
+in code could end a link label and stars in code could end emphasis. A
+blank line in a fenced example made every item in a tight list a paragraph.
+A link in a table lost the table's rule for keeping a type arrow together.
+
+Look past code, escapes and link destinations when matching delimiters.
+Count parentheses in destinations. Track fences while stripping list
+indentation. Normalize padding in code spans and optional closing hashes
+in headings. Keep the table context when rendering links.
+
+`make test-guide-native` now compares 274 generated sections in one more
+page, using the same Pandoc executable, template and Lua filter. Compare
+spaces in inline code exactly. Also check refusals separately, including
+unsafe URLs, incomplete tables and unsupported syntax. All 274 examples,
+66 published pages and 390 search entries matched on macOS arm64 and on
+Linux and Windows x86-64. The macOS browser checks passed again.
+
+Separately, a bounded parser run on macOS with 10,000 seeded mutations of
+eight snippets returned trees for 5,897 and Markdown errors for 4,103.
+This checked for crashes and unexpected errors, not semantic agreement.
+The star matcher handles an inner span of the other width. Arbitrary
+delimiter nesting, Unicode flanking rules and full GFM remain outside
+the subset.

@@ -118,26 +118,69 @@
   S I P -> (let J (find S I P)
              (if (= J (size S)) (error "markdown: expected ~A in ~A" P S) J)))
 
+\\ Width 0 closes a link label, 1 or 2 closes emphasis. Skip code and
+\\ escapes in either context, and whole links inside emphasis. For stars
+\\ allow one inner run of the other width, including adjacent closers.
+(define closing
+  S I Width Inner ->
+    (let C (byte S I)
+      (cases (= C -1) I
+             (= C 92) (closing S (+ I (if (punct? (byte S (+ I 1))) 2 1)) Width Inner)
+             (= C 96) (let J (find S (+ I 1) "`")
+                         (closing S (if (= J (size S)) (+ I 1) (+ J 1)) Width Inner))
+             (= Width 0) (cases (= C 93) I
+                                (= C 91) (size S)
+                                true (closing S (+ I 1) 0 0))
+             (= C 91) (let End (closing S (+ I 1) 0 0)
+                           Next (if (at? S End "](") (+ 1 (destination S (+ End 2) 0)) (+ I 1))
+                         (closing S Next Width Inner))
+             (= C 42) (stars S I Width Inner (if (at? S I "**") 2 1))
+             true (closing S (+ I 1) Width Inner))))
+
+(define stars
+  S I Width Inner N ->
+    (cases (and (> Inner 0) (>= N Inner) (not (= (byte S (- I 1)) 32)))
+             (closing S (+ I Inner) Width 0)
+           (and (= Width N) (not (= (byte S (- I 1)) 32))) I
+           (and (not (= Width N)) (= Inner 0) (not (= (byte S (+ I N)) 32)))
+             (closing S (+ I N) Width N)
+           true (closing S (+ I N) Width Inner)))
+
+(define destination
+  S I Depth ->
+    (let C (byte S I)
+      (cases (= C -1) (error "markdown: unterminated link in ~A" S)
+             (= C 40) (destination S (+ I 1) (+ Depth 1))
+             (= C 41) (if (= Depth 0) I (destination S (+ I 1) (- Depth 1)))
+             true (destination S (+ I 1) Depth))))
+
+(define punct?
+  B -> (or (and (>= B 33) (<= B 47)) (and (>= B 58) (<= B 64))
+           (and (>= B 91) (<= B 96)) (and (>= B 123) (<= B 126))))
+
+(define code-text
+  S -> (part S 1 (- (size S) 1))
+       where (and (starts? S " ") (= (byte S (- (size S) 1)) 32) (not (= (trim S) "")))
+  S -> S)
+
 (define token
   S I 96 -> (let A (+ I 1) J (find S A "`")
               (cases (= J (size S)) []
                      (= A J) (error "markdown: multiple backticks in ~A" S)
-                     true [[code (part S A J)] (+ J 1)]))
-  S I 42 -> (let P (if (at? S I "**") "**" "*")
-                 A (+ I (size P)) J (find S A P)
-              (if (or (= J (size S)) (= (byte S A) 32)) []
-                  [[(if (= P "**") strong em) (inlines (part S A J))]
-                   (+ J (size P))]))
-  S I 91 -> (let A (+ I 1) J (find S A "]")
+                     true [[code (code-text (part S A J))] (+ J 1)]))
+  S I 42 -> (let N (if (and (at? S I "**") (not (at? S I "***"))) 2 1)
+                 A (+ I N)
+                 J (if (element? (byte S A) [32 9]) (size S) (closing S A N 0))
+              (if (= J (size S)) []
+                  [[(if (= N 2) strong em) (inlines (part S A J))] (+ J N)]))
+  S I 91 -> (let A (+ I 1) J (closing S A 0 0)
               (if (at? S J "](")
-                  (let K (until S (+ J 2) ")")
-                       Url (part S (+ J 2) K)
-                    (if (< (find Url 0 "(") (size Url)) (error "markdown: nested link parentheses in ~A" S)
-                        [[link (inlines (part S A J)) Url] (+ K 1)]))
+                  (let K (destination S (+ J 2) 0)
+                    [[link (inlines (part S A J)) (part S (+ J 2) K)] (+ K 1)])
                   []))
   S I 60 -> (read-anchor S (+ I 7)) where (at? S I "<a id=c#34;")
   S I 92 -> [(part S (+ I 1) (+ I 2)) (+ I 2)]
-              where (element? (byte S (+ I 1)) [42 91 93 92 96 124])
+              where (punct? (byte S (+ I 1)))
   S I C -> (error "markdown: unsupported markup in ~A" S)
               where (or (at? S I "![") (at? S I "~~"))
   _ _ _ -> [])
@@ -163,51 +206,82 @@
                           (at? S 1 ". "))
   _ -> [])
 
+(define blank?
+  S -> (= (left S 0) (size S)))
+
+(define heading-text
+  S -> (let End (past-hashes S (size S))
+         (if (or (= End 0) (element? (byte S (- End 1)) [32 9]))
+             (trim (part S 0 End)) S)))
+
+(define past-hashes
+  S N -> (if (and (> N 0) (= (byte S (- N 1)) 35)) (past-hashes S (- N 1)) N))
+
+(define unsupported?
+  S -> (or (starts? S "> ") (starts? S "+ ") (starts? S "~~~")
+           (= S "---") (starts? S "* ")
+           (and (starts? S "[") (at? S (closing S 1 0 0) "]:"))))
+
 (define blocks
   [] Acc -> (reverse Acc)
-  ["" | Rest] Acc -> (blocks Rest Acc)
-  [S | Rest] Acc -> (fence (trim (drop S 3)) Rest [] Acc)
+  [S | Rest] Acc -> (blocks Rest Acc) where (blank? S)
+  [S | Rest] Acc -> (let Lang (trim (drop S 3))
+                      (if (< (find Lang 0 "`") (size Lang)) (error "markdown: unsupported fence ~A" S)
+                          (fence Lang Rest [] Acc)))
                     where (starts? S "```")
   [S | Rest] Acc -> (let N (find S 0 " ")
                       (if (or (> N 6) (= N (size S)) (not (= "" (replace (part S 0 N) "#" ""))))
                           (error "markdown: bad heading ~A" S)
-                          (blocks Rest [[heading N (inlines (drop S (+ N 1)))] | Acc])))
+                          (blocks Rest [[heading N (inlines (heading-text (trim (drop S (+ N 1)))))] | Acc])))
                     where (starts? S "#")
   [S D | Rest] Acc -> (rows Rest (cells S) (map (function align) (fields D)) [] Acc)
                     where (starts? S "|")
   [S | _] _ -> (error "markdown: ordered list must start at 1")
                     where (and (= (marker S) [ol 3]) (not (starts? S "1. ")))
-  [S | Rest] Acc -> (items (marker S) Rest [(drop S (hd (tl (marker S))))] [] false Acc)
+  [S | Rest] Acc -> (start-item (marker S) S Rest [] false Acc)
                     where (not (= (marker S) []))
   [S | _] _ -> (error "markdown: unsupported block ~A" S)
-                    where (or (starts? S "> ") (starts? S "+ ") (starts? S "~~~")
-                              (starts? S "    ") (= S "---") (starts? S "* "))
+                    where (or (unsupported? S) (starts? S "    ") (starts? S "|"))
   [S | Rest] Acc -> (paragraph Rest [(trim S)] Acc))
 
 (define paragraph
   [S | Rest] Lines Acc -> (paragraph Rest [(trim S) | Lines] Acc)
-    where (and (not (= S "")) (not (starts? S "- ")) (not (starts? S "1. "))
+    where (and (not (blank? S)) (not (unsupported? S)) (not (starts? S "- ")) (not (starts? S "1. "))
                (not (starts? S "#"))
                (not (starts? S "```")) (not (starts? S "|")))
   Rest Lines Acc -> (blocks Rest [[para (inlines (join " " (reverse Lines)))] | Acc]))
 
+(define end-fence?
+  S -> (and (starts? S "```") (= (trim S) "```")))
+
 (define fence
   _ [] _ _ -> (error "markdown: unterminated fence")
-  Lang ["```" | Rest] Lines Acc -> (blocks Rest [[pre Lang (reverse Lines)] | Acc])
+  Lang [S | Rest] Lines Acc -> (blocks Rest [[pre Lang (reverse Lines)] | Acc])
+    where (end-fence? S)
   Lang [S | Rest] Lines Acc -> (fence Lang Rest [S | Lines] Acc))
 
 \\ Strip one item's indentation before parsing its blocks recursively.
 \\ A blank between items or blocks makes every item in this list loose.
+\\ Track the fence while stripping indentation so blank code lines do not
+\\ loosen the list, even when the first block in an item is a fence.
+(define start-item
+  [Kind N] S Rest Items Loose Acc ->
+    (let First (drop S N)
+      (items [Kind N] Rest [First] Items Loose (starts? First "```") Acc)))
+
 (define items
-  M ["" | Rest] Lines Items Loose Acc -> (items M Rest ["" | Lines] Items Loose Acc)
-  [Kind N] [S | Rest] Lines Items Loose Acc ->
-    (items [Kind N] Rest [(drop S N) | Lines] Items (or Loose (= (hd Lines) "")) Acc)
+  [K N] [S | Rest] Lines Items Loose Fenced Acc ->
+    (let Line (drop S N)
+         Gap (and (not Fenced) (not (blank? Line)) (blank? (hd Lines)))
+         Next (if Fenced (not (end-fence? Line)) (starts? Line "```"))
+      (items [K N] Rest [Line | Lines] Items (or Loose Gap) Next Acc))
     where (>= (left S 0) N)
-  M [S | Rest] Lines Items Loose Acc ->
-    (items M Rest [(drop S (hd (tl M)))] [(blocks (reverse Lines) []) | Items]
-                    (or Loose (= (hd Lines) "")) Acc)
+  M [S | Rest] Lines Items Loose Fenced Acc ->
+    (items M Rest ["" | Lines] Items Loose Fenced Acc) where (blank? S)
+  M [S | Rest] Lines Items Loose _ Acc ->
+    (start-item M S Rest [(blocks (reverse Lines) []) | Items] (or Loose (blank? (hd Lines))) Acc)
     where (= (marker S) M)
-  [Kind _] Rest Lines Items Loose Acc ->
+  [Kind _] Rest Lines Items Loose _ Acc ->
     (blocks Rest [[Kind Loose (reverse [(blocks (reverse Lines) []) | Items])] | Acc]))
 
 (define fields

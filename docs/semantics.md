@@ -395,23 +395,33 @@ come before those arguments.
 
 ## 15. Image format
 
-An image is a header followed by sections and a trailer, all little-endian:
+Image format 7 uses a header followed by sections and a trailer, all little-endian.
 
 - **Header:** magic `SJHI`, format version, the executable's build identifier
   (an image loads only into the build that wrote it), word size, the sizes of the
   program space's symbol slots and objects, of the heap and of the root sections,
   the program space's first free symbol slot, and the primitive table's size and a
   checksum of its names, so an image cannot load against a different primitive table.
-- **Program space:** its symbol slots, then its objects, as they lie there.
-- **Heap:** the live heap after a final collection.
+- **Symbols** come first. The header counts the four 64-bit words each symbol occupies
+  in memory. On disk a symbol takes 20 bytes, consisting of a packed name reference
+  (below), a 64-bit hash and the 64-bit cell word. A free slot has a zero name and stores
+  its link in place of the hash. If either the program objects or the heap exceed 1 GiB,
+  all name references use full words and the records take 24 bytes each. The loader
+  expands the records backwards in place and restores the symbol headers.
+- **Program objects and heap** follow in memory order after a final collection.
+  A full-width pointer stores the tagged byte offset from the start of the heap,
+  the program objects (bit 61 set) or the symbols (bit 62 set). Raw native fields
+  are cleared. The loader adds the new bases, which can depend on address space limits.
+- **Roots** comprise function cells and arities, constant slots and global slots.
+  Each array stores ranges in increasing order. A range starts with a 32-bit slot index
+  and a 32-bit count, followed by that many packed values. Two zeros end the array.
+  The header counts all slots, including the gaps the loader clears.
 
-  Every pointer in these is stored relative to the start of the program space's
-  symbol slots, with bit 62 set, of its objects, with bit 61 set, or of the heap,
-  and every raw native field is stored as 0. The objects start where the address
-  space a process reserves puts them, which a limit on it can change.
-- **Roots:** the function cells with their arities, the constant slots and the global slots, with relative
-  pointers: of each, the ranges of slots in use, with where each starts and its length, and an empty one at the
-  end. The header counts all the slots, and loading clears the others.
+  In a packed 32-bit value, the top two bits select an immediate (0), the heap (1),
+  program objects (2) or symbols (3). The low 30 bits hold the immediate or tagged
+  byte offset. A root that does not fit uses the escape `0x3fffffff` followed by
+  the full 64-bit image word. The loader reads the three arrays together and resolves
+  references as it fills the slots.
 - **Trailer:** the image's length in bytes and the magic `SJHI-END`, or `SJHP-END` for a program, an image with an
   entry point, which `SHEN_JIT_IMAGE` does not replace. A loader reads it from the end of the file, so an image can
   be appended to another file: the executable carries its image this way.

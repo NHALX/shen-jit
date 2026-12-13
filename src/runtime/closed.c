@@ -1147,16 +1147,16 @@ static V slot_value(size_t id)
            id >= constants ? *ra_at(&vm->program->consts, id - constants) : *ra_at(&vm->program->cells, id - cells);
 }
 
-/* Attribute each word once, to the first code object or slot above it in the
+/* Attribute each byte once, to the first code object or slot above it in the
    reachability tree. Shared data can have other paths to it. The queue is in
    discovery order, so a parent's owner is already known. */
-typedef struct { size_t id, words; } Retained;
+typedef struct { size_t id, bytes; } Retained;
 
 static int by_size(const void *a, const void *b)
 {
     const Retained *x = a, *y = b;
-    if (x->words != y->words)
-        return x->words > y->words ? -1 : 1;
+    if (x->bytes != y->bytes)
+        return x->bytes > y->bytes ? -1 : 1;
     return (x->id > y->id) - (x->id < y->id);
 }
 
@@ -1225,7 +1225,8 @@ void closed_report(const ImageContents *image, size_t bytes, bool all)
     V *subjects = property_subjects();
     size_t *owner = memory(calloc(objects + nnodes, sizeof *owner));
     Retained *rows = memory(calloc(queued + 1, sizeof *rows));
-    size_t count = 0, used = 0, table = image->words[IMAGE_HEAP];
+    size_t count = 0, used = 0, table = image->words[IMAGE_HEAP] * sizeof(V);
+    size_t symbol = image_symbol_bytes(image->words[IMAGE_PROGRAM], image->words[IMAGE_HEAP]);
     for (size_t i = 0; i < queued; i++) {
         size_t id = queue[i];
         bool slot = id < objects;
@@ -1236,25 +1237,32 @@ void closed_report(const ImageContents *image, size_t bytes, bool all)
         } else {
             owner[id] = owner[parent];
         }
-        size_t words = slot ? slot_value(id) != V_CLEARED : object_words(object(id)->value);
-        if (!slot && object(id)->part == IMAGE_HEAP)
-            table -= words;
-        rows[owner[id]].words += words;
-        used += words;
+        size_t size;
+        if (slot) {
+            V v = moved(slot_value(id));
+            size = v == V_CLEARED ? 0 : image_root_bytes(v);
+        } else {
+            const Node *n = object(id);
+            size = n->part == IMAGE_SYMBOLS ? symbol : object_words(n->value) * sizeof(V);
+            if (n->part == IMAGE_HEAP)
+                table -= size;
+        }
+        rows[owner[id]].bytes += size;
+        used += size;
     }
     qsort(rows + 1, count, sizeof *rows, by_size);
     fprintf(stderr, "closed image: %zu bytes\n", bytes);
-    fprintf(stderr, "%10zu  headers and slot ranges\n", bytes - (used + table) * sizeof(V));
-    fprintf(stderr, "%10zu  property table\n", table * sizeof(V));
+    fprintf(stderr, "%10zu  headers and slot ranges\n", bytes - used - table);
+    fprintf(stderr, "%10zu  property table\n", table);
     for (size_t i = 1; i <= count; i++) {
         if (!all && i > 20) {
-            fprintf(stderr, "%10zu  remaining %zu entries\n", used * sizeof(V), count - i + 1);
+            fprintf(stderr, "%10zu  remaining %zu entries\n", used, count - i + 1);
             break;
         }
-        fprintf(stderr, "%10zu  %-8s  ", rows[i].words * sizeof(V), kind_of(rows[i].id, subjects));
+        fprintf(stderr, "%10zu  %-8s  ", rows[i].bytes, kind_of(rows[i].id, subjects));
         report_path(rows[i].id, subjects);
         fputc('\n', stderr);
-        used -= rows[i].words;
+        used -= rows[i].bytes;
     }
     free(subjects);
     free(rows);

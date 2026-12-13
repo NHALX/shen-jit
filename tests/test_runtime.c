@@ -416,6 +416,9 @@ static void test_image_round_trip(void)
     CHECK(ra_push(&vm->program->consts, s[0], &k) && k == 0);
     *global_slot_new(vm, s[4]) = s[0];
     *cell_arity(vm, symbol_cell(s[4])) = fix(2); /* a function cell holds only program code */
+    /* The free list links of unreferenced symbols must survive packing. */
+    intern_cstr(vm, "discard-one");
+    intern_cstr(vm, "discard-two");
     char *before = render(s[0]);
     vm->top = vm->stack; /* nothing on the stack at a dump */
     CHECK(image_dump(vm, "test.img"));
@@ -444,6 +447,12 @@ static void test_image_round_trip(void)
     CHECK(!(ptr(ptr(world)[10])[STREAM_FLAGS] & STREAM_OPEN));
     CHECK(image_dump(loaded, "test2.img"));
     CHECK(same_file("test.img", "test2.img"));
+    Space *space = &loaded->program->space;
+    uint64_t *top = space->symbols_next;
+    CHECK(space->free_symbol != 0);
+    V a = intern_cstr(loaded, "reuse-one");
+    V b = intern_cstr(loaded, "reuse-two");
+    CHECK(a != b && space->symbols_next == top);
     free(before);
     free(after);
     vm_destroy(loaded);
@@ -461,8 +470,22 @@ static void test_image_ranges(void)
         return;
     for (size_t i = 0; i < CONSTS; i++)
         constants[i] = V_CLEARED;
+    CHECK(image_symbol_bytes(0, 0) == 20);
+    CHECK(image_symbol_bytes(1u << 27, 0) == 20);
+    CHECK(image_symbol_bytes(0, (1u << 27) + 1) == 24);
+    CHECK(image_root_bytes(fix((1 << 28) - 1)) == 4);
+    CHECK(image_root_bytes(fix(1 << 28)) == 12);
+    CHECK(image_root_bytes(IMAGE_IN_OBJECTS | TAG_OBJECT) == 4);
+    CHECK(image_root_bytes(IMAGE_IN_SYMBOLS | (1u << 30) | TAG_SYMBOL) == 12);
     constants[5] = fix(5);
+    constants[6] = fix((1 << 28) - 1);
+    constants[7] = fix(1 << 28);
+    constants[8] = fix(FIX_MAX);
+    constants[9] = fix(FIX_MIN);
+    for (size_t i = 12; i < 400; i++)
+        constants[i] = fix(-(int64_t)i); /* crosses the writer's buffer */
     constants[RA_CHUNK - 1] = fix(7);
+    constants[RA_CHUNK] = fix(-1);
     constants[RA_CHUNK + 1] = V_NIL;
     ImageContents contents = {.parts = {[IMAGE_CELLS] = cells, [IMAGE_CONSTS] = constants, [IMAGE_GLOBALS] = globals},
                               .words = {[IMAGE_CELLS] = 2, [IMAGE_CONSTS] = CONSTS, [IMAGE_GLOBALS] = 3}};
@@ -481,16 +504,25 @@ static void test_image_ranges(void)
     vm_destroy(loaded);
     free(constants);
 
-    /* The last range, before the trailer's two words, has no room for what it would hold. */
-    FILE *image = fopen("test-ranges.img", "r+b");
-    CHECK(image != NULL);
-    if (!image)
-        return;
-    uint64_t bad[] = {0, 1};
-    CHECK(fseek(image, 0, SEEK_END) == 0 && ftell(image) < RA_CHUNK * (long)sizeof(V) / 2);
-    CHECK(fseek(image, -4 * (long)sizeof(V), SEEK_END) == 0 && fwrite(bad, sizeof bad, 1, image) == 1);
-    CHECK(fclose(image) == 0);
-    CHECK(image_load("test-ranges.img", 1024, 64, &stub, &stub) == NULL);
+    /* Replace the final range (one global, then the terminator) without
+       changing the length. No read can borrow words from the trailer. */
+    static const uint32_t bad[][5] = {
+        {2, 1, 0x3fffffff, 0, 0}, /* escape consumes the terminator */
+        {2, 1, 0x40000001, 0, 0}, /* reference into the empty heap */
+        {2, 1, 0, 0, 1},          /* range without a value */
+        {2, 2, 0, 0, 0},          /* beyond the global array */
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        FILE *image = fopen("test-ranges.img", "r+b");
+        CHECK(image != NULL);
+        if (!image)
+            return;
+        CHECK(fseek(image, 0, SEEK_END) == 0 && ftell(image) < (long)(RA_CHUNK * sizeof(V) / 2));
+        CHECK(fseek(image, -16 - (long)sizeof bad[i], SEEK_END) == 0);
+        CHECK(fwrite(bad[i], sizeof bad[i], 1, image) == 1);
+        CHECK(fclose(image) == 0);
+        CHECK(image_load("test-ranges.img", 1024, 64, &stub, &stub) == NULL);
+    }
     remove("test-ranges.img");
 }
 

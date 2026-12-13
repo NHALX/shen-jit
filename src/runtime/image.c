@@ -14,7 +14,7 @@
 #define SJ_BUILD_ID "development"
 #endif
 
-enum { IMAGE_VERSION = 6 };
+enum { IMAGE_VERSION = 7 };
 
 typedef struct {
     char magic[4];
@@ -41,12 +41,37 @@ typedef struct {
 
 static const char plain_end[] = "SJHI-END", program_end[] = "SJHP-END";
 
-/* A root array holds the ranges of its slots that are in use, in order, and then an empty one at 0.
-   The header counts every slot. */
-typedef struct {
-    uint64_t start, count;
-} SlotRange;
-enum { RANGE_WORDS = sizeof(SlotRange) / sizeof(V) };
+/* Root ranges start with two 32-bit fields. The top two bits of a packed value choose
+   an immediate, the heap, program objects or symbols. A large immediate
+   or offset follows an escape as a full image word. */
+enum { OFFSET_BITS = 30, ESCAPE = (1u << OFFSET_BITS) - 1, RANGE_UNITS = 2 };
+typedef struct { uint32_t start, count; } SlotRange;
+
+static unsigned image_base(V v)
+{
+    return v & IMAGE_IN_SYMBOLS ? 3 : v & IMAGE_IN_OBJECTS ? 2 : 1;
+}
+
+static uint32_t packed(V v)
+{
+    if (!is_ptr(v))
+        return v < ESCAPE ? (uint32_t)v : ESCAPE;
+    V offset = v & ~(IMAGE_IN_SYMBOLS | IMAGE_IN_OBJECTS);
+    return offset > ESCAPE ? ESCAPE : (image_base(v) << OFFSET_BITS) | (uint32_t)offset;
+}
+
+size_t image_root_bytes(V v)
+{
+    return sizeof(uint32_t) + (packed(v) == ESCAPE ? sizeof(V) : 0);
+}
+
+/* A fixed stride lets the loader expand symbols in place. Use full names
+   throughout if either space can contain an offset too large to pack. */
+size_t image_symbol_bytes(size_t program, size_t heap)
+{
+    size_t limit = (1u << OFFSET_BITS) / sizeof(V);
+    return 2 * sizeof(V) + (program > limit || heap > limit ? sizeof(V) : sizeof(uint32_t));
+}
 
 static bool read_trailer(FILE *f, long end, ImageTrailer *t)
 {
@@ -212,25 +237,71 @@ static SlotRange next_range(const V *slots, size_t count, size_t at)
     while (at < count && slots[at] == V_CLEARED)
         at++;
     size_t end = at;
-    for (size_t i = at; i < count && i - end <= RANGE_WORDS; i++)
+    for (size_t i = at; i < count && i - end <= RANGE_UNITS; i++)
         if (slots[i] != V_CLEARED)
             end = i + 1;
     return (SlotRange){end > at ? at : 0, end - at};
 }
 
-static bool write_slots(FILE *f, const V *slots, size_t count, uint64_t *words)
+static bool write_slots(FILE *f, const V *slots, size_t count, uint64_t *bytes)
 {
+    if (count > UINT32_MAX)
+        return false;
+    enum { UNITS = 1024 };
+    uint32_t buf[UNITS];
+    size_t at = 0, used = 0;
     SlotRange range;
-    size_t at = 0;
     do {
         range = next_range(slots, count, at);
-        if (fwrite(&range, sizeof range, 1, f) != 1 ||
-            fwrite(slots + range.start, sizeof *slots, range.count, f) != range.count)
-            return false;
-        at = range.start + range.count;
-        *words += RANGE_WORDS + range.count;
+        buf[used++] = range.start;
+        buf[used++] = range.count;
+        at = (size_t)range.start + range.count;
+        for (size_t i = range.start; i < at; i++) {
+            uint32_t x = packed(slots[i]);
+            buf[used++] = x;
+            if (x == ESCAPE) {
+                memcpy(buf + used, slots + i, sizeof(V));
+                used += 2;
+            }
+            /* Leave room for another range header and a full-width value. */
+            if (used > UNITS - RANGE_UNITS - 3) {
+                if (fwrite(buf, sizeof *buf, used, f) != used)
+                    return false;
+                *bytes += used * sizeof *buf;
+                used = 0;
+            }
+        }
     } while (range.count);
-    return true;
+    *bytes += used * sizeof *buf;
+    return fwrite(buf, sizeof *buf, used, f) == used;
+}
+
+/* Omit the constant header. A zero name denotes a free slot, whose
+   free-list link takes the hash's place. Fields can be unaligned. */
+static bool write_symbols(FILE *f, const V *p, size_t words, size_t stride)
+{
+    unsigned char buf[24 * 128];
+    size_t width = stride - 2 * sizeof(V), used = 0;
+    for (size_t i = 0; i < words; i += SYM_WORDS) {
+        const V *s = p + i;
+        V name = s[0] ? s[SYM_NAME] : 0;
+        if (width == sizeof(V))
+            memcpy(buf + used, &name, width);
+        else {
+            uint32_t x = packed(name);
+            memcpy(buf + used, &x, width);
+        }
+        V hash = s[0] ? s[SYM_HASH] : s[SYM_NAME];
+        memcpy(buf + used + width, &hash, sizeof hash);
+        memcpy(buf + used + width + sizeof(V), &s[SYM_CELL], sizeof(V));
+        used += stride;
+        if (used + stride > sizeof buf) {
+            if (fwrite(buf, 1, used, f) != used)
+                return false;
+            used = 0;
+        }
+    }
+    return fwrite(buf, 1, used, f) == used;
 }
 
 static uint64_t write_contents(const char *path, const char *mode, const ImageContents *c, bool program)
@@ -241,16 +312,18 @@ static uint64_t write_contents(const char *path, const char *mode, const ImageCo
                      primitive_count, primitive_checksum()};
     strncpy(h.build, SJ_BUILD_ID, sizeof h.build - 1);
     FILE *f = sj_fopen(path, mode);
-    bool ok = f && fwrite(&h, sizeof h, 1, f) == 1;
-    uint64_t words = 0;
-    for (size_t part = 0; ok && part < IMAGE_PARTS; part++)
+    bool ok = f && h.symbol_words % SYM_WORDS == 0 && fwrite(&h, sizeof h, 1, f) == 1;
+    size_t stride = image_symbol_bytes(h.program_words, h.heap_words);
+    uint64_t bytes = h.symbol_words / SYM_WORDS * stride;
+    ok = ok && write_symbols(f, c->parts[IMAGE_SYMBOLS], h.symbol_words, stride);
+    for (size_t part = IMAGE_PROGRAM; ok && part < IMAGE_PARTS; part++)
         if (part >= IMAGE_CELLS) {
-            ok = write_slots(f, c->parts[part], c->words[part], &words);
+            ok = write_slots(f, c->parts[part], c->words[part], &bytes);
         } else {
-            ok = c->words[part] == 0 || fwrite(c->parts[part], sizeof(V), c->words[part], f) == c->words[part];
-            words += c->words[part];
+            ok = !c->words[part] || fwrite(c->parts[part], sizeof(V), c->words[part], f) == c->words[part];
+            bytes += c->words[part] * sizeof(V);
         }
-    ImageTrailer t = {sizeof h + words * sizeof(V) + sizeof t, {0}};
+    ImageTrailer t = {sizeof h + bytes + sizeof t, {0}};
     memcpy(t.magic, program ? program_end : plain_end, sizeof t.magic);
     ok = ok && fwrite(&t, sizeof t, 1, f) == 1;
     if (f && fclose(f) != 0)
@@ -388,44 +461,72 @@ bool image_copy_runtime(const char *from, const char *to)
     return ok;
 }
 
-static bool read_values(FILE *f, const VM *vm, V *values, size_t count)
+typedef struct {
+    const uint32_t *next, *end;
+    V bases[4], limits[4];
+} Roots;
+
+/* Index zero adds no base to an immediate. A pointer must land within
+   the named space, even if it used the full-width escape. */
+static bool unpack(const Roots *r, unsigned base, V offset, V *out)
 {
-    if (fread(values, sizeof *values, count, f) != count)
+    if (offset >= r->limits[base] || is_ptr(offset) != (base != 0))
         return false;
-    for (size_t i = 0; i < count; i++)
-        values[i] = from_image(vm, values[i]);
+    *out = r->bases[base] + offset;
     return true;
 }
 
-/* The ranges of the count slots of ra, or of the globals without one, which are cleared. A range may
-   cross the array's chunks. left is how many words of the image remain. */
-static bool read_slots(FILE *f, VM *vm, RootArray *ra, size_t count, uint64_t *left)
+static bool unpack_wide(const Roots *r, V v, V *out)
 {
-    for (uint64_t at = 0;;) {
-        SlotRange range;
-        if (*left < RANGE_WORDS || fread(&range, sizeof range, 1, f) != 1)
+    if (!is_ptr(v)) {
+        *out = v;
+        return true;
+    }
+    return unpack(r, image_base(v), v & ~(IMAGE_IN_SYMBOLS | IMAGE_IN_OBJECTS), out);
+}
+
+/* A range can cross chunks. Check for the escape's extra words at the
+   value itself, since they are not included in the range's slot count. */
+static bool read_slots(Roots *r, VM *vm, RootArray *ra, size_t count)
+{
+    const uint32_t *p = r->next;
+    for (size_t at = 0;;) {
+        if (r->end - p < RANGE_UNITS)
             return false;
-        *left -= RANGE_WORDS;
-        if (!range.count)
-            return range.start == 0;
-        if (range.start < at || range.start > count || range.count > count - range.start ||
-            range.count > *left)
+        size_t start = *p++, n = *p++;
+        if (!n) {
+            r->next = p;
+            return start == 0;
+        }
+        if (start < at || start > count || n > count - start)
             return false;
-        *left -= range.count;
-        at = range.start;
-        uint64_t end = at + range.count;
-        while (at < end) {
-            size_t n = (size_t)(end - at);
-            if (ra && n > RA_CHUNK - (at & (RA_CHUNK - 1)))
-                n = RA_CHUNK - (at & (RA_CHUNK - 1));
-            if (!read_values(f, vm, ra ? ra_at(ra, at) : vm->globals + at, n))
-                return false;
-            at += n;
+        at = start;
+        while (n) {
+            size_t chunk = RA_CHUNK - (at & (RA_CHUNK - 1));
+            size_t take = ra && chunk < n ? chunk : n;
+            V *out = ra ? ra_at(ra, at) : vm->globals + at;
+            for (size_t i = 0; i < take; i++) {
+                if (p == r->end)
+                    return false;
+                uint32_t x = *p++;
+                if (x == ESCAPE) {
+                    if (r->end - p < 2)
+                        return false;
+                    V v;
+                    memcpy(&v, p, sizeof v);
+                    p += 2;
+                    if (!unpack_wide(r, v, &out[i]))
+                        return false;
+                } else if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &out[i]))
+                    return false;
+            }
+            n -= take;
+            at += take;
         }
     }
 }
 
-static bool read_root_array(FILE *f, VM *vm, RootArray *ra, size_t count, uint64_t *left)
+static bool read_root_array(Roots *r, VM *vm, RootArray *ra, size_t count)
 {
     size_t nchunks = (count + RA_CHUNK - 1) / RA_CHUNK;
     size_t cap = 8;
@@ -445,7 +546,7 @@ static bool read_root_array(FILE *f, VM *vm, RootArray *ra, size_t count, uint64
         ra->chunks[ra->nchunks++] = chunk;
     }
     ra->count = count;
-    return read_slots(f, vm, ra, count, left);
+    return read_slots(r, vm, ra, count);
 }
 
 static bool symbol_table_reserve(SymbolTable *t, size_t count)
@@ -463,6 +564,58 @@ static bool symbol_table_reserve(SymbolTable *t, size_t count)
     return true;
 }
 
+static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t stride)
+{
+    Space *p = &vm->program->space;
+    /* Unpack backwards, reading all fields before overwriting the record. */
+    size_t npub = 0, nown = 0, width = stride - 2 * sizeof(V);
+    for (size_t i = h->symbol_words / SYM_WORDS; i--;) {
+        const unsigned char *src = (const unsigned char *)p->base + i * stride;
+        V *s = p->base + i * SYM_WORDS;
+        V name, hash, cell;
+        if (width == sizeof(V)) {
+            memcpy(&name, src, width);
+            if (!unpack_wide(r, name, &name))
+                return false;
+        } else {
+            uint32_t x;
+            memcpy(&x, src, width);
+            if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &name))
+                return false;
+        }
+        memcpy(&hash, src + width, sizeof hash);
+        memcpy(&cell, src + width + sizeof hash, sizeof cell);
+        if (name ? !is_object(name) : hash > h->symbol_words / SYM_WORDS)
+            return false;
+        s[0] = name ? HEADER(T_SYMBOL, 0) : 0;
+        s[SYM_NAME] = name ? name : hash;
+        s[SYM_HASH] = name ? hash : 0;
+        s[SYM_CELL] = cell;
+        if (name) {
+            if (symbol_published(tagged(s, TAG_SYMBOL)))
+                npub++;
+            else
+                nown++;
+        }
+    }
+    if (!symbol_table_reserve(&vm->program->published, npub) ||
+        !symbol_table_reserve(&vm->own, nown))
+        return false;
+    for (uint64_t *s = p->base; s < p->symbols_next; s += SYM_WORDS) {
+        if (!s[0])
+            continue;
+        V sym = tagged(s, TAG_SYMBOL);
+        bool pub = symbol_published(sym);
+        if (!symbol_table_put(pub ? &vm->program->published : &vm->own, sym))
+            return false;
+        if (pub && symbol_cell(sym) >= vm->program->published_top)
+            vm->program->published_top = symbol_cell(sym) + 1;
+        if (pub && symbol_global(sym) >= vm->program->published_global_top)
+            vm->program->published_global_top = symbol_global(sym) + 1;
+    }
+    return true;
+}
+
 VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
                void *compile_stub, void *foreign_stub)
 {
@@ -470,6 +623,7 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     if (!f)
         return NULL;
     ImageHeader h;
+    uint32_t *buf = NULL;
     ImageTrailer t;
     VM *vm = NULL;
     char build[sizeof h.build] = {0};
@@ -483,13 +637,18 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
         h.word_size != sizeof(V) || h.primitive_count != primitive_count ||
         h.primitive_checksum != primitive_checksum())
         goto fail;
-    uint64_t left = (t.length - sizeof h - sizeof t) / sizeof(V);
-    if (h.symbol_words > left || h.program_words > left - h.symbol_words ||
-        h.heap_words > left - h.symbol_words - h.program_words ||
-        h.cell_entries > 2 * CELL_MASK || h.const_entries > UINT32_MAX ||
-        h.global_entries < 1 || h.global_entries > CELL_MASK)
+    size_t stride = image_symbol_bytes(h.program_words, h.heap_words);
+    uint64_t left = t.length - sizeof h - sizeof t;
+    if (h.symbol_words % SYM_WORDS || h.symbol_words / SYM_WORDS > left / stride ||
+        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK ||
+        h.const_entries > UINT32_MAX || h.global_entries < 1 || h.global_entries > CELL_MASK)
         goto fail;
-    left -= h.symbol_words + h.program_words + h.heap_words;
+    left -= h.symbol_words / SYM_WORDS * stride;
+    if (h.program_words > left / sizeof(V) || h.heap_words > left / sizeof(V) - h.program_words)
+        goto fail;
+    left -= (h.program_words + h.heap_words) * sizeof(V);
+    if (left % sizeof(uint32_t) || left < 3 * RANGE_UNITS * sizeof(uint32_t))
+        goto fail;
 
     size_t words = vm_semispace_for(h.heap_words);
     if (words < min_semispace_words)
@@ -500,44 +659,28 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     vm->program->foreign_stub = foreign_stub;
     Space *p = &vm->program->space;
     if (!program_reserve(vm, h.symbol_words, h.program_words) ||
-        fread(p->base, sizeof(uint64_t), h.symbol_words, f) != h.symbol_words ||
+        fread(p->base, stride, h.symbol_words / SYM_WORDS, f) != h.symbol_words / SYM_WORDS ||
         fread(p->objects, sizeof(uint64_t), h.program_words, f) != h.program_words ||
         fread(vm->space, sizeof(uint64_t), h.heap_words, f) != h.heap_words ||
-        !vm_globals_commit(vm, h.global_entries) ||
-        !read_root_array(f, vm, &vm->program->cells, h.cell_entries, &left) ||
-        !read_root_array(f, vm, &vm->program->consts, h.const_entries, &left) ||
-        !read_slots(f, vm, NULL, h.global_entries, &left) || left)
+        !vm_globals_commit(vm, h.global_entries))
         goto fail;
+    buf = malloc(left);
+    if (!buf || fread(buf, 1, left, f) != left)
+        goto fail;
+    Roots r = {buf, buf + left / sizeof *buf,
+               {0, (V)(uintptr_t)vm->space, (V)(uintptr_t)p->objects, (V)(uintptr_t)p->base},
+               {ESCAPE, h.heap_words * sizeof(V), h.program_words * sizeof(V), h.symbol_words * sizeof(V)}};
+    if (!read_root_array(&r, vm, &vm->program->cells, h.cell_entries) ||
+        !read_root_array(&r, vm, &vm->program->consts, h.const_entries) ||
+        !read_slots(&r, vm, NULL, h.global_entries) || r.next != r.end ||
+        !restore_symbols(vm, &h, &r, stride))
+        goto fail;
+    free(buf);
     p->free_symbol = h.free_symbol;
     vm->live_end = vm->space + h.heap_words;
     vm_fresh_area(vm);
     vm->program->nglobals = h.global_entries;
-    /* Rebase symbols, then rebuild the symbol tables at their final sizes. */
-    size_t npub = 0, nown = 0;
-    for (uint64_t *s = p->base; s < p->symbols_next; s += SYM_WORDS)
-        if (s[0]) {
-            s[SYM_NAME] = from_image(vm, s[SYM_NAME]);
-            s[SYM_CELL] &= ~(UINT64_C(1) << MARK_BIT);
-            if (symbol_published(tagged(s, TAG_SYMBOL)))
-                npub++;
-            else
-                nown++;
-        }
-    if (!symbol_table_reserve(&vm->program->published, npub) ||
-        !symbol_table_reserve(&vm->own, nown))
-        goto fail;
-    for (uint64_t *s = p->base; s < p->symbols_next; s += SYM_WORDS) {
-        if (!s[0])
-            continue;
-        V sym = tagged(s, TAG_SYMBOL);
-        bool pub = symbol_published(sym);
-        if (!symbol_table_put(pub ? &vm->program->published : &vm->own, sym))
-            goto fail;
-        if (pub && symbol_cell(sym) >= vm->program->published_top)
-            vm->program->published_top = symbol_cell(sym) + 1;
-        if (pub && symbol_global(sym) >= vm->program->published_global_top)
-            vm->program->published_global_top = symbol_global(sym) + 1;
-    }
+
     /* The heap first: a promoted copy shares its original's constant slots (program.c), and those
        of the program are its for good. */
     restore_objects(vm, vm->space, h.heap_words, false);
@@ -547,6 +690,7 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     return vm;
 
 fail:
+    free(buf);
     fclose(f);
     vm_destroy(vm);
     return NULL;

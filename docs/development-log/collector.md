@@ -648,7 +648,7 @@ in depends. The closed executable test compares root counts with the full retent
 ## Embedded image compression trial (2026-12-13, macOS arm64)
 
 The best candidate for keeping startup time was to pack just the symbol and root tables.
-These are prototype results. The shipped image format is unchanged.
+These are prototype results. The trial left the image format unchanged.
 
 - **Symbols.** A live symbol's header is constant. Store a 32-bit name reference, the hash
   and the cell word in 20 bytes, down from 32. Expand backwards in the symbol space and
@@ -691,3 +691,27 @@ combined 32-bit references with literal runs and lists of objects needing runtim
 initialization. It saved about 90 to 95 KB per app but slowed the builder load from
 386 to 416 µs and required a second description of object layout. Neither trial included
 a general compressor in the executable.
+
+## Packed symbols and roots in image format 7 (2026-12-13)
+
+The writer now packs both tables. It uses full-width name references for large
+images and escapes individual roots that need a full word. The loader expands
+symbols in place. The closed build report counts the encoded bytes, including
+escapes and range headers. The runtime and collector keep their existing layouts.
+
+On macOS arm64, the old and new builders each built the three closed apps.
+These are complete executable sizes and median times using the trial's timing
+method above. We ran depends and source-deps without arguments, shen-git with
+`--help` and the builder with `eval -e '(+ 2 3)'`.
+
+| Program | Executable bytes, v6 → v7 | Load, µs | Process, ms |
+| --- | ---: | ---: | ---: |
+| depends | 807,856 → 769,552 | 189 → 184 | 2.039 → 2.032 |
+| source-deps | 850,504 → 810,248 | 197 → 194 | 2.057 → 2.049 |
+| shen-git | 845,280 → 798,244 | 203 → 193 | 2.315 → 2.297 |
+| Builder | 1,915,672 → 1,803,184 | 418 → 400 | 4.518 → 4.479 |
+
+The executables shrank by 4.7–5.9%. Warm-cache process times changed by less
+than 1%. Both builds of depends reported the same 329 functions reachable from
+`shen.shen->kl` in the kernel. On x86-64 Linux and Windows, the image round trips
+and all 71 closed executable checks passed, including runs under GC stress.

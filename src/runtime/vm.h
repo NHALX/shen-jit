@@ -532,6 +532,9 @@ typedef struct {
     size_t free_symbol;
 } ImageContents;
 
+/* On-disk sizes for closed reports, with a rebased root and space sizes in words. */
+size_t image_root_bytes(V v);
+size_t image_symbol_bytes(size_t program, size_t heap);
 /* A program's image is of one with an entry point, which nothing replaces as it starts. */
 bool image_dump(VM *vm, const char *path);
 bool image_append(VM *vm, const char *path, bool program);

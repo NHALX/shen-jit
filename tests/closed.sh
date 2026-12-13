@@ -55,6 +55,13 @@ runs() { # name, expected line, main, options
     fi
 }
 
+# Older dash does not export assignments preceding a shell function to its children.
+runs_reported() {
+    export SHEN_JIT_CLOSED_REPORT=all
+    runs "$@"
+    unset SHEN_JIT_CLOSED_REPORT
+}
+
 run() { # executable, output, SHEN_JIT_GC_STRESS
     SHEN_JIT_GC_STRESS=$3 "$1" "$main" two > "$2" 2>&1 < /dev/null
     echo "status $?" >> "$2"
@@ -349,8 +356,8 @@ cat > "$dir/paths.shen" <<'EOF'
   -> (output "~S~%" (element? defun (map (function hd) (datalog.code paths.program)))))
 EOF
 parts='(requires datalog) (sources tc- "paths.shen")'
-SHEN_JIT_CLOSED_REPORT=all runs paths '[[1 3] [2 3] [3 3]] [[2 3]]' paths.main
-SHEN_JIT_CLOSED_REPORT=all runs inspect-plans true paths.inspect
+runs_reported paths '[[1 3] [2 3] [3 3]] [[2 3]]' paths.main
+runs_reported inspect-plans true paths.inspect
 if grep -qF 'datalog.execute (paths.program)' "$dir/paths.out" &&
    ! grep -qF -e 'datalog.compiled (' -e 'datalog.plan-forms' -e 'datalog.plan-rule' "$dir/paths.out" &&
    grep -qF 'datalog.plan-forms (paths.program)' "$dir/inspect-plans.out"; then
@@ -378,7 +385,7 @@ cat > "$dir/chain.shen" <<'EOF'
        (output "~S ~S~%" Both (datalog.sorted Left path))))
 EOF
 parts='(requires datalog) (sources tc- "chain.shen")'
-SHEN_JIT_CLOSED_REPORT=all runs chain '[[1 5] [6 5]] [[6 5]]' chain.main
+runs_reported chain '[[1 5] [6 5]] [[6 5]]' chain.main
 if grep -qF 'datalog.*kernels*' "$dir/chain.out" &&
    ! grep -qF -e 'datalog.*installed*' -e 'datalog.*finders*' "$dir/chain.out"; then
     passed
@@ -396,7 +403,7 @@ cat >> "$dir/chain.shen" <<'EOF'
 (define chain.trained
   -> (output "~S~%" (datalog.sorted (datalog.run chain.program (chain.facts)) path)))
 EOF
-SHEN_JIT_CLOSED_REPORT=all runs trained '[[1 5]]' chain.trained
+runs_reported trained '[[1 5]]' chain.trained
 if grep -qF 'datalog.compiled (chain.program)' "$dir/trained.out" &&
    grep -qF 'datalog.planned-run' "$dir/trained.out"; then
     passed

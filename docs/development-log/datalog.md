@@ -1165,3 +1165,22 @@ bytes for depends and 4,973,240 and 1,240,096 bytes for source-deps, excluding t
 Both depends builds passed the fixture and kernel checks. Closed depends reads source without evaluating
 it, so macro expansion and namespace resolution still require a regular build. Both source-deps builds
 gave the same records on the fixture. The closed build also passed the graph and batch checks.
+
+## Keeping generated forms out of execution caches (2026-12-13, macOS arm64)
+
+The initial closed image report attributed 230,576 bytes in depends and 365,792 bytes in
+source-deps to the compiled plans. Each entry held its closure, function name and generated source.
+Only the closure is needed to execute a plan. A separate property now holds names and forms for
+`datalog.code` and shared snapshots. The closed builder can omit that property by ordinary reachability.
+The snapshot format is unchanged. Restoring a shared program populates both dictionaries.
+
+| Closed executable | Before (bytes) | After (bytes) | Saved (bytes) |
+| --- | ---: | ---: | ---: |
+| depends | 1,074,096 | 869,936 | 204,160 |
+| source-deps | 1,240,320 | 918,736 | 321,584 |
+
+The same 424,312-byte runtime is included in each size. The shared filesystem adapter is excluded.
+The images alone shrank by 31% and 39%. Regular builds keep both dictionaries. In a separate comparison
+using the same explicit module path for both revisions, those executables grew by 2,232 and 2,560 bytes.
+The closed tests compare execution with inspection, including the properties retained in each image.
+The isolate test compares the generated forms before and after sharing.

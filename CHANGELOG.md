@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- Closed Datalog programs omit generated source forms unless the program needs them for inspection or sharing.
 - `make shen-git` builds a smaller closed executable. It uses the same filesystem and Git adapters.
 - Closed builds using `process` or `curl` no longer need `--keep` for their native procedures.
 

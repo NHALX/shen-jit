@@ -230,7 +230,9 @@ shen-jit eval -m datalog -m io/file -l deps.shen -l imports.shen
   ```
 
   Preparation runs the rules on empty input and saves the resulting plans, tuple operations and indexes as
-  callable functions. A closed program can choose among saved plans. A query with no prepared index scans the
+  callable functions. The execution cache holds only the functions. Generated forms live separately so
+  `datalog.code` can still inspect them. Closed builds that only run queries omit those forms.
+  A closed program can choose among saved plans. A query with no prepared index scans the
   tuples. A demand query with a new pattern of bound arguments runs the whole program. To prepare a common
   pattern, call `datalog.solve` with empty facts and that pattern before preparation, as
   [depends](../example-apps/depends/README.md) does for `--reach`. A missing kernel or plan raises an error

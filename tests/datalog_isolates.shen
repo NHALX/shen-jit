@@ -158,6 +158,13 @@
                    _ (if (= (hd Got) R) (channel.receive M) skip)
                 (if (= (hd Got) R) (hd (tl Got)) [failed (nth 3 (hd (tl Got)))])))
 
+(define dp.inspect
+  [Shared _ Out] -> (channel.send Out (datalog.code (datalog.use Shared))))
+
+(dp.check "shared plans preserve generated forms"
+  (dp.ask dp.inspect (datalog.share dp.paths) [])
+  (datalog.code dp.paths))
+
 (set dp.path-db (datalog.run dp.paths (value dp.path-facts)))
 (dp.check "keyed relations in an isolate"
   (dp.ask dp.keyed (datalog.share dp.paths) (value dp.path-facts))

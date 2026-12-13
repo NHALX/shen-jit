@@ -575,6 +575,7 @@
 
 (define forget-code
   Name -> (do (put Name compiled (shen.dict 8))
+              (put Name plan-forms (shen.dict 8))
               (put Name indexes [])
               (put Name counter 0)
               (put Name parallel [])
@@ -2142,8 +2143,8 @@
 (define install
   Forms -> (map (/. F (if (= (hd F) define-native) skip (eval-kl F))) Forms))
 
-\\ The code for these steps, kept with the program, as [Closure | Forms]. There are only so many
-\\ orders a rule can join in.
+\\ Execution needs only the closure for each plan. Keep [Function | Forms] on a separate
+\\ property so a closed program pays for it only if it inspects or shares the code.
 (define compiled
   Name Steps Relations Constants
   -> (let Cache (get Name compiled)
@@ -2163,7 +2164,8 @@
           Fn (gen-either Steps Ctx Prefix)
           Forms (reverse (value *forms*))
           _ (install Forms)
-          Code [(callable Fn) Fn | Forms]
+          Code (callable Fn)
+          _ (shen.dict-> (get Name plan-forms) Steps [Fn | Forms])
           _ (shen.dict-> Cache Steps Code)
        Code))
 
@@ -2883,8 +2885,9 @@
   [] _ _ _ -> []
   [Steps | More] Name Relations Constants
   -> (let _ (put Name indexes (steps-indexes Steps Relations (get Name indexes)))
-          Code (compiled Name Steps Relations Constants)
-       (append (tl (tl Code)) (code-h More Name Relations Constants))))
+          _ (compiled Name Steps Relations Constants)
+          Code (shen.<-dict (get Name plan-forms) Steps)
+       (append (tl Code) (code-h More Name Relations Constants))))
 
 \\ ---------------------------------------------------------------------------
 \\ Running.
@@ -3412,7 +3415,7 @@
           _ (set *equivalences* (nth 8 (datalog.program Name)))
           _ (prepare Steps Run)
           _ (set *plans* (+ 1 (value *plans*)))
-       (hd (compiled Name Steps Relations Constants))))
+       (compiled Name Steps Relations Constants)))
 
 (define first-functions
   [] _ _ -> []
@@ -4815,9 +4818,9 @@
 \\ A program: its name, definition, schedule, demand programs, indexes, and plans as [Steps Function
 \\ | Forms].
 (define program-snapshot
-  Name -> (let Cache (get Name compiled)
+  Name -> (let Cache (get Name plan-forms)
             [Name (datalog.program Name) (get Name schedule) (get Name demands) (get Name indexes)
-             (map (/. Steps [Steps | (tl (tl (dict-find Cache Steps)))]) (shen.dict-keys Cache))]))
+             (map (/. Steps [Steps | (shen.<-dict Cache Steps)]) (shen.dict-keys Cache))]))
 
 (define use
   [datalog-program Name Adaptive Native Programs]
@@ -4854,12 +4857,15 @@
          (put Name demands Demands)
          (put Name indexes Indexes)
          (put Name counter 0)
-         (put Name compiled (plan-cache Plans (shen.dict 8)))))
+         (put Name plan-forms (shen.dict 8))
+         (put Name compiled (plan-cache Plans (shen.dict 8) (get Name plan-forms)))))
 
 (define plan-cache
-  [] Cache -> Cache
-  [[Steps Fn | Forms] | Plans] Cache -> (do (shen.dict-> Cache Steps [(fn Fn) Fn | Forms])
-                                            (plan-cache Plans Cache)))
+  [] Cache _ -> Cache
+  [[Steps Fn | Forms] | Plans] Cache Sources ->
+    (do (shen.dict-> Cache Steps (fn Fn))
+        (shen.dict-> Sources Steps [Fn | Forms])
+        (plan-cache Plans Cache Sources)))
 
 \\ ---------------------------------------------------------------------------
 \\ Runs in parts. A program can run in parts with no part needing another's tuples when its derived

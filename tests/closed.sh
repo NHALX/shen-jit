@@ -345,9 +345,19 @@ cat > "$dir/paths.shen" <<'EOF'
 (define paths.main
   -> (output "~S~%" (datalog.sorted
        (datalog.run paths.program [[best 1 1] [best 1 3] [edge 1 2] [edge 2 3]]) best)))
+(define paths.inspect
+  -> (output "~S~%" (element? defun (map (function hd) (datalog.code paths.program)))))
 EOF
 parts='(requires datalog) (sources tc- "paths.shen")'
-runs paths '[[1 3] [2 3] [3 3]]' paths.main
+SHEN_JIT_CLOSED_REPORT=all runs paths '[[1 3] [2 3] [3 3]]' paths.main
+SHEN_JIT_CLOSED_REPORT=all runs inspect-plans true paths.inspect
+if grep -qF 'datalog.compiled (paths.program)' "$dir/paths.out" &&
+   ! grep -qF 'datalog.plan-forms' "$dir/paths.out" &&
+   grep -qF 'datalog.plan-forms (paths.program)' "$dir/inspect-plans.out"; then
+    passed
+else
+    failed paths "expected generated forms only when inspected" "$dir/paths.out"
+fi
 
 parts='(requires numbers buffer) (typed) (sources tc+ "app.shen" tc- "app-main.shen")'
 runs typed '2.5 55 annotated true true false true' app-main

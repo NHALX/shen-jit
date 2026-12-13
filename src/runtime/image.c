@@ -233,7 +233,7 @@ static bool write_slots(FILE *f, const V *slots, size_t count, uint64_t *words)
     return true;
 }
 
-static bool write_contents(const char *path, const char *mode, const ImageContents *c, bool program)
+static uint64_t write_contents(const char *path, const char *mode, const ImageContents *c, bool program)
 {
     ImageHeader h = {{'S', 'J', 'H', 'I'}, IMAGE_VERSION, {0}, sizeof(V), c->words[IMAGE_SYMBOLS],
                      c->words[IMAGE_PROGRAM], c->words[IMAGE_HEAP], c->words[IMAGE_CELLS],
@@ -255,10 +255,10 @@ static bool write_contents(const char *path, const char *mode, const ImageConten
     ok = ok && fwrite(&t, sizeof t, 1, f) == 1;
     if (f && fclose(f) != 0)
         ok = false;
-    return ok;
+    return ok ? t.length : 0;
 }
 
-bool image_append_contents(const char *path, const ImageContents *image, bool program)
+uint64_t image_append_contents(const char *path, const ImageContents *image, bool program)
 {
     return write_contents(path, "ab", image, program);
 }

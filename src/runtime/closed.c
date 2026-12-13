@@ -1079,6 +1079,120 @@ static V slot_value(size_t id)
            id >= constants ? *ra_at(&vm->program->consts, id - constants) : *ra_at(&vm->program->cells, id - cells);
 }
 
+/* Attribute each word once, to the first code object or slot above it in the
+   reachability tree. Shared data can have other paths to it. The queue is in
+   discovery order, so a parent's owner is already known. */
+typedef struct { size_t id, words; } Retained;
+
+static int by_size(const void *a, const void *b)
+{
+    const Retained *x = a, *y = b;
+    if (x->words != y->words)
+        return x->words > y->words ? -1 : 1;
+    return (x->id > y->id) - (x->id < y->id);
+}
+
+/* A retained property belongs to its subject, not to the first reader of
+   the property table. Recover the names only when a report was requested. */
+static V *property_subjects(void)
+{
+    V *subjects = memory(calloc(objects + nnodes, sizeof *subjects));
+    if (has_properties) {
+        size_t n;
+        V *buckets = sj_dict_buckets(property_table, &n);
+        for (size_t i = 0; i < n; i++)
+            for (V row = buckets[i], entry; take(&row, &entry);)
+                for (V list = ptr(entry)[1], a; take(&list, &a);)
+                    if (is_pair(a)) {
+                        size_t id = addr_map_get(&numbers, (uintptr_t)ptr(a));
+                        if (id && object(id)->parent == has_properties)
+                            subjects[id] = ptr(entry)[0];
+                    }
+    }
+    return subjects;
+}
+
+static const char *kind_of(size_t id, const V *subjects)
+{
+    if (id >= objects)
+        return subjects[id] ? "property" : is_type(object(id)->value, T_CODE) ? "code" : "data";
+    if (id >= globals)
+        return "global";
+    if (id >= constants)
+        return "constant";
+    return (id - cells) % 2 ? "arity" : "function";
+}
+
+/* The first edge back to a named owner, omitting intermediate constants and
+   the duplicate name of a function's cell. A property has many possible readers. */
+static void report_path(size_t id, const V *subjects)
+{
+    V last = V_NIL;
+    for (bool first = true; id; first = false) {
+        bool property = subjects[id] != 0;
+        V name = id < constants ? cell_names[(id - cells) / 2] : node_name(id);
+        if (property)
+            name = ptr(object(id)->value)[0];
+        if (first || property || (is_symbol(name) && name != last)) {
+            if (!first)
+                fputs(property ? " <- property " : " <- ", stderr);
+            if (is_symbol(name))
+                print_name(name, "");
+            else
+                fprintf(stderr, "#%zu", id - (id >= objects ? objects : id >= globals ? globals : constants));
+            if (property && is_symbol(subjects[id])) {
+                fputs(" (", stderr);
+                print_name(subjects[id], ")");
+            }
+            last = name;
+        }
+        if (property)
+            break;
+        id = id < objects ? slots[id] - 1 : object(id)->parent;
+    }
+}
+
+void closed_report(const ImageContents *image, size_t bytes, bool all)
+{
+    V *subjects = property_subjects();
+    size_t *owner = memory(calloc(objects + nnodes, sizeof *owner));
+    Retained *rows = memory(calloc(queued + 1, sizeof *rows));
+    size_t count = 0, used = 0, table = image->words[IMAGE_HEAP];
+    for (size_t i = 0; i < queued; i++) {
+        size_t id = queue[i];
+        bool slot = id < objects;
+        size_t parent = slot ? slots[id] - 1 : object(id)->parent;
+        if (slot || subjects[id] || is_type(object(id)->value, T_CODE) || !owner[parent]) {
+            owner[id] = ++count;
+            rows[count].id = id;
+        } else {
+            owner[id] = owner[parent];
+        }
+        size_t words = slot ? slot_value(id) != V_CLEARED : object_words(object(id)->value);
+        if (!slot && object(id)->part == IMAGE_HEAP)
+            table -= words;
+        rows[owner[id]].words += words;
+        used += words;
+    }
+    qsort(rows + 1, count, sizeof *rows, by_size);
+    fprintf(stderr, "closed image: %zu bytes\n", bytes);
+    fprintf(stderr, "%10zu  headers and slot ranges\n", bytes - (used + table) * sizeof(V));
+    fprintf(stderr, "%10zu  property table\n", table * sizeof(V));
+    for (size_t i = 1; i <= count; i++) {
+        if (!all && i > 20) {
+            fprintf(stderr, "%10zu  remaining %zu entries\n", used * sizeof(V), count - i + 1);
+            break;
+        }
+        fprintf(stderr, "%10zu  %-8s  ", rows[i].words * sizeof(V), kind_of(rows[i].id, subjects));
+        report_path(rows[i].id, subjects);
+        fputc('\n', stderr);
+        used -= rows[i].words;
+    }
+    free(subjects);
+    free(rows);
+    free(owner);
+}
+
 static void copy_image(ImageContents *image, size_t entries, size_t attributes)
 {
     const size_t starts[] = {cells, constants, globals, objects};

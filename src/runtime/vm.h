@@ -535,11 +535,12 @@ typedef struct {
 /* A program's image is of one with an entry point, which nothing replaces as it starts. */
 bool image_dump(VM *vm, const char *path);
 bool image_append(VM *vm, const char *path, bool program);
-bool image_append_contents(const char *path, const ImageContents *image, bool program);
+uint64_t image_append_contents(const char *path, const ImageContents *image, bool program);
 bool image_is_program(const char *path);
 bool image_collect(VM *vm);
 bool image_copy_runtime(const char *from, const char *to);
 void image_clear_raw(uint64_t *object);
+void closed_report(const ImageContents *image, size_t bytes, bool all);
 void image_closed(VM *vm, V options, const char *file, ImageContents *image); /* closed.c */
 VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
                void *compile_stub, void *foreign_stub);

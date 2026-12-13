@@ -218,6 +218,18 @@ globals read, and the parts of the kernel and the port they need in turn. The re
 400 KB, and a small program's image adds a few kilobytes to that. It is built as any other, so what its sources do
 as they load still happens, and its definitions are sealed. It still compiles to native code as it runs.
 
+To see what occupies the saved image, set `SHEN_JIT_CLOSED_REPORT=1` when building.
+The report goes to standard error. Use `all` for every entry instead of the largest 20.
+
+```sh
+SHEN_JIT_CLOSED_REPORT=all shen-jit build app/app.shenmod --closed -o hello 2>sizes.txt
+```
+
+The total counts bytes appended to the runtime, including headers and slot ranges. Each row counts an
+entry and the data first reached through it. Follow `<-` back to the caller, global or retained property.
+A constant number identifies its slot in that build. Code and its function cell have separate rows.
+Shared objects count once, so removing one caller may save fewer bytes than its row shows.
+
 It cannot evaluate or define anything, not with `eval` or `load`, nor with `read`, `input` or `read-from-string`,
 which apply macros. If the entry point can reach any of that, the build fails and shows how it gets there:
 

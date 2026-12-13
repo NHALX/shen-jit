@@ -362,6 +362,25 @@ SHEN_JIT_IMAGE="$dir/none.img" "$dir/every.sealed" --stage1 a b > "$dir/own.out"
 if grep -qF 'undefined function --stage1' "$dir/own.out"; then passed; else failed own-sealed "not its own" "$dir/own.out"; fi
 if [ $(($(wc -c < "$dir/data.closed") + 1000000)) -lt $(($(wc -c < "$dir/every.sealed"))) ]; then passed; else
     ls -l "$dir" > "$dir/sizes"; failed size "data.closed is not much smaller than every.sealed" "$dir/sizes"; fi
+# Rebuild without changing the image. Every byte in the report is charged once.
+for level in 1 all; do
+    SHEN_JIT_CLOSED_REPORT=$level "$SHEN" build "$dir/data.shenmod" --closed -o "$dir/reported" \
+        > "$dir/report.out" 2>&1
+    if cmp -s "$dir/data.closed" "$dir/reported" &&
+       awk '/^closed image:/ { total = $3 } /^[ ]*[0-9]+  / { sum += $1 }
+            END { exit !(total > 0 && sum == total) }' "$dir/report.out" &&
+       { if [ "$level" = 1 ]; then
+             grep -q 'remaining .* entries' "$dir/report.out"
+         else
+             grep -qF 'global    c.*data* <- data' "$dir/report.out" &&
+             grep -q 'constant  #' "$dir/report.out" && ! grep -q 'evaluates' "$dir/report.out"
+         fi; }; then
+        passed
+    else
+        failed "report $level" "image or accounting changed" "$dir/report.out"
+    fi
+done
+
 module data evaluates "$source"
 "$SHEN" build "$dir/data.shenmod" --closed -o "$dir/data.closed" > /dev/null 2>&1
 main=data

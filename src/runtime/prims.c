@@ -1007,8 +1007,8 @@ static V save_executable(VM *vm, bool closed)
     if (closed)
         image_closed(vm, vm->args[2], temporary, &image);
     /* The old file is replaced only by a whole new one. */
-    bool written = (closed ? image_append_contents(temporary, &image, program)
-                           : image_append(vm, temporary, program)) && sj_chmod(temporary, 0755) == 0;
+    size_t bytes = closed ? image_append_contents(temporary, &image, program) : 0;
+    bool written = (closed ? bytes != 0 : image_append(vm, temporary, program)) && sj_chmod(temporary, 0755) == 0;
 #ifdef _WIN32
     written = written && win_replace(temporary, name);
 #else
@@ -1019,6 +1019,9 @@ static V save_executable(VM *vm, bool closed)
         sj_remove(temporary);
         exit(1);
     }
+    const char *report = getenv("SHEN_JIT_CLOSED_REPORT");
+    if (closed && report)
+        closed_report(&image, bytes, !strcmp(report, "all"));
     exit(0); /* flushes every open stream */
 }
 

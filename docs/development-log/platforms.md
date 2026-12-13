@@ -334,7 +334,7 @@ where the Shen checks mainly inspect the parsed documents and catalog.
 descriptors. The filter and three Python files have 517 lines, plus Pandoc
 itself and the shared template. This buys a reusable parser but makes us
 responsible for Markdown edge cases. The executable builds with `--closed`
-(567,416 bytes here) and uses the existing filesystem adapter. No new C code
+(567,496 bytes here) and uses the existing filesystem adapter. No new C code
 or subprocesses in the generator. The original `make guide` took 4.37 s and
 wrote 2,245,800 bytes before adding the parser's catalog entry. In a warm
 native run the generator spent 12 ms reading and parsing published pages,
@@ -349,3 +349,33 @@ these facilities but were not tested. Static Linux can consume the same
 pre-rendered pages. CI currently downloads a pinned Pandoc for guide-only
 and Pages jobs. Replacing it there would add a runtime build or require a
 separately pinned tool. Keep `guide`, `check-docs`, Pages and `dist` unchanged.
+
+**End-to-end measurements.** After refreshing the base for the smaller
+closed runtime, measured the same sources in a fresh copy with Pandoc 3.12.1
+and bootstrap dependencies already on disk. Times include checks and asset
+copying. Both targets always rebuild all pages. Used `/usr/bin/time -l` on
+each command. RSS is the reported maximum, not the sum of concurrent workers.
+
+| Measurement | `make check-docs guide` | `make guide-native` |
+| --- | ---: | ---: |
+| Empty build directory, one trial, native build with `-j4` | 4.00 s | 2.01 s |
+| Maximum RSS on that build | 122 MiB | 114 MiB |
+| Rebuild after a one-page text edit, median of three pairs | 4.16 s | 0.13 s |
+| Maximum RSS on the edit trials | 122 MiB | 48 MiB |
+| Unchanged rerun | 4.24 s | 0.14 s |
+| Output including images | 2,247,363 bytes | 2,240,302 bytes |
+
+Building just the closed executable took 0.12 s. Across five direct invocations
+the median was 82 ms with about 4 ms outside the timed stages, including startup
+and exit. The cold check stage alone took 226 ms. There is little reason to
+maintain an incremental dependency graph at this size. A source archive built
+with `make dist` carried the reference guide and rebuilt the identical native
+site from its generated files without a bootstrap host.
+
+Use this for local previews. Before switching publication, run both pipelines
+in CI on changing docs, test generation on dynamic Linux and Windows, and
+decide how to handle unsupported syntax and pin a generator for docs-only
+builds. Keeping Pandoc just for parsing would retain most of the setup cost
+and add a second document representation. A single Pandoc process over all
+pages would be a useful separate comparison before attributing the gain to
+the parser itself.

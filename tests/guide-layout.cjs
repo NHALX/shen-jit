@@ -3,12 +3,12 @@ const {chromium} = require('playwright-core')
 const {readdirSync} = require('node:fs')
 const {pathToFileURL} = require('node:url')
 
-async function check(browser) {
+async function check(browser, dir = 'build/guide') {
   const page = await browser.newPage({offline: true, reducedMotion: 'reduce'})
   const widths = [1280, 897, 768, 625, 624, 480, 390, 320]
   let tables = 0
-  for (const file of readdirSync('build/guide').filter(f => f.endsWith('.html'))) {
-    await page.goto(pathToFileURL('build/guide/' + file).href)
+  for (const file of readdirSync(dir).filter(f => f.endsWith('.html'))) {
+    await page.goto(pathToFileURL(dir + '/' + file).href)
     const count = await page.locator('main table').count()
     tables += count
     for (const width of widths) {
@@ -32,7 +32,7 @@ async function check(browser) {
 async function main() {
   const browser = await chromium.launch({executablePath: process.env.CHROME})
   try {
-    await check(browser)
+    await check(browser, process.argv[2])
   } finally {
     await browser.close()
   }

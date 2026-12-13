@@ -1,0 +1,6 @@
+(shen.module
+  (version 1)
+  (name guide)
+  (requires markdown fs io/file json result bytes buffer)
+  (main guide.main)
+  (sources tc- "guide.shen"))

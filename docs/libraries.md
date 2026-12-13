@@ -90,6 +90,7 @@ adapter shipped beside it, or in its `lib/`.
 | `option`, `result` | Optional values and typed error results (`let-ok`) | Yes | No | [Option](option.md), [Result](result.md) |
 | `buffer`, `cursor`, `bytes` | Checked byte views, cursors and SIMD byte scans/conversions | Yes | No | [Buffers](buffers.md), [Bytes](bytes.md) |
 | `layout`, `codec`, `grammar`, `regex`, `json` | Binary wire layouts, binary record codecs, compiled byte grammars, linear-time regular expressions and JSON | Yes | No | [Layout](layout.md), [Codecs](codec.md), [Grammar](grammar.md), [Regex](regex.md), [JSON](json.md) |
+| `markdown` | Experimental Markdown subset. `(markdown.parse Text)` returns blocks with inline nodes, and `markdown.plain` reads their inline text | Yes | No | [Parser and block forms](../lib/markdown.shen) |
 | `io`, `frame`, `deadline` | Bounded chunk I/O over memory, binary framing and deadlines | Yes | No | [Chunk I/O](io.md), [Framing](framing.md), [Deadlines](deadlines.md) |
 | `io/file`, `io/socket`, `clock`, `socket` | File/socket I/O endpoints, monotonic clock and TCP sockets | No | No | [Chunk I/O](io.md), [Socket I/O](io-sockets.md), [Sockets](sockets.md) |
 | `fs`, `process`, `process/io` | Filesystem operations, child processes and pipelines | No | `make fs`, `make process` | [Filesystem](fs.md), [Processes](processes.md) |

@@ -275,3 +275,77 @@ Three more took 18.86, 18.15 and 18.94 seconds while running alongside SMT,
 Tree-sitter and Datalog respectively. Those suites passed in 11.47, 14.26 and
 7.59 seconds. No timeout or assertion changed. An injected failure in one group
 let the other finish and gave a nonzero exit status.
+
+## A guide generator in Shen (2026-12-13, Apple M3 Max, macOS arm64)
+
+Try `make guide-native` with a normal source build. It writes `build/guide-native/`.
+`make test-guide-native` also runs the standalone parser tests, the existing checks
+and Pandoc pipeline, compares the two sites and exercises a small temporary catalog
+with both valid and broken inputs. With Chrome and playwright-core as in CI, run
+`node tests/guide-layout.cjs build/guide-native` and `node tests/guide-compare.cjs`.
+
+**What has to match.** The published sources before the experiment had 390 headings (levels
+one to three), 126 pipe tables, 96 bullet lists and four decimal lists, including
+nested and loose items. Other blocks were paragraphs and 287 fences (145 Shen,
+99 sh, 19 text, 15 REPL, four JSON, two C, two bash and one unlabelled).
+Inlines were text, soft breaks, single-backtick code, star emphasis and strong,
+inline links without titles and 43 empty HTML anchors. The other sources checked
+by `check-docs` add a raw picture in the repository README. It stays source-only.
+Pandoc's GFM reader and HTML writer supply the syntax, escaping, duplicate ids,
+sections and depth-two contents. Lua moves the first heading to the template,
+colours the slash, builds the rail, redirects local links, marks code and classifies
+tables. Python checks sources and the generated sidebar and search targets.
+
+**Implementation.** `lib/markdown.shen` turns lines into blocks and inlines.
+The scanner jumps to delimiters with `bytes.find`, slices strings by byte offset
+and joins fragments with bounded buffer builders. Indentation, list continuation
+and fence state were straightforward to express as recursive functions. A grammar
+over byte views would still need that state. No separate HTML library was needed.
+`tools/guide.shen` numbers the headings once for the contents, sections, fragment
+checks and search. The old term extractor can take a closing backtick as the next
+opening one after a short or long token. Keep a scan of the original section text
+for those keywords. Use `json` to serialize, `io/file` for file contents and `fs`
+for path checks and module discovery. The same template, scripts, assets and CSS
+serve both sites.
+
+**Compatibility.** All 66 pages, including six applications, matched on HTML
+events, attributes, normalized text and verbatim code, style and script contents.
+All 390 search entries matched including keywords. Chrome checked every table
+at eight widths from 320 to 1280 pixels. Of these, 82 stack signatures above
+descriptions, 30 use headers as labels, and 14 retain ordinary columns including
+numeric comparisons. Main-content element rectangles matched at 390 and 1280
+pixels. Five pages also matched as full-page screenshots at both widths with
+software rendering. One earlier GPU run varied slightly in text rasterization.
+Tested offline search and old bookmarks, and simulated a Pages project subpath.
+
+**Boundaries.** This is for trusted project Markdown. The parser header lists
+the subset. It rejects some unsupported forms, including block quotes, images,
+tilde fences and unsupported table alignment. Others can remain literal. It does
+not implement general HTML, Unicode case folding, full delimiter rules, nested
+link destinations or the whole Pandoc template language. Files and joined strings
+are limited to 16 MiB. A pipe even inside a table code span needs escaping in GFM.
+An unescaped pipe in the e-graph substitutions row already loses the rest of the
+cell in Pandoc. The prototype warns and keeps the same output. A shell comment
+in column one stays plain to match the Lua frontier pattern. The independent
+Python checks still matter. They scan raw links and inspect the actual HTML,
+where the Shen checks mainly inspect the parsed documents and catalog.
+
+**Costs and rollout.** The new sources have 729 lines of Shen plus two small
+descriptors. The filter and three Python files have 517 lines, plus Pandoc
+itself and the shared template. This buys a reusable parser but makes us
+responsible for Markdown edge cases. The executable builds with `--closed`
+(567,416 bytes here) and uses the existing filesystem adapter. No new C code
+or subprocesses in the generator. The original `make guide` took 4.37 s and
+wrote 2,245,800 bytes before adding the parser's catalog entry. In a warm
+native run the generator spent 12 ms reading and parsing published pages,
+45 ms on checks including the other sources, 13 ms rendering, 8 ms indexing
+and 6 ms writing. Filesystem work stood out in a short profile.
+
+The bootstrap host cannot build this module or load its descriptor as a
+script. A clean checkout needs the kernel, host, compiler and current runtime.
+The parser itself has no dynamic dependency. Generating the site needs a
+shared-capable build with file I/O and `make fs`. Linux and Windows have
+these facilities but were not tested. Static Linux can consume the same
+pre-rendered pages. CI currently downloads a pinned Pandoc for guide-only
+and Pages jobs. Replacing it there would add a runtime build or require a
+separately pinned tool. Keep `guide`, `check-docs`, Pages and `dist` unchanged.

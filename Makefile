@@ -453,6 +453,27 @@ guide:
 	python3 tools/guide-index.py --check $(BUILD)/guide/search-index.js docs/guide.md $(GUIDE_DOCS) $(GUIDE_APPS)
 	cp assets/*.png $(BUILD)/guide/assets/
 
+.PHONY: guide-native test-guide-native
+# Experimental. Keep the release and Pages builds on the reference pipeline.
+GUIDE_TOOL := $(BUILD)/guide-tool$(EXE)
+$(GUIDE_TOOL): $(BUILD)/shen-jit tools/guide.shen tools/guide.shenmod \
+  $(wildcard lib/*.shen lib/*.shenmod lib/io/*.shen lib/io/*.shenmod)
+	$(BUILD)/shen-jit build tools/guide.shenmod --closed -o $@
+
+guide-native: export SHEN_JIT_MAX_HEAP ?= 1G
+guide-native: $(GUIDE_TOOL) $(FS_ADAPTER)
+	rm -rf $(BUILD)/guide-native && mkdir -p $(BUILD)/guide-native/assets
+	$(GUIDE_TOOL) docs/guide.md $(GUIDE_DOCS) $(GUIDE_APPS) --check docs/development-log.md \
+	  docs/overrides.md $(wildcard docs/development-log/*.md) README.md AGENTS.md src/lowerer/README.md
+	cp assets/*.png $(BUILD)/guide-native/assets/
+
+.PHONY: test-markdown
+test-markdown: $(BUILD)/shen-jit
+	$(BUILD)/shen-jit eval -q -m markdown -l tests/markdown.shen
+
+test-guide-native: test-markdown check-docs guide guide-native
+	python3 tests/guide-native.py
+
 # A release tarball: the tracked files, generated/, which builds without a host,
 # and guide/, the rendered guide, which saves each platform from needing pandoc. The
 # generated files must match the manifest first.

@@ -158,6 +158,10 @@ typedef struct VM {
     uint64_t *live_end;
     uint64_t *other;    /* where the next collection copies to */
     size_t space_words; /* what the space holds and the area's room add up to */
+#ifdef _WIN32
+    size_t committed_words; /* writable prefix of each of the three regions */
+    size_t deferred_words;  /* room beyond hlimit waiting for commitment */
+#endif
     size_t reserved_words; /* the most it can grow to (heap.c) */
     size_t max_words;   /* SHEN_JIT_MAX_HEAP: semispaces grow no larger; 0 for no limit */
     uint64_t *scan_hp;  /* to-space cursor during collection */
@@ -377,6 +381,12 @@ uint64_t *vm_alloc_object(VM *vm, size_t words); /* a vector or string, maybe la
 bool vm_large_room(VM *vm, size_t words, size_t n);
 void vm_adopt_large(VM *vm, uint64_t *p, size_t words);
 bool vm_collect(VM *vm, size_t need_words);
+#ifdef _WIN32
+bool vm_commit_heap(VM *vm, size_t words);
+bool vm_make_room(VM *vm, size_t words);
+#else
+#define vm_make_room vm_collect
+#endif
 bool vm_guard(VM *vm, V pointer, V value);
 bool vm_in_heap(const VM *vm, const void *at);
 void vm_census(VM *vm, size_t count[T_LIMIT], size_t words[T_LIMIT]);

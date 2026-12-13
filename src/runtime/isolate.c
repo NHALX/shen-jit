@@ -448,7 +448,7 @@ static V fragment_in(VM *vm, Fragment *f)
     size_t stress = vm->stress;
     vm->stress = 0; /* the room made here is used here */
     if ((!nlarge || vm_large_room(vm, f->words, nlarge)) && /* the whole of it, under the heap's limit */
-        ((size_t)(vm->hlimit - vm->hp) >= words || vm_collect(vm, words)) &&
+        ((size_t)(vm->hlimit - vm->hp) >= words || vm_make_room(vm, words)) &&
         (size_t)(vm->hlimit - vm->hp) >= words) {
         uint64_t *start = vm->hp;
         vm->hp += words;

@@ -1177,3 +1177,45 @@ change to 127 or 139 MiB. Keep the default. Deferring commitment of
 copy space would need a failure path before moving any objects, including
 image saving and enabling JIT interrupt checks. Both rely on a
 completed collection to walk the heap.
+
+## Defer Windows heap commitment at startup (2026-12-13, Ryzen 5 5600X, Windows 10 UCRT64)
+
+The previous change removed duplicate charges on growth. A small command
+still committed three 32 MiB regions. Keep the logical heap size, start
+each region with at most 1 MiB committed and extend all three together.
+The allocation limit leaves enough writable space to evacuate every
+survivor and every new object, even when Windows refuses more pages.
+The slow path doubles the committed prefix within the logical size or
+covers a larger request in one step. A trial that committed the full
+balance at the first crossing still cost 100 MiB for the list below.
+
+A large allocation under a heap cap consumes deferred room first.
+Loading an image and moving separate blocks into an image check backing
+before copying. An explicit collection still collects. Isolate heaps
+already start at 128 KiB per region, below the new threshold. The POSIX
+allocation paths retain their previous limits.
+
+Medians of 20 alternating pairs of fresh processes after a warm-up pair.
+Compared the growth fix alone with the same build plus deferred startup.
+Measured peak commit and peak working set with GetProcessMemoryInfo.
+Times include process startup and exit with SHEN_JIT_STATS enabled.
+
+| Workload | Peak commit, MiB | Peak working set, MiB | Wall time, ms | Collections in both |
+| --- | ---: | ---: | ---: | ---: |
+| Evaluate an addition | 102.1 → 8.9 | 7.8 → 7.8 | 10.3 → 9.8 | 0 |
+| Closed program building 400,000 pairs | 100.2 → 28.1 | 11.1 → 11.1 | 7.9 → 7.5 | 0 |
+| Same program starting at 4097 KiB | 64.2 → 64.2 | 13.0 → 13.0 | 9.8 → 9.7 | 1 |
+| Guide | 125.3 → 125.4 | 54.3 → 54.3 | 272 → 251 | 4 |
+
+The guide reached the same 41,067 KiB per region. Its timing varied
+between batches, so draw no speed conclusion. The improvement is in
+commit charge for programs that touch only part of their initial heap.
+Deferred commitment can move an allocation failure from startup to a
+later request. This trades an up-front guarantee for lower initial cost.
+
+The runtime tests check growth without collection, large-object accounting
+under a cap and an image larger than the initial prefix. A separate
+Windows link-time wrapper refused extensions while filling the area with
+dead or rooted pairs. The former recovered by collecting. The latter
+returned allocation failure, preserved the list across another collection
+and resumed allocating when commitment was allowed again.

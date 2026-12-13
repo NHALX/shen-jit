@@ -369,6 +369,10 @@ bool image_collect(VM *vm)
         if ((size_t)(vm->live_end - vm->space) + vm->large_words > vm->space_words)
             return false;
     }
+#ifdef _WIN32
+    if (!vm_commit_heap(vm, (size_t)(vm->live_end - vm->space) + vm->large_words))
+        return false;
+#endif
     vm->copy_large = true;
     vm_collect(vm, 0);
     vm->copy_large = false;
@@ -689,6 +693,10 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
         words = min_semispace_words;
     if (!(vm = vm_create(words, stack_words)))
         goto fail;
+#ifdef _WIN32
+    if (!vm_commit_heap(vm, h.heap_words))
+        goto fail;
+#endif
     vm->program->compile_stub = compile_stub;
     vm->program->foreign_stub = foreign_stub;
     Space *p = &vm->program->space;

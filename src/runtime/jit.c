@@ -499,7 +499,7 @@ static V h_grow(VM *vm, size_t frame)
 
 static V h_alloc(VM *vm, size_t words)
 {
-    return vm_collect(vm, words) ? V_NIL : sj_raise(vm, "out of memory");
+    return vm_make_room(vm, words) ? V_NIL : sj_raise(vm, "out of memory");
 }
 
 static V h_prim(VM *vm, size_t index) { return sj_primitive(vm, index); }

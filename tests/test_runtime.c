@@ -159,6 +159,51 @@ static void test_list_tails(void)
     vm_destroy(vm);
 }
 
+#ifdef _WIN32
+static void test_heap_prefix(void)
+{
+    const size_t words = 1 << 22;
+    VM *vm = vm_create(words, 64);
+    vm->max_words = words;
+    size_t first = vm->committed_words;
+    CHECK(first && first < words);
+    CHECK(vm->space_words == words && vm->hlimit == vm->area + first);
+    V *s = slots(vm, 2);
+    s[0] = make_bytes(vm, NULL, (LARGE_WORDS - 1) * sizeof(V));
+    s[1] = V_NIL;
+    for (size_t i = 0; i <= first / 2; i++)
+        s[1] = make_pair(vm, fix(i), s[1]);
+    CHECK(vm->collections == 0 && vm->committed_words > first && vm->committed_words < words);
+    CHECK((size_t)(vm->hlimit - vm->area) + vm->deferred_words == words - LARGE_WORDS);
+    CHECK(vm_collect(vm, 0));
+    CHECK(ptr(s[1])[0] == fix(first / 2));
+    CHECK((size_t)(vm->live_end - vm->space) + (size_t)(vm->hlimit - vm->area) <= vm->committed_words);
+    CHECK((size_t)(vm->hlimit - vm->area) + vm->deferred_words == words / 10 * 9 - first - 2 - LARGE_WORDS);
+    vm_destroy(vm);
+
+    /* Both copying a large block into an image and reading that image
+       back can require more pages than the initial prefix. */
+    static char stub;
+    vm = vm_create(words, 64);
+    vm->program->compile_stub = vm->program->foreign_stub = &stub;
+    size_t k;
+    V bytes = make_bytes(vm, NULL, first * sizeof(V));
+    ptr(bytes)[first] = 42;
+    CHECK(ra_push(&vm->program->consts, bytes, &k));
+    CHECK(image_dump(vm, "test-prefix.img"));
+    vm_destroy(vm);
+    VM *loaded = image_load("test-prefix.img", words, 64, &stub, &stub);
+    CHECK(loaded != NULL);
+    if (loaded) {
+        CHECK(loaded->committed_words > first);
+        CHECK(vm_collect(loaded, 0));
+        CHECK(ptr(*ra_at(&loaded->program->consts, k))[first] == 42);
+        vm_destroy(loaded);
+    }
+    remove("test-prefix.img");
+}
+#endif
+
 static void test_long_list(void)
 {
     VM *vm = vm_create(4096, 1024);
@@ -694,6 +739,9 @@ int main(void)
     test_file_sweep();
     test_loader();
     test_list_tails();
+#ifdef _WIN32
+    test_heap_prefix();
+#endif
     test_long_list();
     test_large_growth();
     test_large_limit();

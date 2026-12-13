@@ -81,14 +81,54 @@ static bool commit_space(uint64_t *space, size_t words)
 #endif
 }
 
-static bool grow_heap(VM *vm, size_t words)
+#ifdef _WIN32
+/* Always back enough of both copying spaces to evacuate the entire area
+   plus the survivors. No collection has to acquire memory to start. */
+bool vm_commit_heap(VM *vm, size_t words)
+{
+    if (words <= vm->committed_words)
+        return true;
+    if (!win_grow_heap(vm->space, vm->area, vm->other, vm->committed_words * sizeof(V), words * sizeof(V)))
+        return false;
+    vm->committed_words = words;
+    return true;
+}
+
+/* Extend all three prefixes together without moving the collection
+   threshold. Double to bound the number of trips through VirtualAlloc. */
+static bool extend_area(VM *vm, size_t words)
+{
+    size_t room = (size_t)(vm->hlimit - vm->hp);
+    if (words <= room || words - room > vm->deferred_words)
+        return false;
+    size_t added = vm->committed_words;
+    if (added > vm->space_words - vm->committed_words)
+        added = vm->space_words - vm->committed_words;
+    if (added < words - room)
+        added = words - room;
+    if (!vm_commit_heap(vm, vm->committed_words + added))
+        return false;
+    if (added > vm->deferred_words)
+        added = vm->deferred_words;
+    vm->hlimit += added;
+    vm->deferred_words -= added;
+    return true;
+}
+#else
+static bool vm_commit_heap(VM *vm, size_t words)
+{
+    return commit_space(vm->space, words) && commit_space(vm->area, words) && commit_space(vm->other, words);
+}
+#endif
+
+static void area_limit(VM *vm, size_t room)
 {
 #ifdef _WIN32
-    return win_grow_heap(vm->space, vm->area, vm->other, vm->space_words * sizeof(uint64_t),
-                         words * sizeof(uint64_t));
-#else
-    return commit_space(vm->space, words) && commit_space(vm->area, words) && commit_space(vm->other, words);
+    size_t backed = vm->committed_words - (size_t)(vm->live_end - vm->space);
+    vm->deferred_words = room > backed ? room - backed : 0;
+    room -= vm->deferred_words;
 #endif
+    vm->hlimit = vm->area + room;
 }
 
 /* Allow four words for new allocations per word copied or scanned. */
@@ -98,7 +138,7 @@ size_t vm_semispace_for(size_t live_words) { return live_words * 5; }
 void vm_fresh_area(VM *vm)
 {
     vm->hp = vm->area_from = vm->area;
-    vm->hlimit = vm->area + (vm->space_words - (size_t)(vm->live_end - vm->space));
+    area_limit(vm, vm->space_words - (size_t)(vm->live_end - vm->space));
 }
 
 V *vm_cleared_stack(size_t words)
@@ -166,14 +206,21 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
     vm->area = vm->space ? vm->space + vm->reserved_words + STAGGER_WORDS : NULL;
     vm->other = vm->space ? vm->area + vm->reserved_words + STAGGER_WORDS : NULL;
     vm->stack = vm_cleared_stack(stack_words);
+    size_t initial = semispace_words;
+#ifdef _WIN32
+    if (initial > (1 << 17))
+        initial = 1 << 17; /* 1 MiB per region until the program needs more */
+#endif
     /* An isolate numbering a global meanwhile commits this one's slot too, under the isolates' lock
        (isolates_commit_globals), once this context is listed. */
     if (!vm->space || !vm->stack || !vm_globals_commit(vm, __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE)) ||
-        !commit_space(vm->space, semispace_words) ||
-        !commit_space(vm->area, semispace_words) || !commit_space(vm->other, semispace_words)) {
+        !commit_space(vm->space, initial) || !commit_space(vm->area, initial) || !commit_space(vm->other, initial)) {
         vm_destroy(vm);
         return NULL;
     }
+#ifdef _WIN32
+    vm->committed_words = initial;
+#endif
     vm->space_words = semispace_words;
     vm->live_end = vm->space;
     vm_fresh_area(vm);
@@ -941,7 +988,7 @@ bool vm_collect(VM *vm, size_t need_words)
         want = limit;
     if (want < vm->space_words)
         want = vm->space_words;
-    if (want != vm->space_words && grow_heap(vm, want)) {
+    if (want != vm->space_words && vm_commit_heap(vm, want)) {
         vm->space_words = want;
         vm_fresh_area(vm);
     }
@@ -951,8 +998,13 @@ bool vm_collect(VM *vm, size_t need_words)
        would leave no room for the error. */
     if (vm->max_words && vm->space_words * 2 > vm->max_words) {
         size_t usable = vm->space_words / 10 * 9;
-        vm->hlimit = vm->area + (live < usable ? usable - live : 0);
+        area_limit(vm, live < usable ? usable - live : 0);
     }
+#ifdef _WIN32
+    extend_area(vm, need_words);
+    if (vm->stress)
+        vm->deferred_words = 0; /* the next slow path must collect */
+#endif
     /* Under stress, new objects go past the words just overwritten for as long as
        they fit, or they would land on what a stale pointer points to and hide it.
        And leave room for this request or vm->stress words, so inline allocation in
@@ -976,11 +1028,22 @@ bool vm_collect(VM *vm, size_t need_words)
     return true;
 }
 
+#ifdef _WIN32
+/* A short writable prefix is not a collection threshold. If extending
+   it fails, collect normally and try to satisfy the request with less. */
+bool vm_make_room(VM *vm, size_t words)
+{
+    if (!vm->stress && extend_area(vm, words))
+        return true;
+    return vm_collect(vm, words);
+}
+#endif
+
 uint64_t *vm_alloc(VM *vm, size_t words)
 {
     if ((size_t)(vm->hlimit - vm->hp) < words ||
         (vm->stress && (size_t)(vm->hlimit - vm->hp) > vm->stress)) {
-        if (!vm_collect(vm, words))
+        if (!vm_make_room(vm, words))
             return NULL;
     }
     uint64_t *p = vm->hp;
@@ -1049,16 +1112,25 @@ bool vm_large_room(VM *vm, size_t words, size_t n)
     return true;
 }
 
+static void charge_large(VM *vm, size_t words)
+{
+#ifdef _WIN32
+    size_t deferred = words < vm->deferred_words ? words : vm->deferred_words;
+    vm->deferred_words -= deferred;
+    words -= deferred;
+#endif
+    size_t room = (size_t)(vm->hlimit - vm->hp);
+    vm->hlimit -= words < room ? words : room;
+}
+
 /* A block malloc'd elsewhere, holding one object, becomes a large object of this heap: a message's,
    which its fragment kept alone (isolate.c), taken rather than copied. */
 void vm_adopt_large(VM *vm, uint64_t *p, size_t words)
 {
     vm->large_since += words;
     large_insert(vm, p, words);
-    if (vm->max_words) {
-        size_t room = (size_t)(vm->hlimit - vm->hp);
-        vm->hlimit -= words < room ? words : room;
-    }
+    if (vm->max_words)
+        charge_large(vm, words);
 }
 
 uint64_t *vm_alloc_object(VM *vm, size_t words)
@@ -1068,10 +1140,8 @@ uint64_t *vm_alloc_object(VM *vm, size_t words)
     uint64_t *p = alloc_large(vm, words);
     /* At SHEN_JIT_MAX_HEAP, the area's room is what the limit left at the last collection, and
        a large object takes its words from it: the limit is on small and large objects together. */
-    if (p && vm->max_words) {
-        size_t room = (size_t)(vm->hlimit - vm->hp);
-        vm->hlimit -= words < room ? words : room;
-    }
+    if (p && vm->max_words)
+        charge_large(vm, words);
     return p;
 }
 

@@ -70,6 +70,8 @@
   (rule (reaches F G) <-- (calls F G) (target G))
   (rule (reaches F H) <-- (calls F G) (reaches G H)))
 
+(set *explain-proof* (datalog.explainer proof))
+
 \* ---- Facts from source. *\
 
 (define special?
@@ -131,7 +133,7 @@
   _ [F G] _ _ Files
   -> (let Calls (mapcan (/. A (if (= (hd A) calls) [A] [])) (facts Files []))
           Db (datalog.run proof [[target G] | Calls])
-       (print-why (datalog.explain Db [reaches F G]) [F G]))
+       (print-why ((value *explain-proof*) Db [reaches F G]) [F G]))
   Roots [] _ Out Files
   -> (let Db (datalog.run program (facts Files Roots))
        (if (cons? Out) (write-all Db (hd Out)) (report Db Roots))))

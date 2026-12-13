@@ -1289,3 +1289,17 @@ the warm medians. The small batch ran `db.closure` 200 times on the six edges fr
 | Chain A | 3.597 ms | 3.600 ms |
 | Chain B | 3.548 ms | 3.561 ms |
 | Tiny first endpoint | 3.634 ms | 3.641 ms |
+
+## Keeping the schema without the rules (2026-12-13, macOS arm64)
+
+A prepared run needs relations, constants, constructors, equivalences and key modes.
+Store a schema pointing to these five fields when defining a program or installing
+a shared one. The closed builder follows the properties each function reads.
+Incremental updates still read the full definition. For proofs, `datalog.explainer`
+captures one definition before saving. This lets depends keep the rules for
+`--why` while dropping those for the main program and its demand query.
+
+With the development runtime, source-deps shrank from 810,364 to 785,936 bytes.
+The schema alone grew depends by 1,996 bytes because `datalog.explain` could still
+read any definition. Capturing the proof program brought it from the original
+769,724 bytes to 762,392. Clearing the reader caches brought it to 745,288.

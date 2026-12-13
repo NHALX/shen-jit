@@ -59,6 +59,7 @@ false
 | `(datalog.stats Db)` | The rounds, how many plans were made, and each relation's tuples, the derivations that made them and its indexes |
 | `(datalog.run-naive Name Facts)` | The same result by the plain definition, slowly: what the rest is tested against |
 | `(datalog.register-query Name Pattern)` | Register a pattern for the next preparation and return the name of its demand program |
+| `(datalog.explainer Name)` | A function of a database and a tuple that explains the tuple using the current definition of `Name` |
 | `(datalog.prepare-program Name)` | Prepare a program for a closed executable and return its name |
 | `(datalog.share Name)`, `(datalog.use Shared)` | A program prepared and shared, for isolates (below), and taken up in one, which gives its name |
 | `(datalog.run-parallel N Name Facts)` | The same as `datalog.run`, in at most `N` isolates: for a program that runs in parts (below), each runs the rules for some of the keys, and it gives a database of the parts, which answers `count`, `holds?`, `ask`, `match`, `tuples` and `sorted`; for one whose joins run in isolates (below), they share each round of its recursive rules, and it gives a database as `datalog.run` does |
@@ -236,8 +237,19 @@ shen-jit eval -m datalog -m io/file -l deps.shen -l imports.shen
 
   Preparation runs the rules on empty input and saves the resulting functions and the indexes they need.
   With only the fixed plans available, a closed executable calls those functions directly. A program that
-  just runs and queries a database can omit the planner, the plan dictionary and the generated source forms.
-  Operations such as `datalog.add` and `datalog.code` keep the parts they use.
+  just runs and queries a database can omit the planner, the plan dictionary, the generated source forms
+  and the original rules. Operations such as `datalog.add` and `datalog.code` keep the parts they use.
+
+  If you need proofs for only one program, capture its definition before saving, as
+  [depends](../example-apps/depends/main.shen) does for `--why`.
+
+  ```shen
+  (set *why* (datalog.explainer dependencies))
+  ```
+
+  Call `((value *why*) Db [depends a c])` on a database run with that definition.
+  Capture a new function if you redefine the program. Calling `datalog.explain` directly
+  lets the database choose the definition at runtime and keeps all programs' rules.
 
   To let a closed program choose among join orders, run the program on representative facts before
   preparing it. Saving an additional plan keeps the planner and increases the executable size. Regular

@@ -715,3 +715,36 @@ The executables shrank by 4.7–5.9%. Warm-cache process times changed by less
 than 1%. Both builds of depends reported the same 329 functions reachable from
 `shen.shen->kl` in the kernel. On x86-64 Linux and Windows, the image round trips
 and all 71 closed executable checks passed, including runs under GC stress.
+
+## Reader caches and a smaller runtime trial (2026-12-13, macOS arm64)
+
+Closed builds now reset the reader's dictionaries for system symbols and the last
+list of exports before saving. The lists themselves are needed to qualify names
+in user input. In depends the reset saved 17,104 bytes. The first Shen input pays
+for rebuilding the dictionaries.
+
+Median elapsed times in ms for 30 fresh processes per variant, in shuffled order
+after four warmups, with files cached. Each query returned identical output across
+builds. The first ran on the kernel KL files and the second on `lib/datalog.shen`.
+
+| depends query | Original | With Datalog schemas and captured proof | Also reset caches |
+| --- | ---: | ---: | ---: |
+| Functions reachable from `shen.shen->kl` (329) | 62.74 | 62.60 | 62.69 |
+| Functions reachable from `datalog.run` (439) | 26.59 | 25.16 | 26.82 |
+
+**Native runtime trial.** The release build already strips debug information
+and symbols. Its runtime took 357,816 bytes. Linker dead stripping alone brought
+it to 356,696. A separate runtime omitting stage 1, image saving and the closed
+builder took 306,232 bytes with dead stripping. The trial kept the primitive table
+and replaced the two unreachable save operations with errors.
+
+Appending the same closed images to the release and experimental runtimes gave
+678,552 and 626,968 bytes for depends, 719,180 and 667,596 for source-deps, and
+731,876 and 680,292 for shen-git. The experimental runtime passed all
+72 closed checks and both dependency applications' tests. The kernel query above
+took 62.58 and 62.57 ms.
+
+The builder normally copies its own native code. Shipping a second runtime would
+require finding a matching file after installation or embedding another 306 KB
+in the builder. The trial remains experimental pending a portable way to supply
+that runtime while keeping single-file installation.

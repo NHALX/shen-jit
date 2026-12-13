@@ -73,7 +73,7 @@
     to-string tsv u32 u32! u64 u64! u< unless unpack v var w while word x])
   (shadow atom? bound? index log2 nth partition run some? sort subset?)
   (export add ask bytes->facts code datalog.count => count datalog.define => define demand-db
-    explain holds? match datalog.plans => plans query read-facts relation->bytes
+    explain explainer holds? match datalog.plans => plans query read-facts relation->bytes
     partition prepare-program register-query datalog.remove => remove run run-naive run-parallel share solve sorted stats tuples use
     write-facts defdatalog)
 
@@ -565,9 +565,23 @@
                    (strata Relations Rules (map (function hd) (datalog.keyed Items))) Constructors
                    (equivalences Items) (datalog.keyed Items)]))
 
+\\ Keep the data for running prepared kernels separate from the rules and
+\\ strata. A closed program needs the latter for proofs and updates.
+(defstruct schema relations constants constructors equivalences keyed)
+
+(define store-program
+  Name Program
+  -> (do (put Name datalog.program Program)
+         (put Name schema (schema.make (nth 3 Program) (nth 5 Program) (nth 7 Program)
+                                       (nth 8 Program) (nth 9 Program)))))
+
+(define schema-of
+  Name -> (trap-error (get Name schema)
+                      (/. E (error "datalog: no program ~A" Name))))
+
 (define datalog.define
   Name Items -> (let Program (datalog.check Name Items)
-                  (do (put Name datalog.program Program)
+                  (do (store-program Name Program)
                       (put Name schedule (make-schedule Program))
                       (put Name demands [])
                       (forget-code Name)
@@ -3478,7 +3492,7 @@
   -> (let Name (hd Run)
           Relations (hd (tl Run))
           Constants (hd (tl (tl Run)))
-          _ (set *equivalences* (nth 8 (datalog.program Name)))
+          _ (set *equivalences* (schema.equivalences (schema-of Name)))
           _ (prepare Steps Relations Run)
           _ (set *plans* (+ 1 (value *plans*)))
        (compiled Name Steps Relations Constants)))
@@ -3586,7 +3600,7 @@
 (define compact-keyed
   C [Name Relations Constants S]
   -> (map (/. Entry (if (element? (hd Entry) C) (compact (hd Entry) (tl Entry) [Name Relations Constants S]) skip))
-          (nth 9 (datalog.program Name))))
+          (schema.keyed (schema-of Name))))
 
 (define compact
   Rel Mode [Name Relations Constants S]
@@ -3905,14 +3919,14 @@
 
 (define run
   Name Facts
-  -> (let Program (datalog.program Name)
-          Relations (nth 3 Program)
-          Constants (nth 5 Program)
+  -> (let Schema (schema-of Name)
+          Relations (schema.relations Schema)
+          Constants (schema.constants Schema)
           Interned (shen.dict 8)
           _ (intern-all Constants Interned)
           N (length Relations)
-          S (new-state Relations (nth 7 Program) Interned (nth 8 Program) (nth 9 Program))
-          _ (load-facts Facts Relations S Interned (nth 7 Program) (nth 9 Program))
+          S (new-state Relations (schema.constructors Schema) Interned (schema.equivalences Schema) (schema.keyed Schema))
+          _ (load-facts Facts Relations S Interned (schema.constructors Schema) (schema.keyed Schema))
           _ (set *fresh* [])
           _ (address-> S 0 (values-vector Interned))
           _ (merge-state S 1 N)
@@ -4126,13 +4140,13 @@
   [demand | _] _ -> (only-asked)
   [parts | _] _ -> (only-parts)
   [db Name S | _] Rel
-  -> (let Relations (nth 3 (datalog.program Name))
+  -> (let Relations (schema.relations (schema-of Name))
        (if (cons? (assoc Rel Relations))
            (<-address S (relation-slot Rel Relations))
            (error "datalog: no relation ~A" Rel))))
 
 (define types-of
-  Name Rel -> (tl (assoc Rel (nth 3 (datalog.program Name)))))
+  Name Rel -> (tl (assoc Rel (schema.relations (schema-of Name)))))
 
 (define tuple-at
   _ _ [] _ -> []
@@ -4161,7 +4175,7 @@
   [db Name S | Rest] Rel
   -> (let Rec (relation-of [db Name S | Rest] Rel)
           Types (types-of Name Rel)
-          Records [S | (nth 7 (datalog.program Name))]
+          Records [S | (schema.constructors (schema-of Name))]
        (if (has-classes? Rec)
            (map (/. P [(word-value (hd P) (hd Types) Records) (word-value (hd (tl P)) (hd Types) Records)])
                 (eq-pairs Rec all [] []))
@@ -4182,7 +4196,7 @@
   [naive | Rest] [Rel | Values] -> (element? Values (tuples [naive | Rest] Rel))
   [db Name S Interned | Rest] [Rel | Values]
   -> (let Rec (relation-of [db Name S Interned | Rest] Rel)
-          Ids (find-values Values (types-of Name Rel) Interned [S | (nth 7 (datalog.program Name))])
+          Ids (find-values Values (types-of Name Rel) Interned [S | (schema.constructors (schema-of Name))])
        (cases (= Ids no) false
               (empty? Values) (> (<-address Rec 6) 0)
               (has-classes? Rec) (cons? (eq-pairs Rec all [1 2] Ids))
@@ -4223,7 +4237,7 @@
   [demand | _] -> (only-asked)
   [parts | _] -> (only-parts)
   [db Name S _ Rounds Plans | _]
-  -> (let Relations (nth 3 (datalog.program Name))
+  -> (let Relations (schema.relations (schema-of Name))
        [[rounds Rounds] [plans Plans]
         | (map (/. R (let Rec (<-address S (relation-slot (hd R) Relations))
                        [(hd R) (size-of Rec) (shen-jit.s64 (<-address Rec 4) 24) (length (<-address Rec 1))]))
@@ -4241,8 +4255,17 @@
 (define explain
   [demand | _] _ -> (only-asked)
   [parts | _] _ -> (only-parts)
-  [db Name S Interned Rounds Plans Facts] [Rel | Values]
-  -> (let Program (datalog.program Name)
+  [db Name | Rest] Tuple -> (explain-with (datalog.program Name) [db Name | Rest] Tuple))
+
+\\ Capture one definition before saving, so a closed program which explains
+\\ just this database need not carry the rules of its other programs.
+(define explainer
+  Name -> (let Program (datalog.program Name)
+            (/. Db Tuple (explain-with Program Db Tuple))))
+
+(define explain-with
+  Program [db Name S Interned Rounds Plans Facts] [Rel | Values]
+  -> (let _ (if (= Name (nth 2 Program)) skip (error "datalog: expected a database of ~A" (nth 2 Program)))
           _ (if (cons? (assoc Rel (nth 3 Program))) skip (error "datalog: no relation ~A" Rel))
           Ctx [[db Name S Interned Rounds Plans Facts] Program (fact-set Facts (shen.dict 64)) (shen.dict 16) (shen.dict 64)]
           Merge (merge-of Ctx [Rel | Values])
@@ -4347,11 +4370,11 @@
 \\ The bytes are made once the relation is known to be there.
 (define parse-facts
   Name Rel Bytes Separator Source
-  -> (let Program (datalog.program Name)
-          Types (assoc Rel (nth 3 Program))
+  -> (let Schema (schema-of Name)
+          Types (assoc Rel (schema.relations Schema))
           _ (if (empty? Types) (error "datalog: no relation ~A" Rel) skip)
           B (thaw Bytes)
-       (read-lines B 0 (shen-jit.bytes-length B) 1 [Rel (tl Types) Separator Source (nth 7 Program)] [])))
+       (read-lines B 0 (shen-jit.bytes-length B) 1 [Rel (tl Types) Separator Source (schema.constructors Schema)] [])))
 
 (define separator
   tsv -> 9
@@ -4553,8 +4576,8 @@
 \\ answers.
 (define asked
   Name [Rel | Terms]
-  -> (let Program (datalog.program Name)
-          Types (assoc Rel (nth 3 Program))
+  -> (let Schema (schema-of Name)
+          Types (assoc Rel (schema.relations Schema))
           _ (cases (empty? Types) (error "datalog: no relation ~A" Rel)
                    (not (= (length Terms) (length (tl Types))))
                    (error "datalog: ~A takes ~A values, not ~A" Rel (length (tl Types)) (length Terms))
@@ -4595,14 +4618,14 @@
 \\ and kept as the relation grows: its table finds the newest, and its chain the rest.
 (define tuples-at
   [db Name S Interned | Rest] Rel Keys Values
-  -> (let Program (datalog.program Name)
-          Relations (nth 3 Program)
+  -> (let Schema (schema-of Name)
+          Relations (schema.relations Schema)
           Types (types-of Name Rel)
-          Records [S | (nth 7 Program)]
+          Records [S | (schema.constructors Schema)]
           Ids (find-values Values (map (/. K (nth K Types)) Keys) Interned Records)
        (if (= Ids no)
            []
-           (let _ (use-index Rel Keys [Name Relations (nth 5 Program) S])
+           (let _ (use-index Rel Keys [Name Relations (schema.constants Schema) S])
                 Rec (<-address S (relation-slot Rel Relations))
                 I (<-address Rec (index-slot Rel Keys (get Name indexes)))
              (chain-tuples ((index-finder (length Types) Keys) I (<-address Rec 2) Ids) I Rec Types Records [])))))
@@ -4984,7 +5007,7 @@
 
 (define use-program
   [Name Program Schedule Demands Indexes Plans]
-  -> (do (put Name datalog.program Program)
+  -> (do (store-program Name Program)
          (put Name schedule Schedule)
          (put Name demands Demands)
          (put Name indexes Indexes)

@@ -1026,7 +1026,12 @@
 (datalog.forget-code dt.round-a)
 (datalog.forget-code dt.round-b)
 (let Db (datalog.run dt.dep (value dt.dep-facts))
-  (do (dt.check "explained, not holding" (datalog.explain Db [depends d a]) [])
+  (do (dt.check "prepared explanation" ((datalog.explainer dt.dep) Db [depends a c])
+                (datalog.explain Db [depends a c]))
+      (dt.check "wrong database for prepared explanation"
+                (trap-error ((datalog.explainer dt.round-a) Db [depends a c]) (/. E (error-to-string E)))
+                "datalog: expected a database of dt.round-a")
+      (dt.check "explained, not holding" (datalog.explain Db [depends d a]) [])
       (dt.check "explained, a fact" (datalog.explain Db [imports a b]) [[imports a b] fact])
       (let Forms (map (/. R (datalog.rule->form (hd R) (hd (tl R)))) (datalog.nth 4 (datalog.program dt.dep)))
         (dt.check "explained, as written" (datalog.explain Db [depends a c])

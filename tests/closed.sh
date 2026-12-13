@@ -188,6 +188,14 @@ cat > "$dir/closed.shen" <<'EOF'
 \\ A closed program asks as an isolate does whether it can compile, and what a library leaves for later
 \\ is done before it is saved.
 (define asks -> (output "~A~%" (if (shen-jit.builder?) (eval [+ 1 2]) (if (not (shen-jit.builder?)) told lost))))
+\\ Warm both reader caches before saving. The closed reader starts with
+\\ empty caches and still recognises system names and explicit exports.
+(shen.internal? outside "app" [outside a b c d e f g h i])
+(define reader-caches
+  -> (output "~A ~A ~A ~A ~A~%"
+       (tl (value shen-jit.*external-symbols*)) (tl (value shen-jit.*exports*))
+       (shen.internal? cons "app" []) (shen.internal? outside "app" [outside a b c d e f g h i])
+       (shen.internal? inside "app" [outside])))
 (define late -> (if (shen-jit.builder?) 1 (shen-jit.unprepared "late")))
 (set c.*made* [])
 (define make -> (set c.*made* [made | (value c.*made*)]))
@@ -206,6 +214,7 @@ runs partial 'partial function partial-f' partial
 differs=
 differs=yes
 runs asks 'told' asks
+runs reader-caches 'none none false false true' reader-caches
 differs=
 refused late 'late -> requires what was not prepared before it was saved' late
 runs made '[made]' made
@@ -359,7 +368,8 @@ parts='(requires datalog) (sources tc- "paths.shen")'
 runs_reported paths '[[1 3] [2 3] [3 3]] [[2 3]]' paths.main
 runs_reported inspect-plans true paths.inspect
 if grep -qF 'datalog.execute (paths.program)' "$dir/paths.out" &&
-   ! grep -qF -e 'datalog.compiled (' -e 'datalog.plan-forms' -e 'datalog.plan-rule' "$dir/paths.out" &&
+   grep -qF 'datalog.schema (paths.program)' "$dir/paths.out" &&
+   ! grep -qF -e 'datalog.program (' -e 'datalog.compiled (' -e 'datalog.plan-forms' -e 'datalog.plan-rule' "$dir/paths.out" &&
    grep -qF 'datalog.plan-forms (paths.program)' "$dir/inspect-plans.out"; then
     passed
 else
@@ -386,7 +396,8 @@ cat > "$dir/chain.shen" <<'EOF'
 EOF
 parts='(requires datalog) (sources tc- "chain.shen")'
 runs_reported chain '[[1 5] [6 5]] [[6 5]]' chain.main
-if grep -qF 'datalog.*kernels*' "$dir/chain.out" &&
+if grep -qF 'datalog.program (chain.program)' "$dir/chain.out" &&
+   grep -qF 'datalog.*kernels*' "$dir/chain.out" &&
    ! grep -qF -e 'datalog.*installed*' -e 'datalog.*finders*' "$dir/chain.out"; then
     passed
 else

@@ -644,3 +644,50 @@ discarded targets get cleared slots. The image format and loader stay the same.
 Each chunk holds 4,096 eight-byte words. These savings cover the two arrays at load time.
 The owning collector also visits fewer constant slots, for example 5,140 instead of 26,389
 in depends. The closed executable test compares root counts with the full retention report.
+
+## Embedded image compression trial (2026-12-13, macOS arm64)
+
+The best candidate for keeping startup time was to pack just the symbol and root tables.
+These are prototype results. The shipped image format is unchanged.
+
+- **Symbols.** A live symbol's header is constant. Store a 32-bit name reference, the hash
+  and the cell word in 20 bytes, down from 32. Expand backwards in the symbol space and
+  count published symbols in the same pass. A zero name marks a free slot, whose link
+  takes the place of the hash.
+- **Roots.** Read the ranges in one block. Each start and count takes 32 bits. For the
+  values, two bits select zero, the heap, the program objects or the symbols. Add that
+  base to the low 30 bits as the loader fills each slot. An escape in the immediate
+  range introduces a full word for large values. The runtime still uses 64-bit words.
+  Packing roots alone saved 20 to 33 KB in the three apps and accounted for most of
+  the load time improvement.
+- **Scope.** The trial used a separate format version. Adoption would need a fallback for
+  symbol offsets and ranges too large to pack, bounded reads on malformed images, and
+  updated byte accounting for the closed report. It would also need testing on Windows
+  and Linux. No external codec, platform API or instruction set is required.
+
+The size comparison uses identical input images with separately linked runtimes including
+the writer and loader. The loader column is the median of 12 batches of 40 timed loads,
+excluding VM destruction. The last column is the median elapsed time for 480 fresh processes
+per variant in shuffled order after 15 warmups, with files cached. The apps printed usage
+or help and the builder evaluated `(+ 2 3)`.
+
+| Program | Executable bytes, raw → packed | Load, µs | Process, ms |
+| --- | ---: | ---: | ---: |
+| depends | 808,232 → 769,564 | 176 → 166 | 2.177 → 2.151 |
+| source-deps | 850,768 → 810,204 | 186 → 175 | 2.056 → 2.041 |
+| shen-git | 846,176 → 798,516 | 192 → 179 | 2.396 → 2.373 |
+| Builder | 1,915,704 → 1,803,024 | 386 → 357 | 4.639 → 4.580 |
+
+Treat the small end-to-end differences as roughly neutral. A shorter trial with several
+codecs varied by up to 2% either way for table packing. The C writer rebuilt all three
+closed apps and matched a separate encoder byte for byte. On arm64 and on an x86-64
+build under Rosetta, depends gave the same 329 functions reachable from `shen.shen->kl`.
+
+**Whole-image alternatives.** LZ4 HC in separate blocks for the three spaces and the
+roots took 140 to 160 KB for app images of 384 to 426 KB. The stock static decoder
+link added about 70 KB to the runtime. The loader took another 44 to 58 µs per app
+and 204 µs for the builder. A small Datalog executable grew by 5 KB. Another trial
+combined 32-bit references with literal runs and lists of objects needing runtime
+initialization. It saved about 90 to 95 KB per app but slowed the builder load from
+386 to 416 µs and required a second description of object layout. Neither trial included
+a general compressor in the executable.

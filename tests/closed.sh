@@ -359,6 +359,33 @@ else
     failed paths "expected generated forms only when inspected" "$dir/paths.out"
 fi
 
+# A change to a leaf must use the same prepared whole rule as the initial run.
+cat > "$dir/chain.shen" <<'EOF'
+(defdatalog chain.program
+  (relation left-edge [integer integer])
+  (relation next-edge [integer integer])
+  (relation bridge [integer integer])
+  (relation right-edge [integer integer])
+  (relation path [integer integer])
+  (rule (path A E) <-- (left-edge A B) (next-edge B C) (bridge C D) (right-edge D E)))
+(datalog.prepare-program chain.program)
+(define chain.main
+  -> (let Facts [[next-edge 2 3] [bridge 3 4] [right-edge 4 5]]
+          Db (datalog.run chain.program Facts)
+          Added (datalog.add Db [[left-edge 1 2] [left-edge 6 2]])
+          Both (datalog.sorted Added path)
+          Left (datalog.remove Added [[left-edge 1 2]])
+       (output "~S ~S~%" Both (datalog.sorted Left path))))
+EOF
+parts='(requires datalog) (sources tc- "chain.shen")'
+SHEN_JIT_CLOSED_REPORT=all runs chain '[[1 5] [6 5]] [[6 5]]' chain.main
+if grep -qF 'datalog.*kernels*' "$dir/chain.out" &&
+   ! grep -qF -e 'datalog.*installed*' -e 'datalog.*finders*' "$dir/chain.out"; then
+    passed
+else
+    failed chain "unexpected execution caches" "$dir/chain.out"
+fi
+
 parts='(requires numbers buffer) (typed) (sources tc+ "app.shen" tc- "app-main.shen")'
 runs typed '2.5 55 annotated true true false true' app-main
 parts=

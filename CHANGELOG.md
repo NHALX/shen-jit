@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- Datalog prefers interior joins in simple chains when preparing plans without row counts. Closed executables can omit bookkeeping for kernel installation and unused lookup functions.
 - Closed Datalog programs omit generated source forms unless the program needs them for inspection or sharing.
 - `make shen-git` builds a smaller closed executable. It uses the same filesystem and Git adapters.
 - Closed builds using `process` or `curl` no longer need `--keep` for their native procedures.

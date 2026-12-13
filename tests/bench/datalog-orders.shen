@@ -20,10 +20,16 @@
   Rel M N Acc -> (do.pairs Rel (- M 1) N [[Rel (db.random N) (db.random N)] | Acc]))
 
 (define do.chain-facts
-  -> (append (do.pairs big1 20000 2000 [])
+  -> (do.chain-sizes 20000 3))
+
+(define do.leaf-facts
+  -> (do.chain-sizes 3 20000))
+
+(define do.chain-sizes
+  Left Middle -> (append (do.pairs big1 Left 2000 [])
       (append (do.pairs big2 20000 2000 [])
        (append (do.pairs big3 20000 2000 [])
-               (do.pairs small 3 2000 [])))))
+               (do.pairs small Middle 2000 [])))))
 
 \* Andersen's points-to analysis over generated statements. *\
 (define do.points-to-relations

@@ -170,7 +170,11 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
 - **Results** are sets, and the order of rules, atoms and facts does not change them, except under `choice`.
 - **Recursion** can be through several atoms of a rule, as in `(rule (path X Z) <-- (path X Y) (path Y Z))`: each combination
   of tuples is derived once, in the round after the last of them was.
-- **The order of a rule's atoms** need not be tuned. A run chooses the order of joins from the sizes of the relations, and again when one has doubled.
+- **Join order** follows relation sizes when the program can compile new plans. It can change again as relations grow.
+  With no sizes, the planner prefers atoms with more known columns. For nonrecursive rules with an ordinary
+  head and at least three binary atoms, each with two distinct variables and no conditions, it breaks ties
+  by trying atoms whose variables both occur elsewhere first. This often avoids multiplying matches at
+  the ends of a chain before a selective join in the middle. Explanations keep the written rule order.
 - **Adding facts** with `datalog.add` gives what a run of all of them would. It goes on from what grew where it can, and
   evaluates again only what negates or aggregates something that changed, or reads what was evaluated again. The database
   changes, so a value from before the add sees the new tuples too.
@@ -232,7 +236,9 @@ shen-jit eval -m datalog -m io/file -l deps.shen -l imports.shen
   Preparation runs the rules on empty input and saves the resulting plans, tuple operations and indexes as
   callable functions. The execution cache holds only the functions. Generated forms live separately so
   `datalog.code` can still inspect them. Closed builds that only run queries omit those forms.
-  A closed program can choose among saved plans. A query with no prepared index scans the
+  A closed program can choose among saved plans. If a small input at the end of a chain makes a different
+  order faster, run the program once on representative facts before preparing it. This can save another
+  plan at the cost of a larger image. A query with no prepared index scans the
   tuples. A demand query with a new pattern of bound arguments runs the whole program. To prepare a common
   pattern, call `datalog.solve` with empty facts and that pattern before preparation, as
   [depends](../example-apps/depends/README.md) does for `--reach`. A missing kernel or plan raises an error

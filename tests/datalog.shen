@@ -329,6 +329,22 @@
 (dt.same "order, one way" (value dt.order-facts) dt.order-a out [[1 9] [3 9]])
 (dt.same "order, the other" (value dt.order-facts) dt.order-b out [[1 9] [3 9]])
 
+\* A chain's fixed plan joins its interior first. Its written rule stays intact. *\
+(defdatalog dt.chain-order
+  (relation ab [integer integer])
+  (relation bc [integer integer])
+  (relation cd [integer integer])
+  (relation de [integer integer])
+  (relation ae [integer integer])
+  (rule (ae A E) <-- (ab A B) (bc B C) (cd C D) (de D E)))
+(dt.check "fixed plan starts with joined columns"
+  (map (/. Step (hd (tl Step))) (hd (datalog.all-steps (datalog.plans dt.chain-order))))
+  [bc cd ab de ae])
+(let Db (datalog.run dt.chain-order [[ab 1 2] [bc 2 3] [cd 3 4] [de 4 5]])
+  (dt.check "proof keeps source order"
+    (map (/. Proof (hd (hd Proof))) (tl (tl (datalog.explain Db [ae 1 5]))))
+    [ab bc cd de]))
+
 \* The kernels themselves, with enough random tuples that hashes collide: values in a run are small
    and dense, and meet few collisions. With 300000 of them about ten pairs share a fingerprint. *\
 (set dt.*bits* 88172645)

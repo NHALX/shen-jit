@@ -1218,11 +1218,41 @@
 (define rule-positions
   [_ Body] C -> (positions-in (atoms Body) 1 C))
 
+\\ Without row counts, prefer joining the interior of a chain before
+\\ multiplying matches at its ends. Only break ties for plain binary joins.
+\\ Keep the written rule for explanations and for any order-sensitive head.
+(define join-order
+  [Head Body] ->
+    (let Shared (join-variables Body [] [])
+         Middle (mapcan (/. A (if (subset? (term-vars (tl A) []) Shared) [A] [])) Body)
+         Ordered (append Middle (difference Body Middle))
+      [Head Ordered])
+    where (and (>= (length Body) 3) (simple-joins? Body))
+  R -> R)
+
+(define simple-joins?
+  [] -> true
+  [[Rel [var A] [var B]] | Rest] ->
+    (and (not (= A B)) (atom? [Rel]) (simple-joins? Rest))
+  _ -> false)
+
+\\ Variables occurring in at least two atoms.
+(define join-variables
+  [] _ Shared -> Shared
+  [[_ [var A] [var B]] | Rest] Seen Shared ->
+    (join-variables Rest [A B | Seen] (union (keep-in [A B] Seen) Shared)))
+
 (define first-rules
   [] _ -> []
   [R | Rs] C -> (if (empty? (rule-positions R C))
                     [R | (first-rules Rs C)]
                     (first-rules Rs C)))
+
+\\ The first variant of each recursive rule has no earlier positions.
+(define recursive-rules
+  [] -> []
+  [[R _ []] | Vs] -> [R | (recursive-rules Vs)]
+  [_ | Vs] -> (recursive-rules Vs))
 
 (define variants
   [] _ -> []
@@ -1238,9 +1268,13 @@
 \\ component, run once, and Variants the rest as [Rule Position Old], run until nothing is new.
 \\ What order each joins in is chosen when it runs.
 (define make-schedule
-  [program _ Relations Rules | _]
+  [program _ Relations Rules _ _ _ _ Keyed]
   -> (map (/. C (let In (rules-in Rules C)
-                  [C (first-rules In C) (variants In C)]))
+                     Vs (variants In C)
+                     First (if (and (empty? Vs) (empty? (assoc (hd C) Keyed)))
+                               (map (function join-order) In)
+                               (first-rules In C))
+                  [C First Vs]))
           (components Relations Rules)))
 
 \\ The plan with no sizes to go by.
@@ -1262,7 +1296,11 @@
   0 -> 4
   N -> (* 4 N))
 
+\\ Installation marks belong to the builder. Queries need finder closures,
+\\ but a program that only runs rules and lists tuples can omit them.
 (set *kernels* (shen.dict 8))
+(set *installed* (shen.dict 8))
+(set *finders* (shen.dict 8))
 
 \\ Closed programs keep the closures themselves. Only an isolate taking up a shared program
 \\ needs to recover one by name in its own heap (isolate-globals). A custom lattice join
@@ -1274,10 +1312,10 @@
 
 \\ Only the builder reaches the code generators. A kernel is shared by tuple shape.
 (define kernel
-  Name Make -> (if (cons? (dict-find (value *kernels*) Name))
+  Name Make -> (if (cons? (dict-find (value *installed*) Name))
                    Name
                    (do (shen-jit.install-code [defun Name (thaw Make)])
-                       (shen.dict-> (value *kernels*) Name true)
+                       (shen.dict-> (value *installed*) Name true)
                        Name)))
 
 (define missing
@@ -1285,19 +1323,20 @@
 
 \\ An empty result means the builder must make this closure. Elsewhere it must already exist.
 (define prepared
-  Name -> (let Known (dict-find (value *kernels*) Name)
-            (cases (cons? Known) (tl Known)
-                   (shen-jit.builder?) []
-                   true (let F ((value *resolve*) Name)
-                          (if (= F []) (missing Name)
-                              (do (shen.dict-> (value *kernels*) Name F) F))))))
+  Cache Name
+  -> (let Known (dict-find Cache Name)
+       (cases (cons? Known) (tl Known)
+              (shen-jit.builder?) []
+              true (let F ((value *resolve*) Name)
+                     (if (= F []) (missing Name)
+                         (do (shen.dict-> Cache Name F) F))))))
 
 (define made
-  Name Params Body
+  Cache Name Params Body
   -> (do (eval-kl [defun Name Params Body])
          (shen.store-arity Name (length Params))
          (let F (fn Name)
-           (do (shen.dict-> (value *kernels*) Name F) F))))
+           (do (shen.dict-> Cache Name F) F))))
 
 (define kernel-name
   Prefix N Keys -> (intern (name-with Keys (cn Prefix (str N)))))
@@ -3261,9 +3300,10 @@
   C V -> ((key-finder-5) C V))
 
 (define key-finder-5
-  -> (let F (prepared class-finder)
+  -> (let F (prepared (value *kernels*) class-finder)
        (if (and (= F []) (shen-jit.builder?))
-           (made class-finder [c v] [(find-kernel 5 [1]) [classes.table c] [classes.layout c] [classes.mask c] v])
+           (made (value *kernels*) class-finder [c v]
+             [(find-kernel 5 [1]) [classes.table c] [classes.layout c] [classes.mask c] v])
            F)))
 
 \\ The pairs an atom reads, as [X Y] words, from all, old or new pairs, with these columns known.
@@ -3382,9 +3422,10 @@
 (define index-function
   N Keys
   -> (let Name (intern (cn "datalog.indexer." (str (kernel-name "datalog.k.index." N Keys))))
-          F (prepared Name)
+          F (prepared (value *kernels*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [a b c d e f] [(index-kernel N Keys) a b c d e f])
+           (made (value *kernels*) Name [a b c d e f]
+             [(index-kernel N Keys) a b c d e f])
            F)))
 
 (define new-index
@@ -3417,10 +3458,14 @@
           _ (set *plans* (+ 1 (value *plans*)))
        (compiled Name Steps Relations Constants)))
 
+\\ A nonrecursive rule always has its fixed plan prepared. Only variants
+\\ may need to fall back a second time to the plan for the whole rule.
 (define first-functions
   [] _ _ -> []
   [R | Rs] Est Run
-  -> (let F (steps-function (prepared-steps (plan-rule R Est) (freeze (plan-rule R [])) (freeze (plan-rule R [])) Run) Run)
+  -> (let Steps (plan-rule R Est)
+          Plan (if (or (shen-jit.builder?) (compiled? (hd Run) Steps)) Steps (plan-rule R []))
+          F (steps-function Plan Run)
        [F | (first-functions Rs Est Run)]))
 
 (define variant-functions
@@ -3546,11 +3591,12 @@
 (define key-finder
   N
   -> (let Name (intern (cn "datalog.key-finder." (str N)))
-          F (prepared Name)
+          F (prepared (value *kernels*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [r l] [(find-kernel N (upto 1 (- N 1)))
-                             [<-address r 8] [<-address r 2] [shen-jit.u32 [<-address r 4] 8]
-                             | (list-forms (- N 1) l)])
+           (made (value *kernels*) Name [r l]
+             [(find-kernel N (upto 1 (- N 1)))
+              [<-address r 8] [<-address r 2] [shen-jit.u32 [<-address r 4] 8]
+              | (list-forms (- N 1) l)])
            F)))
 
 (define run-components
@@ -3588,19 +3634,20 @@
   N [lattice F] -> (/. Rec Words (lattice-insert Rec F Words))
   N Mode
   -> (let Name (intern (cn "datalog.adder." (cn (str Mode) (cn "." (str N)))))
-          F (prepared Name)
+          F (prepared (value *kernels*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [r l] (insert-form N (list-forms N l) Mode))
+           (made (value *kernels*) Name [r l] (insert-form N (list-forms N l) Mode))
            F)))
 
 (define finder
   N
   -> (let Name (intern (cn "datalog.finder." (str N)))
-          F (prepared Name)
+          F (prepared (value *finders*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [r l] [(find-kernel N (upto 1 N))
-                             [<-address r 3] [<-address r 2] [shen-jit.u32 [<-address r 4] 8]
-                             | (list-forms N l)])
+           (made (value *finders*) Name [r l]
+             [(find-kernel N (upto 1 N))
+              [<-address r 3] [<-address r 2] [shen-jit.u32 [<-address r 4] 8]
+              | (list-forms N l)])
            F)))
 
 \\ Facts into their relations. Each relation's record, column types and adder are found once, in a
@@ -3690,10 +3737,11 @@
 (define interner
   N
   -> (let Name (intern (cn "datalog.interner." (str N)))
-          F (prepared Name)
+          F (prepared (value *kernels*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [r l] [(intern-kernel N) [<-address r 3] [<-address r 2]
-                             [<-address r 4] | (list-forms N l)])
+           (made (value *kernels*) Name [r l]
+             [(intern-kernel N) [<-address r 3] [<-address r 2]
+              [<-address r 4] | (list-forms N l)])
            F)))
 
 (define pad
@@ -3896,7 +3944,7 @@
 (define add-components
   [] _ _ _ _ _ _ Rounds -> Rounds
   [[C First Variants] | Cs] Rules Run Marks Facts Grown Again Rounds
-  -> (let In (rules-in Rules C)
+  -> (let In (if (empty? Variants) First (rules-in Rules C))
           Changed (union Grown Again)
           Complete (all-complete In)
           Positive (difference (all-positive In) C)
@@ -4112,7 +4160,7 @@
   [db Name | _] Rel Keys
   -> (or (shen-jit.builder?)
          (let F (index-finder-name (length (types-of Name Rel)) Keys)
-           (or (cons? (dict-find (value *kernels*) F)) (not (= ((value *resolve*) F) []))))))
+           (or (cons? (dict-find (value *finders*) F)) (not (= ((value *resolve*) F) []))))))
 
 (define match-tuples
   [] _ Acc -> Acc
@@ -4514,10 +4562,11 @@
 (define index-finder
   Arity Keys
   -> (let Name (index-finder-name Arity Keys)
-          F (prepared Name)
+          F (prepared (value *finders*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [i t l] [(find-kernel Arity Keys) [index.table i] t [index.mask i]
-                               | (list-forms (length Keys) l)])
+           (made (value *finders*) Name [i t l]
+             [(find-kernel Arity Keys) [index.table i] t [index.mask i]
+              | (list-forms (length Keys) l)])
            F)))
 
 (define each-kept
@@ -4774,13 +4823,16 @@
 (define all-demands
   Name -> (mapcan (/. D [D | (all-demands D)]) (get Name demands)))
 
+\\ The empty run already compiles each first rule as scheduled. Only the
+\\ recursive rules need a separate whole-rule plan alongside their variants.
 (define prepare-program
   Name -> (let Adaptive (value *adaptive*)
                _ (shen-jit.finally (freeze (do (set *adaptive* false) (run Name [])))
                                    (freeze (set *adaptive* Adaptive)))
                Program (datalog.program Name)
                Relations (nth 3 Program)
-               _ (map (/. R (prepare-steps Name (plan-rule R []) Relations (nth 5 Program))) (nth 4 Program))
+               Recursive (mapcan (/. C (recursive-rules (nth 3 C))) (get Name schedule))
+               _ (map (/. R (prepare-steps Name (plan-rule R []) Relations (nth 5 Program))) Recursive)
                _ (prepare-relations Relations (nth 9 Program) (nth 8 Program))
                _ (map (/. C (prepare-record (nth 6 C))) (nth 7 Program))
                _ (map (/. E (map (/. Keys (index-finder (arity-in (hd E) Relations) Keys)) (tl E)))
@@ -4838,6 +4890,7 @@
          (set *interned-slot* 0)
          (set *naive-keyed* [])
          (set *kernels* (shen.dict 8))
+         (set *finders* (shen.dict 8))
          (set *resolve* (/. Name (trap-error (fn Name) (/. E []))))
          (set *equivalences* [])
          (set *keyed* [])
@@ -5282,10 +5335,11 @@
 (define bulker
   N
   -> (let Name (intern (cn "datalog.bulk." (str N)))
-          F (prepared Name)
+          F (prepared (value *kernels*) Name)
        (if (and (= F []) (shen-jit.builder?))
-           (made Name [r b l e] [let x [(bulk-kernel N) [<-address r 3] [<-address r 2] [<-address r 4] b l e]
-                                    [if [= x 0] true [do [datalog.grow r] [Name r b [- x 1] e]]]])
+           (made (value *kernels*) Name [r b l e]
+             [let x [(bulk-kernel N) [<-address r 3] [<-address r 2] [<-address r 4] b l e]
+                 [if [= x 0] true [do [datalog.grow r] [Name r b [- x 1] e]]]])
            F)))
 
 \\ Adds the tuples of N columns at positions From to To of Bytes, as datalog.insert-kernel adds one,

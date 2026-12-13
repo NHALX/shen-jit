@@ -48,6 +48,8 @@ END
 echo 'mode     workload rows first-ms [five warm runs in ms]'
 compare chain-a chain-a chain-facts out
 compare chain-b chain-b chain-facts out
+# Same rule, with the tiny input at an endpoint instead of in the middle.
+compare chain-leaf chain-b leaf-facts out
 compare small-b points-to-b small vpt
 compare small-c points-to-c small vpt
 compare large-b points-to-b large vpt

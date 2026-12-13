@@ -1205,3 +1205,30 @@ The table gives median milliseconds from five runs following the first run in on
 The chains differ in the written order of the joins. A puts the three-row relation first, B puts
 it third. The difference between orders was larger in the closed build in both runs of this comparison.
 This measures the trade-off between build modes. It does not isolate the cost of storing generated forms.
+
+## Planning chains without sizes (2026-12-13, macOS arm64)
+
+In chain B the initial fixed plan joined big1 (19,947 rows) and big2 (19,941) before looking up
+small (3). The adaptive plan scanned small first. The new fixed plan joins big2 with small before
+extending to big1 and big3. Both variables of an interior atom occur in other atoms. The scheduler
+uses this as a tie breaker for simple binary joins and leaves the source rule intact for proofs.
+Incremental additions use the same scheduled order for the whole-rule fallback.
+
+The empty run already prepares the first rules. Preparing a second whole plan is only necessary
+for recursive rules. Keeping kernel installation marks and query finders separate from execution
+closures lets closed builds omit unused entries, even when the chosen order needs a second index
+direction. Against the previous build, the chain B executable went from 564,680 to 563,816 bytes,
+depends from 869,936 to 869,576 and source-deps from 918,736 to 916,840.
+
+Ten alternating runs per build, each with eleven warm evaluations after the first, gave these
+medians of the warm medians. Every sorted row matched across builds.
+
+| Tiny input | Previous closed | New closed | Regular |
+| --- | ---: | ---: | ---: |
+| Interior, 2,449 output rows | 5.15 ms | 3.40 ms | 3.50 ms |
+| First endpoint, 2,500 output rows | 3.60 ms | 4.55 ms | 3.60 ms |
+
+The second case is now in `make bench-datalog-closed` as chain-leaf. The heuristic cannot infer which
+relation is small from the rule alone. A builder run with one row at the endpoint and two in each
+other relation before preparation brought that case to 3.50 ms, adding 2,816 bytes for the extra plan.
+Neither example app needs that extra plan.

@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The reader allocates fewer temporary lists when reading symbols and nested forms. Change maps scan stage 0 bytecode directly in the source strings.
 - The reader and change-map tool now build quoted strings and joined text in buffers, avoiding repeated copies of each suffix.
 - The heap grows more slowly when large strings and byte buffers exceed eight times the rest of the live data and pending allocation.
 - Release builds produce smaller `--closed` executables by omitting the bootstrap and builder from their native runtime. Installation still needs only one executable.

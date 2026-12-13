@@ -1414,14 +1414,38 @@ Each gives what the kernel's gives."
           (shen.comb (hd Digits) (cons (shen.byte->digit (hd Bytes)) (hd (tl Digits)))))
         (shen.comb Rest (cons (shen.byte->digit (hd Bytes)) ())))))
 
-"A symbol's characters, joined with the same cn and n->string as the
-kernel's shen.<alphanum> and shen.<alphanums>, without their rule calls."
+"Measure the symbol once, then copy each byte into its final position.
+The grammar also accepts direct calls with non-byte inputs. Use n->string
+for the same error if a non-integer passed the character tests."
 
-(defun shen.<alphanums> (Bytes)
-  (if (and (cons? Bytes) (or (shen.alpha? (hd Bytes)) (shen.digit? (hd Bytes))))
-      (let Rest (shen.<alphanums> (tl Bytes))
-        (shen.comb (hd Rest) (cn (n->string (hd Bytes)) (hd (tl Rest)))))
-      (shen.comb Bytes "")))
+(defun shen.<alphanums> (Bytes) (shen-jit.symbol-run Bytes Bytes 0))
+
+(defun shen.<sym> (Bytes)
+  (if (and (cons? Bytes) (shen.alpha? (hd Bytes)))
+      (shen-jit.symbol-run Bytes (tl Bytes) 1)
+      (shen.parse-failure)))
+
+(defun shen-jit.symbol-run (Start Rest N)
+  (if (and (cons? Rest) (or (shen.alpha? (hd Rest)) (shen.digit? (hd Rest))))
+      (shen-jit.symbol-run Start (tl Rest) (+ N 1))
+      (shen.comb Rest
+        (if (= N 0) ""
+            (if (= N 1) (n->string (hd Start))
+                (shen-jit.symbol-copy Start (shen-jit.bytes N) 0 N))))))
+
+(defun shen-jit.symbol-copy (Bytes Buffer I N)
+  (if (= I N)
+      (shen-jit.bytes->string Buffer 0 N)
+      (let B (hd Bytes)
+        (if (shen-jit.fixnum? B)
+            (do (shen-jit.u8! Buffer I B)
+                (shen-jit.symbol-copy (tl Bytes) Buffer (+ I 1) N))
+            (n->string B)))))
+
+"The two grammar aliases otherwise unpack and rebuild the result pair."
+
+(defun shen.<s-exprs1> (Bytes) (shen.<s-exprs> Bytes))
+(defun shen.<s-exprs2> (Bytes) (shen.<s-exprs> Bytes))
 
 "Read ordinary bytes straight into one growing buffer. Leave c# sequences
 and non-byte inputs to the kernel's character rule, including incomplete

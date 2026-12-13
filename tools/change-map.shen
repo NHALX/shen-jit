@@ -3344,7 +3344,7 @@
 \\ A function's code: [Ops Slots Instructions], the instructions' heads, in the code and the code nested
 \\ in it, the frame slots of all of them, and all of their instructions, for comparing.
 (define code-shape
-  Line -> (let Form (hd (sbc-form (shen.str->bytes Line)))
+  Line -> (let Form (hd (sbc-form Line 0 (size Line)))
             (code-parts (nth 3 Form))))
 
 (define code-parts
@@ -3478,12 +3478,13 @@
   D [E | Es] -> [E | (insert-op D Es)])
 
 (define string<
-  S T -> (bytes< (shen.str->bytes S) (shen.str->bytes T)))
+  S T -> (bytes< S T 0 (size S) (size T)))
 
 (define bytes<
-  _ [] -> false
-  [] _ -> true
-  [B | Bs] [C | Cs] -> (or (< B C) (and (= B C) (bytes< Bs Cs))))
+  _ _ I _ I -> false
+  _ _ I I _ -> true
+  S T I M N -> (let B (shen-jit.u8 S I) C (shen-jit.u8 T I)
+                 (or (< B C) (and (= B C) (bytes< S T (+ I 1) M N)))))
 
 \\ Reading the stage 0 files: one (defun Name Code) to a line, or (defun Name Params Body) in a .forms
 \\ file, lists in parentheses, strings in double quotes with \ escaping the next byte. [Name Line] for
@@ -3493,39 +3494,45 @@
             (map (/. L [(defun-name L) L]) Lines)))
 
 (define defun-name
-  S -> (token-value (shen.str->bytes (between S 7 (word-end S 7 (shen-jit.bytes-length S)))))
+  S -> (token-value S 7 (word-end S 7 (size S)))
          where (and (>= (shen-jit.bytes-length S) 7) (= (between S 0 7) "(defun "))
   _ -> "")
 
+\\ Each result pairs the value with the position of the next byte.
 (define sbc-form
-  [40 | Bs] -> (sbc-list Bs [])
-  [34 | Bs] -> (sbc-string Bs)
-  Bs -> (sbc-token Bs []))
+  S I N -> (let B (shen-jit.u8 S I)
+             (cases (= B 40) (sbc-list S (+ I 1) N [])
+                    (= B 34) ["" | (sbc-string S (+ I 1) N)]
+                    true (let E (sbc-end S I N) [(token-value S I E) | E]))))
 
 (define sbc-list
-  [41 | Bs] Acc -> [(reverse Acc) | Bs]
-  [32 | Bs] Acc -> (sbc-list Bs Acc)
-  [] _ -> (simple-error "change-map: a list not closed in a stage 0 file")
-  Bs Acc -> (let R (sbc-form Bs) (sbc-list (tl R) [(hd R) | Acc])))
+  _ N N _ -> (simple-error "change-map: a list not closed in a stage 0 file")
+  S I N Acc -> (let B (shen-jit.u8 S I)
+                 (cases (= B 41) [(reverse Acc) | (+ I 1)]
+                        (= B 32) (sbc-list S (+ I 1) N Acc)
+                        true (let R (sbc-form S I N) (sbc-list S (tl R) N [(hd R) | Acc])))))
 
 (define sbc-string
-  [34 | Bs] -> ["" | Bs]
-  [92 _ | Bs] -> (sbc-string Bs)
-  [_ | Bs] -> (sbc-string Bs)
-  [] -> (simple-error "change-map: a string not closed in a stage 0 file"))
+  _ I N -> (simple-error "change-map: a string not closed in a stage 0 file") where (>= I N)
+  S I N -> (let B (shen-jit.u8 S I)
+             (if (= B 34) (+ I 1) (sbc-string S (+ I (if (= B 92) 2 1)) N))))
 
-\\ A token: a number where it is digits alone, as a frame size is, else its text.
-(define sbc-token
-  [B | Bs] Acc -> (sbc-token Bs [B | Acc]) where (not (element? B [32 40 41]))
-  Bs Acc -> [(token-value (reverse Acc)) | Bs])
+(define sbc-end
+  _ N N -> N
+  S I N -> (let B (shen-jit.u8 S I)
+             (if (or (= B 32) (= B 40) (= B 41)) I (sbc-end S (+ I 1) N))))
 
+\\ A token is a number only when all its bytes are digits.
 (define token-value
-  Bytes -> (digits-value Bytes 0) where (and (cons? Bytes) (every? (/. B (and (>= B 48) (<= B 57))) Bytes))
-  Bytes -> (fold-cn (map (fn n->string) Bytes)))
+  _ I I -> ""
+  S I E -> (digits-value S I I E 0))
 
 (define digits-value
-  [] N -> N
-  [B | Bs] N -> (digits-value Bs (+ (* N 10) (- B 48))))
+  _ _ E E N -> N
+  S Start I E N -> (let B (shen-jit.u8 S I)
+                     (if (and (>= B 48) (<= B 57))
+                         (digits-value S Start (+ I 1) E (+ (* N 10) (- B 48)))
+                         (between S Start E))))
 
 \\ Inventories
 

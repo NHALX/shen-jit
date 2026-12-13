@@ -391,7 +391,8 @@
 (define o.single-names
   -> [shen.+string? shen.+vector? shen.misc? shen.str->bytes shen.<-out shen.hds=? <-vector @p append
       tuple? vector vector? symbol? variable? shen.compute-E shen.compute-fraction-h shen.compute-integer
-      shen.<alphanums> shen.<strcontents> shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
+      shen.<sym> shen.<s-exprs1> shen.<s-exprs2> shen.<alphanums> shen.<strcontents>
+      shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
       read-file read-file-as-bytelist read-file-as-string pr get fn hash shen.update-lambdatable
       shen.record-kl shen.record-and-evaluate shen.shendef->kldef-h shen.sysfunc? shen.internal?])
 
@@ -439,6 +440,7 @@
          (o.same-long append [(o.run-of 300000 1 5) [2 3]])
          (o.same-long shen.str->bytes [(o.long-string 5000)])
          (o.same-long shen.<digits> [(o.run-of 20000 49 [97])])
+         (o.same-long shen.<sym> [(o.run-of 20000 97 [48 32])])
          (o.same-long shen.<alphanums> [(o.run-of 20000 97 [32])])
          (o.same-long shen.<strcontents> [(o.run-of 4096 97 [99 35 51 52 59 34 98])])
          (o.same-long shen.<whitespaces> [(o.run-of 20000 32 [97])])
@@ -487,7 +489,7 @@
 
 \\ Lists whose bytes are not bytes, which no reader gives but no rule refuses.
 (define o.odd-lists
-  -> [[1.5] [(+ 48 0.5)] [(* 48 (+ 0.5 0.5))] ["a"] [a] [[]] [[48]] [48 | 49] [32 | 32] [97 | 98] [48 a] [32 a] [97 a] [10 a] [-1] [256] [1000]])
+  -> [[65 66.5] [65.5 66] [97 98 | 99] [1.5] [(+ 48 0.5)] [(* 48 (+ 0.5 0.5))] ["a"] [a] [[]] [[48]] [48 | 49] [32 | 32] [97 | 98] [48 a] [32 a] [97 a] [10 a] [-1] [256] [1000]])
 
 \\ Incomplete and invalid escapes, a zero byte, adjacent escapes, a surrogate
 \\ and a four-byte scalar crossing the first buffer boundary.
@@ -502,7 +504,8 @@
               Cases (o.cases1 (append Texts All))
            (do (o.run shen.<strcontents> 1 (append Cases (o.cases1 (map (/. B (o.v B)) (o.string-cases)))))
                (o.for-each (/. Rule (o.run Rule 1 Cases))
-                           [shen.<digits> shen.<whitespaces> shen.<shortnatters> shen.<alphanums> shen.<atom>]))))
+                           [shen.<digits> shen.<whitespaces> shen.<shortnatters> shen.<alphanums> shen.<sym>
+                            shen.<s-exprs1> shen.<s-exprs2> shen.<atom>]))))
 
 \\ ---------------------------------------------------------------------------
 \\ The reader's numbers

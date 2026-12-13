@@ -995,3 +995,36 @@ The growing list took 25 collections at the usual 5×, 29 at 4× and 38 at
 JIT-only map but added about 3% CPU on both machines. Limiting each growth
 step to 25% when at least 3× still fit and no separate blocks were live
 gave no consistent peak reduction. Keep the 5× policy for small objects.
+
+## Fewer temporary lists in the reader and change maps (2026-12-13)
+
+The symbol rules now count a run and copy it into a buffer. This removes a
+parse result and a suffix string per character. The two aliases for the
+S-expression rule pass its result through directly. In change maps, the
+stage 0 reader now keeps a byte offset into the input line. It takes token
+text from the line and compares names by byte index. The names and code
+shapes of all 1,529 definitions in 24 stage 0 files matched on both machines.
+
+Small allocations in the JIT-only change map fell from 809 to 713 MiB and
+collections from 11 to 10. On the full map they fell from 986 to 841 MiB
+and from 13 to 10. Of the full map saving, 117 MiB came from the grammar
+changes and another 27 MiB from the tool. Both JSON reports were identical.
+
+Medians before and after, in fresh processes on the M3 Max and Ryzen VM.
+The maps ran five times each and the reader cases seven times each, in
+shuffled order. Reader cases read a file as a string and counted the forms
+from `read-from-string-unprocessed`. Allocation probes ran separately.
+
+| Input | arm64 CPU (ms) | arm64 peak RSS (MiB) | x86-64 CPU (ms) | x86-64 peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 40,000 copies of `(f x y)` | 38.7 → 29.9 | 79 → 68 | 57.3 → 39.5 | 65 → 55 |
+| 20,000 copies of `(define normal-length X -> (test.case X))` | 45.4 → 40.8 | 80 → 69 | 60.1 → 57.7 | 75 → 67 |
+| One 8,192-byte symbol | 8.8 → 5.1 | 38 → 6 | 10.0 → 5.5 | 38 → 8 |
+| JIT-only change map | 496 → 491 | 206 → 209 | 653 → 643 | 209 → 213 |
+| Full change map | 656 → 620 | 251 → 250 | 839 → 788 | 243 → 243 |
+
+The general Shen reader still takes a list of bytes. A separate trial
+scanned generated C facts by offset, delegating escaped strings and unusual
+syntax to the reader. It saved 35 MiB of allocations on the JIT-only map,
+but CPU went from 516 to 526 ms on arm64 and 654 to 649 ms on x86-64.
+Peak RSS changed by less than 2 MiB. Keep the existing grammar for facts.

@@ -1348,6 +1348,58 @@ fraction."
 
 (defun integer? (X) (shen-jit.integer? X))
 
+"Find a tilde with a following byte. An unrecognised directive leaves
+its second byte available to start the next one."
+
+(defun shen-jit.next-tilde (S I N)
+  (if (>= (+ I 1) N) N
+      (if (= (shen-jit.u8 S I) 126) I (shen-jit.next-tilde S (+ I 1) N))))
+
+"Allocate a buffer only at the first newline directive. Copy the runs
+between directives together, including any literal tildes."
+
+(defun shen.proc-nl (S)
+  (if (string? S)
+      (shen-jit.newlines S 0 (shen-jit.bytes-length S) () 0 0)
+      (simple-error "implementation error in shen.proc-nl")))
+
+(defun shen-jit.newlines (S I N Buffer Start Used)
+  (let J (shen-jit.next-tilde S I N)
+    (if (= J N)
+        (if (= Buffer ()) S
+            (shen-jit.bytes->string (shen-jit.copy-bytes Buffer Used S Start (- N Start))
+                                    0 (+ Used (- N Start))))
+        (if (= (shen-jit.u8 S (+ J 1)) 37)
+            (let B (if (= Buffer ()) (shen-jit.bytes N) Buffer)
+              (let End (+ Used (- J Start))
+                (do (shen-jit.copy-bytes B Used S Start (- J Start))
+                    (do (shen-jit.u8! B End 10)
+                        (shen-jit.newlines S (+ J 2) N B (+ J 2) (+ End 1))))))
+            (shen-jit.newlines S (+ J 1) N Buffer Start Used)))))
+
+"Insert a single argument at the first recognised directive. Keep the
+kernel's rendering and pass the remaining format string to shen.app."
+
+(defun shen.insert-h (Arg S Prefix)
+  (if (= S "") Prefix
+      (if (string? S)
+          (shen-jit.insert-at Arg S Prefix 0 (shen-jit.bytes-length S))
+          (simple-error "implementation error in shen.insert-h"))))
+
+(defun shen-jit.insert-at (Arg S Prefix I N)
+  (let J (shen-jit.next-tilde S I N)
+    (if (= J N) (cn Prefix S)
+        (let C (shen-jit.u8 S (+ J 1))
+          (let Mode (if (= C 65) shen.a (if (= C 82) shen.r (if (= C 83) shen.s ())))
+            (if (= Mode ())
+                (shen-jit.insert-at Arg S Prefix (+ J 1) N)
+                (let Left (if (= J 0) Prefix
+                              (let Head (shen-jit.bytes->string S 0 J)
+                                (if (= Prefix "") Head (cn Prefix Head))))
+                  (let Rest (if (= (+ J 2) N) "" (shen-jit.bytes->string S (+ J 2) (- N (+ J 2))))
+                    (let Result (shen.app Arg Rest Mode)
+                      (if (= Left "") Result (cn Left Result)))))))))))
+
 "Build up to 64 results directly, two at a time. After 32 pending
 calls, accumulate and reverse only the remaining result.
 Call F from left to right before building the pairs on return. Leave any

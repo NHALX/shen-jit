@@ -136,6 +136,29 @@ static V *slots(VM *vm, size_t n)
     return vm->stack;
 }
 
+/* A copied spine can end at a pair already reached from another root,
+   a back edge, or an object other than a pair. */
+static void test_list_tails(void)
+{
+    VM *vm = vm_create(4096, 1024);
+    V *s = slots(vm, 5);
+    s[1] = make_pair(vm, fix(2), V_NIL);
+    s[0] = make_pair(vm, fix(1), s[1]);
+    ptr(s[1])[1] = s[0];
+    s[2] = make_pair(vm, fix(3), s[1]);
+    s[4] = make_string(vm, "tail", 4);
+    s[3] = make_pair(vm, fix(4), s[4]);
+    s[3] = make_pair(vm, fix(5), s[3]);
+    for (int i = 0; i < 3; i++) {
+        CHECK(vm_collect(vm, 0));
+        CHECK(ptr(s[0])[1] == s[1]);
+        CHECK(ptr(s[1])[1] == s[0]);
+        CHECK(ptr(s[2])[1] == s[1]);
+        CHECK(ptr(ptr(s[3])[1])[1] == s[4]);
+    }
+    vm_destroy(vm);
+}
+
 static void test_long_list(void)
 {
     VM *vm = vm_create(4096, 1024);
@@ -670,6 +693,7 @@ int main(void)
     test_file_read_error();
     test_file_sweep();
     test_loader();
+    test_list_tails();
     test_long_list();
     test_large_growth();
     test_large_limit();

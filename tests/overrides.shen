@@ -389,7 +389,7 @@
 \\ Functions of any values
 
 (define o.single-names
-  -> [shen.+string? shen.+vector? shen.misc? shen.str->bytes shen.<-out shen.hds=? <-vector @p append remove
+  -> [shen.+string? shen.+vector? shen.misc? shen.str->bytes shen.<-out shen.hds=? <-vector @p append remove shen.proc-nl shen.insert-h
       tuple? vector vector? symbol? variable? shen.compute-E shen.compute-fraction-h shen.compute-integer
       shen.<sym> shen.<s-exprs1> shen.<s-exprs2> shen.<alphanums> shen.<strcontents>
       shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
@@ -412,6 +412,15 @@
              (o.run @p 2 (o.cases2 All All))
              (o.run append 2 (o.cases2 All All))
              (o.run <-vector 2 (o.cases2 All All))))
+
+\\ Literal and overlapping tildes, unfinished directives and byte strings.
+(define o.formats
+  All -> (let Texts (map (/. X (o.v X))
+                       ["" "~" "~~" "~~%" "~%~%" "~x~%~" "~A" "~R" "~S" "~~A" "x~S~A"
+                        "é~%c#0;~R~" (cn (n->string 255) "~A") 17 []])
+              Args (map (/. X (o.v X)) [foo [1 "b"] "é" "x~A" 3])
+           (do (o.run shen.proc-nl 1 (o.cases1 (append Texts All)))
+               (o.run shen.insert-h 3 (o.cases3 Args Texts (map (/. X (o.v X)) ["" "prefix" 1]))))))
 
 (define o.strings
   -> (o.flatmap (/. B (let S (n->string B) [S (cn S "a") (cn "a" S) (cn S S)])) (o.range 0 256)))
@@ -1239,6 +1248,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
           Plain (o.without [pvar0 pvar3] All)
        (do (o.any-values All)
            (o.long)
+           (o.formats All)
            (o.list-results All)
            (o.run symbol? 1 (o.cases1 (o.name-values)))
            (o.run variable? 1 (o.cases1 (o.name-values)))

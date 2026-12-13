@@ -557,8 +557,8 @@ static V copy_value(Copy *c, V v)
     p[1] = moved;
     /* A list's spine is copied at once, so that it stays contiguous: a
        breadth-first copy scatters its pairs among everything else live, and
-       walking it then misses the cache at every pair. The copies keep their
-       old tails, which the scan forwards as usual. */
+       walking it then misses the cache at every pair. Link each new pair to
+       its predecessor here, while both copies are hot. */
     for (V t = q[1]; tag3(v) == TAG_PAIR && tag3(t) == TAG_PAIR;) {
         uint64_t *tp = ptr(t);
         if (tp < c->from || tp >= c->from + c->from_words || tp[0] == V_FORWARD)
@@ -569,6 +569,7 @@ static V copy_value(Copy *c, V v)
         c->next += 2;
         tp[0] = V_FORWARD;
         tp[1] = tagged(tq, TAG_PAIR);
+        tq[-1] = tp[1]; /* tail of the preceding pair */
         t = tq[1];
     }
     return moved;
@@ -614,7 +615,9 @@ static void scan(Copy *c, uint64_t *s)
         } else {
             if (is_ptr(s[0]))
                 copy_slot(c, &s[0]);
-            if (is_ptr(s[1]))
+            /* Only an already linked tail can point to the next pair in
+               to-space. Shared tails, cycles and dotted ends still need forwarding. */
+            if (is_ptr(s[1]) && s[1] != tagged(s + 2, TAG_PAIR))
                 copy_slot(c, &s[1]);
             s += 2;
         }

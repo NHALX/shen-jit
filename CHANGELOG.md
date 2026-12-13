@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- `make-string` scans format strings by byte offset to avoid copying each suffix. The collector links consecutive list pairs as it copies them.
 - `map` and `remove` build short results with fewer temporary pairs. `map` processes two elements per iteration on longer lists.
 - The reader allocates fewer temporary lists when reading symbols and nested forms. Change maps scan stage 0 bytecode directly in the source strings.
 - The reader and change-map tool now build quoted strings and joined text in buffers, avoiding repeated copies of each suffix.

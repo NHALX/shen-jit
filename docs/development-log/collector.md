@@ -1028,3 +1028,39 @@ scanned generated C facts by offset, delegating escaped strings and unusual
 syntax to the reader. It saved 35 MiB of allocations on the JIT-only map,
 but CPU went from 516 to 526 ms on arm64 and 654 to 649 ms on x86-64.
 Peak RSS changed by less than 2 MiB. Keep the existing grammar for facts.
+
+## Format strings and list copying (2026-12-13)
+
+The kernel's `make-string` helpers copied successively shorter strings
+while looking for directives. Scanning by offset leaves the input intact.
+`shen.proc-nl` returns it unchanged if there is no `~%` and otherwise
+copies literal runs into one buffer. `shen.insert-h` splits at the first
+argument directive and leaves rendering to `shen.app`. For a bare `~A`,
+skipping the empty suffix slice and prefix concatenation mattered. A
+million calls took 27.6 → 20.4 ms on arm64 and 43.0 → 31.4 ms on x86-64.
+
+The collector already copied a list spine contiguously. It now links
+each preceding pair to the new copy immediately. The scan can skip that
+tail without fetching a forwarding address from the old space. Shared
+tails, cycles and dotted ends still take the ordinary path. With the
+formatter held constant, growing a live list amid temporary allocations
+took 239 → 191 ms on arm64 and 362 → 327 ms on x86-64. Peak RSS changed
+by less than 1 MiB in that test.
+
+Change-map medians over five shuffled runs in fresh processes on macOS
+arm64 and Linux x86-64. CPU columns show the baseline, the formatter
+alone and both changes. Peak RSS compares the baseline with both changes.
+Each JSON report matched its reference byte for byte.
+
+| Map | CPU (ms) | Peak RSS (MiB) |
+| --- | ---: | ---: |
+| arm64 JIT-only | 538 → 496 → 484 | 217 → 200 |
+| arm64 full | 632 → 601 → 587 | 248 → 246 |
+| x86-64 JIT-only | 660 → 597 → 598 | 212 → 196 |
+| x86-64 full | 869 → 810 → 783 | 232 → 224 |
+
+Separate allocation counters showed 670 → 558 MiB allocated for the
+JIT-only map and 794 → 679 MiB for the full map on both machines.
+The savings came from temporary strings. The collector change saved
+work per live pair and had little effect on peak memory. The arm64
+bootstrap image grew by 340 bytes.

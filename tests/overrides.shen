@@ -551,13 +551,13 @@
         (o.run-of 29 97 (Escape "128512;c#34;b"))]))
 
 \\ Whole reads, including partial numeric words, splicing and backtracking.
-(define o.read-error
+(define o.read-result
   F S -> (do (set shen.*residue* [])
-             (trap-error (do (F S) ok) (/. E [(error-to-string E) (value shen.*residue*)]))))
+             (trap-error [ok (F S)] (/. E [error (error-to-string E) (value shen.*residue*)]))))
 
 (define o.diagnostic
-  S -> (let K (o.read-error (/. T (compile (/. X (shen.<s-exprs> X)) (shen.str->bytes T))) S)
-            R (o.read-error (/. T (read-from-string-unprocessed T)) S)
+  S -> (let K (o.read-result (/. T (compile (/. X (shen.<s-exprs> X)) (shen.str->bytes T))) S)
+            R (o.read-result (/. T (read-from-string-unprocessed T)) S)
          (do (o.check)
              (if (= K R) skip (o.fail (make-string "reader diagnostic differs for ~S" S))))))
 
@@ -636,13 +636,28 @@ a")
 (a b)")
       (o.bytes " #!not first")])
 
+\\ The kernel sees the body alone. Compare the parsed forms or the exact
+\\ error and residue, including when a nested comment forces a retry.
+(define o.script-file
+  Header Body -> (let Plain (o.write-file "body" (o.bytes Body))
+                      Script (o.write-file "script" (o.bytes (cn Header Body)))
+                      K (o.read-result (o.k read-file) Plain)
+                      R (o.read-result (o.p read-file) Script)
+                   (do (o.check)
+                       (if (= K R) skip (o.fail (make-string "script read differs for ~S" Body))))))
+
 (define o.files
   All -> (let Contents (o.file-contents)
               Paths (map (/. I (o.write-file (make-string "input~A" I) (o.nth I Contents))) (o.range 0 (length Contents)))
               Cases (o.cases1 (append (map (/. P (o.v P)) Paths)
                                       (append [(o.v (cn (value o.*dir*) "/no-such-file")) (o.v "") (o.v (value o.*dir*))]
                                               (o.named [nil n0 sym one-list v3] All))))
-           (do (o.run read-file-as-bytelist 1 Cases)
+           (do (o.script-file "#!shen" "")
+               (o.script-file "#!shenc#9;ignoredc#13;ignoredc#10;" "(f 1.5)")
+               (o.script-file "#!shenc#13;c#10;" "\* a \* b *\ c *\ [a | b]")
+               (o.script-file "#!shenc#10;" "a (broken")
+               (o.script-file "#!shenc#10;" "c#34;ac#0;bc#34;")
+               (o.run read-file-as-bytelist 1 Cases)
                (o.run read-file-as-string 1 Cases)
                (o.run read-file 1 Cases))))
 

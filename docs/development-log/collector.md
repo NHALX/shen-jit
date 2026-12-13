@@ -1219,3 +1219,28 @@ Windows link-time wrapper refused extensions while filling the area with
 dead or rooted pairs. The former recovered by collecting. The latter
 returned allocation failure, preserved the list across another collection
 and resumed allocating when commitment was allowed again.
+
+## Sharing the string reader with files (2026-12-13)
+
+`read-file` now reads the file into a string. A leading `#!` advances
+the starting offset through the first LF or to the end of the file.
+The same offset bounds the backwards walk that builds the byte list
+if the string reader needs the kernel grammar. Even that retry skips
+the header. File I/O and macro expansion remain outside the handler
+that translates parse failures into file reader errors.
+
+Medians of nine shuffled runs in fresh processes after one warmup on
+arm64 macOS and x86-64 Linux. The first two rows count the forms
+returned by `read-file`, including macro expansion. The third runs
+`eval -m datalog -e 42`. The last runs the typed suite as a script.
+
+| Input | arm64 CPU (ms) | arm64 peak RSS (MiB) | x86-64 CPU (ms) | x86-64 peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Script header and 40,000 copies of `(f x y)` | 58.8 → 40.3 | 76 → 41 | 74.5 → 45.3 | 62 → 39 |
+| `lib/datalog.shen` | 24.8 → 21.0 | 30 → 20 | 30.9 → 25.9 | 32 → 22 |
+| Load the Datalog module | 73.1 → 66.6 | 47 → 42 | 89.8 → 80.8 | 48 → 43 |
+| `tests/typed.shen` | 66.5 → 65.4 | 42.4 → 42.5 | 88.2 → 86.5 | 45.6 → 43.6 |
+
+Reading the Datalog source saved about 10 MiB of peak RSS on each
+machine. The change was smaller when loading the module and had
+little effect on the typed suite, where most work comes after reading.

@@ -1577,13 +1577,13 @@ escapes. Reserve up to four bytes for one Unicode scalar."
 
 (defun shen.str->bytes (S)
   (if (string? S)
-      (shen-jit.buffer->list S (- (shen-jit.bytes-length S) 1) ())
+      (shen-jit.buffer->list S (- (shen-jit.bytes-length S) 1) 0 ())
       (shen.f-error shen.str->bytes)))
 
-(defun shen-jit.buffer->list (Buffer I Acc)
-  (if (< I 0)
+(defun shen-jit.buffer->list (Buffer I Start Acc)
+  (if (< I Start)
       Acc
-      (shen-jit.buffer->list Buffer (- I 1) (cons (shen-jit.u8 Buffer I) Acc))))
+      (shen-jit.buffer->list Buffer (- I 1) Start (cons (shen-jit.u8 Buffer I) Acc))))
 
 "An atom is a string, a number or a symbol, tried in that order. Every
 alternative of shen.<number> starts with a digit or one of - + . (bytes 45,
@@ -1615,18 +1615,18 @@ kernel's residue and error reporting."
 
 (defun read-from-string (S)
   (if (string? S)
-      (shen.process-sexprs (shen-jit.read-source S (shen-jit.bytes-length S) (absvector 1)))
+      (shen.process-sexprs (shen-jit.read-source S 0 (shen-jit.bytes-length S) (absvector 1)))
       (shen.f-error shen.str->bytes)))
 
 (defun read-from-string-unprocessed (S)
   (if (string? S)
-      (shen-jit.read-source S (shen-jit.bytes-length S) (absvector 1))
+      (shen-jit.read-source S 0 (shen-jit.bytes-length S) (absvector 1))
       (shen.f-error shen.str->bytes)))
 
-(defun shen-jit.read-source (S N End)
-  (let Forms (shen-jit.forms S 0 N -1 End)
+(defun shen-jit.read-source (S Start N End)
+  (let Forms (shen-jit.forms S Start N -1 End)
     (if (= (<-address End 0) N) Forms
-        (compile (lambda X (shen.<s-exprs> X)) (shen.str->bytes S)))))
+        (compile (lambda X (shen.<s-exprs> X)) (shen-jit.buffer->list S (- N 1) Start ())))))
 
 (defun shen-jit.forms (S I N Close End)
   (if (or (< I 0) (= I N))
@@ -1711,15 +1711,23 @@ kernel that run once, including any signs, decimal points and exponents."
 ")
       X))
 
-"read-file, behind load and script, skips a first line that starts with #!,
-so that a script can run directly. The rest
-is the kernel's definition."
+"Skip a leading #! line through the first LF, even on a retry in the
+list grammar. Keep file errors and macro expansion outside the handler."
 
 (defun read-file (File)
-  (let Bytes (shen-jit.skip-shebang (read-file-as-bytelist File))
-    (let Sexprs (trap-error (compile (lambda X (shen.<s-exprs> X)) Bytes)
-                            (lambda E (shen.reader-error (value shen.*residue*))))
-      (shen.process-sexprs Sexprs))))
+  (let S (read-file-as-string File)
+    (let N (shen-jit.bytes-length S)
+      (let Start (if (and (>= N 2) (and (= (shen-jit.u8 S 0) 35) (= (shen-jit.u8 S 1) 33)))
+                     (shen-jit.skip-line S 2 N)
+                     0)
+        (let Sexprs (trap-error (shen-jit.read-source S Start N (absvector 1))
+                                (lambda E (shen.reader-error (value shen.*residue*))))
+          (shen.process-sexprs Sexprs))))))
+
+(defun shen-jit.skip-line (S I N)
+  (cond ((= I N) N)
+        ((= (shen-jit.u8 S I) 10) (+ I 1))
+        (true (shen-jit.skip-line S (+ I 1) N))))
 
 "read-file-as-bytelist and read-file-as-string read the whole file in C, as
 Shen/Scheme's do; the kernel's read one read-byte at a time, and
@@ -1765,16 +1773,6 @@ read it. Such a name defined twice is listed twice."
 (defun shen-jit.recorded? (F)
   (let Entry (shen-jit.dict-find (value *property-vector*) F)
     (and (cons? Entry) (cons? (assoc shen.source (tl Entry))))))
-
-(defun shen-jit.skip-shebang (Bytes)
-  (if (and (cons? Bytes) (and (= (hd Bytes) 35) (and (cons? (tl Bytes)) (= (hd (tl Bytes)) 33))))
-      (shen-jit.skip-line Bytes)
-      Bytes))
-
-(defun shen-jit.skip-line (Bytes)
-  (cond ((= () Bytes) ())
-        ((= (hd Bytes) 10) Bytes)
-        (true (shen-jit.skip-line (tl Bytes)))))
 
 "symbol? and variable? by the kernel's rules for names, in C. The kernel
 tests the characters of (str X), which builds a string and scans it, and

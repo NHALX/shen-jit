@@ -748,3 +748,54 @@ The builder normally copies its own native code. Shipping a second runtime would
 require finding a matching file after installation or embedding another 306 KB
 in the builder. The trial remains experimental pending a portable way to supply
 that runtime while keeping single-file installation.
+
+## Carrying the closed runtime in one file (2026-12-13)
+
+A prototype linked and stripped both runtimes on each target. Most of the smaller
+one is already in the builder. A C tool indexed eight-byte sequences in the builder
+and encoded the smaller runtime as alternating literal bytes and copies from that
+index. Each record used variable-length integers for the two lengths and the change
+in source offset relative to the output. A 24-byte footer held the three sizes,
+a checksum of the smaller runtime and a marker.
+
+The file contained the native builder, the delta and footer, then the usual Shen
+image. Startup still read the image from the end. When saving a closed executable,
+the writer walked back over any appended images, reconstructed the smaller runtime
+in memory and verified its checksum before writing the program. No installed compiler,
+extra runtime file or executable format parser was needed. A saved builder kept the
+delta. An ordinary application got the full runtime without the delta. With no
+footer the prototype used the existing full runtime copy.
+
+These are bytes for the prototype, with shared objects linked first. The last
+column compares the two native prefixes for the same image. The delta column
+includes the footer and excludes any change in the builder's own code size.
+
+| Target | Full runtime | Closed runtime | Delta in builder | Saved per closed app |
+| --- | ---: | ---: | ---: | ---: |
+| macOS arm64 | 357,800 | 306,232 | 46,363 | 51,568 |
+| Linux x86-64 | 395,480 | 354,512 | 45,545 | 40,968 |
+| Linux x86-64 static | 1,308,952 | 1,247,000 | 121,611 | 61,952 |
+| Windows x86-64 UCRT64 | 444,928 | 410,112 | 43,473 | 34,816 |
+
+Keeping the usual link order gave deltas of 46,625, 48,296, 123,471 and 48,571
+bytes respectively. The small extra saving from reordering hardly justifies moving
+hot code. A release build could generate the delta after stripping, keeping the
+usual link order and the full runtime fallback for development builds.
+
+On each target we copied the builder into a directory of its own, supplied the
+Shen library path, and compared the emitted native prefixes byte for byte with
+the linked runtime. The checks covered depends, source-deps, shen-git where FFI
+was available, an extra appended image, a saved builder and an ordinary program.
+All 72 closed checks passed on each shared-capable target and all 66 applicable
+checks on static Linux.
+
+On macOS we compared the same prototype builder with and without the delta.
+After six warmups, in shuffled pairs, median fresh-process time for evaluating
+`(+ 1 2)` went from 5.185 to 5.192 ms (250 pairs) and building depends with
+`--closed` from 139.75 to 139.65 ms (32 pairs). The Shen image bytes matched.
+Four corruptions of the delta or footer failed without replacing an existing app.
+
+This was a packaging experiment. Before adoption, test malformed records and
+size limits systematically, check the reconstructed bytes during packaging and
+verify each release toolchain. The existing macOS caveat about strict code
+signature verification of appended data still applies.

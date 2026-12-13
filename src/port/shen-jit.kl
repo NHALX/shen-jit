@@ -1647,17 +1647,37 @@ kernel's residue and error reporting."
                 ((= B 34) (shen-jit.quoted-token S J J N false Close End))
                 ((or (shen.alpha? B) (shen.digit? B))
                  (let K (shen-jit.word-end S J N)
-                   (let Word (shen-jit.bytes->string S I (- K I))
-                     (if (shen-jit.number-start? B)
-                         (shen-jit.read-atoms (shen.str->bytes Word) S K N Close End)
-                         (cons (shen-jit.symbol-value Word)
-                               (shen-jit.forms S K N Close End))))))
+                   (if (shen-jit.number-start? B)
+                       (let Value (shen-jit.word-integer S I K B)
+                         (if (number? Value)
+                             (cons Value (shen-jit.forms S K N Close End))
+                             (shen-jit.read-atoms (shen-jit.buffer->list S (- K 1) I ())
+                                                  S K N Close End)))
+                       (cons (shen-jit.symbol-value (shen-jit.bytes->string S I (- K I)))
+                             (shen-jit.forms S K N Close End)))))
                 ((and (= B 58) (and (< J N) (= (shen-jit.u8 S J) 61)))
                  (cons (intern ":=") (shen-jit.forms S (+ J 1) N Close End)))
                 ((= B 124) (cons bar! (shen-jit.forms S J N Close End)))
                 ((or (= B 123) (or (= B 125) (or (= B 59) (or (= B 58) (= B 44)))))
                  (cons (intern (n->string B)) (shen-jit.forms S J N Close End)))
                 (true (do (address-> End 0 -1) ())))))))
+
+"Eighteen decimal digits always fit a fixnum. Leave longer runs,
+fractions, exponents and adjacent atoms to the number grammar."
+
+(defun shen-jit.word-integer (S I K B)
+  (let Start (if (or (= B 45) (= B 43)) (+ I 1) I)
+    (if (and (< Start K) (<= (- K Start) 18))
+        (let V (shen-jit.integer-run S Start K 0)
+          (if (and (= B 45) (number? V)) (- 0 V) V))
+        ())))
+
+(defun shen-jit.integer-run (S I K V)
+  (if (= I K) V
+      (let B (shen-jit.u8 S I)
+        (if (shen.digit? B)
+            (shen-jit.integer-run S (+ I 1) K (+ (* V 10) (- B 48)))
+            ()))))
 
 "One word can contain several numbers followed by a symbol. Give the
 kernel that run once, including any signs, decimal points and exponents."

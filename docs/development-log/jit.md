@@ -428,6 +428,19 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+- **Where compilation time goes** (2026-12-13, M3 Max on macOS and Ryzen 5 5600X on Linux).
+  In one instrumented closed build of `depends`, analysis and instruction emission took
+  13.5 and 21.6 ms. SLJIT generated code in 3.5 and 4.5 ms, including 0.84 and 1.01 ms
+  for 2,613 executable allocations. The default 64 KiB allocator needed only 53 and 55 chunks.
+  Separate uninstrumented trials held the image fixed across runtime variants based on
+  ee56fb41. Median process CPU over nine shuffled runs went from 125.8 to 126.8 ms
+  and 158.7 to 155.7 ms with 1 MiB chunks. Neither 256 KiB chunks nor skipping zeroing
+  of five scratch arrays gave a consistent improvement. Combining the arrays in one
+  allocation helped 20,000 redefinitions through `eval-kl` (57.3 to 53.8 ms and
+  80.2 to 77.5 ms), but saved barely 1 ms on each build. Combining register and call
+  scans and counting labels alongside instructions saved under 1 ms on each build
+  and on loading Datalog (eleven runs). Keep the simpler separate passes and allocations.
+
 - **SLJIT without debug checks** (2026-11-02, M3 Max). Runtime 307 to 225 KB, JIT compilation about 13% faster
   (9,000 lambda forms 34 to 30 ms).
 - **Freeing dead native code** (2026-11-02, M3 Max). A weak list frees the code of uncopied objects after a

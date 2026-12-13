@@ -1244,3 +1244,31 @@ returned by `read-file`, including macro expansion. The third runs
 Reading the Datalog source saved about 10 MiB of peak RSS on each
 machine. The change was smaller when loading the module and had
 little effect on the typed suite, where most work comes after reading.
+
+## Reading decimal integers by offset (2026-12-13)
+
+The reader already knows where a word ends. Accumulate up to 18 decimal
+digits after an optional sign directly from the input. Every such value
+fits a signed 62-bit fixnum. For longer words or any other character,
+give the kernel the whole run as a byte list built from the original
+slice. This saves a substring even when one word contains several atoms.
+
+Median process CPU and peak RSS over seven shuffled runs after warmup,
+against ee56fb41 on an M3 Max running macOS and a Ryzen 5 5600X running
+Linux. Each process reads a file containing 7,500 copies of the row,
+separated by spaces, and counts the forms before macro expansion.
+
+| Input | arm64 CPU (ms) | arm64 RSS (MiB) | x86-64 CPU (ms) | x86-64 RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `0 1 42 1234 987654321` | 17.2 → 7.7 | 47.7 → 13.4 | 21.5 → 9.2 | 46.0 → 10.8 |
+| `-17 +7 -32345 +987654321` | 16.7 → 7.5 | 47.8 → 13.3 | 21.1 → 9.2 | 45.6 → 10.9 |
+| `2.75 -5.0 1e3 123x 1-2 ++7` | 20.3 → 17.6 | 56.4 → 53.9 | 29.1 → 24.4 | 50.2 → 47.9 |
+
+Loading Datalog and running the typed suite changed by less than 1 ms.
+In change maps, allocating less delayed collections until more records
+were live. Peak RSS for the JIT-only report rose from 162 to 185 MiB
+on arm64 and 163 to 188 MiB on x86-64. Of the collection points tried,
+collecting after building the head records let the temporary lists go
+before constructing the base records and indexes. Peaks settled at 165
+and 168 MiB. The full report fell from 195 to 193 MiB on both machines.
+Both saved JSON reports matched byte for byte.

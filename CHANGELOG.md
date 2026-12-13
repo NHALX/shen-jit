@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The reader uses less time and memory for decimal integers of up to 18 digits, including signed values.
 - Change maps use less memory when collecting facts and resolving calls. Area names containing `|` no longer collide in the reachability index.
 - `read-file`, `read-from-string` and `read-from-string-unprocessed` now read ordinary input directly from strings, avoiding a temporary list of every byte. This also reduces memory use when loading modules and running scripts.
 - `make-string` scans format strings by byte offset to avoid copying each suffix. The collector links consecutive list pairs as it copies them.

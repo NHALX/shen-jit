@@ -49,7 +49,7 @@ The functions that Shen/Scheme 0.54 replaces in its `src/overrides.shen`, with w
 | `update-lambda-table`, `shen.update-lambda-table/precompiled` | Record the arity and take any lambda form away, for `fn` to make again; the second still runs its adapter's factory, so its errors are seen |
 | `eval` | Refuses in an isolate, before it would reach the builder's globals; otherwise the kernel's |
 | `read-file` | Reads the file as a string and starts the string reader after any leading `#!` line. The list grammar retries from that same offset. File errors and macro expansion stay outside the reader error handler |
-| `read-from-string`, `read-from-string-unprocessed` | Scan the string by byte offset. Use the kernel grammar for numeric runs and escaped strings. Retry the full grammar for nested comments or incomplete input to preserve backtracking, errors and residue |
+| `read-from-string`, `read-from-string-unprocessed` | Scan the string by byte offset. Read decimal integers of up to 18 digits directly, with an optional sign. Use the kernel grammar for other numeric runs and escaped strings. Retry the full grammar for nested comments or incomplete input to preserve backtracking, errors and residue |
 | `shen.str->bytes` | Reads the string backwards by byte index to build a byte list without copying the string |
 | `shen.make-prolog-variable`, `shen.deref`, `shen.bindv`, `shen.unwind` | A variable is an immediate value holding its binding's offset, so these use `shen-jit.pvar` and `shen-jit.pvar-offset` |
 | `shen.newpv` | `shen-jit.newpv` inlines the work of `shen.ticket-number`, `shen.make-prolog-variable` and `shen.nextticket` for one variable. The lowerer uses `shen-jit.reserve-pvars` for consecutive clause variables |

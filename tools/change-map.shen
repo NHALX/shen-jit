@@ -4051,6 +4051,9 @@
                                          true [P (entries (path-in Dir (cn "old/" P)))])))
                           HeadEntries)
          HeadByFile (map (/. E [(hd E) | (records (hd E) (Area (hd E)) (hd (tl E)))]) HeadEntries)
+         \\ Drop the head walk's temporary lists before retaining more records
+         \\ and building both indexes. Waiting until then grows the heap further.
+         _ (shen-jit.collect)
          BaseByFile (map (/. E (let P (hd E)
                                  (if (and (= (Status P) "") (= (Area P) (BaseArea P)))
                                      (assoc P HeadByFile)

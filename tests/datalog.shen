@@ -340,6 +340,12 @@
 (dt.check "fixed plan starts with joined columns"
   (map (/. Step (hd (tl Step))) (hd (datalog.all-steps (datalog.plans dt.chain-order))))
   [bc cd ab de ae])
+(let Before (value datalog.*fallbacks*)
+     Facts [[bc 2 3] [bc 8 3] [bc 2 9] [ab 1 2] [ab 6 2] [cd 3 4] [cd 3 7] [de 4 5] [de 7 8]]
+     _ (dt.run-fixed dt.chain-order Facts)
+  (do (dt.check "paired probes fit the native kernel" (value datalog.*fallbacks*) Before)
+      (dt.same "restart the inner chain for each outer match" Facts dt.chain-order ae
+        [[1 5] [1 8] [6 5] [6 8]])))
 (let Db (datalog.run dt.chain-order [[ab 1 2] [bc 2 3] [cd 3 4] [de 4 5]])
   (dt.check "proof keeps source order"
     (map (/. Proof (hd (hd Proof))) (tl (tl (datalog.explain Db [ae 1 5]))))

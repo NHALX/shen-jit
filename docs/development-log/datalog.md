@@ -1232,3 +1232,30 @@ The second case is now in `make bench-datalog-closed` as chain-leaf. The heurist
 relation is small from the rule alone. A builder run with one row at the endpoint and two in each
 other relation before preparation brought that case to 3.50 ms, adding 2,816 bytes for the extra plan.
 Neither example app needs that extra plan.
+
+## Probing both sides of a chain before walking matches (2026-12-13, macOS arm64)
+
+In chain B the fixed plan scans `big2(B,C)`, looks up `small(C,D)`, then looks up
+`big1(A,B)` for every D. All those lookups use the same B. When big1 has only three
+rows, almost every one misses. The native kernel now probes big1 once per matching
+big2 row, before walking any D. A miss on either side skips both walks. On a hit it
+restarts the inner walk at the saved head for each D, keeping the original tuple order.
+
+Saving the head took the kernel over its 16 word registers. The output insertion now
+loads the tuple count only on an empty slot, reusing the register holding that entry.
+The probe also leaves zero on a miss, so the chain head needs no separate initialization.
+Index preparation reuses the run list and names each index wrapper directly from its
+arity and keys. The same single plan handles both distributions.
+
+Thirty alternating runs per build, each with eleven warm evaluations, gave these medians
+of the warm medians using unrounded times. Every sorted row matched.
+
+| Closed workload | Previous | Paired probes |
+| --- | ---: | ---: |
+| Chain A | 3.56 ms | 3.54 ms |
+| Chain B | 3.53 ms | 3.53 ms |
+| Chain B with the tiny first endpoint | 4.57 ms | 3.53 ms |
+
+With the standard benchmark driver, all three chain executables shrank by 120 bytes
+each and the points-to executables by 200 to 256 bytes. Depends went from 869,576 to
+868,944 bytes and source-deps from 916,840 to 916,320.

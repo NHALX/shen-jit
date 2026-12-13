@@ -2390,7 +2390,7 @@
                 (native-store Slot (stride (nth 6 Con))
                   (pad [(nth 3 Con) | (hd (tl Parts))] (nth 6 Con))
                   (again-code Outer) Loop
-                  [[word R (protect Count)]]
+                  [[word R (protect E)]]
                   [[word R [- [bit-and (protect E) (mask)] 1]]]))
         R]))
 
@@ -2458,7 +2458,7 @@
        (append (hd Parts)
                (if (whole-tuple? Rel Keys Relations)
                    (native-member Rel Source Slot Values Steps Ctx Env Level (outer Outer))
-                   (native-chain Rel Source Slot Keys Values Columns Steps Ctx Env Level (outer Outer))))))
+                   (native-chain Rel Source Slot Keys Values Columns Steps Ctx Env Level (outer Outer) [])))))
 
 \\ Where the old tuples of the relation in Slot end, by position.
 (define old-param
@@ -2725,9 +2725,10 @@
   Tuples Base [K | Ks] [V | Vs] -> [[= (column-word Tuples Base K) V] | (equal-keys Tuples Base Ks Vs)])
 
 \\ The tuples with these values for Keys, through an index: its table finds the first, and its chain
-\\ the rest.
+\\ the rest. The probe leaves E zero on a miss, so either way its low half is the chain head.
+\\ Pending is an outer chain whose walk waits for this probe.
 (define native-chain
-  Rel Source Slot Keys Values Columns Steps [Relations Constants Indexes N] Env Level Outer
+  Rel Source Slot Keys Values Columns Steps [Relations Constants Indexes N] Env Level Outer Pending
   -> (let Ctx [Relations Constants Indexes N]
           Stride (stride (arity-in Rel Relations))
           Field (index-slot Rel Keys Indexes)
@@ -2739,21 +2740,37 @@
           P (word-name "P" Level)
           Q (word-name "Q" Level)
           Probe (word-name "probe" Level)
-          Chain (word-name "chain" Level)
+          Head (if (= Pending []) P (word-name "Head" Level))
           Cols (native-columns Columns Tuples Q Env Constants [])
-       [[word P 0]
-        | (append
-            (probe-loop Probe Values Table Mask Q Stride (equal-keys Tuples Q Keys Values)
-              [[word P [bit-and (protect E) (mask)]] [exit Probe]])
-            (append
-              (if (= Source old)
-                  [[while (native-label "skip") [> P (old-param Slot)]
-                     [word P [u32 Next [shift-left [- P 1] 2]]]]]
-                  [])
-              [[while Chain [> P 0]
-                [word Q [* [- P 1] Stride]]
-                [do | (guarded (hd (tl Cols)) (native-steps Steps Ctx (hd Cols) (+ Level 1) Outer))]
-                [word P [u32 Next [shift-left [- P 1] 2]]]]]))]))
+       (append (probe-loop Probe Values Table Mask Q Stride (equal-keys Tuples Q Keys Values) [[exit Probe]])
+         [[word Head [bit-and (protect E) (mask)]]
+          | (append (if (= Source old)
+                        [[while (native-label "skip") [> P (old-param Slot)]
+                           [word P [u32 Next [shift-left [- P 1] 2]]]]]
+                        [])
+                    (chain-body Steps Ctx Env Level Outer Pending Head Cols [P Q Stride Next]))])))
+
+(define walk-chain
+  [P Q Stride Next] Body
+  -> [[while (native-label "chain") [> P 0]
+        [word Q [* [- P 1] Stride]]
+        [do | Body]
+        [word P [u32 Next [shift-left [- P 1] 2]]]]])
+
+\\ If the next lookup uses a variable already bound before this chain, probe it once.
+\\ Either miss skips both walks. Restart the inner walk at its saved head for every outer
+\\ match, preserving tuple order. Only delay a walk with no column tests to perform.
+(define chain-body
+  [[lookup Rel all [K] [[var V]] [[bind W J]]] | Steps] Ctx Env Level Outer [] Head [Bound []] Loop
+  -> [[when [> Head 0]
+        | (native-chain Rel all (relation-slot Rel (hd Ctx)) [K] [(tl (assoc V Env))] [[bind W J]]
+                        Steps Ctx Bound (+ Level 1) Outer Loop)]]
+     where (and (not (empty? (assoc V Env))) (not (equivalence? Rel)))
+  Steps Ctx Env Level Outer Pending Head [Bound Checks] [P Q Stride Next]
+  -> (let Walk (walk-chain [P Q Stride Next]
+                 (guarded Checks (native-steps Steps Ctx Bound (+ Level 1) Outer)))
+       (if (= Pending []) Walk
+           [[when [> Head 0] | (walk-chain Pending [[word P Head] | Walk])]])))
 
 \\ Whether this isolate owns the tuple at B in Tuples, as gen-scan tests it in KL.
 (define owner-test
@@ -2815,7 +2832,7 @@
                 | (Check [u32 Tuples [+ (protect Pe) (* 4 (length Keys))]] [exit Block] [exit Probe])]]
             [word (protect Ki) [bit-and [+ (protect Ki) 1] [u64 Meta 8]]]]
           | (native-store Slot Stride Values Again (native-label "insert")
-              [[u64! KTab [shift-left (protect Ki) 3] [bit-or [shift-left (protect Kfp) 32] [+ (protect Count) 1]]]]
+              [[u64! KTab [shift-left (protect Ki) 3] [bit-or [shift-left (protect Kfp) 32] [+ (protect E) 1]]]]
               [])]]))
 
 \\ What a kernel with no room returns: where to start again from, plus one.
@@ -2824,23 +2841,25 @@
 
 \\ Adds the tuple of these values to the relation in Slot if it is not there, in a loop named Loop,
 \\ which runs Added or Found before it leaves, or returns Again if there is no room.
+\\ On a miss reuse the empty entry E for the tuple count, freeing a register for a saved chain
+\\ head. Added reads the previous count from E and Found reads the matching entry.
 (define native-store
   Slot Stride Values Again Loop Added Found
   -> (let Tuples (tuples-param Slot)
           Table (param (word-name "Tab" Slot) [<-address (record-form Slot) 3])
           Meta (param (word-name "Meta" Slot) [<-address (record-form Slot) 4])
-       [[word (protect Count) [u64 Meta 0]]
-        [u64! Meta 24 [+ [u64 Meta 24] 1]]
+       [[u64! Meta 24 [+ [u64 Meta 24] 1]]
         [word (protect Fp) [shift-right (hash-form Values) 32]]
         [word (protect I) [bit-and (protect Fp) [u64 Meta 8]]]
         [while Loop true
           [word (protect E) [u64 Table [shift-left (protect I) 3]]]
           [when [= (protect E) 0]
-            [unless [< (protect Count) [u64 Meta 16]] [return-word Again]]
-            [u64! Table [shift-left (protect I) 3] [bit-or [shift-left (protect Fp) 32] [+ (protect Count) 1]]]
-            [word (protect Pe) [* (protect Count) Stride]]
+            [word (protect E) [u64 Meta 0]]
+            [unless [< (protect E) [u64 Meta 16]] [return-word Again]]
+            [u64! Table [shift-left (protect I) 3] [bit-or [shift-left (protect Fp) 32] [+ (protect E) 1]]]
+            [word (protect Pe) [* (protect E) Stride]]
             [do | (store-values Tuples Values 0)]
-            [u64! Meta 0 [+ (protect Count) 1]]
+            [u64! Meta 0 [+ (protect E) 1]]
             | (append Added [[exit Loop]])]
           [when [= [shift-right (protect E) 32] (protect Fp)]
             [word (protect Pe) [* [- [bit-and (protect E) (mask)] 1] Stride]]
@@ -3411,17 +3430,16 @@
 
 \\ Each index these steps look up, started if this run has not used it.
 (define prepare
-  [] _ -> true
-  [Step | Steps] [Name Relations Constants S]
-  -> (let Run [Name Relations Constants S]
-          Index (step-index Step Relations)
+  [] _ _ -> true
+  [Step | Steps] Relations Run
+  -> (let Index (step-index Step Relations)
        (do (if (= Index none) skip (use-index (hd Index) (hd (tl Index)) Run))
-           (prepare Steps Run))))
+           (prepare Steps Relations Run))))
 
 \\ A closure of an index's kernel, for calling it from here.
 (define index-function
   N Keys
-  -> (let Name (intern (cn "datalog.indexer." (str (kernel-name "datalog.k.index." N Keys))))
+  -> (let Name (kernel-name "datalog.indexer." N Keys)
           F (prepared (value *kernels*) Name)
        (if (and (= F []) (shen-jit.builder?))
            (made (value *kernels*) Name [a b c d e f]
@@ -3438,8 +3456,9 @@
        keys <- 0))
 
 (define use-index
-  Rel Keys [Name Relations Constants S]
-  -> (let Run [Name Relations Constants S]
+  Rel Keys Run
+  -> (let Name (hd Run)
+          Relations (hd (tl Run))
           _ (put Name indexes (add-index Rel Keys (get Name indexes)))
           Slot (index-slot Rel Keys (get Name indexes))
           Rec (run-relation Rel Run)
@@ -3451,10 +3470,12 @@
                      (index-range Rec I 0 (<-address Rec 6))))))
 
 (define steps-function
-  Steps [Name Relations Constants S]
-  -> (let Run [Name Relations Constants S]
+  Steps Run
+  -> (let Name (hd Run)
+          Relations (hd (tl Run))
+          Constants (hd (tl (tl Run)))
           _ (set *equivalences* (nth 8 (datalog.program Name)))
-          _ (prepare Steps Run)
+          _ (prepare Steps Relations Run)
           _ (set *plans* (+ 1 (value *plans*)))
        (compiled Name Steps Relations Constants)))
 

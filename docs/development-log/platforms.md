@@ -455,3 +455,22 @@ This checked for crashes and unexpected errors, not semantic agreement.
 The star matcher handles an inner span of the other width. Arbitrary
 delimiter nesting, Unicode flanking rules and full GFM remain outside
 the subset.
+
+## Simplifying the native guide generator (2026-12-13, Apple M3 Max, macOS arm64)
+
+Register headings and anchors while reading each source. Check topic
+aliases while building the sidebar. Share the text outside fences between
+validation and search, and use byte spans for trimming and keyword scans.
+The Markdown module and tool together went from 817 to 787 lines.
+
+Keep raw backtick matching for compatibility. After a one-byte span the
+Python pattern can pair the closing backtick with the next opening one.
+Taking only parsed code spans changed keywords in 71 of 390 entries.
+
+Compared with the version after the Markdown combination tests, median
+wall time for the built tool fell from 80.4 to 76.5 ms over nine
+interleaved pairs after one warm-up each. This includes checking the
+sources and writing the pages. Median indexing fell from 7.1 to 2.3 ms,
+including the benefit of reusing text prepared during checks. Rendering
+rose from 12.1 to 14.0 ms. The native output matched the previous
+version byte for byte across the full guide.

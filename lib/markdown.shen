@@ -73,16 +73,15 @@
   S P R -> (if (= (find S 0 P) (size S)) S
                (join R (split S P))))
 
-(define left
-  S I -> (if (element? (byte S I) [32 9 10 13]) (left S (+ I 1)) I))
+(define indent
+  S -> (bytes.span S 0 (size S) (bytes.class [9 10 13 32])))
 
 (define trim-end
-  S I -> (if (and (> I 0) (element? (byte S (- I 1)) [32 9 10 13]))
-             (trim-end S (- I 1)) I))
+  S -> (bytes.span-back S 0 (size S) (bytes.class [9 10 13 32])))
 
 (define trim
-  S -> (let J (trim-end S (size S))
-         (if (= J 0) "" (part S (left S 0) J))))
+  S -> (let I (indent S)
+         (if (= I (size S)) "" (part S I (trim-end S)))))
 
 (define plain
   Nodes -> (join "" (map (function text) Nodes)))
@@ -207,15 +206,12 @@
   _ -> [])
 
 (define blank?
-  S -> (= (left S 0) (size S)))
+  S -> (= (indent S) (size S)))
 
 (define heading-text
-  S -> (let End (past-hashes S (size S))
+  S -> (let End (bytes.span-back S 0 (size S) (bytes.class ["#"]))
          (if (or (= End 0) (element? (byte S (- End 1)) [32 9]))
              (trim (part S 0 End)) S)))
-
-(define past-hashes
-  S N -> (if (and (> N 0) (= (byte S (- N 1)) 35)) (past-hashes S (- N 1)) N))
 
 (define unsupported?
   S -> (or (starts? S "> ") (starts? S "+ ") (starts? S "~~~")
@@ -275,7 +271,7 @@
          Gap (and (not Fenced) (not (blank? Line)) (blank? (hd Lines)))
          Next (if Fenced (not (end-fence? Line)) (starts? Line "```"))
       (items [K N] Rest [Line | Lines] Items (or Loose Gap) Next Acc))
-    where (>= (left S 0) N)
+    where (>= (indent S) N)
   M [S | Rest] Lines Items Loose Fenced Acc ->
     (items M Rest ["" | Lines] Items Loose Fenced Acc) where (blank? S)
   M [S | Rest] Lines Items Loose _ Acc ->
@@ -285,7 +281,7 @@
     (blocks Rest [[Kind Loose (reverse [(blocks (reverse Lines) []) | Items])] | Acc]))
 
 (define fields
-  S -> (let N (trim-end S (size S))
+  S -> (let N (trim-end S)
          (if (and (> N 1) (starts? S "|") (= (byte S (- N 1)) 124))
              (columns S 1 1 (- N 1) [])
              (error "markdown: expected pipe table row, got ~A" S))))
@@ -300,10 +296,10 @@
                 (columns S (+ J 1) (+ J 1) End [Cell | Acc]))))))
 
 (define align
-  S -> default where (and (starts? S "-") (= (replace S "-" "") ""))
-  S -> right where (and (starts? S "-") (= (replace S "-" "") ":")
-                        (= (byte S (- (size S) 1)) 58))
-  S -> (error "markdown: unsupported alignment ~A" S))
+  S -> (let N (bytes.span S 0 (size S) (bytes.class ["-"]))
+         (cases (and (> N 0) (= N (size S))) default
+                (and (> N 0) (= (drop S N) ":")) right
+                true (error "markdown: unsupported alignment ~A" S))))
 
 (define cells
   S -> (map (function inlines) (fields S)))

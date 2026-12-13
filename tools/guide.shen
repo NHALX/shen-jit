@@ -25,8 +25,8 @@
 (define cat
   Ss -> (md.join "" Ss))
 
-(define lookup-or
-  D K Default -> (trap-error (shen.<-dict D K) (/. E Default)))
+(define lookup
+  D K -> (trap-error (shen.<-dict D K) (/. E false)))
 
 (define esc
   S -> (md.replace (md.replace (md.replace S "&" "&amp;") "<" "&lt;") ">" "&gt;"))
@@ -58,7 +58,7 @@
 
 (define unique
   D Base N -> (let Id (if (= N 0) Base (cat [Base "-" (str N)]))
-                (if (lookup-or D Id false) (unique D Base (+ N 1))
+                (if (lookup D Id) (unique D Base (+ N 1))
                     (do (shen.dict-> D Id true) Id))))
 
 (define number-heading
@@ -69,17 +69,25 @@
   _ Block -> Block)
 
 (define page
-  Path -> (let S (md.replace (read-text Path) "c#13;c#10;" "c#10;")
-               D (shen.dict 64)
-               Blocks (map (number-heading D) (md.parse S))
-               _ (anchors D Blocks)
-            [Path D Blocks S]))
+  Pages Published Path ->
+    (let S (md.replace (read-text Path) "c#13;c#10;" "c#10;")
+         Ids (shen.dict 64)
+         Blocks (map (number-heading Ids) (md.parse S))
+         _ (anchors Ids Blocks)
+         _ (if Published (hide-title Path Ids Blocks) true)
+         _ (shen.dict-> Pages Path Ids)
+      [Path Blocks S]))
+
+\\ The title reserves its slug for duplicate numbering but is not a section.
+(define hide-title
+  _ Ids [[heading 1 _ Id] | _] -> (shen.dict-> Ids Id false)
+  Path _ _ -> (error "guide: missing title in ~A" Path))
 
 (define blocks
-  [_ _ Blocks _] -> Blocks)
+  [_ Blocks _] -> Blocks)
 
 (define source
-  [_ _ _ S] -> S)
+  [_ _ S] -> S)
 
 (define base
   Path -> (if (md.starts? Path "docs/") (md.part Path 5 (- (md.size Path) 3))
@@ -90,18 +98,21 @@
   Base -> (cn Base ".html"))
 
 (define catalog
-  [[heading 2 Title _] [ul _ Items] | Rest] D ->
-    [[(md.plain Title) (map (topic D) Items)] | (catalog Rest D)]
-  [[heading 2 _ _] | _] _ -> (error "guide: expected topic list")
-  [_ | Rest] D -> (catalog Rest D)
-  [] _ -> [])
+  [[heading 2 Title _] [ul _ Items] | Rest] Names Pages ->
+    [[(md.plain Title) (map (topic Names Pages) Items)] | (catalog Rest Names Pages)]
+  [[heading 2 _ _] | _] _ _ -> (error "guide: expected topic list")
+  [[ul | _] | _] _ _ -> (error "guide: expected topic group heading")
+  [_ | Rest] Names Pages -> (catalog Rest Names Pages)
+  [] _ _ -> [])
 
 (define topic
-  D [[para [[link Label Path] | _]] | _] ->
-    (let Full (cn "docs/" Path) Title (md.plain Label)
-      (if (not (= (lookup-or D Full false) false)) (error "guide: duplicate ~A" Path)
-          (do (shen.dict-> D Full Title) [(base Full) Title])))
-  _ X -> (error "guide: invalid topic ~A" X))
+  Names Pages [[para [[link Label Path] | Tail]] | _] ->
+    (let Full (cn "docs/" Path) Title (md.plain Label) Ids (lookup Pages Full)
+      (cases (= Ids false) (error "guide: unknown topic ~A" Path)
+             (= (lookup Names Full) false)
+               (do (aliases Ids Path Tail) (shen.dict-> Names Full Title) [(base Full) Title])
+             true (error "guide: duplicate ~A" Path)))
+  _ _ X -> (error "guide: invalid topic ~A" X))
 
 (define nav-item
   Current [Base Title] ->
@@ -142,19 +153,18 @@
                   true (safe S (+ I 1)))))
 
 (define render-link
-  [From Names Pages] T Xs Url ->
+  [From Names Published] T Xs Url ->
     (let I (md.find Url 0 "#")
          Path (md.part Url 0 I)
          Frag (md.drop Url I)
          Full (local From Path)
-         Ids (lookup-or Pages Full false)
-         Title (lookup-or Names Full false)
+         Title (lookup Names Full)
          Label (md.plain Xs)
          Target (cases (or (= Full false) (= Path "")) Url
-                       (not (= Ids false)) (cn (page-file (base Full)) Frag)
+                       (lookup Published Full) (cn (page-file (base Full)) Frag)
                        true (cat [(repo) Full Frag]))
          Text (if (and (not (= Title false)) (or (= Label Full) (= Label (md.drop Full 5))))
-                  (esc Title) (inlines [From Names Pages] T Xs))
+                  (esc Title) (inlines [From Names Published] T Xs))
       (cat ["<a href=c#34;" (attr Target) "c#34;>" Text "</a>"])))
 
 (define inlines
@@ -272,10 +282,10 @@
     (cn (if On (cn S (shen.<-dict Vars Key)) "") (template Rest Vars [On | Stack])))
 
 (define render
-  Template Groups Names Pages [Path _ [[heading 1 Title _] | Bs] _] ->
+  Template Groups Names Published [Path [[heading 1 Title _] | Bs] _] ->
     (let Base (base Path)
          Current (if (md.starts? Path "example-apps/") "examples" Base)
-         C [Path Names Pages]
+         C [Path Names Published]
          Toc (toc C Bs)
          Vars (shen.dict 12)
          _ (shen.dict-> Vars "" "$")
@@ -285,25 +295,17 @@
          _ (shen.dict-> Vars "table-of-contents" (if (= Toc "") "" (tag "ul" Toc)))
          _ (shen.dict-> Vars "navigation" (md.join "c#10;" (map (group Current) Groups)))
          _ (shen.dict-> Vars "body" (md.join "c#10;" (body C [] Bs)))
-      [(page-file Base) (template Template Vars [true])])
-  _ _ _ _ [Path | _] -> (error "guide: missing title in ~A" Path))
+      [(page-file Base) (template Template Vars [true])]))
 
-\\ Search intentionally matches the existing raw-backtick scan. If a span
-\\ is outside 2..48 characters its closing tick can start the next match.
-\\ Work from the same input and numbered headings as the page.
-(define strip
-  [] -> []
-  [X | Xs] -> (strip Xs) where (element? X (explode "()[]{}.,;:'c#34;"))
-  Xs -> Xs)
-
+\\ Match the Python indexer's raw backtick pairs. After a rejected span,
+\\ its closing tick may open the next match, even in ordinary prose.
+\\ The first token ends at a space, tab or newline. Strip punctuation at both ends.
 (define token
-  S -> (let First (first (explode (md.trim S)) [])
-         (cat (reverse (strip (reverse (strip First)))))))
-
-(define first
-  [] Acc -> (reverse Acc)
-  [X | _] Acc -> (reverse Acc) where (element? X [" " "c#9;" "c#10;"])
-  [X | Xs] Acc -> (first Xs [X | Acc]))
+  Text -> (let S (md.trim Text)
+               End (bytes.span S 0 (md.size S) (bytes.class [[0 8] [11 31] [33 255]]))
+               Punctuation (bytes.class ["()[]{}.,;:'c#34;"])
+               I (bytes.span S 0 End Punctuation)
+            (md.part S I (bytes.span-back S I End Punctuation))))
 
 (define terms
   _ _ 24 Acc -> (reverse Acc)
@@ -319,62 +321,45 @@
   [] _ _ Acc -> (reverse Acc))
 
 (define entry
-  Page Url Title Prefix Lines ->
-    (let Text (md.join "c#10;" (reverse Lines))
+  Page Url Title Prefix Section ->
+    (let Text (md.drop Section (md.find Section 0 "c#10;"))
          Terms (terms (tl (md.split Text "`")) [] 0 [])
          K (md.trim (cn Prefix (md.join " " Terms)))
          Fields [["u" Url] ["p" Page] ["t" Title]]
       [object | (if (= K "") Fields (append Fields [["k" K]]))]))
 
-(define headings
-  [] -> []
-  [[heading 1 _ _] | _] -> (error "guide: second level-one heading")
-  [[heading N Xs Id] | Rest] -> [[(md.plain Xs) Id] | (headings Rest)]
-  [_ | Rest] -> (headings Rest))
-
+\\ Pair raw sections with the numbered headings that supply their targets.
 (define sections
-  Page File Url Title Prefix [] [] Lines -> [(entry Page Url Title Prefix Lines)]
-  Page File Url Title Prefix [[Next Id] | Hs] [S | Ss] Lines ->
-    [(entry Page Url Title Prefix Lines) |
-     (sections Page File (cat [File "#" Id]) Next "" Hs Ss [])] where (md.starts? S "#")
-  Page File Url Title Prefix Hs [S | Ss] Lines ->
-    (sections Page File Url Title Prefix Hs Ss [S | Lines]))
+  _ _ [] [] -> []
+  _ _ [[heading 1 _ _] | _] _ -> (error "guide: second level-one heading")
+  Page File [[heading _ Xs Id] | Bs] [S | Ss] ->
+    [(entry Page (cat [File "#" Id]) (md.plain Xs) "" S) | (sections Page File Bs Ss)]
+  _ _ [[heading | _] | _] [] -> (error "guide: missing search section")
+  _ _ [] _ -> (error "guide: extra search section")
+  Page File [_ | Bs] Ss -> (sections Page File Bs Ss))
 
 (define unfenced
   [S _ | Rest] -> [S | (unfenced Rest)]
   [S] -> [S])
 
 (define index
-  [Path _ [[heading 1 Xs _] | Bs] Source] ->
+  [Path [[heading 1 Xs _] | Bs] Text] ->
     (let Page (md.plain Xs)
          Base (base Path)
          File (page-file Base)
-         Lines (md.split (cat (unfenced (md.split Source "```"))) "c#10;")
-      (sections Page File File Page (cn Base " ") (headings Bs) (tl Lines) [])))
-
-(define flatten-entries
-  [] -> []
-  [Xs | Rest] -> (append Xs (flatten-entries Rest)))
+         Parts (md.split (md.trim Text) "c#10;#")
+      [(entry Page File Page (cn Base " ") (hd Parts)) | (sections Page File Bs (tl Parts))]))
 
 (define search
-  Docs -> (cat ["window.SHEN_JIT_SEARCH=" (json.stringify (flatten-entries (map (function index) Docs)) []) ";c#10;"]))
+  Docs -> (cat ["window.SHEN_JIT_SEARCH=" (json.stringify (mapcan (function index) Docs) []) ";c#10;"]))
 
 (define save-page
   Dir [File S] -> (write (cn Dir File) S))
 
-\\ The title reserves its slug for duplicate numbering but is not a section.
-(define register-rendered
-  D [Path Ids [[heading 1 _ Id] | _] _] ->
-    (do (shen.dict-> Ids Id false) (shen.dict-> D Path Ids))
-  _ [Path | _] -> (error "guide: missing title in ~A" Path))
-
-(define register
-  D [Path Ids _ _] -> (shen.dict-> D Path Ids))
-
 \\ Checks on the source tree. Keep the independent Python checks as an
 \\ oracle while this is experimental. Auxiliary pages are never rendered.
 (define anchors
-  D [anchor Id _] -> (if (lookup-or D Id false) (error "guide: duplicate anchor ~A" Id)
+  D [anchor Id _] -> (if (lookup D Id) (error "guide: duplicate anchor ~A" Id)
                          (shen.dict-> D Id true))
   D [pre _ _] -> true
   D [X | Xs] -> (do (anchors D X) (anchors D Xs))
@@ -382,32 +367,22 @@
 
 (define aliases
   Ids Path [[anchor Id "section-link"] | Rest] ->
-    (if (lookup-or Ids Id false) (aliases Ids Path Rest)
+    (if (lookup Ids Id) (aliases Ids Path Rest)
         (error "guide: no bookmark ~A in ~A" Id Path))
   Ids Path [_ | Rest] -> (aliases Ids Path Rest)
   _ _ [] -> true)
-
-(define check-topic
-  Pages [[para [[link _ Path] | Tail]] | _] ->
-    (let Ids (lookup-or Pages (cn "docs/" Path) false)
-      (if (= Ids false) (error "guide: unknown topic ~A" Path)
-          (aliases Ids Path Tail))))
-
-(define check-group
-  Pages [ul _ Items] -> (map (check-topic Pages) Items)
-  _ _ -> true)
 
 (define check-link
   From Pages Url ->
     (let _ (safe Url 0)
          I (md.find Url 0 "#")
          Full (local From (md.part Url 0 I))
-         Ids (lookup-or Pages Full false)
+         Ids (lookup Pages Full)
       (cases (= Full false) true
              (< (md.find Full 0 ":") (md.size Full)) (error "~A: unsupported URL ~A" From Url)
              (= Ids false) (if (ok Full (fs.exists? Full)) true (error "~A: missing ~A" From Url))
              (>= (+ I 1) (md.size Url)) true
-             (lookup-or Ids (md.drop Url (+ I 1)) false) true
+             (lookup Ids (md.drop Url (+ I 1))) true
              true (error "~A: broken fragment ~A" From Url))))
 
 (define links
@@ -420,22 +395,22 @@
   S P -> (< (md.find S 0 P) (md.size S)))
 
 (define check-page
-  Names Pages [P _ Blocks S] ->
+  Names Pages [P Blocks S] ->
     (let Text (cat (unfenced (md.split S "```")))
-      (cases (and (md.starts? P "docs/") (not (= P "docs/guide.md")) (= (lookup-or Names P false) false))
+      (cases (and (md.starts? P "docs/") (not (= P "docs/guide.md")) (= (lookup Names P) false))
                (error "guide: unlisted topic ~A" P)
              (or (contains? Text "development-log.md") (contains? Text "development-log/")
                  (contains? Text "overrides.md")) (error "guide: private document mentioned in ~A" P)
-             true (links P Pages Blocks))))
+             true (do (links P Pages Blocks) [P Blocks Text]))))
 
 (define check-extra
-  Index Pages [P _ Blocks _] ->
+  Index Pages [P Blocks _] ->
     (if (and (md.starts? P "docs/development-log/")
              (not (contains? Index (cat ["](" (md.drop P 5) ")"]))))
         (error "guide: log index missing ~A" P) (links P Pages Blocks)))
 
 (define coverage
-  [P _ _ S] -> (if (md.starts? P "docs/") S ""))
+  [P _ S] -> (if (md.starts? P "docs/") S ""))
 
 (define check-module
   Text Info Depth ->
@@ -448,28 +423,27 @@
           continue)))
 
 (define check
-  Docs Extra Names ->
-    (let Pages (shen.dict 128)
-         _ (map (register Pages) (append Docs Extra))
-         _ (map (check-page Names Pages) Docs)
-         _ (map (check-extra (source (hd Extra)) Pages) Extra)
+  Docs Extra Names Pages ->
+    (let _ (map (check-extra (source (hd Extra)) Pages) Extra)
          Text (md.join "c#10;" (map (function coverage) Docs))
-      (ok "lib" (fs.walk "lib" [] (check-module Text)))))
+         _ (ok "lib" (fs.walk "lib" [] (check-module Text)))
+      (map (check-page Names Pages) Docs)))
 
 (define generate
   Dir Paths Other ->
     (let Start (get-time unix)
          Template (md.split (read-text "site/template.html") "$")
-         Docs (map (function page) Paths)
-         Parsed (get-time unix)
          Pages (shen.dict 128)
-         _ (map (register-rendered Pages) Docs)
+         Sources (map (page Pages true) Paths)
+         Parsed (get-time unix)
          Names (shen.dict 128)
-         Groups (catalog (blocks (hd Docs)) Names)
-         _ (map (check-group Pages) (blocks (hd Docs)))
-         _ (check Docs (map (function page) Other) Names)
+         Groups (catalog (blocks (hd Sources)) Names Pages)
+         Extra (map (page Pages false) Other)
+         Docs (check Sources Extra Names Pages)
          Checked (get-time unix)
-         Html (map (render Template Groups Names Pages) Docs)
+         Published (shen.dict 128)
+         _ (map (/. Path (shen.dict-> Published Path true)) Paths)
+         Html (map (render Template Groups Names Published) Docs)
          Rendered (get-time unix)
          Index (search Docs)
          Indexed (get-time unix)

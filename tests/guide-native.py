@@ -172,11 +172,13 @@ def fixtures(root):
     tool = Path("build/guide-tool" + (".exe" if os.name == "nt" else "")).resolve()
     (root / "docs/development-log.md").write_text("# History\n")
 
+    (root / "README.md").write_text("# Project\n")
+
     def run(topic=TOPIC, catalog=CATALOG, error=None):
         (root / "docs/guide.md").write_text(catalog, encoding="utf-8")
         (root / "docs/topic.md").write_text(topic, encoding="utf-8")
         p = subprocess.run([tool, "docs/guide.md", "docs/topic.md", "--check",
-                            "docs/development-log.md"], cwd=root, timeout=10,
+                            "docs/development-log.md", "README.md"], cwd=root, timeout=10,
                            encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if error is None:
             assert p.returncode == 0, p.stdout
@@ -193,6 +195,19 @@ def fixtures(root):
                    'class="c">\\\\ &lt;unsafe&gt;', 'class="p">(12+)', 'class="o">&amp;'):
         assert marker in html, marker
     assert index(out)[-1]["u"] == "topic.html#a--b-1"
+    # A checked source can supply a fragment without having an HTML page.
+    run(TOPIC + "\n[Home](../README.md#project)\n")
+    assert 'href="https://github.com/tizoc/shen-jit/blob/main/README.md#project"' in (
+        out / "topic.html").read_text(encoding="utf-8")
+    run(TOPIC + "\n[Home](../README.md#missing)\n", error="broken fragment")
+    run(catalog=CATALOG.replace("topic.md", "unknown.md"), error="unknown topic")
+    run(catalog="# Guide\n", error="unlisted topic")
+
+    # Like the Python regex, a rejected one-byte span leaves its closing
+    # backtick available to start the next match.
+    run(TOPIC + "\n## Search\n\n`x` between `alpha` and `Beta`\n"
+        "\n```text\n## Hidden\n`ignored`\n```\n")
+    assert index(out)[-1]["k"] == "between and"
     differential(root, run)
     for fragment, reason in (
         ("[label](https://example.org/a(b)", "unterminated link"),

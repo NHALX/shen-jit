@@ -474,3 +474,71 @@ sources and writing the pages. Median indexing fell from 7.1 to 2.3 ms,
 including the benefit of reusing text prepared during checks. Rendering
 rose from 12.1 to 14.0 ms. The native output matched the previous
 version byte for byte across the full guide.
+
+## Guide evaluation and migration plan (2026-12-13)
+
+**Decision.** Keep Pandoc for publication and source archives. Use the
+closed Shen generator for local previews and as a candidate tested against
+that pipeline. The rebuild advantage is useful when editing. A fresh
+Pages job would also have to build Shen/JIT and its filesystem adapter
+or obtain a trusted matching binary. The bootstrap host alone cannot
+build this tool. Neither release consumers nor authors need a new format.
+
+**Compatibility.** On this revision all 66 pages, 390 search entries and
+274 generated cases agreed on macOS arm64 and Linux and Windows x86-64.
+For the last two, compare the native results with the Pandoc site shipped
+in the test archive and the case page generated on macOS from the same
+fixture catalog. Chrome on macOS checked 126 tables at eight widths,
+132 layouts, ten screenshots, offline search, bookmarks and a Pages
+subpath. The two sites including assets were 2,248,213 bytes from
+Pandoc and 2,241,152 bytes from Shen.
+
+The corpus does not establish equivalence for future edits. In a separate
+one-paragraph trial for each construct, the following inputs were accepted
+with different results. A plain paragraph matched. Block quotes, images
+and strikethrough stopped generation with an error.
+
+| Source | Pandoc | Native |
+| --- | --- | --- |
+| `_word_` | Emphasis | Literal underscores |
+| `A &amp; B` | One ampersand | Visible entity spelling |
+| `www.example.org` | Clickable link | Plain text |
+| Two spaces before a newline | Hard line break | Space |
+| `## Árbol` | Fragment `#árbol` | Fragment `#Árbol` |
+
+**Cost of ownership.** The parser and generator now occupy 323 and 464
+lines, against 517 lines of Lua and Python plus Pandoc. The native tool
+adds no renderer dependency, but its maintainers own delimiter rules,
+escaping, heading and URL handling, template interpretation and the
+search indexer's unusual backtick pairing. Keep the Markdown module
+independent of the guide. Its block and inline trees are useful for
+bounded, trusted input. Before offering it as a wider library, narrow
+its exported byte helpers and separate parse errors from presentation.
+The current checks inspect the parsed documents. The independent raw
+source and generated HTML checks can still catch errors shared by the
+parser, renderer and indexer.
+
+**Migration sequence.**
+
+1. Keep `make guide-native` optional. On changes to the guide, template,
+   parser or renderer, run `make test-guide-native` and both browser
+   comparisons alongside the publishing build. Start in a job that
+   already builds the runtime. Keep guide-only jobs lightweight.
+2. Add each observed difference to the differential cases. Match it or
+   report the unsupported input with its source location. Check the final
+   HTML for duplicate IDs, broken links, sidebar coverage and unresolved
+   search targets independently of the generator. Keep Python checks
+   until equivalent coverage is demonstrated with deliberately broken
+   output.
+3. After a release cycle of agreement on real edits, test a clean Pages
+   build and an unpacked source distribution with a pinned generator or a
+   reproducible source build. Verify that static builds still consume the
+   pre-rendered guide. Switch publication and archive production separately
+   only after those checks pass. Retain the Pandoc build as the rollback
+   path until both have shipped successfully.
+
+If maintaining the syntax subset becomes the main cost, keep Pandoc's
+GFM reader and try its JSON tree as input to the Shen renderer. That
+would retain a Pandoc dependency, require a tree adapter and still need
+source text for exact search compatibility. This option has not been
+benchmarked. It offers little immediate benefit over the working filter.

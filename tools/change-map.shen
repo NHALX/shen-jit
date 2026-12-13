@@ -278,7 +278,8 @@
   S [_ | Uses] Len Best -> (longest-use S Uses Len Best))
 
 (define dict-get
-  Dict Key Default -> (trap-error (shen.<-dict Dict Key) (/. E Default)))
+  Dict Key Default -> (let Entry (shen-jit.dict-find Dict Key)
+                       (if (cons? Entry) (tl Entry) Default)))
 
 (define push
   Dict Key X -> (shen.dict-> Dict Key [X | (dict-get Dict Key [])]))
@@ -325,18 +326,21 @@
 \\ and value read; every other symbol; and "HEAD/N" for each head given N arguments.
 
 (define facts
-  Form Scope -> (let F (body-facts Form Scope) C (bound-name Form) N (bound-arity Form)
-                  (cases (= C "") F
-                         (= N none) (add 3 (cn "binds " C) (add 0 C F))
-                         true (add 4 (make-string "~A/~A" C N) (add 3 (cn "binds " C) (add 0 C F))))))
+  Form Scope -> (let F (body-facts Form Scope) C (bound-name Form)
+                  (if (= C "") F (binding-facts F C (bound-arity Form)))))
+
+(define binding-facts
+  [Calls Writes Reads Mentions Arities] C N ->
+    [[C | Calls] Writes Reads [(cn "binds " C) | Mentions]
+     (if (= N none) Arities [(make-string "~A/~A" C N) | Arities])])
 
 (define body-facts
-  [Head _ _ Body] Scope -> (map (fn dedupe) (walk Body Scope [[] [] [] [] []])) where (defun? Head)
+  [Head _ _ Body] Scope -> (finish-facts (walk Body Scope (new-facts))) where (defun? Head)
   [Head _ | Rest] Scope -> [(printers Rest Scope) [] [] [] []] where (and (symbol? Head) (= (str Head) "defstruct"))
-  [Head _ | Rules] Scope -> (map (fn dedupe) (walk-list (side-conditions Rules) Scope [[] [] [] [] []]))
+  [Head _ | Rules] Scope -> (finish-facts (walk-list (side-conditions Rules) Scope (new-facts)))
     where (and (symbol? Head) (= (str Head) "datatype"))
   [Head | _] _ -> [[] [] [] [] []] where (and (symbol? Head) (= (str Head) "declare"))
-  [_ _ | Body] Scope -> (map (fn dedupe) (walk-list (past-signature Body) Scope [[] [] [] [] []]))
+  [_ _ | Body] Scope -> (finish-facts (walk-list (past-signature Body) Scope (new-facts)))
   _ _ -> [[] [] [] [] []])
 
 (define defun?
@@ -418,12 +422,15 @@
   "function" [F | _] Scope Acc -> (add 0 (qualify F Scope) Acc) where (symbol? F)
   Q _ _ Acc -> (add 0 Q Acc))
 
+\\ The walk owns its five buckets. Publish only the lists, in record order.
+(define new-facts
+  -> (shen-jit.filled-vector 5 []))
+
 (define add
-  0 X [A B C D E] -> [[X | A] B C D E]
-  1 X [A B C D E] -> [A [X | B] C D E]
-  2 X [A B C D E] -> [A B [X | C] D E]
-  3 X [A B C D E] -> [A B C [X | D] E]
-  4 X [A B C D E] -> [A B C D [X | E]])
+  I X Buckets -> (address-> Buckets I [X | (<-address Buckets I)]))
+
+(define finish-facts
+  Buckets -> (map (/. I (dedupe (<-address Buckets I))) [0 1 2 3 4]))
 
 \\ Records: [Key Kind Name File Area Facts Interface], one a top-level form, Area the module shown, or the
 \\ file's directory outside modules.
@@ -445,7 +452,7 @@
 
 \\ What a top-level form outside definitions does, its head included: (load ...), a test's check, a set.
 (define top-facts
-  Form Scope -> (map (fn dedupe) (walk Form Scope [[] [] [] [] []])))
+  Form Scope -> (finish-facts (walk Form Scope (new-facts))))
 
 \\ The top-level forms of a file with one head as one record, at the first, with all their facts: a
 \\ report describes a group by its key.
@@ -738,17 +745,17 @@
 \\ Which areas a call may resolve into: a module's, the modules it loads and the image's Shen code in
 \\ src/; another area's, itself and that, and a test's outside modules every area of Shen too, as the
 \\ script that runs it says what it loads, which may be a file of lib/ before it had a descriptor; a C
-\\ file's as c-reach says, by a revision's own descriptors: pairs "FROM|TO" in a dict, which its index
-\\ keeps.
+\\ file's as c-reach says, by a revision's own descriptors: a set of destinations per origin.
 (define reach
-  Modules Areas -> (let Reach (shen.dict 16384)
+  Modules Areas -> (let Reach (shen.dict 256)
                         Src (filter (/. A (and (starts-with? "src/" A) (not (c-file? A)))) Areas)
                         Shown (map (fn shown) Modules)
-                        _ (map (/. A (map (/. B (shen.dict-> Reach (make-string "~A|~A" A B) true))
-                                          (append [A] (if (c-file? A) [] Src) (reached-areas Modules A) (c-reach A Areas)
-                                                  (if (and (starts-with? "tests" A) (not (c-file? A)) (not (element? A Shown)))
-                                                      (filter (/. B (not (c-file? B))) Areas)
-                                                      []))))
+                        Shen (filter (/. A (not (c-file? A))) Areas)
+                        _ (map (/. A (let Extra (if (and (starts-with? "tests" A) (not (c-file? A))
+                                                        (not (element? A Shown))) Shen [])
+                                          Destinations (append [A] (if (c-file? A) [] Src)
+                                                               (reached-areas Modules A) (c-reach A Areas) Extra)
+                                       (shen.dict-> Reach A (key-set Destinations))))
                                Areas)
                      Reach))
 
@@ -768,7 +775,8 @@
                  (if (empty? Ms) [] (map (fn shown) (loads-closure Modules [(hd Ms)] [])))))
 
 (define may-call?
-  Ix From To -> (has? (ix-reach Ix) (make-string "~A|~A" From To)))
+  Ix From To -> (let Entry (shen-jit.dict-find (ix-reach Ix) From)
+                  (and (cons? Entry) (has? (tl Entry) To))))
 
 (define passed?
   Ix From M -> (and (any? (/. R (and (= (rec-kind R) "define") (may-call? Ix From (rec-area R))))
@@ -822,8 +830,14 @@
   Modules Loads -> (map (/. T (target Modules T (filter (/. L (= (hd L) T)) Loads)))
                         (dedupe (map (fn hd) Loads))))
 
+\\ Keep the first occurrence. For short lists, removing duplicates from
+\\ the tail costs less than setting up a dictionary.
+(define first-key?
+  Seen K -> (if (cons? (shen-jit.dict-find Seen K)) false (do (shen.dict-> Seen K true) true)))
+
 (define dedupe
   [] -> []
+  Xs -> (let Seen (shen.dict 16) (filter (/. X (first-key? Seen X)) Xs)) where (>= (length Xs) 8)
   [X | Xs] -> [X | (dedupe (remove X Xs))])
 
 (define target
@@ -1751,8 +1765,11 @@
                   Ms)))
 
 (define line-set
-  Text -> (let D (shen.dict 256)
-               _ (map (/. L (shen.dict-> D L true)) (significant-lines Text))
+  Text -> (key-set (significant-lines Text)))
+
+(define key-set
+  Keys -> (let D (shen.dict 256)
+               _ (map (/. K (shen.dict-> D K true)) Keys)
             D))
 
 (define significant-lines
@@ -3254,10 +3271,7 @@
   Dir Files -> (let Fns (mapcan (/. F (lowered-file Dir F)) Files)
                     Seen (shen.dict 8192)
                     _ (map (/. F (if (= (hd F) "typed tests") skip (shen.dict-> Seen (nth 2 F) true))) Fns)
-                 (filter (/. F (or (not (= (hd F) "typed tests")) (first-name? Seen (nth 2 F)))) Fns)))
-
-(define first-name?
-  Seen Name -> (if (cons? (shen-jit.dict-find Seen Name)) false (do (shen.dict-> Seen Name true) true)))
+                 (filter (/. F (or (not (= (hd F) "typed tests")) (first-key? Seen (nth 2 F)))) Fns)))
 
 \\ For each function of a file, [Corpus Name BaseCode HeadCode BaseForm HeadForm], each the text of its
 \\ line, "" where a side has none. Visit head names first, then base-only names. Index
@@ -3268,7 +3282,7 @@
                 BaseCode (Side "base" "sbc") HeadCode (Side "head" "sbc")
                 BaseForm (Side "base" "forms") HeadForm (Side "head" "forms")
                 Seen (shen.dict 512)
-                Names (filter (first-name? Seen) (append (map (fn hd) HeadCode) (map (fn hd) BaseCode)))
+                Names (filter (first-key? Seen) (append (map (fn hd) HeadCode) (map (fn hd) BaseCode)))
                 Lines (map (/. Ls (by-first (reverse Ls))) [BaseCode HeadCode BaseForm HeadForm])
              (map (/. N [Corpus N | (map (/. D (dict-get D N "")) Lines)]) Names)))
 

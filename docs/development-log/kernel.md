@@ -154,6 +154,41 @@ to 794 MiB. The savings came from pairs. Both reports matched byte for
 byte. Five timed runs per build gave little change in CPU time or peak
 RSS overall. The macOS development image grew by 960 bytes.
 
+### Macro, compiler and list traversal trials (2026-12-13)
+
+Tried walking the children of a source form directly, with the same
+left-to-right calls and bounded recursion as `map`. A second version
+reused a pair when both its head and its tail were unchanged. On a
+file containing 40,000 copies of `(f x y)`, sharing reduced peak RSS
+from 41 to 31 MiB on arm64 macOS and from 38 to 28 MiB on x86-64
+Linux. But a macro using `shen-jit.same?` to compare its argument with
+the original list returned true where the kernel returns false.
+
+Keeping fresh lists saved about 2 MiB reading the Datalog source on
+arm64. There was little benefit when loading the whole module. Also
+tried folding counts and unions directly over the children of compiler
+nodes, avoiding the list of intermediate results. In seven shuffled
+runs building `depends` closed, CPU went from 130 to 129 ms on arm64
+and 163 to 162 ms on x86-64 with the compiler change. Neither fresh-list
+walker changed that build time by as much as 2% on either machine.
+
+Two C primitives tried writing the result of `remove` or `reverse`
+directly into free space. They left the heap pointer alone and retried
+in Shen if space ran out. Medians of five shuffled runs, about four
+million input elements per process, including startup.
+
+| Workload | arm64 CPU (ms) | x86-64 CPU (ms) |
+| --- | ---: | ---: |
+| Remove, 4 with no match | 18.4 → 24.8 | 21.8 → 26.9 |
+| Remove, 4,096 with no match | 17.1 → 17.7 | 22.3 → 19.9 |
+| Reverse, 4 | 14.5 → 15.2 | 17.0 → 19.9 |
+| Reverse, 4,096 | 12.4 → 14.0 | 14.9 → 16.7 |
+
+Neither primitive helped both change maps. The full map used about
+10–13 MiB more peak RSS with the new `remove`. Kept the existing
+walkers and list operations. The [change map](change-map.md) could
+avoid repeated calls to `remove` in the first place.
+
 ## Prolog
 
 - **`shen-jit.deref` follows a chain inline** (2026-11-07, A/B against the build before). Past one step it called C, which THORN `ec` did 1.08 million times a run. Three lines more. Ryzen 5 5600X cycles, median of 9: `ec` 0.970, L 0.989, schubert 1.004, set 1.003, kernel suite 1.000, where each run's spread is 1% to 3%. Apple M3 Max, 11 rounds: `ec` 0.98, L 0.993 to 0.997, schubert and set about 1.00.

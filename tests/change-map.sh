@@ -76,6 +76,20 @@ SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -e "(set treesitter.*adapter-files* [\"$adapt
     -m tools/check-roots.shenmod \
     -e "(check-roots.facts \"$grammar\" [[\"$dir/large.c\" \"large.c\" true]] \"$dir/large.facts\")" > /dev/null
 SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -m tools/change-map.shenmod \
+    -e '(let R (change-map.reach [] ["a" "a|a" "a|a|a"]) Ix [[] [] [] [] [] [] [] R]
+           (if (and (change-map.may-call? Ix "a|a" "a|a")
+                    (not (change-map.may-call? Ix "a" "a|a|a"))
+                    (not (change-map.may-call? Ix "missing" "a")))
+               true (error "reachability mixed up area names")))' \
+    -e '(if (and (= (change-map.dedupe [a b a c b d e]) [a b c d e])
+                 (= (change-map.dedupe [a b a c b d e [x] [x] c]) [a b c d e [x]]))
+             true (error "dedupe lost first occurrence order"))' \
+    -e '(let Scope (change-map.no-scope)
+             First (change-map.top-facts [f [g x] [g x]] Scope)
+             Next (change-map.top-facts [h] Scope)
+           (if (and (= First [["g" "f"] [] [] ["x"] ["g/1" "f/2"]])
+                    (= Next [["h"] [] [] [] ["h/0"]]))
+               true (error "wrong facts after walking adjacent forms")))' \
     -e '(if (= (change-map.join "∷" ["" "é" "" "c#0;" ""]) "∷é∷∷c#0;∷") true (error "join lost bytes"))' \
     -e '(let Line "(12 3a (c#34;ac#92;c#34;bc#34;) x)" R (change-map.sbc-form Line 0 (shen-jit.bytes-length Line))
            (if (and (= (hd R) [12 "3a" [""] "x"]) (= (tl R) (shen-jit.bytes-length Line)))

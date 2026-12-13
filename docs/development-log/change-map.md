@@ -690,3 +690,42 @@ the escaped characters. Both cases fit now. The history pages and tool fingerpri
 the originals byte for byte. Using a buffer for every join saved about 2 ms computing the
 fingerprint but made little difference to rendering the pages in four rounds, so we left
 the other joins alone.
+
+## Allocating fewer lists and lookup keys (2026-12-13)
+
+The index now stores a set of destinations per origin. Each lookup
+used to build a string from the two names and a vertical bar. Apart
+from copying the names, that made a call from `a` to `a|a|a` look
+reachable whenever `a|a` could call itself. Missing dictionary keys
+now take the default directly through `shen-jit.dict-find`.
+
+Each walk has a private vector of five lists. Adding a fact updates
+one slot instead of rebuilding the five-element outer list. A record
+still receives ordinary lists in the same order. To keep the first
+occurrence of each key, lists of eight or more elements use a dictionary.
+Repeatedly removing the head from the tail worked well for short lists
+but copied a quadratic number of pairs for long lists of distinct keys.
+
+Separate arm64 allocation counts for the JIT-only and full reports
+showed the following effects. Each middle row starts from the baseline.
+
+| Version | JIT-only small allocations (MiB) | Full small allocations (MiB) |
+| --- | ---: | ---: |
+| Baseline | 385 | 473 |
+| Reachability sets | 368 | 456 |
+| Private fact buckets | 370 | 454 |
+| Direct lookup and deduplication | 344 | 427 |
+| All four changes | 314 | 392 |
+
+With direct lookup and deduplication alone, full-map peak RSS rose by
+about 15 MiB on each machine. With all four changes each map needed
+one fewer collection on arm64 and peak RSS fell on both machines.
+Medians of seven shuffled runs in fresh processes after warmup, on
+macOS arm64 and Linux x86-64. Timings cover reporting from saved inputs,
+excluding gathering the inputs. Each JSON report matched its baseline
+byte for byte.
+
+| Report | arm64 CPU (ms) | arm64 peak RSS (MiB) | x86-64 CPU (ms) | x86-64 peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| JIT-only | 362 → 339 | 186 → 160 | 468 → 439 | 189 → 163 |
+| Full | 471 → 447 | 220 → 201 | 594 → 568 | 217 → 194 |

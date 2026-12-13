@@ -1184,3 +1184,24 @@ The images alone shrank by 31% and 39%. Regular builds keep both dictionaries. I
 using the same explicit module path for both revisions, those executables grew by 2,232 and 2,560 bytes.
 The closed tests compare execution with inspection, including the properties retained in each image.
 The isolate test compares the generated forms before and after sharing.
+
+## Prepared plans and adaptive joins (2026-12-13, macOS arm64)
+
+`make bench-datalog-closed` prepares each program on empty input for both builds. The regular build
+can compile new join orders as it learns sizes. The closed build chooses among prepared plans.
+Each process generates the same facts from a fixed seed and times only `datalog.run`. After timing,
+the driver compares every sorted row of the output relation. All five comparisons passed.
+
+The table gives median milliseconds from five runs following the first run in one local comparison.
+
+| Workload | Rows | Regular | Closed |
+| --- | ---: | ---: | ---: |
+| Chain A | 2,449 | 4.1 | 4.3 |
+| Chain B | 2,449 | 3.8 | 6.0 |
+| Points-to small B | 75,267 | 111.0 | 112.5 |
+| Points-to small C | 75,267 | 87.7 | 83.4 |
+| Points-to large B | 177,585 | 425.0 | 444.5 |
+
+The chains differ in the written order of the joins. A puts the three-row relation first, B puts
+it third. The difference between orders was larger in the closed build in both runs of this comparison.
+This measures the trade-off between build modes. It does not isolate the cost of storing generated forms.

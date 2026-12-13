@@ -62,7 +62,7 @@ SHA256 := $(shell command -v sha256sum 2>/dev/null || echo shasum -a 256)
 # An image loads only into the build that wrote it.
 BUILD_ID := $(shell cat $(RUNTIME_SRC) $(RUNTIME_HDR) | $(SHA256) | cut -c1-16)
 
-.PHONY: test-layout all release install stlib test-stlib test-thorn test-native test-buffer test-json test-io test-net-udp test-net-tcp test-http test-datalog test-datalog-swipl bench-datalog bench-datalog-souffle test-ffi test-differential test-overrides differential-scheme fuzz-native generated update-generated check-generated deps host guide dist test test-san test-x86 test-jit test-ops test-kl test-kl-stress test-kernel test-kernel-stress test-stage1-stress test-lib-stress test-core test-libs test-ctrlc-windows test-linux bench bench-independent bench-numeric stage0 check-lowerer measure load-kernel clean
+.PHONY: test-layout all release install stlib test-stlib test-thorn test-native test-buffer test-json test-io test-net-udp test-net-tcp test-http test-datalog test-datalog-swipl bench-datalog bench-datalog-closed bench-datalog-souffle test-ffi test-differential test-overrides differential-scheme fuzz-native generated update-generated check-generated deps host guide dist test test-san test-x86 test-jit test-ops test-kl test-kl-stress test-kernel test-kernel-stress test-stage1-stress test-lib-stress test-core test-libs test-ctrlc-windows test-linux bench bench-independent bench-numeric stage0 check-lowerer measure load-kernel clean
 
 all: $(BUILD)/shen-jit
 
@@ -876,6 +876,9 @@ bench-datalog: $(BUILD)/shen-jit
 	for c in chain-a chain-b small-a small-b large-a large-b; do for a in false true; do \
 	  $(BUILD)/shen-jit eval -m datalog -l tests/bench/datalog.shen -l tests/bench/datalog-orders.shen -e "(do.run $$c $$a)" < /dev/null | grep -a ' | ' | head -1; \
 	done; done
+
+bench-datalog-closed: $(BUILD)/shen-jit
+	sh tests/bench/datalog-closed.sh $(SHEN_JIT)
 
 bench-numeric: $(BUILD)/shen-jit
 	$(CC) -O2 -ffp-contract=off -o $(BUILD)/numeric-c tests/bench/numeric.c -lm

@@ -16,8 +16,8 @@ void jit_attach(VM *vm, Jit *jit);
 bool jit_init(VM *vm);
 void jit_destroy(VM *vm);
 void jit_dispose(Jit *jit); /* unattached stubs, e.g. after an image-load failure */
-/* For SHEN_JIT_STATS: code objects compiled, and those freed since. */
-void jit_stats(VM *vm, size_t *compiled, size_t *freed);
+/* For SHEN_JIT_STATS: code objects compiled and freed, and cumulative bytes generated. */
+void jit_stats(VM *vm, size_t *compiled, size_t *freed, size_t *bytes);
 /* From now on loops test for an interrupt, in code any VM of the program
    compiles: everything is compiled again on its next call. Frames running the
    old code finish in it, so it stays. */

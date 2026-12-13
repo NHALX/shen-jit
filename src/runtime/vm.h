@@ -163,6 +163,7 @@ typedef struct VM {
     uint64_t *scan_hp;  /* to-space cursor during collection */
     size_t stress;      /* collect after this many words; 1: before every allocation */
     size_t collections;
+    size_t peak_heap_words, large_at_peak; /* occupied just before collection, including spares */
     double gc_seconds, gc_longest; /* time spent collecting, and the longest pause */
     /* Large objects: vectors and strings of LARGE_WORDS words or more, each
        in a block of its own that collections mark in place instead of

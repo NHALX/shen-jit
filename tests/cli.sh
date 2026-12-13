@@ -904,6 +904,9 @@ contains code "$dir/debug.out" "(3-) [defun fact [code fact 1 "
 check track-sealed "$dir/debug-sealed.out" "(1-) fact is sealed and cannot be redefined"
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(+ 1 2)' > "$dir/stats.out" 2>&1
 contains heap-census "$dir/stats.out" "shen-jit: live heap "
+contains heap-peak "$dir/stats.out" "shen-jit: peak occupied heap "
+contains heap-large "$dir/stats.out" "KB spare; stack capacity "
+contains generated-bytes "$dir/stats.out" "shen-jit: native code generated: "
 
 # Redefining a function frees its old code's constant slots for the next
 # definition, so 2000 redefinitions leave the

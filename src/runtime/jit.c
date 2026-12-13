@@ -119,7 +119,7 @@ struct Jit {
     size_t nchains, chains_cap;
     Patch *patches; /* see redefine */
     size_t npatches, patches_cap;
-    size_t ncompiled, nfreed;
+    size_t ncompiled, nfreed, generated_bytes;
 };
 
 /* A jump on whether v's tag is `tag` (type: SLJIT_EQUAL or SLJIT_NOT_EQUAL), with
@@ -4657,6 +4657,7 @@ static void *compile_code(VM *vm, V code)
     else if ((generated = sljit_generate_code(c, 0, NULL))) {
         native = (void *)sljit_get_label_addr(entry);
         vm->program->jit->ncompiled++;
+        vm->program->jit->generated_bytes += sljit_get_generated_code_size(c);
         /* The entry starts the code, so a collection can free it once the
            code object is dead. */
         if (native == generated)
@@ -4820,10 +4821,11 @@ static void free_native(VM *vm, uint64_t *code)
     vm->program->jit->nfreed++;
 }
 
-void jit_stats(VM *vm, size_t *compiled, size_t *freed)
+void jit_stats(VM *vm, size_t *compiled, size_t *freed, size_t *bytes)
 {
     *compiled = vm->program->jit ? vm->program->jit->ncompiled : 0;
     *freed = vm->program->jit ? vm->program->jit->nfreed : 0;
+    *bytes = vm->program->jit ? vm->program->jit->generated_bytes : 0;
 }
 
 static void uncompile(VM *vm, uint64_t *from, uint64_t *to)

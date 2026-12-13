@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `SHEN_JIT_STATS=1` reports peak occupied heap, large blocks held for reuse, guest stack capacity and total native code generated.
 - `SHEN_JIT_CLOSED_REPORT=1` shows which entries occupy a closed image and why the builder kept them. Use `all` for every entry.
 - `datalog.prepare-program` prepares rules and kernels for closed executables. Both `source-deps` and `depends` now build with `--closed`. Closed `depends` resolves namespaces and expands a subset of macros with literal externals.
 - `define-foreign-procedure` accepts `no-lookup` for C procedures that need no Shen names at run time. Closed builds can follow these bindings without `--keep`.

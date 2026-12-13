@@ -22,6 +22,18 @@ lets an external profiler, such as `perf` on Linux, name compiled code. `SHEN_JI
 the collector did, with its longest pause, and the live heap by type. `(shen-jit.code F)` shows the bytecode of
 F ([Shen/JIT instructions and frames](bytecode.md)).
 
+The peak occupied heap is the largest total seen just before a collection, including
+the final census. The small and large counts describe that same instant. Small objects
+include the previous collection's survivors and new allocations. Large objects include
+spare blocks available for reuse. The next line separates the live objects from spares
+after the final collection and reports the guest stack capacity. These figures cover
+the builder's heap. Each isolate has its own heap.
+
+Generated native code is a running byte total across the program, including code
+subsequently freed. Measure resident memory separately with the operating system.
+It includes touched pages in the collector's other space, allocator overhead, native
+code and other threads. Reserved address space alone need not occupy physical memory.
+
 ### Counting allocations
 
 `SHEN_JIT_GC_STRESS=1` collects at every allocation, so under it the number of collections that

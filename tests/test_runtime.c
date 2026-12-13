@@ -164,6 +164,7 @@ static void test_large_growth(void)
     CHECK(make_bytes(vm, NULL, len) != V_CLEARED); /* becomes a spare */
     CHECK(vm_collect(vm, 0));
     CHECK(vm->large_words == 3 * block);
+    CHECK(vm->peak_heap_words == 3 * block && vm->large_at_peak == 3 * block);
     CHECK(vm->space_words == 4 * block);
     CHECK(s[1] == s[2]);
     CHECK(vm_collect(vm, block / 2));

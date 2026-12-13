@@ -208,6 +208,8 @@ static int stage1(const char *dir, const char *image)
    however it ends. */
 static VM *stats_vm;
 
+static size_t words_kb(size_t words) { return words * sizeof(V) / 1024; }
+
 static void print_stats(void)
 {
     double cpu = (double)clock() / CLOCKS_PER_SEC;
@@ -216,7 +218,7 @@ static void print_stats(void)
     fprintf(stderr, "shen-jit: %zu collections, %.3f s of %.3f s CPU (%.1f%%), longest %.2f ms; "
             "semispace %zu KB\n", stats_vm->collections, stats_vm->gc_seconds, cpu,
             cpu > 0 ? 100 * stats_vm->gc_seconds / cpu : 0, 1000 * stats_vm->gc_longest,
-            stats_vm->space_words * sizeof(uint64_t) / 1024);
+            words_kb(stats_vm->space_words));
     /* What stays live, by type, to help find memory growth. */
     static const char *const names[T_LIMIT] = {"pairs", "strings", "bytecode", "symbols", "floats",
                                                "absvectors", "closures", "foreign functions", "code",
@@ -229,10 +231,17 @@ static void print_stats(void)
         vm_census(stats_vm, count, words);
         for (int t = 0; t < T_LIMIT; t++)
             total += words[t];
-        fprintf(stderr, "shen-jit: live heap %zu KB:", total * sizeof(uint64_t) / 1024);
+        size_t small = (size_t)(stats_vm->live_end - stats_vm->space);
+        size_t large = total - small;
+        fprintf(stderr, "shen-jit: peak occupied heap %zu KB: %zu KB small, %zu KB large including spares\n"
+                "shen-jit: after GC: %zu KB small, %zu KB large, %zu KB spare; stack capacity %zu KB\n"
+                "shen-jit: live heap %zu KB:",
+                words_kb(stats_vm->peak_heap_words), words_kb(stats_vm->peak_heap_words - stats_vm->large_at_peak),
+                words_kb(stats_vm->large_at_peak), words_kb(small), words_kb(large),
+                words_kb(stats_vm->large_words - large), words_kb(stats_vm->stack_words), words_kb(total));
         for (int t = 0; t < T_LIMIT; t++)
             if (count[t])
-                fprintf(stderr, " %s %zu (%zu KB)%s", names[t], count[t], words[t] * sizeof(uint64_t) / 1024,
+                fprintf(stderr, " %s %zu (%zu KB)%s", names[t], count[t], words_kb(words[t]),
                         t + 1 < T_LIMIT ? "," : "");
     }
     fprintf(stderr, "\nshen-jit: roots: %zu symbols, %zu function cells, %zu global slots, %zu constant slots\n",
@@ -241,9 +250,10 @@ static void print_stats(void)
     fprintf(stderr, "shen-jit: program space: %zu KB of objects, %zu symbols published, %zu KB of symbol slots\n",
             (size_t)(p->objects_next - p->objects) * sizeof(uint64_t) / 1024, stats_vm->program->published.count,
             (size_t)(p->symbols_next - p->base) * sizeof(uint64_t) / 1024);
-    size_t compiled, freed;
-    jit_stats(stats_vm, &compiled, &freed);
-    fprintf(stderr, "shen-jit: native code: %zu code objects compiled, %zu freed\n", compiled, freed);
+    size_t compiled, freed, bytes;
+    jit_stats(stats_vm, &compiled, &freed, &bytes);
+    fprintf(stderr, "shen-jit: native code generated: %zu KB total\n"
+            "shen-jit: native code: %zu code objects compiled, %zu freed\n", bytes / 1024, compiled, freed);
 }
 
 /* The executable's file, looked up on PATH as the shell did when its name has

@@ -896,6 +896,11 @@ bool vm_collect(VM *vm, size_t need_words)
 {
     double start = seconds();
     uint64_t *old = vm->space, *old_end = vm->live_end, *area_from = vm->area_from, *area_end = vm->hp;
+    size_t held = (size_t)(old_end - old) + (size_t)(area_end - area_from) + vm->large_words;
+    if (held > vm->peak_heap_words) {
+        vm->peak_heap_words = held;
+        vm->large_at_peak = vm->large_words;
+    }
     LargeLive large = collect_into(vm, vm->other);
     vm->other = old;
     /* Under stress nothing is left to read where objects were, so that a stale pointer

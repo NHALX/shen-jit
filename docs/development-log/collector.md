@@ -894,3 +894,60 @@ from 831 to 868 ms. Linux elapsed time rose from 1,158 to 1,257 ms even
 though CPU fell from 1,157 to 1,147 ms. Keep automatic reclamation off.
 An explicit request when an application knows it will be idle could avoid
 repeatedly discarding pages just before it needs them again.
+
+## Adopting the narrower buffer growth rule (2026-12-13)
+
+Adopted the eight-to-one threshold above. A repeated comparison
+against the accounting build used the same two machines and five shuffled
+runs per build. The 48 MiB buffer with 8 GiB of temporary pairs took peak RSS
+from 154 to 119 MiB on arm64 and 153 to 119 MiB on x86-64. The three isolates
+went from 224 to 170 MiB and 225 to 170 MiB respectively. CPU time for the
+buffer went from 471 to 472 ms and 656 to 630 ms. The mixed list and buffer
+case stayed within 1% of its original peak on both. The same heap limits
+passed and failed as before. Tests cover the existing capacity floor and
+the contribution of a pending request below, at and above the threshold.
+
+## Small allocations in change maps (2026-12-13)
+
+In a temporary build, walked the newly allocated region just before each
+collection, including the exit census. Summing those sizes counts new small
+objects once, excluding copies to survivor space. Separate counters at native
+cons, cn and tlstr sites attributed bytes to the enclosing compiled function.
+The JIT-only map allocated 1,211 MiB on each machine, including 634 MiB of
+pairs and 513 MiB of strings. Two patterns accounted for much of that work.
+
+- Reading a quoted string builds every suffix. The concatenations in
+  `shen.<strcontents>` allocated 198 MiB. Parse results in that rule,
+  `shen.<strc>` and `shen.<notdbq>` used another 126 MiB of pairs.
+- `change-map.join` copied each suffix twice as it put a separator and the
+  next piece in front. The two concatenations allocated 93 MiB.
+
+Tried reading runs of ordinary bytes into a buffer, leaving control sequences
+to the existing character rule. Independently tried sizing joins of three
+or more pieces first and filling one buffer. The reader alone brought small
+allocations to 892 MiB, the join alone to 1,127 MiB. Together they took the
+JIT-only map to 807 MiB and the full map from 1,418 to 983 MiB. Collections
+before the exit census fell from 17 to 11 and 19 to 13 respectively.
+
+Timed without instrumentation in fresh processes, five shuffled runs per
+variant on each machine. All JSON reports matched byte for byte. With
+ordinary growth, the two prototypes together cut median CPU by 12–13% on
+the JIT-only map and 8–9% on the full map. Peak RSS hardly moved and rose
+5 MiB for the full map on Linux. The survivor sets still grew large enough
+to trigger similar heap growth.
+
+A second comparison used the existing `SHEN_JIT_MAX_HEAP=128M` to see how
+much allocation savings could offset extra collections. Each cell gives
+median CPU in ms and peak RSS in MiB.
+
+| Workload | Default | Limit alone | Limit and both prototypes |
+| --- | ---: | ---: | ---: |
+| arm64 JIT-only | 575 / 212 | 600 / 169 | 523 / 165 |
+| x86-64 JIT-only | 740 / 214 | 771 / 171 | 670 / 167 |
+| arm64 full | 704 / 248 | 759 / 195 | 664 / 187 |
+| x86-64 full | 907 / 237 | 977 / 179 | 863 / 178 |
+
+The limit trades CPU for memory on its own and can reject larger inputs.
+Keep it workload-specific. Neither prototype shipped. A reader change needs
+compatibility checks for escapes, malformed input, long runs and direct
+calls to grammar rules in addition to the map comparisons.

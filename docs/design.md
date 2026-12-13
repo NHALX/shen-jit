@@ -426,10 +426,11 @@ collection may move and not where it copies to. The three regions grow in place.
 
 After a collection, the target size of each region is normally five times the live data plus
 any pending allocation, counting both at the same rate. Large strings and byte buffers
-in separate blocks cost little to mark. When they exceed twice the rest, each word above
-that threshold contributes two words to the target instead of five. For example, with 48 MiB
-of such buffers, 4 MiB of other data and no pending allocation, the first 12 MiB count
-five times and the remaining 40 MiB twice, giving a target of 140 MiB. The heap never shrinks.
+in separate blocks cost little to mark. The portion above twice the rest counts twice,
+and the portion above eight times the rest counts at 1.25 times instead. For example,
+with 48 MiB of such buffers, 4 MiB of other data and no pending allocation, the first
+12 MiB count five times, the next 24 MiB twice and the last 16 MiB at 1.25 times,
+giving a target of 128 MiB. The heap never shrinks.
 The [heap limit](cli.md#environment-variables) still counts every live word in full.
 
 - **Lists stay contiguous.** Cheney's breadth-first order scatters a list's pairs among everything else live, so when a pair is

@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The heap grows more slowly when large strings and byte buffers exceed eight times the rest of the live data and pending allocation.
 - Release builds produce smaller `--closed` executables by omitting the bootstrap and builder from their native runtime. Installation still needs only one executable.
 
 - Saved images and executables pack symbols and root arrays to reduce file size. Format 7 requires a matching runtime. Rebuild standalone images when upgrading.

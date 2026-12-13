@@ -165,8 +165,12 @@ static void test_large_growth(void)
     CHECK(vm_collect(vm, 0));
     CHECK(vm->large_words == 3 * block);
     CHECK(vm->peak_heap_words == 3 * block && vm->large_at_peak == 3 * block);
-    CHECK(vm->space_words == 4 * block);
+    CHECK(vm->space_words == 3 * block); /* no shrinking */
     CHECK(s[1] == s[2]);
+    CHECK(vm_collect(vm, block / 8));
+    CHECK(vm->space_words == vm_semispace_for(3 * block / 8) + 2 * (6 * block / 8) + 5 * block / 4);
+    CHECK(vm_collect(vm, block / 4));
+    CHECK(vm->space_words == vm_semispace_for(3 * block / 4) + 2 * (6 * block / 4));
     CHECK(vm_collect(vm, block / 2));
     CHECK(vm->space_words == vm_semispace_for(3 * block / 2) + 2 * block);
 

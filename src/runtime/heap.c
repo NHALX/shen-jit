@@ -913,14 +913,16 @@ bool vm_collect(VM *vm, size_t need_words)
             *p = UINT64_C(0xDEADDEADDEADDEAD);
     }
 
-    /* Keep the usual growth for mixed heaps. When large strings and buffers
-       exceed twice the rest, allow two words per extra word instead of five.
-       This leaves room for allocations and the error reserve even when almost
-       everything is a buffer. The heap limit below still counts every word. */
+    /* Large strings and buffers need no copying. Allow two words per
+       word beyond twice the rest, then five quarters beyond eight times
+       the rest. Even an all-buffer heap leaves room for the error reserve.
+       Pending allocations and live vectors get the full growth factor. */
     size_t live = (size_t)(vm->live_end - vm->space) + large.words;
     size_t other = live + need_words - large.raw_words;
     size_t excess = large.raw_words > 2 * other ? large.raw_words - 2 * other : 0;
     size_t want = vm_semispace_for(live + need_words - excess) + 2 * excess;
+    if (large.raw_words > 8 * other)
+        want -= (large.raw_words - 8 * other) * 3 / 4;
     size_t limit = vm->max_words && vm->max_words < vm->reserved_words ? vm->max_words : vm->reserved_words;
     if (want > limit)
         want = limit;

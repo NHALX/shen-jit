@@ -1,476 +1,490 @@
 \\ make guide-native. Parse each page once. Add ids to the heading nodes
 \\ before the contents, search index, links and sections can disagree.
 
-(define guide.ok
+(shen.x.namespace guide
+  (use markdown => md)
+  (use bytes)
+  (use buffer)
+  (use io)
+  (use fs)
+  (use json)
+  (use result)
+  (externals [*argv* heading para pre ul ol table code link anchor right object continue])
+  (export main)
+
+(define ok
   _ (:result.ok X) -> X
   Path (:result.err E) -> (error "~A: ~A" Path (io.error-message E)))
 
-(define guide.read
-  P -> (buffer.string (guide.ok P (io.read-file P 16777216))))
+(define read-text
+  P -> (buffer.string (ok P (io.read-file P 16777216))))
 
-(define guide.write
-  Path S -> (guide.ok Path (io.write-file Path (buffer.from-string S))))
+(define write
+  Path S -> (ok Path (io.write-file Path (buffer.from-string S))))
 
-(define guide.cat
-  Ss -> (markdown.join "" Ss))
+(define cat
+  Ss -> (md.join "" Ss))
 
-(define guide.get
+(define lookup-or
   D K Default -> (trap-error (shen.<-dict D K) (/. E Default)))
 
-(define guide.esc
-  S -> (markdown.replace (markdown.replace (markdown.replace S "&" "&amp;") "<" "&lt;") ">" "&gt;"))
+(define esc
+  S -> (md.replace (md.replace (md.replace S "&" "&amp;") "<" "&lt;") ">" "&gt;"))
 
-(define guide.attr
-  S -> (markdown.replace (guide.esc S) "c#34;" "&quot;"))
+(define attr
+  S -> (md.replace (esc S) "c#34;" "&quot;"))
 
-(define guide.tag
-  Name Body -> (guide.cat ["<" Name ">" Body "</" Name ">"]))
+(define tag
+  Name Body -> (cat ["<" Name ">" Body "</" Name ">"]))
 
-(define guide.span
-  Class S -> (guide.cat ["<span class=c#34;" Class "c#34;>" (guide.esc S) "</span>"]))
+(define span
+  Class S -> (cat ["<span class=c#34;" Class "c#34;>" (esc S) "</span>"]))
 
-(define guide.slug
-  S -> (guide.slug-at (bytes.lower S) 0 "" false))
+(define slug
+  S -> (slug-at (bytes.lower S) 0 "" false))
 
-(define guide.digit?
+(define digit?
   C -> (and (>= C 48) (<= C 57)))
 
-(define guide.slug-at
+(define slug-at
   S I Acc Space ->
-    (let C (markdown.byte S I)
+    (let C (md.byte S I)
       (cases (= C -1) Acc
-             (> C 127) (guide.slug-at S (+ I 1) (cn Acc (n->string C)) false)
-             (element? C [32 9]) (guide.slug-at S (+ I 1) (if Space Acc (cn Acc "-")) true)
-             (or (and (>= C 97) (<= C 122)) (guide.digit? C) (= C 45) (= C 95))
-               (guide.slug-at S (+ I 1) (cn Acc (n->string C)) false)
-             true (guide.slug-at S (+ I 1) Acc false))))
+             (> C 127) (slug-at S (+ I 1) (cn Acc (n->string C)) false)
+             (element? C [32 9]) (slug-at S (+ I 1) (if Space Acc (cn Acc "-")) true)
+             (or (and (>= C 97) (<= C 122)) (digit? C) (= C 45) (= C 95))
+               (slug-at S (+ I 1) (cn Acc (n->string C)) false)
+             true (slug-at S (+ I 1) Acc false))))
 
-(define guide.unique
-  D Base N -> (let Id (if (= N 0) Base (guide.cat [Base "-" (str N)]))
-                (if (guide.get D Id false) (guide.unique D Base (+ N 1))
+(define unique
+  D Base N -> (let Id (if (= N 0) Base (cat [Base "-" (str N)]))
+                (if (lookup-or D Id false) (unique D Base (+ N 1))
                     (do (shen.dict-> D Id true) Id))))
 
-(define guide.number
+(define number-heading
   D [heading N Xs] ->
-    (let Slug (guide.slug (markdown.plain Xs))
+    (let Slug (slug (md.plain Xs))
       (if (= Slug "") (error "guide: empty heading id for ~A" Xs)
-          [heading N Xs (guide.unique D Slug 0)]))
+          [heading N Xs (unique D Slug 0)]))
   _ Block -> Block)
 
-(define guide.page
-  Path -> (let S (markdown.replace (guide.read Path) "c#13;c#10;" "c#10;")
+(define page
+  Path -> (let S (md.replace (read-text Path) "c#13;c#10;" "c#10;")
                D (shen.dict 64)
-               Blocks (map (guide.number D) (markdown.parse S))
-               _ (guide.anchors D Blocks)
+               Blocks (map (number-heading D) (md.parse S))
+               _ (anchors D Blocks)
             [Path D Blocks S]))
 
-(define guide.blocks
+(define blocks
   [_ _ Blocks _] -> Blocks)
 
-(define guide.source
+(define source
   [_ _ _ S] -> S)
 
-(define guide.base
-  Path -> (if (markdown.starts? Path "docs/") (markdown.part Path 5 (- (markdown.size Path) 3))
-              (cn "app-" (hd (tl (markdown.split Path "/"))))))
+(define base
+  Path -> (if (md.starts? Path "docs/") (md.part Path 5 (- (md.size Path) 3))
+              (cn "app-" (hd (tl (md.split Path "/"))))))
 
-(define guide.file
+(define page-file
   "guide" -> "index.html"
   Base -> (cn Base ".html"))
 
-(define guide.catalog
+(define catalog
   [[heading 2 Title _] [ul _ Items] | Rest] D ->
-    [[(markdown.plain Title) (map (guide.topic D) Items)] | (guide.catalog Rest D)]
+    [[(md.plain Title) (map (topic D) Items)] | (catalog Rest D)]
   [[heading 2 _ _] | _] _ -> (error "guide: expected topic list")
-  [_ | Rest] D -> (guide.catalog Rest D)
+  [_ | Rest] D -> (catalog Rest D)
   [] _ -> [])
 
-(define guide.topic
+(define topic
   D [[para [[link Label Path] | _]] | _] ->
-    (let Full (cn "docs/" Path) Title (markdown.plain Label)
-      (if (not (= (guide.get D Full false) false)) (error "guide: duplicate ~A" Path)
-          (do (shen.dict-> D Full Title) [(guide.base Full) Title])))
+    (let Full (cn "docs/" Path) Title (md.plain Label)
+      (if (not (= (lookup-or D Full false) false)) (error "guide: duplicate ~A" Path)
+          (do (shen.dict-> D Full Title) [(base Full) Title])))
   _ X -> (error "guide: invalid topic ~A" X))
 
-(define guide.nav-item
+(define nav-item
   Current [Base Title] ->
-    (guide.cat ["<li><a href=c#34;" (guide.attr (guide.file Base)) "c#34;"
-            (if (= Base Current) " aria-current=c#34;pagec#34;" "") ">" (guide.esc Title) "</a></li>"]))
+    (cat ["<li><a href=c#34;" (attr (page-file Base)) "c#34;"
+            (if (= Base Current) " aria-current=c#34;pagec#34;" "") ">" (esc Title) "</a></li>"]))
 
-(define guide.group
+(define group
   Current [Title Items] ->
-    (guide.cat ["<details" (if (element? Current (map (function hd) Items)) " open" "")
-            "><summary>" (guide.esc Title) "</summary><ul>"
-            (guide.cat (map (guide.nav-item Current) Items)) "</ul></details>"]))
+    (cat ["<details" (if (element? Current (map (function hd) Items)) " open" "")
+            "><summary>" (esc Title) "</summary><ul>"
+            (cat (map (nav-item Current) Items)) "</ul></details>"]))
 
-(define guide.repo
+(define repo
   -> "https://github.com/tizoc/shen-jit/blob/main/")
 
-(define guide.resolve
-  [] Acc -> (markdown.join "/" (reverse Acc))
-  [".." | Rest] [_ | Acc] -> (guide.resolve Rest Acc)
+(define resolve
+  [] Acc -> (md.join "/" (reverse Acc))
+  [".." | Rest] [_ | Acc] -> (resolve Rest Acc)
   [".." | _] [] -> (error "guide: path leaves repository")
-  ["." | Rest] Acc -> (guide.resolve Rest Acc)
-  [""] Acc -> (cn (markdown.join "/" (reverse Acc)) "/")
+  ["." | Rest] Acc -> (resolve Rest Acc)
+  [""] Acc -> (cn (md.join "/" (reverse Acc)) "/")
   ["" | _] _ -> (error "guide: empty path component")
-  [X | Rest] Acc -> (guide.resolve Rest [X | Acc]))
+  [X | Rest] Acc -> (resolve Rest [X | Acc]))
 
-(define guide.local
-  From Path -> (guide.resolve (markdown.split (markdown.drop Path (markdown.size (guide.repo))) "/") [])
-                 where (markdown.starts? Path (guide.repo))
-  _ Path -> false where (or (markdown.starts? Path "https://") (markdown.starts? Path "http://")
-                            (markdown.starts? Path "mailto:"))
+(define local
+  From Path -> (resolve (md.split (md.drop Path (md.size (repo))) "/") [])
+                 where (md.starts? Path (repo))
+  _ Path -> false where (or (md.starts? Path "https://") (md.starts? Path "http://")
+                            (md.starts? Path "mailto:"))
   From "" -> From
-  From Path -> (guide.resolve (markdown.split Path "/") (tl (reverse (markdown.split From "/")))))
+  From Path -> (resolve (md.split Path "/") (tl (reverse (md.split From "/")))))
 
-(define guide.safe
+(define safe
   "" _ -> (error "guide: empty URL")
-  S I -> (let C (markdown.byte S I)
+  S I -> (let C (md.byte S I)
            (cases (= C -1) true
                   (or (<= C 32) (element? C [34 60 62 92 127])) (error "guide: unsafe URL ~A" S)
-                  true (guide.safe S (+ I 1)))))
+                  true (safe S (+ I 1)))))
 
-(define guide.link
+(define render-link
   [From Names Pages] Xs Url ->
-    (let I (markdown.find Url 0 "#")
-         Path (markdown.part Url 0 I)
-         Frag (markdown.drop Url I)
-         Full (guide.local From Path)
-         Ids (guide.get Pages Full false)
-         Title (guide.get Names Full false)
-         Label (markdown.plain Xs)
+    (let I (md.find Url 0 "#")
+         Path (md.part Url 0 I)
+         Frag (md.drop Url I)
+         Full (local From Path)
+         Ids (lookup-or Pages Full false)
+         Title (lookup-or Names Full false)
+         Label (md.plain Xs)
          Target (cases (or (= Full false) (= Path "")) Url
-                       (not (= Ids false)) (cn (guide.file (guide.base Full)) Frag)
-                       true (guide.cat [(guide.repo) Full Frag]))
-         Text (if (and (not (= Title false)) (or (= Label Full) (= Label (markdown.drop Full 5))))
-                  (guide.esc Title) (guide.inlines [From Names Pages] false Xs))
-      (guide.cat ["<a href=c#34;" (guide.attr Target) "c#34;>" Text "</a>"])))
+                       (not (= Ids false)) (cn (page-file (base Full)) Frag)
+                       true (cat [(repo) Full Frag]))
+         Text (if (and (not (= Title false)) (or (= Label Full) (= Label (md.drop Full 5))))
+                  (esc Title) (inlines [From Names Pages] false Xs))
+      (cat ["<a href=c#34;" (attr Target) "c#34;>" Text "</a>"])))
 
-(define guide.inlines
-  C T Xs -> (guide.cat (map (guide.inline C T) Xs)))
+(define inlines
+  C T Xs -> (cat (map (render-inline C T) Xs)))
 
-(define guide.inline
-  _ T [code S] -> (guide.tag "code" (if T (markdown.replace (guide.esc S) "--&gt;" (guide.span "arrow" "-->")) (guide.esc S)))
-  C _ [link Xs Url] -> (guide.link C Xs Url)
+(define render-inline
+  _ T [code S] -> (tag "code" (if T (md.replace (esc S) "--&gt;" (span "arrow" "-->")) (esc S)))
+  C _ [link Xs Url] -> (render-link C Xs Url)
   _ _ [anchor Id Class] ->
-    (guide.cat ["<a id=c#34;" (guide.attr Id) "c#34;" (if (= Class "") "" (guide.cat [" class=c#34;" (guide.attr Class) "c#34;"])) "></a>"])
-  C T [Kind Xs] -> (guide.tag (str Kind) (guide.inlines C T Xs))
-  _ _ S -> (guide.esc S))
+    (cat ["<a id=c#34;" (attr Id) "c#34;" (if (= Class "") "" (cat [" class=c#34;" (attr Class) "c#34;"])) "></a>"])
+  C T [Kind Xs] -> (tag (str Kind) (inlines C T Xs))
+  _ _ S -> (esc S))
 
-(define guide.comment
-  S I -> (if (= I (markdown.size S)) (guide.esc S)
-             (cn (guide.esc (markdown.part S 0 I)) (guide.span "c" (markdown.drop S I)))))
+(define comment
+  S I -> (if (= I (md.size S)) (esc S)
+             (cn (esc (md.part S 0 I)) (span "c" (md.drop S I)))))
 
-(define guide.shell
-  S I -> (let J (markdown.find S I "#")
-           (if (or (= J (markdown.size S)) (and (> J 0) (element? (markdown.byte S (- J 1)) [32 9])))
-               (guide.comment S J) (guide.shell S (+ J 1)))))
+(define shell
+  S I -> (let J (md.find S I "#")
+           (if (or (= J (md.size S)) (and (> J 0) (element? (md.byte S (- J 1)) [32 9])))
+               (comment S J) (shell S (+ J 1)))))
 
-(define guide.prompt
-  S I -> (let C (markdown.byte S I)
-           (cases (guide.digit? C) (guide.prompt S (+ I 1))
-                  (and (> I 1) (element? C [43 45]) (= (markdown.byte S (+ I 1)) 41))
-                    (cn (guide.span "p" (markdown.part S 0 (+ I 2))) (guide.esc (markdown.drop S (+ I 2))))
-                  true (guide.span "o" S))))
+(define prompt
+  S I -> (let C (md.byte S I)
+           (cases (digit? C) (prompt S (+ I 1))
+                  (and (> I 1) (element? C [43 45]) (= (md.byte S (+ I 1)) 41))
+                    (cn (span "p" (md.part S 0 (+ I 2))) (esc (md.drop S (+ I 2))))
+                  true (span "o" S))))
 
-(define guide.line
+(define line
   _ "" -> ""
-  "repl" S -> (if (markdown.starts? S "(") (guide.prompt S 1) (guide.span "o" S))
-  "shen" S -> (guide.comment S (markdown.find S 0 "c#92;c#92;"))
-  "sh" S -> (guide.shell S 0)
-  _ S -> (guide.esc S))
+  "repl" S -> (if (md.starts? S "(") (prompt S 1) (span "o" S))
+  "shen" S -> (comment S (md.find S 0 "c#92;c#92;"))
+  "sh" S -> (shell S 0)
+  _ S -> (esc S))
 
-(define guide.reference?
+(define reference?
   [] -> true
-  [[[[code _] | _] | _] | Rows] -> (guide.reference? Rows)
+  [[[[code _] | _] | _] | Rows] -> (reference? Rows)
   _ -> false)
 
-(define guide.numeric?
+(define numeric?
   [] -> true
-  [right | As] -> (guide.numeric? As)
+  [right | As] -> (numeric? As)
   _ -> false)
 
-(define guide.cells
+(define cells
   _ _ [] [] [] -> ""
   C Tag [Label | Labels] [A | As] [Cell | Cells] ->
-    (guide.cat ["<" Tag (if (= A right) " style=c#34;text-align: right;c#34;" "")
-            (if (= Label "") "" (guide.cat [" data-label=c#34;" (guide.attr Label) "c#34;"]))
-            ">" (guide.inlines C true Cell) "</" Tag ">"
-            (guide.cells C Tag Labels As Cells)]))
+    (cat ["<" Tag (if (= A right) " style=c#34;text-align: right;c#34;" "")
+            (if (= Label "") "" (cat [" data-label=c#34;" (attr Label) "c#34;"]))
+            ">" (inlines C true Cell) "</" Tag ">"
+            (cells C Tag Labels As Cells)]))
 
-(define guide.row
-  C Labels As Cells -> (guide.tag "tr" (guide.cells C "td" Labels As Cells)))
+(define row
+  C Labels As Cells -> (tag "tr" (cells C "td" Labels As Cells)))
 
-(define guide.table
+(define render-table
   C H As Rows ->
     (let N (length H)
-         Labelled (and (> N 2) (not (guide.numeric? (tl As))))
+         Labelled (and (> N 2) (not (numeric? (tl As))))
          Class (cases Labelled " class=c#34;labelledc#34;"
-                      (and (= N 2) (guide.reference? Rows)) " class=c#34;referencec#34;"
+                      (and (= N 2) (reference? Rows)) " class=c#34;referencec#34;"
                       true "")
          Empty (map (/. X "") H)
-         Labels (if Labelled (map (function markdown.plain) H) Empty)
-      (guide.cat ["<div class=c#34;widec#34;><table" Class "><thead><tr>"
-              (guide.cells C "th" Empty As H) "</tr></thead><tbody>"
-              (guide.cat (map (guide.row C Labels As) Rows)) "</tbody></table></div>"])))
+         Labels (if Labelled (map (function md.plain) H) Empty)
+      (cat ["<div class=c#34;widec#34;><table" Class "><thead><tr>"
+              (cells C "th" Empty As H) "</tr></thead><tbody>"
+              (cat (map (row C Labels As) Rows)) "</tbody></table></div>"])))
 
-(define guide.block
-  C Loose [para Xs] -> (let S (guide.inlines C false Xs) (if Loose (guide.tag "p" S) S))
-  _ _ [pre Lang Lines] -> (guide.tag "pre" (guide.tag "code" (markdown.join "c#10;" (map (guide.line Lang) Lines))))
-  C _ [table H As Rows] -> (guide.table C H As Rows)
+(define block
+  C Loose [para Xs] -> (let S (inlines C false Xs) (if Loose (tag "p" S) S))
+  _ _ [pre Lang Lines] -> (tag "pre" (tag "code" (md.join "c#10;" (map (line Lang) Lines))))
+  C _ [table H As Rows] -> (render-table C H As Rows)
   C _ [Kind Loose Items] ->
-    (guide.cat [(if (= Kind ol) "<ol type=c#34;1c#34;>" "<ul>")
-            (guide.cat (map (/. Blocks (guide.tag "li" (markdown.join "c#10;" (map (guide.block C Loose) Blocks)))) Items))
+    (cat [(if (= Kind ol) "<ol type=c#34;1c#34;>" "<ul>")
+            (cat (map (/. Blocks (tag "li" (md.join "c#10;" (map (block C Loose) Blocks)))) Items))
             "</" (str Kind) ">"]))
 
-(define guide.close
-  [N | Ns] Level -> (cn "</section>" (guide.close Ns Level)) where (>= N Level)
+(define close-sections
+  [N | Ns] Level -> (cn "</section>" (close-sections Ns Level)) where (>= N Level)
   _ _ -> "")
 
-(define guide.open
-  [N | Ns] L -> (guide.open Ns L) where (>= N L)
+(define open-section
+  [N | Ns] L -> (open-section Ns L) where (>= N L)
   Ns L -> [L | Ns])
 
-(define guide.body
-  _ N [] -> [(guide.close N 2)]
+(define body
+  _ N [] -> [(close-sections N 2)]
   C N [[heading L Xs Id] | Bs] ->
-    [(guide.cat [(guide.close N L) "<section id=c#34;" Id "c#34; class=c#34;level" (str L) "c#34;>"
-             (guide.tag (cn "h" (str L)) (guide.inlines C false Xs))]) | (guide.body C (guide.open N L) Bs)]
-  C N [B | Bs] -> [(guide.block C true B) | (guide.body C N Bs)])
+    [(cat [(close-sections N L) "<section id=c#34;" Id "c#34; class=c#34;level" (str L) "c#34;>"
+             (tag (cn "h" (str L)) (inlines C false Xs))]) | (body C (open-section N L) Bs)]
+  C N [B | Bs] -> [(block C true B) | (body C N Bs)])
 
-(define guide.toc
+(define toc
   _ [] -> ""
   C [[heading 2 Xs Id] | Rest] ->
-    (guide.cat ["<li><a href=c#34;#" Id "c#34; id=c#34;toc-" Id "c#34;>" (guide.inlines C false Xs)
-            "</a></li>" (guide.toc C Rest)])
-  C [_ | Rest] -> (guide.toc C Rest))
+    (cat ["<li><a href=c#34;#" Id "c#34; id=c#34;toc-" Id "c#34;>" (inlines C false Xs)
+            "</a></li>" (toc C Rest)])
+  C [_ | Rest] -> (toc C Rest))
 
 \\ Interpret the template's substitutions and nested conditionals. Data
 \\ inserted here is never reparsed, even if it contains dollar signs.
-(define guide.template
+(define template
   [S] _ [true] -> S
   [S "if(doc)" | Rest] Vars [On | Stack] ->
-    (cn (if On S "") (guide.template Rest Vars [(and On (shen.<-dict Vars "doc")) On | Stack]))
+    (cn (if On S "") (template Rest Vars [(and On (shen.<-dict Vars "doc")) On | Stack]))
   [S "if(table-of-contents)" | Rest] Vars [On | Stack] ->
-    (cn (if On S "") (guide.template Rest Vars [(and On (not (= "" (shen.<-dict Vars "table-of-contents")))) On | Stack]))
+    (cn (if On S "") (template Rest Vars [(and On (not (= "" (shen.<-dict Vars "table-of-contents")))) On | Stack]))
   [S "else" | Rest] Vars [On Parent | Stack] ->
-    (cn (if On S "") (guide.template Rest Vars [(and Parent (not On)) Parent | Stack]))
+    (cn (if On S "") (template Rest Vars [(and Parent (not On)) Parent | Stack]))
   [S "endif" | Rest] Vars [On Parent | Stack] ->
-    (cn (if On S "") (guide.template Rest Vars [Parent | Stack]))
+    (cn (if On S "") (template Rest Vars [Parent | Stack]))
   [S Key | Rest] Vars [On | Stack] ->
-    (cn (if On (cn S (shen.<-dict Vars Key)) "") (guide.template Rest Vars [On | Stack])))
+    (cn (if On (cn S (shen.<-dict Vars Key)) "") (template Rest Vars [On | Stack])))
 
-(define guide.render
+(define render
   Template Groups Names Pages [Path _ [[heading 1 Title _] | Bs] _] ->
-    (let Base (guide.base Path)
-         Current (if (markdown.starts? Path "example-apps/") "examples" Base)
+    (let Base (base Path)
+         Current (if (md.starts? Path "example-apps/") "examples" Base)
          C [Path Names Pages]
-         Toc (guide.toc C Bs)
+         Toc (toc C Bs)
          Vars (shen.dict 12)
          _ (shen.dict-> Vars "" "$")
          _ (shen.dict-> Vars "doc" (not (= Base "guide")))
-         _ (shen.dict-> Vars "pagetitle" (guide.esc (markdown.plain Title)))
-         _ (shen.dict-> Vars "title" (markdown.replace (guide.inlines C false Title) "Shen/JIT" "Shen<i>/</i>JIT"))
-         _ (shen.dict-> Vars "table-of-contents" (if (= Toc "") "" (guide.tag "ul" Toc)))
-         _ (shen.dict-> Vars "navigation" (markdown.join "c#10;" (map (guide.group Current) Groups)))
-         _ (shen.dict-> Vars "body" (markdown.join "c#10;" (guide.body C [] Bs)))
-      [(guide.file Base) (guide.template Template Vars [true])])
+         _ (shen.dict-> Vars "pagetitle" (esc (md.plain Title)))
+         _ (shen.dict-> Vars "title" (md.replace (inlines C false Title) "Shen/JIT" "Shen<i>/</i>JIT"))
+         _ (shen.dict-> Vars "table-of-contents" (if (= Toc "") "" (tag "ul" Toc)))
+         _ (shen.dict-> Vars "navigation" (md.join "c#10;" (map (group Current) Groups)))
+         _ (shen.dict-> Vars "body" (md.join "c#10;" (body C [] Bs)))
+      [(page-file Base) (template Template Vars [true])])
   _ _ _ _ [Path | _] -> (error "guide: missing title in ~A" Path))
 
 \\ Search intentionally matches the existing raw-backtick scan. If a span
 \\ is outside 2..48 characters its closing tick can start the next match.
 \\ Work from the same input and numbered headings as the page.
-(define guide.strip
+(define strip
   [] -> []
-  [X | Xs] -> (guide.strip Xs) where (element? X (explode "()[]{}.,;:'c#34;"))
+  [X | Xs] -> (strip Xs) where (element? X (explode "()[]{}.,;:'c#34;"))
   Xs -> Xs)
 
-(define guide.token
-  S -> (let First (guide.first (explode (markdown.trim S)) [])
-         (guide.cat (reverse (guide.strip (reverse (guide.strip First)))))))
+(define token
+  S -> (let First (first (explode (md.trim S)) [])
+         (cat (reverse (strip (reverse (strip First)))))))
 
-(define guide.first
+(define first
   [] Acc -> (reverse Acc)
   [X | _] Acc -> (reverse Acc) where (element? X [" " "c#9;" "c#10;"])
-  [X | Xs] Acc -> (guide.first Xs [X | Acc]))
+  [X | Xs] Acc -> (first Xs [X | Acc]))
 
-(define guide.terms
+(define terms
   _ _ 24 Acc -> (reverse Acc)
   [S | Ss] Seen N Acc ->
-    (let Word (guide.token S)
+    (let Word (token S)
          Key (bytes.lower Word)
-         Len (markdown.size Word)
+         Len (md.size Word)
       (if (or (< Len 2) (> Len 40) (element? Key Seen))
-          (guide.terms (tl Ss) Seen N Acc)
-          (guide.terms (tl Ss) [Key | Seen] (+ N 1) [Word | Acc])))
-    where (and (cons? Ss) (>= (markdown.size S) 2) (<= (markdown.size S) 48))
-  [_ | Ss] Seen N Acc -> (guide.terms Ss Seen N Acc)
+          (terms (tl Ss) Seen N Acc)
+          (terms (tl Ss) [Key | Seen] (+ N 1) [Word | Acc])))
+    where (and (cons? Ss) (>= (md.size S) 2) (<= (md.size S) 48))
+  [_ | Ss] Seen N Acc -> (terms Ss Seen N Acc)
   [] _ _ Acc -> (reverse Acc))
 
-(define guide.entry
+(define entry
   Page Url Title Prefix Lines ->
-    (let Text (markdown.join "c#10;" (reverse Lines))
-         Terms (guide.terms (tl (markdown.split Text "`")) [] 0 [])
-         K (markdown.trim (cn Prefix (markdown.join " " Terms)))
+    (let Text (md.join "c#10;" (reverse Lines))
+         Terms (terms (tl (md.split Text "`")) [] 0 [])
+         K (md.trim (cn Prefix (md.join " " Terms)))
          Fields [["u" Url] ["p" Page] ["t" Title]]
       [object | (if (= K "") Fields (append Fields [["k" K]]))]))
 
-(define guide.headings
+(define headings
   [] -> []
   [[heading 1 _ _] | _] -> (error "guide: second level-one heading")
-  [[heading N Xs Id] | Rest] -> [[(markdown.plain Xs) Id] | (guide.headings Rest)]
-  [_ | Rest] -> (guide.headings Rest))
+  [[heading N Xs Id] | Rest] -> [[(md.plain Xs) Id] | (headings Rest)]
+  [_ | Rest] -> (headings Rest))
 
-(define guide.sections
-  Page File Url Title Prefix [] [] Lines -> [(guide.entry Page Url Title Prefix Lines)]
+(define sections
+  Page File Url Title Prefix [] [] Lines -> [(entry Page Url Title Prefix Lines)]
   Page File Url Title Prefix [[Next Id] | Hs] [S | Ss] Lines ->
-    [(guide.entry Page Url Title Prefix Lines) |
-     (guide.sections Page File (guide.cat [File "#" Id]) Next "" Hs Ss [])] where (markdown.starts? S "#")
+    [(entry Page Url Title Prefix Lines) |
+     (sections Page File (cat [File "#" Id]) Next "" Hs Ss [])] where (md.starts? S "#")
   Page File Url Title Prefix Hs [S | Ss] Lines ->
-    (guide.sections Page File Url Title Prefix Hs Ss [S | Lines]))
+    (sections Page File Url Title Prefix Hs Ss [S | Lines]))
 
-(define guide.unfenced
-  [S _ | Rest] -> [S | (guide.unfenced Rest)]
+(define unfenced
+  [S _ | Rest] -> [S | (unfenced Rest)]
   [S] -> [S])
 
-(define guide.index
+(define index
   [Path _ [[heading 1 Xs _] | Bs] Source] ->
-    (let Page (markdown.plain Xs)
-         Base (guide.base Path)
-         File (guide.file Base)
-         Lines (markdown.split (guide.cat (guide.unfenced (markdown.split Source "```"))) "c#10;")
-      (guide.sections Page File File Page (cn Base " ") (guide.headings Bs) (tl Lines) [])))
+    (let Page (md.plain Xs)
+         Base (base Path)
+         File (page-file Base)
+         Lines (md.split (cat (unfenced (md.split Source "```"))) "c#10;")
+      (sections Page File File Page (cn Base " ") (headings Bs) (tl Lines) [])))
 
-(define guide.concat
+(define flatten-entries
   [] -> []
-  [Xs | Rest] -> (append Xs (guide.concat Rest)))
+  [Xs | Rest] -> (append Xs (flatten-entries Rest)))
 
-(define guide.search
-  Docs -> (guide.cat ["window.SHEN_JIT_SEARCH=" (json.stringify (guide.concat (map (function guide.index) Docs)) []) ";c#10;"]))
+(define search
+  Docs -> (cat ["window.SHEN_JIT_SEARCH=" (json.stringify (flatten-entries (map (function index) Docs)) []) ";c#10;"]))
 
-(define guide.save
-  Dir [File S] -> (guide.write (cn Dir File) S))
+(define save-page
+  Dir [File S] -> (write (cn Dir File) S))
 
 \\ The title reserves its slug for duplicate numbering but is not a section.
-(define guide.register-rendered
+(define register-rendered
   D [Path Ids [[heading 1 _ Id] | _] _] ->
     (do (shen.dict-> Ids Id false) (shen.dict-> D Path Ids))
   _ [Path | _] -> (error "guide: missing title in ~A" Path))
 
-(define guide.register
+(define register
   D [Path Ids _ _] -> (shen.dict-> D Path Ids))
 
 \\ Checks on the source tree. Keep the independent Python checks as an
 \\ oracle while this is experimental. Auxiliary pages are never rendered.
-(define guide.anchors
-  D [anchor Id _] -> (if (guide.get D Id false) (error "guide: duplicate anchor ~A" Id)
+(define anchors
+  D [anchor Id _] -> (if (lookup-or D Id false) (error "guide: duplicate anchor ~A" Id)
                          (shen.dict-> D Id true))
   D [pre _ _] -> true
-  D [X | Xs] -> (do (guide.anchors D X) (guide.anchors D Xs))
+  D [X | Xs] -> (do (anchors D X) (anchors D Xs))
   _ _ -> true)
 
-(define guide.aliases
+(define aliases
   Ids Path [[anchor Id "section-link"] | Rest] ->
-    (if (guide.get Ids Id false) (guide.aliases Ids Path Rest)
+    (if (lookup-or Ids Id false) (aliases Ids Path Rest)
         (error "guide: no bookmark ~A in ~A" Id Path))
-  Ids Path [_ | Rest] -> (guide.aliases Ids Path Rest)
+  Ids Path [_ | Rest] -> (aliases Ids Path Rest)
   _ _ [] -> true)
 
-(define guide.check-topic
+(define check-topic
   Pages [[para [[link _ Path] | Tail]] | _] ->
-    (let Ids (guide.get Pages (cn "docs/" Path) false)
+    (let Ids (lookup-or Pages (cn "docs/" Path) false)
       (if (= Ids false) (error "guide: unknown topic ~A" Path)
-          (guide.aliases Ids Path Tail))))
+          (aliases Ids Path Tail))))
 
-(define guide.check-group
-  Pages [ul _ Items] -> (map (guide.check-topic Pages) Items)
+(define check-group
+  Pages [ul _ Items] -> (map (check-topic Pages) Items)
   _ _ -> true)
 
-(define guide.check-link
+(define check-link
   From Pages Url ->
-    (let _ (guide.safe Url 0)
-         I (markdown.find Url 0 "#")
-         Full (guide.local From (markdown.part Url 0 I))
-         Ids (guide.get Pages Full false)
+    (let _ (safe Url 0)
+         I (md.find Url 0 "#")
+         Full (local From (md.part Url 0 I))
+         Ids (lookup-or Pages Full false)
       (cases (= Full false) true
-             (< (markdown.find Full 0 ":") (markdown.size Full)) (error "~A: unsupported URL ~A" From Url)
-             (= Ids false) (if (guide.ok Full (fs.exists? Full)) true (error "~A: missing ~A" From Url))
-             (>= (+ I 1) (markdown.size Url)) true
-             (guide.get Ids (markdown.drop Url (+ I 1)) false) true
+             (< (md.find Full 0 ":") (md.size Full)) (error "~A: unsupported URL ~A" From Url)
+             (= Ids false) (if (ok Full (fs.exists? Full)) true (error "~A: missing ~A" From Url))
+             (>= (+ I 1) (md.size Url)) true
+             (lookup-or Ids (md.drop Url (+ I 1)) false) true
              true (error "~A: broken fragment ~A" From Url))))
 
-(define guide.links
-  P D [link Label Url] -> (do (guide.check-link P D Url) (guide.links P D Label))
+(define links
+  P D [link Label Url] -> (do (check-link P D Url) (links P D Label))
   P D [pre _ _] -> true
-  P D [X | Xs] -> (do (guide.links P D X) (guide.links P D Xs))
+  P D [X | Xs] -> (do (links P D X) (links P D Xs))
   _ _ _ -> true)
 
-(define guide.contains?
-  S P -> (< (markdown.find S 0 P) (markdown.size S)))
+(define contains?
+  S P -> (< (md.find S 0 P) (md.size S)))
 
-(define guide.check-page
+(define check-page
   Names Pages [P _ Blocks S] ->
-    (let Text (guide.cat (guide.unfenced (markdown.split S "```")))
-      (cases (and (markdown.starts? P "docs/") (not (= P "docs/guide.md")) (= (guide.get Names P false) false))
+    (let Text (cat (unfenced (md.split S "```")))
+      (cases (and (md.starts? P "docs/") (not (= P "docs/guide.md")) (= (lookup-or Names P false) false))
                (error "guide: unlisted topic ~A" P)
-             (or (guide.contains? Text "development-log.md") (guide.contains? Text "development-log/")
-                 (guide.contains? Text "overrides.md")) (error "guide: private document mentioned in ~A" P)
-             true (guide.links P Pages Blocks))))
+             (or (contains? Text "development-log.md") (contains? Text "development-log/")
+                 (contains? Text "overrides.md")) (error "guide: private document mentioned in ~A" P)
+             true (links P Pages Blocks))))
 
-(define guide.check-extra
+(define check-extra
   Index Pages [P _ Blocks _] ->
-    (if (and (markdown.starts? P "docs/development-log/")
-             (not (guide.contains? Index (guide.cat ["](" (markdown.drop P 5) ")"]))))
-        (error "guide: log index missing ~A" P) (guide.links P Pages Blocks)))
+    (if (and (md.starts? P "docs/development-log/")
+             (not (contains? Index (cat ["](" (md.drop P 5) ")"]))))
+        (error "guide: log index missing ~A" P) (links P Pages Blocks)))
 
-(define guide.coverage
-  [P _ _ S] -> (if (markdown.starts? P "docs/") S ""))
+(define coverage
+  [P _ _ S] -> (if (md.starts? P "docs/") S ""))
 
-(define guide.module
+(define check-module
   Text Info Depth ->
     (let P (fs.path Info)
       (if (= (fs.extension P) ".shenmod")
-          (let Source (guide.read P)
-               I (+ (markdown.until Source 0 "(name") 5)
-               Name (markdown.trim (markdown.part Source I (markdown.until Source I ")")))
-            (if (guide.contains? Text Name) continue (error "guide: undocumented module ~A" Name)))
+          (let Source (read-text P)
+               I (+ (md.until Source 0 "(name") 5)
+               Name (md.trim (md.part Source I (md.until Source I ")")))
+            (if (contains? Text Name) continue (error "guide: undocumented module ~A" Name)))
           continue)))
 
-(define guide.check
+(define check
   Docs Extra Names ->
     (let Pages (shen.dict 128)
-         _ (map (guide.register Pages) (append Docs Extra))
-         _ (map (guide.check-page Names Pages) Docs)
-         _ (map (guide.check-extra (guide.source (hd Extra)) Pages) Extra)
-         Text (markdown.join "c#10;" (map (function guide.coverage) Docs))
-      (guide.ok "lib" (fs.walk "lib" [] (guide.module Text)))))
+         _ (map (register Pages) (append Docs Extra))
+         _ (map (check-page Names Pages) Docs)
+         _ (map (check-extra (source (hd Extra)) Pages) Extra)
+         Text (md.join "c#10;" (map (function coverage) Docs))
+      (ok "lib" (fs.walk "lib" [] (check-module Text)))))
 
-(define guide.run
+(define generate
   Dir Paths Other ->
     (let Start (get-time unix)
-         Template (markdown.split (guide.read "site/template.html") "$")
-         Docs (map (function guide.page) Paths)
+         Template (md.split (read-text "site/template.html") "$")
+         Docs (map (function page) Paths)
          Parsed (get-time unix)
          Pages (shen.dict 128)
-         _ (map (guide.register-rendered Pages) Docs)
+         _ (map (register-rendered Pages) Docs)
          Names (shen.dict 128)
-         Groups (guide.catalog (guide.blocks (hd Docs)) Names)
-         _ (map (guide.check-group Pages) (guide.blocks (hd Docs)))
-         _ (guide.check Docs (map (function guide.page) Other) Names)
+         Groups (catalog (blocks (hd Docs)) Names)
+         _ (map (check-group Pages) (blocks (hd Docs)))
+         _ (check Docs (map (function page) Other) Names)
          Checked (get-time unix)
-         Html (map (guide.render Template Groups Names Pages) Docs)
+         Html (map (render Template Groups Names Pages) Docs)
          Rendered (get-time unix)
-         Index (guide.search Docs)
+         Index (search Docs)
          Indexed (get-time unix)
-         _ (guide.write (cn Dir "search-index.js") Index)
-         _ (map (guide.save Dir) Html)
+         _ (write (cn Dir "search-index.js") Index)
+         _ (map (save-page Dir) Html)
       (output "~A pages, read/parse ~A, checks ~A, render ~A, index ~A, write ~A s~%"
-              (length Docs) (- Parsed Start) (- Checked Parsed) (- Rendered Checked) (- Indexed Rendered) (- (get-time unix) Indexed))))
+              (length Docs) (- Parsed Start) (- Checked Parsed) (- Rendered Checked)
+              (- Indexed Rendered) (- (get-time unix) Indexed))))
 
-(define guide.args
-  ["--check" | Extra] Paths -> (guide.run "build/guide-native/" (reverse Paths) Extra)
-  [P | Rest] Paths -> (guide.args Rest [P | Paths])
+(define args
+  ["--check" | Extra] Paths -> (generate "build/guide-native/" (reverse Paths) Extra)
+  [P | Rest] Paths -> (args Rest [P | Paths])
   [] _ -> (error "usage: guide-tool docs/guide.md TOPICS... --check docs/development-log.md OTHERS..."))
 
-(define guide.main
-  -> (guide.args (tl (value *argv*)) []))
+(define main
+  -> (args (tl (value *argv*)) []))
+
+)

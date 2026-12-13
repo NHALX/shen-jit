@@ -344,8 +344,8 @@ and 6 ms writing. Filesystem work stood out in a short profile.
 The bootstrap host cannot build this module or load its descriptor as a
 script. A clean checkout needs the kernel, host, compiler and current runtime.
 The parser itself has no dynamic dependency. Generating the site needs a
-shared-capable build with file I/O and `make fs`. Linux and Windows have
-these facilities but were not tested. Static Linux can consume the same
+shared-capable build with file I/O and `make fs`. Linux and Windows were
+tested below. Static Linux can consume the same
 pre-rendered pages. CI currently downloads a pinned Pandoc for guide-only
 and Pages jobs. Replacing it there would add a runtime build or require a
 separately pinned tool. Keep `guide`, `check-docs`, Pages and `dist` unchanged.
@@ -373,9 +373,58 @@ with `make dist` carried the reference guide and rebuilt the identical native
 site from its generated files without a bootstrap host.
 
 Use this for local previews. Before switching publication, run both pipelines
-in CI on changing docs, test generation on dynamic Linux and Windows, and
+in CI on changing docs and
 decide how to handle unsupported syntax and pin a generator for docs-only
 builds. Keeping Pandoc just for parsing would retain most of the setup cost
 and add a second document representation. A single Pandoc process over all
 pages would be a useful separate comparison before attributing the gain to
 the parser itself.
+
+## Guide generation on Linux and Windows (2026-12-13, Ryzen 5 5600X)
+
+The closed tool now uses the `guide` namespace, imports `markdown` as `md` and
+exports only `main`. The symbols in the block and inline trees stay external
+so the parser and generator agree on their meaning.
+
+The first comparison against a guide built on macOS found identical pages
+and search records but a different order. Make 4.2.1 on Ubuntu listed topics
+in directory order and Make 4.4.1 on Windows put bytecode before byte-operations.
+Search ties can depend on that order. Sort topics and applications separately
+for the native target and its differential test, including the test's Pandoc
+run. Standalone `make guide` keeps its original order. Use `make test-guide-native`
+to run the pair together. The existing Python checker needs Python 3.9 or
+later for its annotations. Used an installed 3.12 on Ubuntu instead of 3.8.
+
+With Pandoc 3.12.1 on each host, all 66 pages and 390 entries matched and
+the fixtures passed. All files of the native site were byte-identical across
+macOS, Linux and Windows. Headless Chromium on Ubuntu and Edge on Windows
+each passed the eight-width overflow check, 132 layout comparisons and ten
+screenshots, offline search, bookmark forwarding and project subpath checks.
+
+**Time and memory.** Built from the source distribution with the updated
+guide files, on Ubuntu 20.04 x86-64 in Hyper-V and Windows 10 x86-64 with
+MSYS2 UCRT64, one host at a time. The clean build includes compiling the
+runtime with four jobs from generated sources. The Pandoc build needs no
+runtime. Rebuilds are medians of three pairs after editing one page, with
+source checks and asset copies. The last row runs the closed tool directly
+on the same inputs three times, without Make, directory setup or asset copies.
+
+| Measurement | Linux Pandoc | Linux Shen | Windows Pandoc | Windows Shen |
+| --- | ---: | ---: | ---: | ---: |
+| Clean build, seconds | 3.82 | 3.56 | 7.33 | 7.20 |
+| Rebuild, seconds | 3.52 | 0.10 | 7.31 | 0.67 |
+| Peak process memory on clean build, MiB | 133 | 163 | 50 | 319 |
+| Peak process memory on rebuild, MiB | 133 | 50 | 50 | 137 |
+| Generator alone, seconds | | 0.09 | | 0.21 |
+
+Linux numbers are peak RSS from GNU time. Windows numbers are peak committed
+memory of one process from a Windows job object around Make, a different
+measure. On Windows the generator commits more memory than the reference
+pipeline. Its own peak working set from GetProcessMemoryInfo was 50 MiB,
+close to the 51 MiB peak RSS of the Linux generator. Much of the Windows
+rebuild time is outside the generator.
+
+**Heap sizing.** Alternating initial semispaces of 32, 16 and 8 MiB for
+three rounds gave median Windows working sets of 50, 49 and 52 MiB.
+Linux RSS was 51, 49 and 52 MiB. The smaller initial sizes offered little
+and did not improve median time. Keep the runtime defaults.

@@ -460,6 +460,10 @@ $(GUIDE_TOOL): $(BUILD)/shen-jit tools/guide.shen tools/guide.shenmod \
   $(wildcard lib/*.shen lib/*.shenmod lib/io/*.shen lib/io/*.shenmod)
 	$(BUILD)/shen-jit build tools/guide.shenmod --closed -o $@
 
+# Make versions and locales disagree on wildcard order. Give the native
+# generator and its test oracle identical input order without changing guide.
+guide-native test-guide-native: GUIDE_DOCS := $(sort $(GUIDE_DOCS))
+guide-native test-guide-native: GUIDE_APPS := $(sort $(GUIDE_APPS))
 guide-native: export SHEN_JIT_MAX_HEAP ?= 1G
 guide-native: $(GUIDE_TOOL) $(FS_ADAPTER)
 	rm -rf $(BUILD)/guide-native && mkdir -p $(BUILD)/guide-native/assets

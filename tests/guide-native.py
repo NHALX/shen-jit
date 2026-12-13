@@ -52,8 +52,14 @@ def compare(old, new):
                     raise AssertionError(f"{path} event {i}: {x!r} != {y!r}")
         elif path.suffix != ".js":
             assert (old / path).read_bytes() == (new / path).read_bytes(), path
-    assert index(old) == index(new), "search index differs"
-    print(f"{len(list(old.glob('*.html')))} pages and {len(index(new))} entries match")
+    entries = index(new)
+    assert index(old) == entries, "search index differs"
+    # Both generators could agree on the same host-dependent wildcard order.
+    pages = [entry["u"] for entry in entries if "#" not in entry["u"]]
+    topics = sorted(p for p in pages if p != "index.html" and not p.startswith("app-"))
+    apps = sorted(p for p in pages if p.startswith("app-"))
+    assert pages == ["index.html", *topics, *apps], "unstable search page order"
+    print(f"{len(list(old.glob('*.html')))} pages and {len(entries)} entries match")
 
 
 CATALOG = """# Guide

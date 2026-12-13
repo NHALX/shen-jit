@@ -1423,6 +1423,31 @@ kernel's shen.<alphanum> and shen.<alphanums>, without their rule calls."
         (shen.comb (hd Rest) (cn (n->string (hd Bytes)) (hd (tl Rest)))))
       (shen.comb Bytes "")))
 
+"Read ordinary bytes straight into one growing buffer. Leave c# sequences
+and non-byte inputs to the kernel's character rule, including incomplete
+escapes. Reserve up to four bytes for one Unicode scalar."
+
+(defun shen.<strcontents> (Bytes)
+  (shen-jit.string-contents Bytes (shen-jit.bytes 32) 0))
+
+(defun shen-jit.string-contents (Bytes Buffer I)
+  (if (or (not (cons? Bytes)) (= (hd Bytes) 34))
+      (shen.comb Bytes (shen-jit.bytes->string Buffer 0 I))
+      (let B (hd Bytes)
+        (let N (shen-jit.bytes-length Buffer)
+          (let Out (if (> (+ I 4) N)
+                       (shen-jit.copy-bytes (shen-jit.bytes (* 2 N)) 0 Buffer 0 I)
+                       Buffer)
+            (if (and (shen-jit.fixnum? B)
+                     (and (>= B 0) (and (<= B 255) (not (and (= B 99) (shen.hds=? (tl Bytes) 35))))))
+                (do (shen-jit.u8! Out I B)
+                    (shen-jit.string-contents (tl Bytes) Out (+ I 1)))
+                (let Char (shen.<strc> Bytes)
+                  (let S (shen.<-out Char)
+                    (let K (shen-jit.bytes-length S)
+                      (do (shen-jit.copy-bytes Out I S 0 K)
+                          (shen-jit.string-contents (shen.in-> Char) Out (+ I K))))))))))))
+
 "The reader builds the byte list by walking the string backwards."
 
 (defun shen.str->bytes (S)

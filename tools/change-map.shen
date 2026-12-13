@@ -124,7 +124,21 @@
 (define join
   _ [] -> ""
   _ [S] -> S
-  Sep [S | Ss] -> (cn S (cn Sep (join Sep Ss))))
+  Sep [S T] -> (cn S (cn Sep T))
+  Sep [S | Ss] -> (let N (pieces-size Ss (size Sep) (size S)) B (shen-jit.bytes N)
+                    (do (put-pieces Ss Sep (shen-jit.copy-bytes B 0 S 0 (size S)) (size S))
+                        (shen-jit.bytes->string B 0 N))))
+
+(define pieces-size
+  [] _ N -> N
+  [S | Ss] K N -> (pieces-size Ss K (+ N (+ K (size S)))))
+
+(define put-pieces
+  [] _ _ _ -> true
+  [S | Ss] Sep B I -> (let N (size S) K (size Sep) J (+ I K)
+                         (do (shen-jit.copy-bytes B I Sep 0 K)
+                             (shen-jit.copy-bytes B J S 0 N)
+                             (put-pieces Ss Sep B (+ J N)))))
 
 (define path-in
   "." File -> File

@@ -951,3 +951,47 @@ The limit trades CPU for memory on its own and can reject larger inputs.
 Keep it workload-specific. Neither prototype shipped. A reader change needs
 compatibility checks for escapes, malformed input, long runs and direct
 calls to grammar rules in addition to the map comparisons.
+
+## Buffering quoted strings and change-map joins (2026-12-13)
+
+The reader now doubles one buffer as needed, including for adjacent escapes.
+It writes ordinary bytes directly and calls the kernel's character rule for
+possible escapes and non-byte values. The change map sizes joins of three or
+more strings before copying the pieces and separators into a buffer.
+
+Compared with the previous reader and tool on the same M3 Max and Ryzen VM,
+small allocations fell from 1,211 to 809 MiB for the JIT-only map and from
+1,418 to 986 MiB for the full map. Collections fell from 17 to 11 and from
+19 to 13. The reports matched byte for byte. The two machines also reproduced
+a 300,000-byte literal and a sequence of 32,000 escapes under a 64 MiB heap
+limit. The override suite compares the reader with the kernel on malformed
+escapes, Unicode, non-byte inputs, long runs and the remainder after a quote.
+
+### Adaptive growth trials
+
+Tested whether the collector could grow more slowly when the net increase
+in live small objects was less than one eighth of the bytes allocated in the
+small-object region since the previous collection. In those collections only,
+tried counting each live small word four or three times towards the target.
+Pending requests and separate blocks kept their usual allowances.
+
+Each entry gives median CPU in ms and peak RSS in MiB over five fresh
+processes per build in shuffled order. Allocation probes ran separately.
+The last two rows retain another 65,536 pairs after each of 48 rounds of
+2.1 million temporary pairs, ending with 48 MiB of live pairs.
+
+| Workload | Previous reader and join | New reader and join | Trial at 4× | Trial at 3× |
+| --- | ---: | ---: | ---: | ---: |
+| arm64 JIT-only | 579 / 214 | 507 / 209 | 527 / 174 | 543 / 143 |
+| x86-64 JIT-only | 741 / 213 | 654 / 209 | 681 / 177 | 701 / 147 |
+| arm64 full | 707 / 249 | 642 / 247 | 660 / 210 | 694 / 181 |
+| x86-64 full | 913 / 236 | 837 / 242 | 850 / 206 | 884 / 174 |
+| arm64 growing list | — | 230 / 264 | 251 / 211 | 310 / 179 |
+| x86-64 growing list | — | 326 / 268 | 353 / 215 | 444 / 182 |
+
+Low net growth can mean a large stable list must be copied repeatedly.
+The growing list took 25 collections at the usual 5×, 29 at 4× and 38 at
+3× on arm64. A second comparison at 4.5× saved 6–7% of peak RSS for the
+JIT-only map but added about 3% CPU on both machines. Limiting each growth
+step to 25% when at least 3× still fit and no separate blocks were live
+gave no consistent peak reduction. Keep the 5× policy for small objects.

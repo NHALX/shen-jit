@@ -76,6 +76,7 @@ SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -e "(set treesitter.*adapter-files* [\"$adapt
     -m tools/check-roots.shenmod \
     -e "(check-roots.facts \"$grammar\" [[\"$dir/large.c\" \"large.c\" true]] \"$dir/large.facts\")" > /dev/null
 SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -m tools/change-map.shenmod \
+    -e '(if (= (change-map.join "∷" ["" "é" "" "c#0;" ""]) "∷é∷∷c#0;∷") true (error "join lost bytes"))' \
     -e "(let Facts (change-map.c-facts (change-map.c-lines \"$dir/large.facts\"))
              Entry (hd (change-map.c-entries \"large.c\" Facts))
              Source (read-file-as-string \"$dir/large.c\")

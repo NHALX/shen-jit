@@ -1456,8 +1456,8 @@
   [W] -> (characters W)
   [W | Ws] -> (append (characters W) [" " | (spaced Ws)]))
 
-\\ The Shen reader copies each suffix of a quoted string. Bound that work for a function's
-\\ text and tokens, splitting only between escapes. Other fields stay a single string.
+\\ Older readers copy each suffix of a quoted string. Keep the chunks they expect for a
+\\ function's text and tokens, splitting only between escapes. Other fields stay a single string.
 (define write-long
   Chars Stream -> (do (pr "(c#34;" Stream) (write-chars Chars Stream 256) (pr "c#34;)" Stream)))
 

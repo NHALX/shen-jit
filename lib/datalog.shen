@@ -74,7 +74,7 @@
   (shadow atom? bound? index log2 nth partition run some? sort subset?)
   (export add ask bytes->facts code datalog.count => count datalog.define => define demand-db
     explain holds? match datalog.plans => plans query read-facts relation->bytes
-    partition prepare-program datalog.remove => remove run run-naive run-parallel share solve sorted stats tuples use
+    partition prepare-program register-query datalog.remove => remove run run-naive run-parallel share solve sorted stats tuples use
     write-facts defdatalog)
 
 (set *adaptive* true)
@@ -575,6 +575,8 @@
 
 (define forget-code
   Name -> (do (put Name compiled (shen.dict 8))
+              (put Name execute (/. Run (if (empty? (nth 4 (datalog.program (hd Run)))) 0
+                                             (missing (hd Run)))))
               (put Name plan-forms (shen.dict 8))
               (put Name indexes [])
               (put Name counter 0)
@@ -2206,6 +2208,8 @@
           Code (callable Fn)
           _ (shen.dict-> (get Name plan-forms) Steps [Fn | Forms])
           _ (shen.dict-> Cache Steps Code)
+          \\ A plan compiled after preparation restores the choice among saved plans.
+          _ (put Name execute (function planned-run))
        Code))
 
 \\ ---------------------------------------------------------------------------
@@ -3533,16 +3537,20 @@
   -> (let Now (signature (hd (tl Run)) Run)
           Replan (and (value *adaptive*) (not (= Now Signature)))
           Fs (if Replan (variant-functions Variants (estimator Run) Run) Functions)
-          Before (map (function derivations) Rels)
+       (if (derive-round Rels Run Fs)
+           (fixpoint Variants Rels Run Fs Now (+ Rounds 1))
+           (+ Rounds 1))))
+
+(define derive-round
+  Rels Run Fs
+  -> (let Before (map (function derivations) Rels)
           Sizes (sum-sizes Rels 0)
           _ (call-all Fs (nth 4 Run))
           _ (if (value *joined*) (exchange Rels Run Before) skip)
           _ (set *round-derivations* (+ (value *round-derivations*) (derived-since Rels Before 0)))
           Any (merge-all Rels false)
           _ (set *round-tuples* (+ (value *round-tuples*) (- (sum-sizes Rels 0) Sizes)))
-       (if Any
-           (fixpoint Variants Rels Run Fs Now (+ Rounds 1))
-           (+ Rounds 1))))
+       Any))
 
 \\ What a run's rounds of recursive components derived and kept, which joins in isolates share out
 \\ (joins-count); an isolate counts only what it derived, as tuples others derived are added without.
@@ -3554,19 +3562,21 @@
   [] [] N -> N
   [Rec | Recs] [B | Bs] N -> (derived-since Recs Bs (+ N (- (derivations Rec) B))))
 
-(define run-component
-  [C First Variants] Run Rounds
-  -> (let Rels (map (/. R (run-relation R Run)) C)
-          Est (estimator Run)
-          _ (call-all (first-functions First Est Run) (nth 4 Run))
-          _ (merge-all Rels false)
-          More (if (empty? Variants)
-                   0
-                   (do (start-round Rels)
-                       (fixpoint Variants Rels Run
+(define planned-first
+  First Run -> (first-functions First (estimator Run) Run))
+
+(define planned-rounds
+  Variants Rels Run -> (fixpoint Variants Rels Run
                          (variant-functions Variants (estimator Run) Run)
-                         (signature (hd (tl Run)) Run)
-                         0)))
+                         (signature (hd (tl Run)) Run) 0))
+
+(define run-component
+  [C First Variants] Run Rounds Start Loop
+  -> (let Rels (map (/. R (run-relation R Run)) C)
+          _ (call-all (Start First Run) (nth 4 Run))
+          _ (merge-all Rels false)
+          More (if (empty? Variants) 0
+                   (do (start-round Rels) (Loop Variants Rels Run)))
           _ (compact-keyed C Run)
        (+ Rounds More)))
 
@@ -3620,9 +3630,29 @@
               | (list-forms (- N 1) l)])
            F)))
 
+(define planned-run
+  Run -> (run-components (get (hd Run) schedule) Run 0 (function planned-first) (function planned-rounds)))
+
+(define direct-run
+  Schedule Run -> (run-components Schedule Run 0 (function ready-functions)
+                     (/. Vs Rels State (direct-rounds Rels State (ready-functions Vs State) 0))))
+
+(define direct-rounds
+  Rels Run Fs N -> (if (derive-round Rels Run Fs)
+                        (direct-rounds Rels Run Fs (+ N 1))
+                        (+ N 1)))
+
+(define ready-functions
+  [] _ -> []
+  [Indexes | Fs] Run
+  -> (do (map (/. I (map (/. Keys (use-index (hd I) Keys Run)) (tl I))) Indexes)
+         (set *plans* (+ (value *plans*) (length Fs)))
+         Fs))
+
 (define run-components
-  [] _ Rounds -> Rounds
-  [C | Cs] Run Rounds -> (run-components Cs Run (run-component C Run Rounds)))
+  [] _ Rounds _ _ -> Rounds
+  [C | Cs] Run Rounds Start Loop
+  -> (run-components Cs Run (run-component C Run Rounds Start Loop) Start Loop))
 
 \\ Values to integers: the program's constants first, in order, which generated code holds as
 \\ numbers, then the facts'.
@@ -3890,7 +3920,7 @@
           _ (set *plans* 0)
           _ (set *round-derivations* 0)
           _ (set *round-tuples* 0)
-          Rounds (run-components (get Name schedule) Run 0)
+          Rounds (if (shen-jit.builder?) (planned-run Run) ((get Name execute) Run))
           _ (if (empty? Facts) skip (note-run Name Rounds (value *round-derivations*) (value *round-tuples*)))
        [db Name S Interned Rounds (value *plans*) Facts]))
 
@@ -3913,9 +3943,9 @@
 
 (define add
   [parts | _] _ -> (only-parts)
-  [demand Name Kept] New -> (do (demand-store.facts-> Kept (append New (demand-store.facts Kept)))
+  [demand Query Kept] New -> (do (demand-store.facts-> Kept (append New (demand-store.facts Kept)))
                                 (each-kept Kept (/. Db (add Db New)))
-                                [demand Name Kept])
+                                [demand Query Kept])
   [db Name S Interned Rounds Plans Facts] New
   -> (let Program (datalog.program Name)
           Relations (nth 3 Program)
@@ -4006,7 +4036,7 @@
                  C)
           _ (load-facts (facts-of C Facts) Relations S Interned Constructors (nth 9 Program))
           _ (map (/. Rel (merge (run-relation Rel Run))) C)
-       (run-component [C First Variants] Run Rounds)))
+       (run-component [C First Variants] Run Rounds (function planned-first) (function planned-rounds))))
 
 (define facts-of
   _ [] -> []
@@ -4054,9 +4084,9 @@
 
 (define datalog.remove
   [parts | _] _ -> (only-parts)
-  [demand Name Kept] Gone -> (do (demand-store.facts-> Kept (hd (split-facts (demand-store.facts Kept) (fact-set Gone (shen.dict 8)) [] [])))
+  [demand Query Kept] Gone -> (do (demand-store.facts-> Kept (hd (split-facts (demand-store.facts Kept) (fact-set Gone (shen.dict 8)) [] [])))
                                  (each-kept Kept (/. Db (datalog.remove Db Gone)))
-                                 [demand Name Kept])
+                                 [demand Query Kept])
   [db Name S Interned Rounds Plans Facts] Gone
   -> (let Program (datalog.program Name)
           Relations (nth 3 Program)
@@ -4159,7 +4189,7 @@
               true (> ((finder (length Values)) Rec Ids) 0))))
 
 (define match
-  [demand Name Kept] Pattern -> (match-demand Name Kept Pattern)
+  [demand Query Kept] Pattern -> (Query Kept Pattern)
   [parts _ Parts Derived _] [Rel | Terms] -> (if (element? Rel Derived)
                                                  (mapcan (/. D (match D [Rel | Terms])) Parts)
                                                  (match (hd Parts) [Rel | Terms]))
@@ -4533,9 +4563,16 @@
        [(datalog.demand Name Rel Adorn) [(magic-name Rel Adorn) | (at-bound Terms Adorn)]
         (adorned-name Rel Adorn)]))
 
+\\ Register the pattern for prepare-program without training a plan on a single seed.
+(define register-query
+  Name Pattern -> (hd (asked Name Pattern)))
+
+\\ Only a demand database needs the incremental query engine. Carry its operation with
+\\ the store so matching an ordinary database does not pull in add and the planner.
 (define demand-db
   Name Facts -> (let _ (datalog.program Name)
-                  [demand Name (demand-store.make Facts (shen.dict 8))]))
+                     Query (/. Kept Pattern (match-demand Name Kept Pattern))
+                  [demand Query (demand-store.make Facts (shen.dict 8))]))
 
 (define match-demand
   Name Kept [Rel | Terms]
@@ -4844,6 +4881,25 @@
 (define all-demands
   Name -> (mapcan (/. D [D | (all-demands D)]) (get Name demands)))
 
+\\ If the only plans are those of the fixed schedule and its whole-rule fallbacks,
+\\ save the functions and their index requirements directly. Training extra plans
+\\ keeps planned-run, as does installing a shared program in an isolate.
+(define save-execution
+  Name Relations Whole
+  -> (let Plans (datalog.plans Name)
+          Cache (get Name compiled)
+          Extra (difference (shen.dict-keys Cache) (append Whole (all-steps Plans)))
+       (if (cons? Extra) skip
+           (let Direct (map (/. C [(hd C) (group-functions (nth 2 C) Relations Cache)
+                                          (group-functions (nth 3 C) Relations Cache)]) Plans)
+             (put Name execute (/. Run (direct-run Direct Run)))))))
+
+(define group-functions
+  [] _ _ -> []
+  Plans Relations Cache
+  -> [(steps-indexes (mapcan (/. P P) Plans) Relations [])
+      | (map (/. P (shen.<-dict Cache P)) Plans)])
+
 \\ The empty run already compiles each first rule as scheduled. Only the
 \\ recursive rules need a separate whole-rule plan alongside their variants.
 (define prepare-program
@@ -4853,7 +4909,9 @@
                Program (datalog.program Name)
                Relations (nth 3 Program)
                Recursive (mapcan (/. C (recursive-rules (nth 3 C))) (get Name schedule))
-               _ (map (/. R (prepare-steps Name (plan-rule R []) Relations (nth 5 Program))) Recursive)
+               Whole (map (/. R (plan-rule R [])) Recursive)
+               _ (map (/. Steps (prepare-steps Name Steps Relations (nth 5 Program))) Whole)
+               _ (save-execution Name Relations Whole)
                _ (prepare-relations Relations (nth 9 Program) (nth 8 Program))
                _ (map (/. C (prepare-record (nth 6 C))) (nth 7 Program))
                _ (map (/. E (map (/. Keys (index-finder (arity-in (hd E) Relations) Keys)) (tl E)))
@@ -4931,6 +4989,7 @@
          (put Name demands Demands)
          (put Name indexes Indexes)
          (put Name counter 0)
+         (put Name execute (function planned-run))
          (put Name plan-forms (shen.dict 8))
          (put Name compiled (plan-cache Plans (shen.dict 8) (get Name plan-forms)))))
 

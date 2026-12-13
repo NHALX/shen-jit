@@ -343,20 +343,20 @@ cat > "$dir/paths.shen" <<'EOF'
   (rule (best Y N) <-- (best X N) (edge X Y)))
 (datalog.prepare-program paths.program)
 (define paths.main
-  -> (output "~S~%" (datalog.sorted
-       (datalog.run paths.program [[best 1 1] [best 1 3] [edge 1 2] [edge 2 3]]) best)))
+  -> (let Db (datalog.run paths.program [[best 1 1] [best 1 3] [edge 1 2] [edge 2 3]])
+       (output "~S ~S~%" (datalog.sorted Db best) (datalog.match Db [best 2 [var "N"]]))))
 (define paths.inspect
   -> (output "~S~%" (element? defun (map (function hd) (datalog.code paths.program)))))
 EOF
 parts='(requires datalog) (sources tc- "paths.shen")'
-SHEN_JIT_CLOSED_REPORT=all runs paths '[[1 3] [2 3] [3 3]]' paths.main
+SHEN_JIT_CLOSED_REPORT=all runs paths '[[1 3] [2 3] [3 3]] [[2 3]]' paths.main
 SHEN_JIT_CLOSED_REPORT=all runs inspect-plans true paths.inspect
-if grep -qF 'datalog.compiled (paths.program)' "$dir/paths.out" &&
-   ! grep -qF 'datalog.plan-forms' "$dir/paths.out" &&
+if grep -qF 'datalog.execute (paths.program)' "$dir/paths.out" &&
+   ! grep -qF -e 'datalog.compiled (' -e 'datalog.plan-forms' -e 'datalog.plan-rule' "$dir/paths.out" &&
    grep -qF 'datalog.plan-forms (paths.program)' "$dir/inspect-plans.out"; then
     passed
 else
-    failed paths "expected generated forms only when inspected" "$dir/paths.out"
+    failed paths "expected direct execution and generated forms only when inspected" "$dir/paths.out"
 fi
 
 # A change to a leaf must use the same prepared whole rule as the initial run.
@@ -385,6 +385,35 @@ if grep -qF 'datalog.*kernels*' "$dir/chain.out" &&
 else
     failed chain "unexpected execution caches" "$dir/chain.out"
 fi
+
+# Training on a tiny first relation after preparation must restore adaptive execution.
+cat >> "$dir/chain.shen" <<'EOF'
+(define chain.facts
+  -> [[left-edge 1 2] [next-edge 2 3] [next-edge 6 7] [bridge 3 4] [bridge 7 8]
+      [right-edge 4 5] [right-edge 8 9]])
+(datalog.run chain.program (chain.facts))
+(datalog.prepare-program chain.program)
+(define chain.trained
+  -> (output "~S~%" (datalog.sorted (datalog.run chain.program (chain.facts)) path)))
+EOF
+SHEN_JIT_CLOSED_REPORT=all runs trained '[[1 5]]' chain.trained
+if grep -qF 'datalog.compiled (chain.program)' "$dir/trained.out" &&
+   grep -qF 'datalog.planned-run' "$dir/trained.out"; then
+    passed
+else
+    failed trained "lost the choice of prepared plans" "$dir/trained.out"
+fi
+
+# Registering a pattern prepares it for any seed. The second seed extends the cached database.
+cat >> "$dir/chain.shen" <<'EOF'
+(datalog.register-query chain.program [path 0 [var "E"]])
+(datalog.prepare-program chain.program)
+(define chain.queries
+  -> (let Db (datalog.demand-db chain.program [[left-edge 6 6] | (chain.facts)])
+          One (datalog.match Db [path 1 [var "E"]])
+       (output "~S ~S~%" One (datalog.match Db [path 6 [var "E"]]))))
+EOF
+runs queries '[[1 5]] [[6 9]]' chain.queries
 
 parts='(requires numbers buffer) (typed) (sources tc+ "app.shen" tc- "app-main.shen")'
 runs typed '2.5 55 annotated true true false true' app-main

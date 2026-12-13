@@ -58,6 +58,7 @@ false
 | `(datalog.plans Name)`, `(datalog.code Name)` | Each rule's order of joins with no sizes to go by, and the code that gives: each kernel as written for `lib/native.shen`, and the KL that calls it |
 | `(datalog.stats Db)` | The rounds, how many plans were made, and each relation's tuples, the derivations that made them and its indexes |
 | `(datalog.run-naive Name Facts)` | The same result by the plain definition, slowly: what the rest is tested against |
+| `(datalog.register-query Name Pattern)` | Register a pattern for the next preparation and return the name of its demand program |
 | `(datalog.prepare-program Name)` | Prepare a program for a closed executable and return its name |
 | `(datalog.share Name)`, `(datalog.use Shared)` | A program prepared and shared, for isolates (below), and taken up in one, which gives its name |
 | `(datalog.run-parallel N Name Facts)` | The same as `datalog.run`, in at most `N` isolates: for a program that runs in parts (below), each runs the rules for some of the keys, and it gives a database of the parts, which answers `count`, `holds?`, `ask`, `match`, `tuples` and `sorted`; for one whose joins run in isolates (below), they share each round of its recursive rules, and it gives a database as `datalog.run` does |
@@ -233,16 +234,22 @@ shen-jit eval -m datalog -m io/file -l deps.shen -l imports.shen
   (shen-jit.before-save prepare-dependencies)
   ```
 
-  Preparation runs the rules on empty input and saves the resulting plans, tuple operations and indexes as
-  callable functions. The execution cache holds only the functions. Generated forms live separately so
-  `datalog.code` can still inspect them. Closed builds that only run queries omit those forms.
-  A closed program can choose among saved plans. If a small input at the end of a chain makes a different
-  order faster, run the program once on representative facts before preparing it. This can save another
-  plan at the cost of a larger image. A query with no prepared index scans the
-  tuples. A demand query with a new pattern of bound arguments runs the whole program. To prepare a common
-  pattern, call `datalog.solve` with empty facts and that pattern before preparation, as
-  [depends](../example-apps/depends/README.md) does for `--reach`. A missing kernel or plan raises an error
-  naming what was missing. Regular builds run the same hook and can still compile additional plans.
+  Preparation runs the rules on empty input and saves the resulting functions and the indexes they need.
+  With only the fixed plans available, a closed executable calls those functions directly. A program that
+  just runs and queries a database can omit the planner, the plan dictionary and the generated source forms.
+  Operations such as `datalog.add` and `datalog.code` keep the parts they use.
+
+  To let a closed program choose among join orders, run the program on representative facts before
+  preparing it. Saving an additional plan keeps the planner and increases the executable size. Regular
+  builds run the same hook and can still compile additional plans.
+
+  To prepare a common demand query, register it before `datalog.prepare-program`. For example,
+  [depends](../example-apps/depends/README.md) uses
+  `(datalog.register-query program [reaches main [var "X"]])` for `--reach`. This registers the pattern
+  with a bound first argument and a free second argument. Any starting function can then replace `main`.
+  Registration does not run the query or train a plan on sample facts. A demand query with a new pattern
+  runs the whole program. A query with no prepared index scans the tuples. A missing kernel or plan
+  raises an error naming what was missing.
 
 - **Isolates:** an [isolate](isolates.md) cannot compile, and a run compiles its plans as it goes, so the builder
   prepares a program for isolates and shares it. `(datalog.share Name)` compiles the plan of every rule with no sizes to

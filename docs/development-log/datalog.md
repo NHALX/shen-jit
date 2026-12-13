@@ -1259,3 +1259,33 @@ of the warm medians using unrounded times. Every sorted row matched.
 With the standard benchmark driver, all three chain executables shrank by 120 bytes
 each and the points-to executables by 200 to 256 bytes. Depends went from 869,576 to
 868,944 bytes and source-deps from 916,840 to 916,320.
+
+## Running prepared schedules directly (2026-12-13, macOS arm64)
+
+A single saved join order still paid for choosing an order from sizes, searching the plan
+dictionary and falling back to the fixed order. Recursive components checked sizes each
+round. Preparation now saves groups of functions and the indexes each group needs. Both
+paths use the same component and round logic. The fixed path starts each group once and
+reuses the recursive functions until no tuples change. Its plan count in `datalog.stats`
+therefore excludes repeated searches for the same plan.
+
+Compiling another plan restores the planner. Isolates taking a shared program also use it.
+Incremental updates can still look up whole rules and variants. Ordinary matching used to
+retain those updates through the demand database case. A demand database now carries its
+query function. The new `datalog.register-query` registers a pattern before preparation
+without running it, so preparing `depends --reach` no longer trains on a single seed.
+
+Against the builds with compact slots, depends went from 861,768 to 808,200 bytes and
+source-deps from 907,704 to 850,736. The list of 329 functions reachable from
+`shen.shen->kl` in the kernel matched byte for byte.
+
+Thirty alternating runs per build, each with eleven warm batches, gave these medians of
+the warm medians. The small batch ran `db.closure` 200 times on the six edges from 1 to
+7 in a line. The other batches each ran one join. All sorted results matched.
+
+| Closed workload | Planned | Direct |
+| --- | ---: | ---: |
+| 200 small recursive runs | 1.176 ms | 0.428 ms |
+| Chain A | 3.597 ms | 3.600 ms |
+| Chain B | 3.548 ms | 3.561 ms |
+| Tiny first endpoint | 3.634 ms | 3.641 ms |

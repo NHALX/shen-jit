@@ -225,7 +225,7 @@
 
 \\ Prepare the bound-source demand pattern of --reach as well as the two whole programs.
 (define prepare
-  -> (do (datalog.solve program [] [reaches main [var "X"]])
+  -> (do (datalog.register-query program [reaches main [var "X"]])
          (datalog.prepare-program program)
          (datalog.prepare-program proof)))
 

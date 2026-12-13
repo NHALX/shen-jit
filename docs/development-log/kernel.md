@@ -118,6 +118,42 @@ all that Shen/Scheme and the earlier prototype replace.
   line to a byte list 100,000 times took 8.9 to 8.1 ms. Parsing 25,000 expressions hardly changed
   at 76.9 and 76.4 ms.
 
+### Building short list results directly (2026-12-13)
+
+The kernel's `map` and `remove` accumulate a list backwards and then
+`reverse` copies it. Build up to 64 pairs directly, two per pending call.
+Limiting this to 32 calls bounds stack use on long lists. The mapping
+function runs before descending, so calls and errors stay in input order.
+The tail loop also maps two at a time. Leaving that loop alone cost 10%
+on a 4,096-element map on x86-64. With `remove`, hand the suffix to the
+original helper at the first match. Continuing the prefix loop through
+matches cost 14% on arm64 with 128 matches followed by one kept element.
+Unrolling `reverse` itself saved no pairs and slowed several short cases.
+
+Medians of nine shuffled runs in fresh processes on an M3 Max running
+macOS and a Ryzen Linux VM. Each timed process incremented numbers with
+`map` or removed zero and summed the first elements of the results.
+The input was built once. Calls per run were the smaller of four million
+and 24 million divided by the listed length, rounded down. For the
+matching case a single nonzero value followed the zeroes.
+
+| Workload | arm64 CPU (ms) | x86-64 CPU (ms) |
+| --- | ---: | ---: |
+| Map 1 | 32.0 → 27.6 | 44.4 → 33.6 |
+| Map 8 | 91.0 → 75.7 | 105.8 → 98.0 |
+| Map 32 | 117.9 → 74.6 | 96.5 → 92.1 |
+| Map 4,096 | 101.2 → 73.7 | 94.1 → 89.5 |
+| Remove, 32 with no match | 58.9 → 59.3 | 82.3 → 66.4 |
+| Remove, 4,096 with no match | 60.5 → 61.2 | 81.4 → 81.2 |
+| Remove, 8 matches | 45.9 → 47.4 | 52.8 → 56.0 |
+| Remove, 128 matches | 39.2 → 39.6 | 36.7 → 37.0 |
+
+With a separate allocation probe, the JIT-only change map allocated
+670 MiB of small objects, down from 713 MiB. The full map went from 841
+to 794 MiB. The savings came from pairs. Both reports matched byte for
+byte. Five timed runs per build gave little change in CPU time or peak
+RSS overall. The macOS development image grew by 960 bytes.
+
 ## Prolog
 
 - **`shen-jit.deref` follows a chain inline** (2026-11-07, A/B against the build before). Past one step it called C, which THORN `ec` did 1.08 million times a run. Three lines more. Ryzen 5 5600X cycles, median of 9: `ec` 0.970, L 0.989, schubert 1.004, set 1.003, kernel suite 1.000, where each run's spread is 1% to 3%. Apple M3 Max, 11 rounds: `ec` 0.98, L 0.993 to 0.997, schubert and set about 1.00.

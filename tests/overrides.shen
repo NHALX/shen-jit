@@ -43,7 +43,7 @@
            (/. File (o.for-each
                       (/. Form (shen.dict-> (value o.*kernel*) (hd (tl Form)) Form))
                       (o.defuns (cn Dir (cn "/klambda/" (cn File ".kl"))))))
-           ["core" "dict" "prolog" "macros" "reader" "t-star" "sys" "writer" "yacc" "toplevel" "sequent" "extension-launcher" "extension-namespaces"]))
+           ["core" "dict" "prolog" "macros" "reader" "t-star" "sys" "writer" "yacc" "track" "toplevel" "sequent" "extension-launcher" "extension-namespaces"]))
 
 (define o.for-each
   _ [] -> done
@@ -389,7 +389,7 @@
 \\ Functions of any values
 
 (define o.single-names
-  -> [shen.+string? shen.+vector? shen.misc? shen.str->bytes shen.<-out shen.hds=? <-vector @p append
+  -> [shen.+string? shen.+vector? shen.misc? shen.str->bytes shen.<-out shen.hds=? <-vector @p append remove
       tuple? vector vector? symbol? variable? shen.compute-E shen.compute-fraction-h shen.compute-integer
       shen.<sym> shen.<s-exprs1> shen.<s-exprs2> shen.<alphanums> shen.<strcontents>
       shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
@@ -434,8 +434,49 @@
   N -> (let Half (o.long-string (shen-jit.shift-right N 1))
          (cn Half (cn Half (if (= (shen-jit.bit-and N 1) 1) "x" "")))))
 
+\\ Exercise the switch to the tail loop, including a nonempty accumulator,
+\\ partial functions and improper tails on either side of the switch.
+(define o.list-results
+  All -> (let Fns [[id (freeze (/. X X))] [wrap (freeze (/. X [X]))]
+                   [partial (freeze (/. X (if (= X 2) (simple-error "stop") X)))]]
+              Lists (append (o.named [nil one-list two-list three-list pair pair3 nested str-list] All)
+                            (map (/. N (o.v (o.range 0 N))) [63 64 65 66 129]))
+              More (append Lists [(o.v (o.run-of 65 0 1)) (o.v [0 1 0 2 0 3 0]) (o.v (o.run-of 130 0 []))])
+           (do (o.run map 2 (o.cases2 Fns More))
+               (o.run shen.map-h 3 (o.cases3 Fns Lists (map (/. X (o.v X)) [[] [a b] [a | b]])))
+               (o.run remove 2 (o.cases2 (map (/. X (o.v X)) [0 1 63 64 [1] a]) More))
+               (o.map-order)
+               (o.fresh-lists))))
+
+(define o.fresh-lists
+  -> (let Cell (absvector 1) Input (o.run-of 70 Cell [])
+          M (map (/. X X) Input) R (remove 0 Input)
+       (do (o.check)
+           (if (o.fresh? Input M R) skip (o.fail "map or remove changed list sharing")))))
+
+(define o.fresh?
+  [] [] [] -> true
+  X M R -> (and (not (shen-jit.same? X M)) (not (shen-jit.same? X R))
+                (shen-jit.same? (hd X) (hd M)) (shen-jit.same? (hd X) (hd R))
+                (o.fresh? (tl X) (tl M) (tl R))))
+
+\\ The callback must run left to right and stop at the failing element.
+(define o.map-order
+  -> (let Seen (absvector 1)
+          _ (address-> Seen 0 0)
+          Visit (/. X (if (= X (<-address Seen 0))
+                          (do (address-> Seen 0 (+ X 1))
+                              (if (= X 66) (simple-error "done") X))
+                          (simple-error "out of order")))
+          Result (trap-error (map Visit (o.range 0 70)) (/. E (error-to-string E)))
+       (do (o.check)
+           (if (and (= Result "done") (= (<-address Seen 0) 67)) skip
+               (o.fail "map changed callback order or continued after an error")))))
+
 (define o.long
   -> (do (output "long inputs~%")
+         (o.same-long map [(/. X X) (o.run-of 100000 1 [])])
+         (o.same-long remove [0 (o.run-of 100000 1 [])])
          (o.same-long append [(o.run-of 300000 1 []) [2 3]])
          (o.same-long append [(o.run-of 300000 1 5) [2 3]])
          (o.same-long shen.str->bytes [(o.long-string 5000)])
@@ -1166,7 +1207,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
       load shen.work-through shen.input-h+])
 
 (define o.tested
-  -> (append (o.single-names) (append (o.dict-group) (append (o.prolog-group) [integer?]))))
+  -> (append (o.single-names) (append (o.dict-group) (append (o.prolog-group) [integer? map shen.map-h]))))
 
 (define o.overrides-known
   Port -> (o.for-each
@@ -1190,6 +1231,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
           _ (o.read-kernel Kernel)
           _ (o.overrides-known Port)
           _ (o.for-each (/. F (o.load [F])) (o.single-names))
+          _ (o.load [map shen.map-h])
           _ (o.load [integer? shen.integer-test? shen.magless])
           _ (o.load (o.dict-group))
           _ (o.load (o.prolog-group))
@@ -1197,6 +1239,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
           Plain (o.without [pvar0 pvar3] All)
        (do (o.any-values All)
            (o.long)
+           (o.list-results All)
            (o.run symbol? 1 (o.cases1 (o.name-values)))
            (o.run variable? 1 (o.cases1 (o.name-values)))
            (o.rules All)

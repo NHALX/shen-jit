@@ -1348,6 +1348,55 @@ fraction."
 
 (defun integer? (X) (shen-jit.integer? X))
 
+"Build up to 64 results directly, two at a time. After 32 pending
+calls, accumulate and reverse only the remaining result.
+Call F from left to right before building the pairs on return. Leave any
+improper tail to the kernel for the same error."
+
+(defun map (F Xs) (shen-jit.map-prefix F Xs 32))
+
+(defun shen-jit.map-prefix (F Xs N)
+  (if (= N 0) (shen.map-h F Xs ())
+      (if (cons? Xs)
+          (let A (F (hd Xs))
+            (let Rest (tl Xs)
+              (cons A (if (cons? Rest)
+                          (let B (F (hd Rest))
+                            (cons B (shen-jit.map-prefix F (tl Rest) (- N 1))))
+                          (if (= Rest ()) () (shen.map-h F Rest ()))))))
+          (if (= Xs ()) () (shen.map-h F Xs ())))))
+
+(defun shen.map-h (F Xs Acc)
+  (if (cons? Xs)
+      (let A (F (hd Xs))
+        (let Rest (tl Xs)
+          (if (cons? Rest)
+              (let B (F (hd Rest))
+                (shen.map-h F (tl Rest) (cons B (cons A Acc))))
+              (shen.map-h F Rest (cons A Acc)))))
+      (if (= Xs ()) (reverse Acc) (shen.f-error shen.map-h))))
+
+"Copy the initial run of kept elements directly, with the same bound.
+At the first match, leave the rest to the kernel's loop. Pass the
+matching element on as the new key, exactly as shen.remove-h does."
+
+(defun remove (X Xs) (shen-jit.remove-prefix X Xs 32))
+
+(defun shen-jit.remove-prefix (X Xs N)
+  (if (= N 0) (shen.remove-h X Xs ())
+      (if (cons? Xs)
+          (let A (hd Xs)
+            (let Rest (tl Xs)
+              (if (= X A) (shen.remove-h A Rest ())
+                  (cons A
+                    (if (cons? Rest)
+                        (let B (hd Rest)
+                          (if (= X B)
+                              (shen.remove-h B (tl Rest) ())
+                              (cons B (shen-jit.remove-prefix X (tl Rest) (- N 1)))))
+                        (if (= Rest ()) () (shen.remove-h X Rest ())))))))
+          (if (= Xs ()) () (shen.remove-h X Xs ())))))
+
 "append copies its first list in C, in one block: the kernel's recursion
 builds one pair per call on its way back. The empty list stays inline. A
 list that does not end in [] raises the kernel's error."

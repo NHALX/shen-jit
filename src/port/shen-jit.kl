@@ -1593,19 +1593,117 @@ on those; for the rest they fail anyway."
 (defun shen.<atom> (Bytes)
   (let Str (shen.<str> Bytes)
     (if (shen.parse-failure? Str)
-        (let Number (if (shen-jit.number-start? Bytes) (shen.<number> Bytes) (shen.parse-failure))
+        (let Number (if (and (cons? Bytes) (shen-jit.number-start? (hd Bytes))) (shen.<number> Bytes) (shen.parse-failure))
           (if (shen.parse-failure? Number)
               (let Sym (shen.<sym> Bytes)
                 (if (shen.parse-failure? Sym)
                     Sym
                     (let S (shen.<-out Sym)
-                      (shen.comb (shen.in-> Sym) (if (= S "<>") (cons vector (cons 0 ())) (intern S))))))
+                      (shen.comb (shen.in-> Sym) (shen-jit.symbol-value S)))))
               Number))
         Str)))
 
-(defun shen-jit.number-start? (Bytes)
-  (and (cons? Bytes)
-       (let B (hd Bytes) (or (shen.digit? B) (or (= B 45) (or (= B 43) (= B 46)))))))
+(defun shen-jit.number-start? (B)
+  (or (shen.digit? B) (or (= B 45) (or (= B 43) (= B 46)))))
+
+(defun shen-jit.symbol-value (S)
+  (if (= S "<>") (cons vector (cons 0 ())) (intern S)))
+
+"Read by byte offset. Only a closing delimiter has to pass an offset
+back to its caller. On incomplete input use the list grammar for the
+kernel's residue and error reporting."
+
+(defun read-from-string (S)
+  (if (string? S)
+      (shen.process-sexprs (shen-jit.read-source S (shen-jit.bytes-length S) (absvector 1)))
+      (shen.f-error shen.str->bytes)))
+
+(defun read-from-string-unprocessed (S)
+  (if (string? S)
+      (shen-jit.read-source S (shen-jit.bytes-length S) (absvector 1))
+      (shen.f-error shen.str->bytes)))
+
+(defun shen-jit.read-source (S N End)
+  (let Forms (shen-jit.forms S 0 N -1 End)
+    (if (= (<-address End 0) N) Forms
+        (compile (lambda X (shen.<s-exprs> X)) (shen.str->bytes S)))))
+
+(defun shen-jit.forms (S I N Close End)
+  (if (or (< I 0) (= I N))
+      (do (address-> End 0 (if (= Close -1) I -1)) ())
+      (let B (shen-jit.u8 S I)
+        (let J (+ I 1)
+          (cond ((= B Close) (do (address-> End 0 J) ()))
+                ((shen.whitespace? B) (shen-jit.forms S J N Close End))
+                ((= B 92) (shen-jit.forms S (shen-jit.comment-end S J N) N Close End))
+                ((or (= B 40) (= B 91))
+                 (let Body (shen-jit.forms S J N (if (= B 40) 41 93) End)
+                   (let Next (<-address End 0)
+                     (if (= Next -1) ()
+                         (let Rest (shen-jit.forms S Next N Close End)
+                           (cond ((= (<-address End 0) -1) ())
+                                 ((= B 40) (shen.add-sexpr Body Rest))
+                                 (true (cons (shen.cons-form Body) Rest))))))))
+                ((= B 34) (shen-jit.quoted-token S J J N false Close End))
+                ((or (shen.alpha? B) (shen.digit? B))
+                 (let K (shen-jit.word-end S J N)
+                   (let Word (shen-jit.bytes->string S I (- K I))
+                     (if (shen-jit.number-start? B)
+                         (shen-jit.read-atoms (shen.str->bytes Word) S K N Close End)
+                         (cons (shen-jit.symbol-value Word)
+                               (shen-jit.forms S K N Close End))))))
+                ((and (= B 58) (and (< J N) (= (shen-jit.u8 S J) 61)))
+                 (cons (intern ":=") (shen-jit.forms S (+ J 1) N Close End)))
+                ((= B 124) (cons bar! (shen-jit.forms S J N Close End)))
+                ((or (= B 123) (or (= B 125) (or (= B 59) (or (= B 58) (= B 44)))))
+                 (cons (intern (n->string B)) (shen-jit.forms S J N Close End)))
+                (true (do (address-> End 0 -1) ())))))))
+
+"One word can contain several numbers followed by a symbol. Give the
+kernel that run once, including any signs, decimal points and exponents."
+
+(defun shen-jit.read-atoms (Bytes S I N Close End)
+  (if (= Bytes ()) (shen-jit.forms S I N Close End)
+      (let R (shen.<atom> Bytes)
+        (cons (shen.<-out R) (shen-jit.read-atoms (shen.in-> R) S I N Close End)))))
+
+(defun shen-jit.word-end (S I N)
+  (if (= I N) I
+      (let B (shen-jit.u8 S I)
+        (if (or (shen.alpha? B) (shen.digit? B)) (shen-jit.word-end S (+ I 1) N) I))))
+
+(defun shen-jit.quoted-token (S Start I N Esc Close End)
+  (if (= I N) (do (address-> End 0 -1) ())
+      (let B (shen-jit.u8 S I)
+        (cond ((= B 34)
+               (let Text (if Esc
+                             (shen.<-out (shen.<str> (shen.str->bytes
+                               (shen-jit.bytes->string S (- Start 1) (+ 2 (- I Start))))))
+                             (shen-jit.bytes->string S Start (- I Start)))
+                 (cons Text (shen-jit.forms S (+ I 1) N Close End))))
+              ((and (= B 99) (and (< (+ I 1) N) (= (shen-jit.u8 S (+ I 1)) 35)))
+               (shen-jit.quoted-token S Start (+ I 1) N true Close End))
+              (true (shen-jit.quoted-token S Start (+ I 1) N Esc Close End))))))
+
+(defun shen-jit.comment-end (S I N)
+  (if (= I N) -1
+      (let B (shen-jit.u8 S I)
+        (cond ((= B 92) (shen-jit.line-end S (+ I 1) N))
+              ((= B 42) (shen-jit.block-end S (+ I 1) N))
+              (true -1)))))
+
+(defun shen-jit.line-end (S I N)
+  (if (= I N) -1
+      (if (shen.return? (shen-jit.u8 S I)) (+ I 1) (shen-jit.line-end S (+ I 1) N))))
+
+"Leave nested comments to the backtracking grammar."
+
+(defun shen-jit.block-end (S I N)
+  (if (>= (+ I 1) N) -1
+      (let B (shen-jit.u8 S I)
+        (cond ((= B 92) -1)
+              ((and (= B 42) (= (shen-jit.u8 S (+ I 1)) 92)) (+ I 2))
+              (true (shen-jit.block-end S (+ I 1) N))))))
 
 (defun shen-jit.vector-element (X)
   (if (= X shen.fail!)

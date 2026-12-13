@@ -1064,3 +1064,40 @@ JIT-only map and 794 → 679 MiB for the full map on both machines.
 The savings came from temporary strings. The collector change saved
 work per live pair and had little effect on peak memory. The arm64
 bootstrap image grew by 340 bytes.
+
+## Reading directly from strings (2026-12-13)
+
+The two string readers used to build a pair for every byte before
+parsing. They now scan the original string and slice out symbols and
+ordinary quoted text. A word starting with a digit, sign or decimal
+point can contain several atoms. Give the kernel that whole run once,
+so adjacent numbers do not cause repeated copies of the suffix. Strings
+containing `c#` still use the kernel's character rules.
+
+The first version returned the next offset with every token and list.
+It reduced allocations but increased peak RSS on the arm64 JIT-only
+change map from 195 to 202 MiB. Only nested forms need to return an
+offset to their caller. One slot per read suffices, and the kernel's
+`shen.cons-form` and `shen.add-sexpr` still build the result on return.
+
+For a backslash inside a block comment, or if the scan cannot finish,
+retry the original list grammar. It handles nested comments, backtracking
+and the exact syntax error and residue. The two readers matched on 674
+tracked source and module files. File and stream readers are unchanged.
+
+Medians of five shuffled runs in fresh processes, including startup,
+on arm64 macOS and x86-64 Linux. The library input joined 1,696,642
+bytes of Shen source and measured reading the unprocessed forms and
+taking their count. Both change maps matched the original JSON byte
+for byte on every run.
+
+| Input | arm64 CPU (ms) | arm64 peak RSS (MiB) | x86-64 CPU (ms) | x86-64 peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 40,000 copies of `(f x y)` | 28.2 → 10.6 | 68 → 17 | 39.0 → 14.3 | 55 → 15 |
+| Library source | 58.7 → 26.2 | 82 → 24 | 75.0 → 33.1 | 83 → 24 |
+| JIT-only change map | 455 → 366 | 195 → 175 | 571 → 462 | 195 → 176 |
+| Full change map | 563 → 469 | 233 → 218 | 722 → 607 | 225 → 207 |
+
+Separate allocation probes measured 558 → 394 MiB for the JIT-only
+map and 679 → 482 MiB for the full map on both machines. The arm64
+bootstrap image grew by 3,400 bytes.

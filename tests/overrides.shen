@@ -393,6 +393,7 @@
       tuple? vector vector? symbol? variable? shen.compute-E shen.compute-fraction-h shen.compute-integer
       shen.<sym> shen.<s-exprs1> shen.<s-exprs2> shen.<alphanums> shen.<strcontents>
       shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
+      read-from-string read-from-string-unprocessed
       read-file read-file-as-bytelist read-file-as-string pr get fn hash shen.update-lambdatable
       shen.record-kl shen.record-and-evaluate shen.shendef->kldef-h shen.sysfunc? shen.internal?])
 
@@ -549,10 +550,33 @@
         (append (Escape "34;") (Escape "256;c#34;")) (Escape "55296;")
         (o.run-of 29 97 (Escape "128512;c#34;b"))]))
 
+\\ Whole reads, including partial numeric words, splicing and backtracking.
+(define o.read-error
+  F S -> (do (set shen.*residue* [])
+             (trap-error (do (F S) ok) (/. E [(error-to-string E) (value shen.*residue*)]))))
+
+(define o.diagnostic
+  S -> (let K (o.read-error (/. T (compile (/. X (shen.<s-exprs> X)) (shen.str->bytes T))) S)
+            R (o.read-error (/. T (read-from-string-unprocessed T)) S)
+         (do (o.check)
+             (if (= K R) skip (o.fail (make-string "reader diagnostic differs for ~S" S))))))
+
+(define o.reads
+  Bytes All -> (let Fixed ["(f (g a) [1 2 | R])" "($ abc) x" "{}|;:=:," "[] () <>" "[a | b c]"
+                     "1-2+3.4e-5X .5.6 5e ++1" "([)]" "(a" "x ]" "(a) \\ end"
+                     "\\ linec#9;x" "\* a \* b *\ c *\ y" "\* missing" "\* x *\z"
+                     "c#34;éc#34;" (cn "c#34;c#" "34;xxc#34;") (cn "c#34;c#" "xyz;c#34;")]
+              Texts (append Fixed (map (/. Bs (shen.bytes->string Bs)) Bytes))
+           (do (o.for-each (/. S (o.diagnostic S)) Fixed)
+               (o.run read-from-string-unprocessed 1 (o.cases1 (append All (map (/. S (o.v S)) Texts))))
+               (o.run read-from-string 1 (o.cases1 (map (/. S (o.v S)) ["(f a)" "[1 2]" "(a" "x ]" ""]))))))
+
 (define o.rules
-  All -> (let Texts (map (/. B (o.v B)) (append (o.byte-lists) (o.odd-lists)))
+  All -> (let Bytes (o.byte-lists)
+              Texts (map (/. B (o.v B)) (append Bytes (o.odd-lists)))
               Cases (o.cases1 (append Texts All))
-           (do (o.run shen.<strcontents> 1 (append Cases (o.cases1 (map (/. B (o.v B)) (o.string-cases)))))
+           (do (o.reads Bytes All)
+               (o.run shen.<strcontents> 1 (append Cases (o.cases1 (map (/. B (o.v B)) (o.string-cases)))))
                (o.for-each (/. Rule (o.run Rule 1 Cases))
                            [shen.<digits> shen.<whitespaces> shen.<shortnatters> shen.<alphanums> shen.<sym>
                             shen.<s-exprs1> shen.<s-exprs2> shen.<atom>]))))

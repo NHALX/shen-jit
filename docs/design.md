@@ -100,9 +100,11 @@ reach, found after the collection that any image starts with:
   others in their place (`shen-jit.*closed*`), by identity, so that a program's own definitions of those names are
   left alone.
 
-Symbols and objects are packed. Cells, constants and globals keep their places, which code holds, with what is not
-kept cleared, so the bytecode is copied as it is. Inline bodies are left out: the lowerer reads them, and a guard of
-an open call, which calls without one.
+The image packs symbols, objects, function cells and constants. Each symbol keeps a distinct cell, even
+when unbound. Each code object's constants stay together, so only their base moves. The writer renumbers
+call targets and inline marks in the packed bytecode. Calls in unreachable branches still need valid slots
+when the JIT compiles them. They can share cleared slots. Global numbers stay unchanged. Inline bodies are
+left out because only the lowerer and guards of open calls read them, and a guard can fall back to a call.
 
 ## The lowerer and code objects
 

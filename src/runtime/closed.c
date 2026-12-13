@@ -988,8 +988,72 @@ static void mark(size_t *entries, size_t *attributes)
 }
 
 /* ---------------------------------------------------------------------------------------------
-   The image. Symbols, the program's objects and the heap's are packed. Cells, constants and globals
-   keep their places, which code holds, and what is not kept in them is cleared. */
+   The image. Keep the original numbering for marking and reporting. Only the copy going
+   into the image uses the dense numbers. Global slots keep their places. */
+
+static uint32_t *new_cell, *new_const;
+
+/* Calls and inline marks hold absolute indexes. Operands and nested code are relative to
+   CODE_CBASE. A branch ruled out while marking can still be compiled, so its discarded
+   targets must also name valid slots. */
+static void relocate_calls(V bytes)
+{
+    Node *n = object(addr_map_get(&numbers, (uintptr_t)ptr(bytes)));
+    if (n->value != bytes)
+        return; /* another code object shares this bytecode */
+    size_t size = string_length(bytes);
+    uint32_t *buf = memory(malloc((size + 1) * sizeof *buf));
+    size_t length = bytecode_unpack((const uint8_t *)string_bytes(bytes), size, buf);
+    for (size_t i = 0; i < length; i += insn_length(buf + i)) {
+        uint32_t *op = buf + i;
+        switch (op[0]) {
+        case OP_INLINE: op[1] = new_cell[op[1]]; break;
+        case OP_CALL: op[3] = new_cell[op[3]]; break;
+        case OP_TAIL_CALL: op[2] = new_cell[op[2]]; break;
+        case OP_CALL_SEALED: op[3] = new_const[op[3]]; break;
+        case OP_TAIL_CALL_SEALED: op[2] = new_const[op[2]]; break;
+        default: break;
+        }
+    }
+    /* Indexes only decrease. Keep the builder's bytes intact for the address map. */
+    V *copy = memory(calloc(byte_object_words(size), sizeof *copy));
+    size = bytecode_pack(buf, length, (uint8_t *)(copy + 1));
+    copy[0] = HEADER(T_BYTES, size) | (ptr(bytes)[0] & SHARED_BIT);
+    n->value = tagged(copy, TAG_OBJECT);
+    free(buf);
+}
+
+static void compact_slots(size_t *sizes)
+{
+    /* Every surviving symbol needs its own cell even if both entries are empty.
+       Cell zero is reserved. */
+    new_cell = memory(calloc((constants - cells) / 2 + 1, sizeof *new_cell));
+    size_t count = 1;
+    for (size_t i = 1; i < (constants - cells) / 2; i++)
+        if (cell_names[i] && kept(addr_map_get(&numbers, (uintptr_t)ptr(cell_names[i]))))
+            new_cell[i] = count++;
+    sizes[IMAGE_CELLS] = 2 * count;
+
+    /* Keep each code object's contiguous range in order. All discarded sealed
+       targets share the first omitted slot, left clear. */
+    new_const = memory(calloc(globals - constants + 1, sizeof *new_const));
+    size_t empty = SIZE_MAX;
+    count = 0;
+    for (size_t i = 0; i < globals - constants; i++) {
+        if (slots[constants + i])
+            new_const[i] = count++;
+        else {
+            if (empty == SIZE_MAX)
+                empty = count++;
+            new_const[i] = empty;
+        }
+    }
+    sizes[IMAGE_CONSTS] = count;
+    sizes[IMAGE_GLOBALS] = objects - globals;
+    for (size_t i = 0; i < nnodes; i++)
+        if (nodes[i].kept && is_type(nodes[i].value, T_CODE))
+            relocate_calls(ptr(nodes[i].value)[CODE_BYTECODE]);
+}
 
 static size_t object_words(V value) { return is_pair(value) ? 2 : obj_words(ptr(value)[0]); }
 
@@ -1016,10 +1080,14 @@ static void copy_object(const Node *n, V *out)
         image_clear_raw(out);
         obj_values(out[0], &first, &count);
     }
-    if (is_type(n->value, T_CODE))
+    if (is_type(n->value, T_CODE)) {
+        out[CODE_CBASE] = out[CODE_NCONST] || out[CODE_NCODE] ? new_const[out[CODE_CBASE]] : 0;
         out[CODE_INLINE] = V_NIL; /* nothing is compiled from source again */
-    if (is_symbol(n->value))
-        out[SYM_CELL] &= ~(UINT64_C(1) << MARK_BIT);
+    }
+    if (is_symbol(n->value)) {
+        out[SYM_CELL] &= ~(CELL_MASK | (UINT64_C(1) << MARK_BIT));
+        out[SYM_CELL] |= new_cell[symbol_cell(n->value)];
+    }
     for (size_t i = 0; i < count; i++)
         out[first + i] = moved(out[first + i]);
 }
@@ -1195,8 +1263,8 @@ void closed_report(const ImageContents *image, size_t bytes, bool all)
 
 static void copy_image(ImageContents *image, size_t entries, size_t attributes)
 {
-    const size_t starts[] = {cells, constants, globals, objects};
     size_t *n = image->words;
+    compact_slots(n);
     for (size_t i = 0; i < nnodes; i++)
         if (nodes[i].kept) {
             nodes[i].offset = n[nodes[i].part];
@@ -1206,13 +1274,21 @@ static void copy_image(ImageContents *image, size_t entries, size_t attributes)
     if (has_properties)
         n[IMAGE_HEAP] += 1 + DICT_FIELDS + 1 + table_buckets(entries) + 4 * entries + 2 * attributes;
     for (size_t part = 0; part < IMAGE_PARTS; part++) {
-        if (part >= IMAGE_CELLS)
-            n[part] = starts[part - IMAGE_CELLS + 1] - starts[part - IMAGE_CELLS];
         image->parts[part] = memory(malloc((n[part] + 1) * sizeof(V)));
-        for (size_t i = 0; part >= IMAGE_CELLS && i < n[part]; i++) {
-            size_t id = starts[part - IMAGE_CELLS] + i;
-            image->parts[part][i] = slots[id] ? moved(slot_value(id)) : V_CLEARED;
-        }
+        for (size_t i = 0; part >= IMAGE_CELLS && i < n[part]; i++)
+            image->parts[part][i] = V_CLEARED;
+    }
+    for (size_t id = cells; id < objects; id++) {
+        if (!slots[id])
+            continue;
+        V value = moved(slot_value(id));
+        if (id < constants) {
+            size_t i = id - cells;
+            image->parts[IMAGE_CELLS][2 * new_cell[i / 2] + i % 2] = value;
+        } else if (id < globals)
+            image->parts[IMAGE_CONSTS][new_const[id - constants]] = value;
+        else
+            image->parts[IMAGE_GLOBALS][id - globals] = value;
     }
     for (size_t i = 0; i < nnodes; i++)
         if (nodes[i].kept)

@@ -417,6 +417,16 @@ for level in 1 all; do
         failed "report $level" "image or accounting changed" "$dir/report.out"
     fi
 done
+# Allow spare cells after startup, but no large gaps. Only a discarded sealed
+# target may need a constant slot beyond those listed in the full report.
+if SHEN_JIT_STATS=1 "$dir/data.closed" data two > "$dir/roots" 2>&1 &&
+   awk '/^[ ]*[0-9]+  constant  #/ { n++ }
+        /^shen-jit: roots:/ { ok = ($5 <= 2 * $3 && $11 >= n && $11 <= n + 1) }
+        END { exit !(ok && n > 0) }' "$dir/report.out" "$dir/roots"; then
+    passed
+else
+    failed roots "sparse function or constant slots" "$dir/roots"
+fi
 
 module data evaluates "$source"
 "$SHEN" build "$dir/data.shenmod" --closed -o "$dir/data.closed" > /dev/null 2>&1

@@ -626,3 +626,21 @@ median slowdown was 1%.
 The 48 MiB buffer test passed and failed at the same limits as in the trial.
 The runtime tests cover aliases, spares, a pending allocation, a vector keeping
 a movable pair alive, and allocation after a large block is refused at the limit.
+
+## Packing closed programs' root arrays (2026-12-13, macOS arm64)
+
+Sparse ranges already saved space on disk, but loading still allocated every chunk up to the
+builder's last slot. A closed build now numbers the surviving symbols' cells and the retained
+constants in their original order, repacking call targets and inline marks. Constant ranges
+remain contiguous. A branch only the builder takes can still be compiled by the JIT, so its
+discarded targets get cleared slots. The image format and loader stay the same.
+
+| Program | Cell and constant chunks before → after | Executable bytes before → after |
+| --- | ---: | ---: |
+| depends | 12 → 3 | 868,944 → 861,768 |
+| source-deps | 15 → 3 | 916,320 → 907,704 |
+| shen-git | 13 → 3 | 856,584 → 846,144 |
+
+Each chunk holds 4,096 eight-byte words. These savings cover the two arrays at load time.
+The owning collector also visits fewer constant slots, for example 5,140 instead of 26,389
+in depends. The closed executable test compares root counts with the full retention report.

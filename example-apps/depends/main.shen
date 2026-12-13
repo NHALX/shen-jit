@@ -4,9 +4,10 @@
   (use io)
   (import result ok => success err)
   (use shen-jit)
+  (shadow some? take)
   (externals [!= *argv* at calls count cycle cyclic datalog.sort datalog.unique dead defdatalog defined
     deepest defines depth equivalence external-call fact fan-in file-depends file-uses in-file integer live max min ok
-    place reaches recursive relation root rule some-root some? target tsv var])
+    place reaches recursive relation root rule some-root target tsv var])
 
 \* depends: what calls what among Shen and KL source files, worked out by lib/datalog.shen.
 

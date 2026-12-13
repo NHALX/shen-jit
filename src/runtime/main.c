@@ -46,6 +46,10 @@
 #define SJ_VERSION "unknown"
 #endif
 
+/* The release runner has the same primitive table but no bootstrap or image writer. */
+#ifndef SJ_RUNNER
+#define SJ_RUNNER 0
+#endif
 
 static char *slurp(const char *path, size_t *len)
 {
@@ -464,7 +468,7 @@ static int run(int argc, char **argv)
             program_exit(vm, 1);
         return 1;
     }
-    if (save) {
+    if (!SJ_RUNNER && save) {
         args = vm->stack + base; /* the run may have moved the stack */
         *hush = args[0];
         *argv_slot = args[1];
@@ -502,7 +506,7 @@ static void raise_on_broken_pipes(void) {}
 static int start(int argc, char **argv)
 {
     char path[4096];
-    if (argc == 4 && strcmp(argv[1], "--stage1") == 0 &&
+    if (!SJ_RUNNER && argc == 4 && strcmp(argv[1], "--stage1") == 0 &&
         !image_is_program(executable_file(argv[0], path, sizeof path)))
         return stage1(argv[2], argv[3]);
     raise_on_broken_pipes();

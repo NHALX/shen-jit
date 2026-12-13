@@ -541,7 +541,8 @@ bool image_append(VM *vm, const char *path, bool program);
 uint64_t image_append_contents(const char *path, const ImageContents *image, bool program);
 bool image_is_program(const char *path);
 bool image_collect(VM *vm);
-bool image_copy_runtime(const char *from, const char *to);
+typedef enum { COPY_BUILDER, COPY_PROGRAM, COPY_CLOSED } RuntimeCopy;
+bool image_copy_runtime(const char *from, const char *to, RuntimeCopy mode);
 void image_clear_raw(uint64_t *object);
 void closed_report(const ImageContents *image, size_t bytes, bool all);
 void image_closed(VM *vm, V options, const char *file, ImageContents *image); /* closed.c */

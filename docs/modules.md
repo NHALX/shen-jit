@@ -213,10 +213,13 @@ a function of no arguments:
 shen-jit build app/app.shenmod --closed -o hello
 ```
 
-With `--closed` the executable holds only what the entry point can reach: the functions called, the data and the
-globals read, and the parts of the kernel and the port they need in turn. The rest of the file is the runtime, about
-400 KB, and a small program's image adds a few kilobytes to that. It is built as any other, so what its sources do
-as they load still happens, and its definitions are sealed. It still compiles to native code as it runs.
+With `--closed` the saved image holds the functions, data and globals reachable from the entry point
+and the parts of the kernel and port they use. The sources still run as they load, their definitions
+are sealed and the executable compiles to native code as it runs.
+
+Release binaries also omit the bootstrap and executable builder from the closed program's native
+runtime. The program is still a single file. A development build made with plain `make` uses its
+full runtime with the same reduced image.
 
 To see what occupies the saved image, set `SHEN_JIT_CLOSED_REPORT=1` when building.
 The report goes to standard error. Use `all` for every entry instead of the largest 20.

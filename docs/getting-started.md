@@ -48,8 +48,9 @@ make install PREFIX=/usr/local    # copies build/shen-jit to PREFIX/bin
 `make install` copies only `shen-jit`, under `DESTDIR` if that is set. It leaves out `shen-jit-stlib` and the libraries in `lib/`,
 which an installed executable finds through `SHEN_JIT_PATH`.
 
-`make release` makes the same executable without the runtime's symbols and debug information, which take about 5% of
-it on macOS, and over half on Linux, with gcc's. `make STATIC=1`
+`make release` strips debug information and symbols. The resulting single file also carries
+the differences needed to produce a smaller native runtime for [closed builds](modules.md#closed-builds).
+`make STATIC=1`
 links statically, for an executable that runs anywhere and cannot load libraries.
 
 The JIT maps memory that is writable and executable, so a system that forbids that will not run it.

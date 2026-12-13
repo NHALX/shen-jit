@@ -3,6 +3,7 @@
    stored relative to the start of the space or the heap and raw native fields
    stored as 0, followed by the root arrays and a trailer. Loading adds the new
    bases to every pointer and then rebuilds what is specific to the process. */
+#include "delta.h"
 #include "file.h"
 #include "vm.h"
 
@@ -434,9 +435,48 @@ bool image_append(VM *vm, const char *path, bool program)
     return write_image(vm, path, "ab", program);
 }
 
-/* Writes a new file at to with the runtime in the executable at from: what
-   comes before the images that end it, if any. */
-bool image_copy_runtime(const char *from, const char *to)
+static bool write_runner(FILE *f, FILE *out, const DeltaFooter *h)
+{
+    size_t bytes = (size_t)h->base + h->delta;
+    unsigned char *input = malloc(bytes), *runner = malloc(h->size);
+    bool ok = input && runner && !fseek(f, 0, SEEK_SET) && fread(input, 1, bytes, f) == bytes &&
+              apply_delta(h, input, input + h->base, runner) && fwrite(runner, 1, h->size, out) == h->size;
+    free(runner);
+    free(input);
+    return ok;
+}
+
+/* A builder keeps the delta when saved. A program with an entry point
+   needs just the full runtime or, for a closed build, the smaller one.
+   Without a release footer all three copy the original native prefix. */
+static bool copy_prefix(FILE *f, FILE *out, long end, RuntimeCopy mode)
+{
+    DeltaFooter h;
+    if (mode != COPY_BUILDER && end >= (long)sizeof h) {
+        if (fseek(f, end - (long)sizeof h, SEEK_SET) || fread(&h, sizeof h, 1, f) != 1)
+            return false;
+        if (!memcmp(h.magic, DELTA_MAGIC, sizeof h.magic)) {
+            if (!h.delta || h.delta >= h.size || h.size >= h.base ||
+                (uint64_t)h.base + h.delta + sizeof h != (uint64_t)end)
+                return false;
+            if (mode == COPY_CLOSED)
+                return write_runner(f, out, &h);
+            end = (long)h.base;
+        }
+    }
+    if (fseek(f, 0, SEEK_SET))
+        return false;
+    char buffer[65536];
+    while (end > 0) {
+        size_t n = end < (long)sizeof buffer ? (size_t)end : sizeof buffer;
+        if (fread(buffer, 1, n, f) != n || fwrite(buffer, 1, n, out) != n)
+            return false;
+        end -= (long)n;
+    }
+    return true;
+}
+
+bool image_copy_runtime(const char *from, const char *to, RuntimeCopy mode)
 {
     FILE *f = sj_fopen(from, "rb");
     if (!f)
@@ -446,13 +486,7 @@ bool image_copy_runtime(const char *from, const char *to)
     while (end >= 0 && read_trailer(f, end, &t))
         end -= (long)t.length;
     FILE *out = end >= 0 ? sj_fopen(to, "wb") : NULL;
-    bool ok = out && fseek(f, 0, SEEK_SET) == 0;
-    char buffer[65536];
-    for (long left = end; ok && left > 0;) {
-        size_t n = left < (long)sizeof buffer ? (size_t)left : sizeof buffer;
-        ok = fread(buffer, 1, n, f) == n && fwrite(buffer, 1, n, out) == n;
-        left -= (long)n;
-    }
+    bool ok = out && copy_prefix(f, out, end, mode);
     if (out && fclose(out) != 0)
         ok = false;
     fclose(f);

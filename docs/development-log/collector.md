@@ -799,3 +799,32 @@ This was a packaging experiment. Before adoption, test malformed records and
 size limits systematically, check the reconstructed bytes during packaging and
 verify each release toolchain. The existing macOS caveat about strict code
 signature verification of appended data still applies.
+
+## Closed runtime in release builds (2026-12-13)
+
+`make release` now packs the delta after stripping and checks the decoded bytes
+against the linked runner. The two links keep the same order for the objects they
+share. The runner uses the existing primitive table and image format. Its image
+object has separate sections so the linker can discard the writer. The default
+development build keeps the full runtime.
+
+Measured in bytes from the same source archive, using clang on macOS and GCC on
+the other targets. The saving compares the two native prefixes for the same
+closed image. The delta, including its footer, is additional space in each builder.
+
+| Target | Full runtime | Closed runtime | Delta in builder | Saved per closed app |
+| --- | ---: | ---: | ---: | ---: |
+| macOS arm64 | 357,824 | 306,240 | 46,299 | 51,584 |
+| Linux x86-64 | 399,576 | 354,512 | 48,234 | 45,064 |
+| Linux arm64 | 396,168 | 330,536 | 41,739 | 65,632 |
+| Linux x86-64 static | 1,308,952 | 1,247,000 | 124,806 | 61,952 |
+| Linux arm64 static | 993,616 | 927,840 | 104,468 | 65,776 |
+| Windows x86-64 UCRT64 | 445,440 | 410,112 | 48,136 | 35,328 |
+
+All six builds passed the archive checks and the closed tests under GC stress
+(72 on each shared-capable target and 66 on each static target). The archive
+checks cover the standard library builder, a builder copied on its own, another
+saved from it and one carrying two images. Damaging a record, the checksum or
+a length leaves the previous executable intact. Building depends with the
+standard library exposed two local definitions that needed explicit shadows,
+`some?` and `take`.

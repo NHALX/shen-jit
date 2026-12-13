@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- Release builds produce smaller `--closed` executables by omitting the bootstrap and builder from their native runtime. Installation still needs only one executable.
+
 - Saved images and executables pack symbols and root arrays to reduce file size. Format 7 requires a matching runtime. Rebuild standalone images when upgrading.
 - Datalog prefers interior joins in simple chains when preparing plans without row counts. Closed executables can omit bookkeeping for kernel installation and unused lookup functions.
 - Closed Datalog programs omit unused rules and generated source forms. `datalog.explainer` can keep the rules for just the program whose proofs are needed.

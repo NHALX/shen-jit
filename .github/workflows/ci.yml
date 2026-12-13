@@ -140,7 +140,7 @@ jobs:
       - name: Package and test the archive
         run: |
           archive=$(sh tools/package.sh ${{ matrix.platform }})
-          python3 tests/package.py "$archive"
+          python3 tests/package.py "$archive" build
       - uses: actions/cache@v4
         with:
           path: .ci-downloads

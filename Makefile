@@ -53,7 +53,7 @@ RUNTIME_SRC := src/runtime/heap.c src/runtime/objects.c src/runtime/image.c src/
                src/runtime/reader.c src/runtime/loader.c src/runtime/jit.c src/runtime/dict.c \
                src/runtime/profile.c src/runtime/ffi.c src/runtime/win32.c \
                src/runtime/program.c src/runtime/isolate.c
-RUNTIME_HDR := src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h include/shen.h
+RUNTIME_HDR := src/runtime/delta.h src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h include/shen.h
 SLJIT_OBJ := $(BUILD)/sljitLir.o
 RUNTIME_OBJ := $(patsubst src/runtime/%.c,$(BUILD)/%.o,$(RUNTIME_SRC))
 
@@ -270,18 +270,38 @@ $(BUILD)/shen-jit: $(BUILD)/runtime $(BUILD)/shen-jit.img
 	chmod +x $@
 	$(call AS_EXE,$@)
 
-# The release build: the same executable, with the runtime stripped of its
-# symbols and debug information before the image is appended, as strip would
-# drop the image. The code is the same; on Linux, gcc's debug information made
-# the runtime 1.3 MB instead of 0.2.
-release: $(BUILD)/runtime $(BUILD)/shen-jit.img
+# Link the closed runner in the same order, omitting the closed builder.
+# Only main, prims and image need recompiling. Section collection drops
+# the unused stage loader and image writer. Strip before computing offsets.
+ifeq ($(shell uname -s),Darwin)
+RUNNER_LDFLAGS := -Wl,-dead_strip
+else
+RUNNER_LDFLAGS := -Wl,--gc-sections
+endif
+RUNNER_OBJ := $(filter-out $(BUILD)/closed.o,$(RUNTIME_OBJ))
+RUNNER_OBJ := $(subst $(BUILD)/prims.o,$(BUILD)/prims-runner.o,$(RUNNER_OBJ))
+RUNNER_OBJ := $(subst $(BUILD)/image.o,$(BUILD)/image-runner.o,$(RUNNER_OBJ))
+
+$(BUILD)/image-runner.o: CFLAGS += -ffunction-sections -fdata-sections
+$(BUILD)/%-runner.o: src/runtime/%.c $(RUNTIME_HDR) Makefile | $(BUILD)
+	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -DSJ_RUNNER=1 -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
+
+$(BUILD)/runner: src/runtime/main.c $(RUNNER_OBJ) $(SLJIT_OBJ) VERSION Makefile
+	$(CC) $(CFLAGS) $(SLJIT_FLAGS) $(MAIN_FLAGS) -DSJ_VERSION='"$(VERSION)"' -DSJ_RUNNER=1 \
+	  $(RUNNER_LDFLAGS) -o $@ src/runtime/main.c $(RUNNER_OBJ) $(SLJIT_OBJ) $(LDLIBS)
+
+$(BUILD)/pack-runtime: tools/pack-runtime.c src/runtime/delta.h | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $<
+
+release: $(BUILD)/runtime $(BUILD)/shen-jit.img $(BUILD)/runner $(BUILD)/pack-runtime
 	cp $(BUILD)/runtime$(EXE) $(BUILD)/runtime-stripped$(EXE)
-	strip $(BUILD)/runtime-stripped$(EXE)
+	cp $(BUILD)/runner$(EXE) $(BUILD)/runner-stripped$(EXE)
+	strip $(BUILD)/runtime-stripped$(EXE) $(BUILD)/runner-stripped$(EXE)
+	$(BUILD)/pack-runtime $(BUILD)/runtime-stripped$(EXE) $(BUILD)/runner-stripped$(EXE) $(BUILD)/runner.delta
 	rm -f $(BUILD)/shen-jit
-	cat $(BUILD)/runtime-stripped$(EXE) $(BUILD)/shen-jit.img > $(BUILD)/shen-jit
+	cat $(BUILD)/runtime-stripped$(EXE) $(BUILD)/runner.delta $(BUILD)/shen-jit.img > $(BUILD)/shen-jit
 	chmod +x $(BUILD)/shen-jit
 	$(call AS_EXE,$(BUILD)/shen-jit)
-	rm $(BUILD)/runtime-stripped$(EXE)
 
 # The executable is all there is to install: it carries its image. Not with
 # install -s, which would drop the image.
@@ -294,7 +314,7 @@ $(BUILD)/%.o: src/runtime/%.c $(RUNTIME_HDR) | $(BUILD)
 	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
 
 # The build identifier covers every runtime source.
-$(BUILD)/image.o: $(RUNTIME_SRC)
+$(BUILD)/image.o $(BUILD)/image-runner.o: $(RUNTIME_SRC)
 $(BUILD)/objects.o: vendor/xxhash/xxhash.h
 
 $(SLJIT_OBJ): vendor/sljit/sljit_src/sljitLir.c | $(BUILD)

@@ -1,5 +1,6 @@
 /* Runtime tests: collector, stack invariants, symbols and the image
    round trip over every object family; and the file stream sweep. */
+#include "../src/runtime/delta.h"
 #include "../src/runtime/reader.h"
 #include "../src/runtime/ops.h"
 
@@ -405,6 +406,36 @@ static bool same_file(const char *a, const char *b)
     return same;
 }
 
+static void test_runner_delta(void)
+{
+    /* Copy from byte 4, go back to byte 1, then finish with a literal. */
+    const unsigned char base[] = "abcdefghijklmnop";
+    const unsigned char delta[] = {0, 4, 8, 1, '!', 3, 15, 1, '?', 0};
+    unsigned char out[9];
+    DeltaFooter h = {sizeof base - 1, sizeof delta, sizeof out,
+                     delta_checksum((const unsigned char *)"efgh!bcd?", 9), {0}};
+    CHECK(apply_delta(&h, base, delta, out));
+    CHECK(!memcmp(out, "efgh!bcd?", sizeof out));
+    for (unsigned n = 0; n < sizeof delta; n++) {
+        h.delta = n;
+        CHECK(!apply_delta(&h, base, delta, out));
+    }
+    h.delta = sizeof delta;
+    h.checksum++;
+    CHECK(!apply_delta(&h, base, delta, out));
+    h.checksum--;
+    const unsigned char bad[][sizeof delta] = {
+        {128, 128, 128, 128, 16}, /* overflowing integer */
+        {10},                     /* literal beyond input and output */
+        {0, 10, 0},               /* copy beyond output */
+        {0, 9, 16},               /* copy beyond source */
+        {0, 1, 1},                /* negative source position */
+        {0, 0, 1}                 /* trailing data */
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        CHECK(!apply_delta(&h, base, bad[i], out));
+}
+
 static void test_image_round_trip(void)
 {
     static char stub;
@@ -644,6 +675,7 @@ int main(void)
     test_symbols();
     test_symbol_cells_trimmed();
     test_symbol_cell_while_collecting();
+    test_runner_delta();
     test_image_round_trip();
     test_image_ranges();
     if (failures) {

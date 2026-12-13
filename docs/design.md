@@ -56,6 +56,18 @@ The build appends the image to the runtime to make `build/shen-jit`, a single fi
 stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running image and writes a binary with
 `shen-jit.save-executable`.
 
+For `make release`, the linker also produces a smaller runtime for closed programs. It keeps
+the primitive numbering and omits the bootstrap, image writer and closed builder. After stripping
+both runtimes, `tools/pack-runtime.c` encodes the smaller one as literal bytes and ranges copied
+from the builder, then checks that decoding reproduces every byte. The delta and its footer go
+between the native builder and its image. The footer holds the two native sizes, delta length,
+checksum of the smaller runtime and `SJRT-END`.
+
+Only saving a closed program reconstructs the smaller runtime. The writer skips all appended
+images, checks the footer and copy ranges, then verifies the checksum before writing the result.
+A saved builder such as `shen-jit-stlib` keeps the delta. A regular application copies only the
+full native runtime. Without a footer the writer uses the full runtime for all three cases.
+
 **Startup** reads the image from the end of the executable's file: the program space's symbols and objects, then the heap
 (see "Collection"). It relocates their pointers and applies these rules:
 

@@ -957,6 +957,9 @@ static FILE *open_path(VM *vm, const char *mode)
    is written beside Path and renamed, so a binary can replace itself. */
 static V save_executable(VM *vm, bool closed)
 {
+#ifdef SJ_RUNNER
+    return sj_raise(vm, "save-executable: only the builder can save");
+#else
     if (!vm_is_builder(vm))
         return sj_raise(vm, "save-executable: only the builder can save");
     if (isolates_running(vm->program))
@@ -974,6 +977,7 @@ static V save_executable(VM *vm, bool closed)
     }
     if (!vm->self)
         return sj_raise(vm, "save-executable: not running from an executable");
+    RuntimeCopy mode = closed ? COPY_CLOSED : entry == V_NIL ? COPY_BUILDER : COPY_PROGRAM;
     char *name = home_path(vm), *temporary = name ? malloc(strlen(name) + 5) : NULL;
     if (temporary)
         sprintf(temporary, "%s.tmp", name);
@@ -982,7 +986,8 @@ static V save_executable(VM *vm, bool closed)
     V *hush = global_slot_new(vm, intern_cstr(vm, "*hush*"));
     V *argv = global_slot_new(vm, intern_cstr(vm, "*argv*"));
     V empty = make_string(vm, "", 0);
-    if (!temporary || !home || !hush || !argv || empty == V_CLEARED || !image_copy_runtime(vm->self, temporary)) {
+    if (!temporary || !home || !hush || !argv || empty == V_CLEARED ||
+        !image_copy_runtime(vm->self, temporary, mode)) {
         free(name);
         free(temporary);
         return sj_raise_value(vm, "save-executable: cannot write ~S", vm->args[0]);
@@ -1023,6 +1028,7 @@ static V save_executable(VM *vm, bool closed)
     if (closed && report)
         closed_report(&image, bytes, !strcmp(report, "all"));
     exit(0); /* flushes every open stream */
+#endif
 }
 
 static V open_file(VM *vm)

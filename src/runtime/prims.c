@@ -958,7 +958,7 @@ static FILE *open_path(VM *vm, const char *mode)
    is written beside Path and renamed, so a binary can replace itself. */
 static V save_executable(VM *vm, bool closed)
 {
-#ifdef SJ_RUNNER
+#if defined SJ_RUNNER && SJ_RUNNER
     return sj_raise(vm, "save-executable: only the builder can save");
 #else
     if (!vm_is_builder(vm))

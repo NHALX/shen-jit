@@ -107,6 +107,13 @@ SHEN_JIT_MAX_HEAP=64M "$SHEN" eval -m tools/change-map.shenmod \
                  (= (change-map.clip Text) (cn (shen-jit.bytes->string Text 0 400) \" ...\")) true
                  true (error \"wrong clipped text\")))" > /dev/null
 
+# A cut through a character backs up to its first byte: 399 bytes, then é's two.
+printf '%0399d\303\251 more\n' 0 > "$dir/accent"
+"$SHEN" eval -m tools/change-map.shenmod \
+    -e "(let Text (read-file-as-string \"$dir/accent\")
+          (if (= (change-map.clip Text) (cn (shen-jit.bytes->string Text 0 399) \" ...\")) true
+              (error \"clipped through a character\")))" > /dev/null
+
 # With many functions per file, deduplicating the area of every record exhausted
 # 32 MiB. Check the last function too, since an unreadable C facts file is optional.
 many="$dir/many"

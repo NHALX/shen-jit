@@ -1272,7 +1272,12 @@
 
 (define clip
   S -> S where (<= (size S) 400)
-  S -> (cn (bytes-upto S 400) " ..."))
+  S -> (cn (bytes-upto S (char-start S 400)) " ..."))
+
+\\ The start of the UTF-8 character holding byte K, so that a cut there leaves whole characters.
+(define char-start
+  S K -> (char-start S (- K 1)) where (and (> K 0) (>= (shen-jit.u8 S K) 128) (< (shen-jit.u8 S K) 192))
+  _ K -> K)
 
 \\ What changed in how a definition is called: its arity, with the callers that give it another number
 \\ of arguments (which partial application allows, so they are shown, not judged), and its type.

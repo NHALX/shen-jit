@@ -137,7 +137,7 @@ typedef struct VM {
     uint64_t *hlimit;  /* where the room in the allocation area ends */
     V *fp;             /* frame pointer published at a safepoint */
     V *top;            /* scanned stack top published at a safepoint */
-    V *stack_limit;    /* dirty mark: slots at or above it are cleared */
+    V *stack_limit;    /* dirty mark: slots at or above it hold fixnum 0 or V_CLEARED */
     V *volatile check_limit; /* frames that would end above it, and loops whose
                           frame is not below it, go through the growth stub:
                           stack_limit, or NULL while an interrupt is pending */

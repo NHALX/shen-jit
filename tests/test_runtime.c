@@ -181,6 +181,21 @@ static void test_heap_prefix(void)
     CHECK((size_t)(vm->hlimit - vm->area) + vm->deferred_words == words / 10 * 9 - first - 2 - LARGE_WORDS);
     vm_destroy(vm);
 
+    /* Growing the logical heap leaves the next allocation to extend it. */
+    vm = vm_create(first, 64);
+    s = slots(vm, 1);
+    s[0] = V_NIL;
+    for (size_t i = 0; i < first / 2; i++)
+        s[0] = make_pair(vm, fix(i), s[0]);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->space_words > first && vm->committed_words == first);
+    CHECK(vm->hlimit == vm->area && vm->deferred_words == vm->space_words - first);
+    s[0] = make_pair(vm, fix(42), s[0]);
+    CHECK(vm->collections == 1 && vm->committed_words == 2 * first);
+    CHECK(vm_collect(vm, 0));
+    CHECK(ptr(ptr(s[0])[1])[0] == fix(first / 2 - 1));
+    vm_destroy(vm);
+
     /* Both copying a large block into an image and reading that image
        back can require more pages than the initial prefix. */
     static char stub;
@@ -393,6 +408,21 @@ static void test_stale_under_stress(void)
     CHECK(!vm_in_heap(vm, a));
     CHECK(vm_in_heap(vm, b));
     vm_destroy(vm);
+
+    /* The second flip puts the poisoned range beyond the new live end. */
+    vm = vm_create(1 << 18, 64);
+    V *s = slots(vm, 1);
+    s[0] = V_NIL;
+    for (int i = 0; i < 100000; i++)
+        s[0] = make_pair(vm, fix(i), s[0]);
+    CHECK(vm_collect(vm, 0));
+    uint64_t *tail = vm->live_end - 1;
+    s[0] = V_NIL;
+    vm->stress = 1;
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm_trim_heap(vm));
+    CHECK(*tail == UINT64_C(0xDEADDEADDEADDEAD));
+    vm_destroy(vm);
 }
 
 /* A large caller calls a small callee that collects; the caller then resumes
@@ -439,8 +469,13 @@ static void test_stack_growth(void)
     CHECK(vm_stack_reserve(vm, 1 << 21));
     CHECK(vm->stack[(1 << 21) - 1] == fix(0));
     CHECK(s[39] == fix(39));
+    vm_destroy(vm);
+
+    vm = vm_create(1024, 96);
     vm->stack_max_words = 256;
-    CHECK(!vm_stack_grow(vm, 1000));
+    CHECK(vm_stack_grow(vm, 250));
+    CHECK(vm->stack_words == 256);
+    CHECK(!vm_stack_grow(vm, 257));
     vm_destroy(vm);
 }
 

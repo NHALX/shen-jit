@@ -81,6 +81,11 @@ static bool commit_space(uint64_t *space, size_t words)
 #endif
 }
 
+static bool commit_regions(uint64_t *space, uint64_t *area, uint64_t *other, size_t words)
+{
+    return commit_space(space, words) && commit_space(area, words) && commit_space(other, words);
+}
+
 #ifdef _WIN32
 /* Always back enough of both copying spaces to evacuate the entire area
    plus the survivors. No collection has to acquire memory to start. */
@@ -114,12 +119,19 @@ static bool extend_area(VM *vm, size_t words)
     vm->deferred_words -= added;
     return true;
 }
-#else
-static bool vm_commit_heap(VM *vm, size_t words)
-{
-    return commit_space(vm->space, words) && commit_space(vm->area, words) && commit_space(vm->other, words);
-}
 #endif
+
+/* On Windows extend_area backs the new room only as allocations need it.
+   Image copies still request their full destination through vm_commit_heap. */
+static void grow_heap(VM *vm, size_t words)
+{
+#ifndef _WIN32
+    if (!commit_regions(vm->space, vm->area, vm->other, words))
+        return;
+#endif
+    vm->space_words = words;
+    vm_fresh_area(vm);
+}
 
 static void area_limit(VM *vm, size_t room)
 {
@@ -205,7 +217,7 @@ bool vm_stack_grow(VM *vm, size_t need_words)
     while (want < need_words)
         want *= 2;
     if (want > vm->stack_max_words)
-        return false;
+        want = vm->stack_max_words;
     size_t from = page_round(vm->stack_words * sizeof(V)) / sizeof(V);
     size_t to = page_round(want * sizeof(V)) / sizeof(V);
     if (to > from && !commit_space(vm->stack + from, to - from))
@@ -229,7 +241,7 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
        (isolates_commit_globals), once this context is listed. */
     if (!vm->space || !vm_stack_grow(vm, stack_words) ||
         !vm_globals_commit(vm, __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE)) ||
-        !commit_space(vm->space, initial) || !commit_space(vm->area, initial) || !commit_space(vm->other, initial)) {
+        !commit_regions(vm->space, vm->area, vm->other, initial)) {
         vm_destroy(vm);
         return NULL;
     }
@@ -856,10 +868,10 @@ static void sweep_symbols(VM *vm, Copy *c)
 
 
 /* Slots above the published top are dead by the call-window invariants.
-   Slots at or above the dirty mark are already clear, so clearing up to the
-   mark keeps every slot either current or cleared. The mark can then drop to
-   FP + max_frame: every suspended frame starts at or below FP, so none extends
-   beyond that, and resumed callers write below it. Returns the new mark. */
+   Slots at or above the dirty mark hold fixnum 0 or V_CLEARED. After
+   clearing up to the mark, we can lower it to FP + max_frame. Every
+   suspended frame starts at or below FP, so none extends beyond that,
+   and resumed callers write below it. Returns the new mark. */
 static V *clear_above_top(const VM *vm, V *stack, size_t words, V *fp, V *top, V *limit)
 {
     if (limit > top)
@@ -963,7 +975,6 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
 
     vm->space = to;
     vm->live_end = c.next;
-    vm_fresh_area(vm);
     vm->collections++;
     vm_set_limit(vm, clear_above_top(vm, vm->stack, vm->stack_words, vm->fp, vm->top, vm->stack_limit));
     return large;
@@ -976,7 +987,7 @@ static double seconds(void)
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 
-bool vm_collect(VM *vm, size_t need_words)
+static bool collect(VM *vm, size_t need_words, uint64_t *fresh)
 {
     double start = seconds();
     uint64_t *old = vm->space, *old_end = vm->live_end, *area_from = vm->area_from, *area_end = vm->hp;
@@ -985,8 +996,15 @@ bool vm_collect(VM *vm, size_t need_words)
         vm->peak_heap_words = held;
         vm->large_at_peak = vm->large_words;
     }
-    LargeLive large = collect_into(vm, vm->other);
+    LargeLive large = collect_into(vm, fresh ? fresh : vm->other);
     vm->other = old;
+#ifdef __APPLE__
+    if (fresh) {
+        vm->area = fresh + vm->reserved_words + STAGGER_WORDS;
+        vm->other = vm->area + vm->reserved_words + STAGGER_WORDS;
+    }
+#endif
+    vm_fresh_area(vm);
     /* Under stress nothing is left to read where objects were, so that a stale pointer
        fails at once instead of finding what it pointed to still there. Not an address
        on any target, and tagged as a procedure if it is ever read as a value. */
@@ -1010,12 +1028,8 @@ bool vm_collect(VM *vm, size_t need_words)
     size_t limit = vm->max_words && vm->max_words < vm->reserved_words ? vm->max_words : vm->reserved_words;
     if (want > limit)
         want = limit;
-    if (want < vm->space_words)
-        want = vm->space_words;
-    if (want != vm->space_words && vm_commit_heap(vm, want)) {
-        vm->space_words = want;
-        vm_fresh_area(vm);
-    }
+    if (want > vm->space_words)
+        grow_heap(vm, want);
     /* At SHEN_JIT_MAX_HEAP, the last tenth of the heap is a reserve: an
        allocation that does not fit below it fails, and raising the "out of
        memory" error may then use it. Without it, a heap full of live data
@@ -1052,6 +1066,11 @@ bool vm_collect(VM *vm, size_t need_words)
     return true;
 }
 
+bool vm_collect(VM *vm, size_t need_words)
+{
+    return collect(vm, need_words, NULL);
+}
+
 /* Round the start up, including when the reservation is only page
    aligned. Leave the address range in place for the next burst. */
 static bool discard_tail(uint64_t *base, size_t keep, size_t words)
@@ -1083,46 +1102,74 @@ static bool trim_stack(VM *vm)
         want /= 2;
     if (want == vm->stack_words)
         return true;
-    if (!discard_tail(vm->stack, want, vm->stack_words))
+    if (!discard_tail(vm->stack, want, vm->stack_words)) {
+#ifdef __APPLE__
+        /* A failed fixed mapping may have removed part of the tail. */
+        size_t end = page_round(vm->stack_words * sizeof(V));
+        size_t reserved = vm->block_bytes - (size_t)((char *)vm->stack - (char *)vm);
+        if (end < reserved)
+            munmap((char *)vm->stack + end, reserved - end);
+        vm->stack_words = vm->stack_max_words = want;
+        vm->block_bytes = (size_t)((char *)(vm->stack + want) - (char *)vm);
+#endif
         return false;
+    }
     vm->stack_words = want;
     return true;
 }
 
 bool vm_trim_heap(VM *vm)
 {
-    /* Preserve the ranges poisoned by a stress collection. */
-    size_t old = vm->stress ? (size_t)(vm->live_end - vm->space) : 0;
-    size_t area = vm->stress ? (size_t)(vm->hp - vm->area) : 0;
-    vm_collect(vm, 0);
+    /* Even the new to-space can hold poison from the previous collection. */
+    uint64_t *fresh = NULL;
+#ifdef __APPLE__
+    /* MADV_DONTNEED leaves pages resident. Collect into a fresh reservation
+       so a failed mapping cannot punch a hole in any of the three regions. */
+    uint64_t *base = vm->space < vm->other ? vm->space : vm->other;
+    size_t reserved;
+    if (!vm->stress)
+        fresh = reserve_heap(vm->reserved_words, vm->reserved_words, &reserved);
+    if (fresh) {
+        uint64_t *area = fresh + reserved + STAGGER_WORDS;
+        uint64_t *other = area + reserved + STAGGER_WORDS;
+        if (!commit_regions(fresh, area, other, vm->space_words)) {
+            munmap(fresh, HEAP_BYTES(reserved));
+            fresh = NULL;
+        }
+    }
+#endif
+    collect(vm, 0, fresh);
     free_spares(vm);
     bool ok = trim_stack(vm);
+    if (vm->stress)
+        return ok;
+#ifdef __APPLE__
+    if (!fresh || munmap(base, HEAP_BYTES(reserved)) != 0)
+        return false;
+    return ok;
+#else
     size_t live = (size_t)(vm->live_end - vm->space);
     size_t words = vm->space_words;
+    size_t keep = 0;
 #ifdef _WIN32
-    /* All three regions must back the same prefix. Lower the limit
-       before decommitting any of them, so even partial failure is safe.
-       Keep the initial 1 MiB and the current stress allocation window. */
+    /* Lower all three limits before decommitting, so partial failure
+       is safe. Keep at least the initial 1 MiB when available. */
     words = vm->committed_words;
-    size_t keep = live + (vm->stress ? (size_t)(vm->hlimit - vm->area) : 0);
-    if (keep < old)
-        keep = old;
-    if (keep < area)
-        keep = area;
+    keep = live;
     if (keep < (1 << 17))
         keep = 1 << 17;
     keep = page_round(keep * sizeof(V)) / sizeof(V);
     if (keep >= words)
         return ok;
     vm->committed_words = keep;
-    if (!vm->stress)
-        area_limit(vm, (size_t)(vm->hlimit - vm->area) + vm->deferred_words);
-    live = old = area = keep;
+    area_limit(vm, (size_t)(vm->hlimit - vm->area) + vm->deferred_words);
+    live = keep;
 #endif
-    ok &= discard_tail(vm->other, old, words);
-    ok &= discard_tail(vm->area, area, words);
+    ok &= discard_tail(vm->other, keep, words);
+    ok &= discard_tail(vm->area, keep, words);
     ok &= discard_tail(vm->space, live, words);
     return ok;
+#endif
 }
 
 #ifdef _WIN32
@@ -1263,8 +1310,8 @@ void vm_census(VM *vm, size_t count[T_LIMIT], size_t words[T_LIMIT])
 
 /* Makes the first need_words slots usable by frames: grows the stack if it
    must, and raises the dirty mark, with a margin so that deepening recursion
-   reaches the growth stub only now and then. Slots above the mark are clear,
-   so raising it needs no clearing. */
+   reaches the growth stub only now and then. Slots above the mark hold
+   fixnum 0 or V_CLEARED, so raising it needs no clearing. */
 bool vm_stack_reserve(VM *vm, size_t need_words)
 {
     if (need_words > vm->stack_words && !vm_stack_grow(vm, need_words))

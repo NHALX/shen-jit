@@ -76,9 +76,11 @@ Use `(shen-jit.trim-heap)` after a large job if the process will sit idle.
 It frees spare large blocks and returns `true` if the OS accepted all page
 requests or there were no pages to release. A `false` result means some
 requests failed. The heap keeps its capacity. A stack that grew beyond
-512 KiB can shrink and grow again. Native code stays in place.
-Trimming between jobs can slow the next one down as it touches those
-pages again.
+512 KiB can shrink and grow again. If a macOS stack remap fails, the stack
+stays capped at the prefix known to be writable. Native code stays in place.
+On macOS, trimming can temporarily raise peak memory while the collector
+copies live objects into fresh pages. Trimming between jobs can slow the
+next one down as it touches released pages again.
 
 ```repl
 (0-) (define twice X -> (+ X X))

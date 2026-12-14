@@ -1402,3 +1402,49 @@ Seven shuffled macOS runs after warmup put the kernel suite, typed
 suite, Datalog load and closed depends build within 1% of baseline.
 The final Mac runs were under load, so small differences are inconclusive.
 As with heap pages, save trimming for an idle period.
+
+## Defer Windows commitment through growth and protect trimming (2026-12-14)
+
+The initial Windows prefix used to last only until the first collection
+that grew the heap. That collection backed the entire new capacity in
+all three regions. Now it raises the logical limit and the existing
+allocation path extends the prefixes on demand. Image loading and saving
+still check backing before copying.
+
+Compared the previous runtime with this change on Windows x86-64 UCRT64.
+Medians from ten alternating pairs of fresh processes after a warm-up
+pair, with `SHEN_JIT_STATS` enabled and peaks from `GetProcessMemoryInfo`.
+The list and buffer workloads ran as scripts.
+
+| Workload | Peak commit, MiB | Peak working set, MiB | Collections in both |
+| --- | ---: | ---: | ---: |
+| Evaluate an addition | 8.9 → 8.9 | 7.3 → 7.3 | 0 |
+| 400,000 pairs starting at 4097 KiB | 65.1 → 29.3 | 14.8 → 14.8 | 1 |
+| Collect with a live 32 MiB buffer | 171.8 → 40.2 | 39.1 → 39.1 | 2 |
+| 2.5 million pairs | 486.1 → 197.8 | 70.8 → 70.8 | 1 |
+
+The final semispace sizes matched in every pair. The saving depends on
+how much newly available space the program actually uses.
+
+On macOS a failed fixed mapping could leave a hole in the heap.
+Keeping a safe prefix in every region left 103 MiB resident in the
+live-list test above. Instead, prepare a fresh reservation before
+copying and release the old one afterward. A failed reservation or
+protection change falls back to an ordinary collection and reports
+failure. A failed stack replacement caps growth at the intact prefix.
+
+Repeated the trim workloads on the M3 Max, alternating the previous and
+new implementations. Two samples per build after trimming gave idle RSS
+of 5.8 MiB in both and live RSS of 53.6 → 53.2 MiB. Copying the live list
+into fresh pages raised peak RSS from 199.4 to 231.9 MiB and CPU time
+from 111 to 117 ms. Three bursts took 275 → 281 ms CPU. These are
+medians of five runs per build under load.
+
+A local fault injection test refused the reservation and each of the
+three protection changes separately. It also refused release of the old
+heap and simulated a failed stack replacement that unmapped a page.
+All six cases returned false and preserved the rooted list through
+300,000 more pairs and another trim.
+Runtime tests also cover Windows growth across a collection, poison
+across two flips under stress, and a stack starting at 96 words growing
+to its 256-word limit.

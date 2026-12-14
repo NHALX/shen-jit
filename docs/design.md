@@ -466,12 +466,18 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
   from the dead, and what one value uses outlasts it. The list's pair takes less to-space than the pointer, which is not copied, leaves free.
 - **Repeated pointers** are skipped while scanning, which matters for the Prolog engine's big vectors.
 
-`shen-jit.trim-heap` collects, frees all spare large blocks and discards unused pages
-without giving up the address ranges. Linux uses `MADV_DONTNEED` and macOS replaces
-the unused pages with fresh anonymous mappings. Windows decommits pages beyond a
-common writable prefix in all three regions. The allocator lowers its limit before
-the first decommit so it can safely grow again even if only some requests succeed.
-Stress collections keep the overwritten words available for detecting stale pointers.
+On Windows the collection threshold can grow without backing the full heap.
+As allocations need space, the runtime extends a common writable prefix in
+all three regions. Either copying space can then hold all the survivors and
+new objects even if Windows refuses the next extension.
+
+`shen-jit.trim-heap` collects, frees spare large blocks and releases unused pages.
+Linux uses `MADV_DONTNEED`. Windows lowers the allocation limit before decommitting
+the tails so it can grow again even if only some requests succeed. On macOS the
+collector copies survivors into a fresh reservation before releasing the old one.
+If it cannot prepare the new regions, it collects in the existing heap and returns
+`false`. Stress runs keep all three heap regions intact to preserve poison from
+earlier collections.
 
 **The program space** is a range of reserved address space, committed as it fills, that collections neither copy nor scan:
 a pointer into it is recognised by one range test and left as it is. Every symbol has a slot at its start. A definition,
@@ -500,8 +506,8 @@ thread may delete, so a collection first drains its VM's list of those deleted.
 The stack is scanned linearly, from its base to the published top, which three rules make sound:
 
 - **Clear above the top.** Each collection clears the slots above the published top, up to a mark of how far the stack has been
-  dirtied. Those slots are dead by the call-window invariants, and would hold stale pointers when a larger caller resumes. So every slot always holds
-  a current value or the cleared value, and functions need not initialise their slots.
+  dirtied. Those slots are dead by the call-window invariants, and would hold stale pointers when a larger caller resumes. Slots at or above
+  the mark hold fixnum zero or `V_CLEARED`, so functions need not initialise their slots.
 - **Fresh stack pages scan as fixnum zero.** Only `shen-jit.trim-heap` shrinks the stack.
   It keeps the mark covering suspended frames plus room for leaf calls that skip the limit check.
 - **Return addresses scan as fixnums.** Return labels are aligned to 4 bytes, so their low bits match the zero tag.

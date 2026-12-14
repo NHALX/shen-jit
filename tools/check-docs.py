@@ -13,10 +13,12 @@ REPO_BLOB = "https://github.com/tizoc/shen-jit/blob/main/"
 NON_RENDERED_DOCS = {"guide", "development-log", "overrides"}
 
 
-def extract_anchors(path: str) -> set[str]:
+def extract_anchors(path: str, rendered: bool = False) -> set[str]:
+    """A rendered page's title, its first heading, reserves its slug but has no id there."""
     anchors: set[str] = set()
     counts: dict[str, int] = {}
     in_code = False
+    first = True
     with open(path, encoding="utf-8") as f:
         for line in f:
             if line.strip().startswith("```"):
@@ -27,12 +29,15 @@ def extract_anchors(path: str) -> set[str]:
             m = re.match(r"^(#+)\s+(.*)$", line)
             if m:
                 slug = slugify(m.group(2))
+                title = first and rendered and m.group(1) == "#"
+                first = False
                 if slug in counts:
                     counts[slug] += 1
                     anchors.add(f"{slug}-{counts[slug]}")
                 else:
                     counts[slug] = 0
-                    anchors.add(slug)
+                    if not title:
+                        anchors.add(slug)
             for aid in re.findall(r'id="([^"]+)"', line):
                 anchors.add(aid)
     return anchors
@@ -79,20 +84,19 @@ def main() -> int:
         ]
         + examples
     )
-    anchor_cache = {p: extract_anchors(p) for p in md_files}
+    rendered_paths = {
+        os.path.join(ROOT, "docs", f"{p}.md") for p in (pages | {"guide"})
+    }
+    anchor_cache = {p: extract_anchors(p, p in rendered_paths or p in examples) for p in md_files}
     # A section bookmark on the old landing page forwards the same fragment.
     destination = ""
     for line in catalog.splitlines():
         item = re.match(r"^- \[.*?\]\(([\w-]+\.md)\)", line)
         if item:
             destination = os.path.join(ROOT, "docs", item[1])
-        alias = re.search(r'<a id="([^"]+)" class="section-link">', line)
-        if alias and alias[1] not in anchor_cache.get(destination, set()):
-            errors.append(f"docs/guide.md: missing bookmark target {os.path.basename(destination)}#{alias[1]}")
-
-    rendered_paths = {
-        os.path.join(ROOT, "docs", f"{p}.md") for p in (pages | {"guide"})
-    }
+        for alias in re.findall(r'<a id="([^"]+)" class="section-link">', line):
+            if alias not in anchor_cache.get(destination, set()):
+                errors.append(f"docs/guide.md: missing bookmark target {os.path.basename(destination)}#{alias}")
 
     for md in md_files:
         rel_md = os.path.relpath(md, ROOT)

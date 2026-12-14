@@ -88,6 +88,14 @@
 (define o.fixnum?
   V -> (and (number? V) (shen-jit.same? V (+ V 0))))
 
+\\ Equal as values and as kinds of number, which = is not: (= [1] [1.0]) is true. A float
+\\ compares by its bits, so a NaN is the same as itself.
+(define o.identical?
+  X Y -> (and (cons? Y) (o.identical? (hd X) (hd Y)) (o.identical? (tl X) (tl Y))) where (cons? X)
+  X Y -> (and (number? Y) (= (o.fixnum? X) (o.fixnum? Y))
+              (if (o.fixnum? X) (= X Y) (= (o.float-bits X) (o.float-bits Y)))) where (number? X)
+  X Y -> (= X Y))
+
 (define o.kernel-pvar?
   V -> (and (absvector? V) (= (trap-error (<-address V 0) (/. E none)) shen.pvar)))
 
@@ -431,7 +439,7 @@
   P Args -> (let K (trap-error [(o.apply (o.k P) Args)] (/. E "!"))
                  Got (trap-error [(o.apply (o.p P) Args)] (/. E "!"))
               (do (o.check)
-                  (if (= K Got)
+                  (if (o.identical? K Got)
                       skip
                       (o.fail (make-string "(~A ...) on a long input differs" P))))))
 
@@ -559,7 +567,7 @@
   S -> (let K (o.read-result (/. T (compile (/. X (shen.<s-exprs> X)) (shen.str->bytes T))) S)
             R (o.read-result (/. T (read-from-string-unprocessed T)) S)
          (do (o.check)
-             (if (= K R) skip (o.fail (make-string "reader diagnostic differs for ~S" S))))))
+             (if (o.identical? K R) skip (o.fail (make-string "reader diagnostic differs for ~S" S))))))
 
 (define o.reads
   Bytes All -> (let Fixed ["(f (g a) [1 2 | R])" "($ abc) x" "{}|;:=:," "[] () <>" "[a | b c]"
@@ -649,7 +657,7 @@ a")
                       K (o.read-result (o.k read-file) Plain)
                       R (o.read-result (o.p read-file) Script)
                    (do (o.check)
-                       (if (= K R) skip (o.fail (make-string "script read differs for ~S" Body))))))
+                       (if (o.identical? K R) skip (o.fail (make-string "script read differs for ~S" Body))))))
 
 (define o.files
   All -> (let Contents (o.file-contents)
@@ -867,7 +875,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
   -> (let Kernel (o.dict-op k Op Key Value K)
           Port (o.dict-op p Op Key Value P)
        (do (o.check)
-           (if (= Kernel Port)
+           (if (o.identical? Kernel Port)
                skip
                (o.fail (make-string "dict op ~A on ~A: kernel ~A, port ~A" Op (o.show Key) Kernel Port)))
            (o.dict-final K P))))
@@ -1146,7 +1154,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
   F N -> (let K (o.lambdatable-side (o.k shen.update-lambdatable) F N)
               P (o.lambdatable-side (o.p shen.update-lambdatable) F N)
            (do (o.check)
-               (if (= K P) skip (o.fail (make-string "shen.update-lambdatable ~A: kernel ~A, port ~A" F K P))))))
+               (if (o.identical? K P) skip (o.fail (make-string "shen.update-lambdatable ~A: kernel ~A, port ~A" F K P))))))
 
 \\ What recording leaves: what it returned, the list of definitions, and the definition.
 (define o.record-side
@@ -1177,7 +1185,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
                             K (o.record-side (o.k shen.record-kl) o.rec new Before Sourced)
                             P (o.record-side (o.p shen.record-kl) o.rec new Before Sourced)
                          (do (o.check)
-                             (if (= K P) skip (o.differs shen.record-kl [Before Sourced] K P)))))
+                             (if (o.identical? K P) skip (o.differs shen.record-kl [Before Sourced] K P)))))
               [[[] false] [[a b] false] [[a b] true] [[o.rec] true] [[a o.rec b] true] [[a o.rec b] false] [[o.rec] false]])
        (set shen.*userdefs* Saved)))
 
@@ -1211,7 +1219,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
                     K (o.kldef-side (o.k shen.shendef->kldef-h) Rules G)
                     P (o.kldef-side (o.p shen.shendef->kldef-h) Rules G)
                  (do (o.check)
-                     (if (= K P) skip (o.differs shen.shendef->kldef-h [Set] K P)))))
+                     (if (o.identical? K P) skip (o.differs shen.shendef->kldef-h [Set] K P)))))
        (o.rule-sets)))
 
 (define o.evaluate-side
@@ -1236,7 +1244,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
                        _ (shen.shendef->kldef-h o.evaluated (o.rules-of "[X | Y] -> X [] -> none X -> [X]"))
                        P (o.evaluate-side (o.p shen.record-and-evaluate) Form Name Inputs)
                     (do (o.check)
-                        (if (= K P) skip (o.differs shen.record-and-evaluate [Form] K P)))))
+                        (if (o.identical? K P) skip (o.differs shen.record-and-evaluate [Form] K P)))))
          Cases)))
 
 \\ ---------------------------------------------------------------------------

@@ -36,6 +36,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Changed
 
 - The compiler simplifies `(thaw (freeze E))` to `E` and skips redundant calls to `shen.lazyderef` on known atoms and cons cells.
+- The JIT frees backtrace data with temporary code and looks up patches by function when a name is redefined.
 - The JIT generates less native code by sharing the calls that handle allocation retries and primitive fallbacks.
 - The JIT collects information about calls and loops in a single pass over the bytecode.
 - The collector grows the heap more slowly when large byte buffers and strings dominate live data. They still count in full against `SHEN_JIT_MAX_HEAP`.

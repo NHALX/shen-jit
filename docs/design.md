@@ -412,7 +412,15 @@ a hash computed from its name. A symbol refers to its function cell by index, an
 that it gets once code names it as a global or it is set. The slots lie after the VM in its own block of address space,
 so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2). Function cells and constant slots
 live outside the heap, in root arrays that grow by adding chunks, so none ever moves, and emitted code embeds their addresses and never a
-heap address. Native code lives in SLJIT's executable memory, and a collection frees that of code objects it did not reach, except under a profiler, and what was compiled before everything compiled again, which frames may still be running.
+heap address.
+
+Each native body owns a block of backtrace sites, patches and inlining chains.
+Return addresses index the sites and function cells index the patches. Redefining
+a name rewrites and unlinks its patches. When a weak code object dies, the JIT
+unlinks the remaining records in its block and frees both the block and the
+SLJIT executable memory. Installed bodies stay in the program. The profiler
+and perf map can also keep code addresses alive. Enabling interrupt checks
+keeps the old bodies because active frames can still be running them.
 
 `=` walks pair tails in a loop of its own and enters it directly for a head that is a pair; other heads and
 vector elements go through the general comparator. The recursion depth is an argument, so no state is shared

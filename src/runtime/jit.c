@@ -86,14 +86,51 @@
 #define VECTOR_TYPE (SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_8)
 
 
-/* A branch that a redefinition of the name in cell rewrites: an open self
-   tail call's jump back, or the nop that runs an open callee's inlined body. */
+/* A compiled body owns its backtrace sites, patches and inlining chains.
+   Index the first two by return address and by cell respectively. Each
+   link knows where to unlink itself, even in the middle of a bucket. */
+enum { SITE_BUCKETS = 1024, PATCH_BUCKETS = 256 };
+typedef struct Link {
+    struct Link *next, **prev;
+} Link;
+
+static void insert_link(Link **head, Link *link)
+{
+    link->prev = head;
+    link->next = *head;
+    if (*head)
+        (*head)->prev = &link->next;
+    *head = link;
+}
+
+static void remove_link(Link *link)
+{
+    *link->prev = link->next;
+    if (link->next)
+        link->next->prev = link->prev;
+    link->prev = NULL;
+}
+
 typedef struct {
-    uintptr_t native; /* the entry of the code it is in */
+    Link link;
+    uintptr_t addr;
+    uint32_t window, chain;
+} Site;
+
+typedef struct {
+    Link link;
     size_t cell;
-    uint8_t *at;             /* the bytes rewritten */
-    uint8_t size, bytes[5];  /* how many, and what they become */
+    uint8_t *at;
+    uint8_t size, bytes[5];
 } Patch;
+
+typedef struct Native {
+    struct Native *next;
+    V code;
+    void *entry;
+    uint32_t nsites, npatches;
+    /* Followed by sites, patches, then each chain's count and cell numbers. */
+} Native;
 
 struct Jit {
     V (*adapter)(VM *);
@@ -107,20 +144,10 @@ struct Jit {
     FILE *perf_map; /* address, size and name of each compiled code object */
     bool slow_prims; /* compilation policy, for every VM of the program */
     bool interruptible; /* the REPL catches SIGINT: loops test interrupted, in code any VM compiles */
-    /* For backtraces: the return address of every call in compiled code,
-       with the call's window offset in slots, in an open-addressing table
-       (0 is an empty entry). */
-    uintptr_t *site_addr;
-    uint32_t *site_window;
-    /* With each site, the bodies inlined there, as an index plus one into
-       chains: a count, then the callees' cells, innermost first. Also kept
-       for where slow paths call C helpers that may raise (window 0). */
-    uint32_t *site_chain;
-    size_t nsites, sites_cap;
-    size_t *chains;
+    Native *weak, *permanent;
+    Link *sites[SITE_BUCKETS], *patches[PATCH_BUCKETS];
+    uint32_t *chains; /* scratch for one compilation */
     size_t nchains, chains_cap;
-    Patch *patches; /* see redefine */
-    size_t npatches, patches_cap;
     size_t ncompiled, nfreed, generated_bytes;
 };
 
@@ -148,66 +175,38 @@ static struct sljit_jump *unless_longer_vector(struct sljit_compiler *c, sljit_s
     return sljit_emit_jump(c, SLJIT_NOT_ZERO);
 }
 
-static size_t site_index(uintptr_t addr, size_t cap) { return (size_t)((addr >> 2) * 0x9E3779B97F4A7C15u) & (cap - 1); }
-
-static void site_put(Jit *jit, uintptr_t addr, uint32_t window, uint32_t chain)
+static Link **site_bucket(Jit *jit, uintptr_t addr)
 {
-    if (2 * (jit->nsites + 1) > jit->sites_cap) {
-        size_t cap = jit->sites_cap ? 2 * jit->sites_cap : 1024;
-        uintptr_t *addrs = calloc(cap, sizeof *addrs);
-        uint32_t *windows = calloc(cap, sizeof *windows), *chains = calloc(cap, sizeof *chains);
-        if (!addrs || !windows || !chains) {
-            free(addrs);
-            free(windows);
-            free(chains);
-            return; /* backtraces then stop at this call */
-        }
-        for (size_t i = 0; i < jit->sites_cap; i++)
-            if (jit->site_addr[i]) {
-                size_t j = site_index(jit->site_addr[i], cap);
-                while (addrs[j])
-                    j = (j + 1) & (cap - 1);
-                addrs[j] = jit->site_addr[i];
-                windows[j] = jit->site_window[i];
-                chains[j] = jit->site_chain[i];
-            }
-        free(jit->site_addr);
-        free(jit->site_window);
-        free(jit->site_chain);
-        jit->site_addr = addrs;
-        jit->site_window = windows;
-        jit->site_chain = chains;
-        jit->sites_cap = cap;
-    }
-    size_t j = site_index(addr, jit->sites_cap);
-    while (jit->site_addr[j] && jit->site_addr[j] != addr)
-        j = (j + 1) & (jit->sites_cap - 1);
-    if (!jit->site_addr[j])
-        jit->nsites++;
-    jit->site_addr[j] = addr;
-    jit->site_window[j] = window;
-    jit->site_chain[j] = chain;
+    return &jit->sites[((addr >> 2) ^ (addr >> 12)) % SITE_BUCKETS];
 }
 
-static bool site_get(const Jit *jit, uintptr_t addr, uint32_t *window, uint32_t *chain)
+static void site_put(Jit *jit, Site *site, uintptr_t addr, uint32_t window, uint32_t chain, uint32_t *chains)
 {
-    if (!jit->sites_cap || !addr)
-        return false;
-    for (size_t j = site_index(addr, jit->sites_cap); jit->site_addr[j]; j = (j + 1) & (jit->sites_cap - 1))
-        if (jit->site_addr[j] == addr) {
-            *window = jit->site_window[j];
-            *chain = jit->site_chain[j];
+    site->addr = addr;
+    site->window = window;
+    /* Offset in bytes from this site to its chain in the same block. */
+    site->chain = chain ? (uint32_t)((char *)(chains + chain - 1) - (char *)site) : 0;
+    insert_link(site_bucket(jit, addr), &site->link);
+}
+
+static bool site_get(Jit *jit, uintptr_t addr, uint32_t *window, const uint32_t **chain)
+{
+    for (Link *l = *site_bucket(jit, addr); l; l = l->next) {
+        Site *site = (Site *)l;
+        if (site->addr == addr) {
+            *window = site->window;
+            *chain = site->chain ? (const uint32_t *)((char *)site + site->chain) : NULL;
             return true;
         }
+    }
     return false;
 }
 
 /* The names of the bodies inlined at a site, innermost first. */
-static size_t chain_names(VM *vm, uint32_t chain, V *names, size_t n, size_t max)
+static size_t chain_names(VM *vm, const uint32_t *c, V *names, size_t n, size_t max)
 {
-    if (!chain)
+    if (!c)
         return n;
-    const size_t *c = vm->program->jit->chains + chain - 1;
     for (size_t k = 0; k < c[0]; k++, n++)
         if (n < max)
             names[n] = cell_symbol(vm, c[1 + k]);
@@ -252,11 +251,11 @@ static void emit_patch_nop(struct sljit_compiler *c)
 #endif
 }
 
-static void patch_put(VM *vm, void *native, size_t cell, sljit_uw at, sljit_uw target)
+static void patch_put(VM *vm, Patch *slot, size_t cell, sljit_uw at, sljit_uw target)
 {
 #if PATCH_SELF
     Jit *jit = vm->program->jit;
-    Patch p = {(uintptr_t)native, cell, (uint8_t *)at, 0, {0}};
+    Patch p = {.cell = cell, .at = (uint8_t *)at};
 #if (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
     uint32_t insn;
     memcpy(&insn, p.at, 4);
@@ -287,44 +286,31 @@ static void patch_put(VM *vm, void *native, size_t cell, sljit_uw at, sljit_uw t
         fatal("a patch site is not one jmp or nop");
     }
 #endif
-    void *patches = grow_array(jit->patches, &jit->patches_cap, jit->npatches, sizeof *jit->patches, 64);
-    if (!patches)
-        fatal("out of memory");
-    jit->patches = patches;
-    jit->patches[jit->npatches++] = p;
+    *slot = p;
+    insert_link(&jit->patches[cell % PATCH_BUCKETS], &slot->link);
 #else
-    (void)vm, (void)native, (void)cell, (void)at, (void)target;
+    (void)vm, (void)slot, (void)cell, (void)at, (void)target;
 #endif
-}
-
-/* Drops the patches of native code being freed, or rewrites and drops those
-   a redefinition of the name in a cell undoes. */
-static void patches_drop(Jit *jit, bool redefined, uintptr_t key)
-{
-    for (size_t i = 0; i < jit->npatches; i++) {
-        if ((redefined ? jit->patches[i].cell : jit->patches[i].native) != key)
-            continue;
-#if PATCH_SELF
-        if (redefined) {
-            Patch *p = &jit->patches[i];
-#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
-            pthread_jit_write_protect_np(0);
-#endif
-            memcpy(p->at, p->bytes, p->size);
-#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
-            pthread_jit_write_protect_np(1);
-#endif
-            __builtin___clear_cache((char *)p->at, (char *)p->at + p->size);
-        }
-#endif
-        jit->patches[i--] = jit->patches[--jit->npatches];
-    }
 }
 
 static void redefine(VM *vm, size_t cell)
 {
-    if (vm->program->jit->npatches)
-        patches_drop(vm->program->jit, true, cell);
+    for (Link *l = vm->program->jit->patches[cell % PATCH_BUCKETS]; l; l = l->next) {
+        Patch *p = (Patch *)l;
+        if (p->cell != cell)
+            continue;
+#if PATCH_SELF
+#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
+        pthread_jit_write_protect_np(0);
+#endif
+        memcpy(p->at, p->bytes, p->size);
+#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
+        pthread_jit_write_protect_np(1);
+#endif
+        __builtin___clear_cache((char *)p->at, (char *)p->at + p->size);
+#endif
+        remove_link(l);
+    }
 }
 
 /* The names of the frames on the stack, innermost first: from vm->fp, each
@@ -344,9 +330,10 @@ static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated)
     /* Each frame's code may have inlined bodies where it is: at the site of
        the C helper that raised, for the innermost, and at its call for the
        others. Their names come first. */
-    uint32_t window, chain = 0;
+    uint32_t window;
+    const uint32_t *chain = NULL;
     if (!vm->site || !site_get(vm->program->jit, (uintptr_t)vm->site, &window, &chain))
-        chain = 0;
+        chain = NULL;
     for (V *fp = vm->fp; fp >= floor && fp + 1 < vm->stack + vm->stack_words;) {
         V proc = fp[1];
         if (!is_proc(proc))
@@ -612,7 +599,7 @@ typedef struct {
     size_t ncalls;
     /* The bodies inlined around the instruction being compiled (OP_INLINE),
        innermost last: each callee's cell and the offset where it ends; and
-       the stack interned in the Jit's chains, or 0 for none or not yet. */
+       its index in the current compilation's chains, or 0 for none or not yet. */
     size_t inl_cell[8], inl_end[8];
     uint32_t ninl, chain;
     /* Where slow paths inside inlined bodies call helpers that may raise. */
@@ -914,7 +901,7 @@ static uint32_t inline_chain(Emit *e)
     if (!e->ninl || e->chain)
         return e->ninl ? e->chain : 0;
     Jit *jit = e->vm->program->jit;
-    size_t *chains = grow_to(jit->chains, &jit->chains_cap, jit->nchains + 1 + e->ninl, sizeof *chains, 256);
+    uint32_t *chains = grow_to(jit->chains, &jit->chains_cap, jit->nchains + 1 + e->ninl, sizeof *chains, 256);
     if (!chains)
         return 0; /* backtraces then leave these bodies out */
     jit->chains = chains;
@@ -4269,6 +4256,8 @@ static size_t strip_marks(uint32_t *words, size_t *n, void **out)
 
 static void *compile_code(VM *vm, V code)
 {
+    Jit *jit = vm->program->jit;
+    jit->nchains = 0;
     uint64_t *co = ptr(code);
     V bytecode = co[CODE_BYTECODE];
     uint32_t *words = malloc((string_length(bytecode) + 1) * sizeof *words);
@@ -4683,23 +4672,32 @@ static void *compile_code(VM *vm, V code)
         native = (void *)sljit_get_label_addr(entry);
         vm->program->jit->ncompiled++;
         vm->program->jit->generated_bytes += sljit_get_generated_code_size(c);
-        /* The entry starts the code, so a collection can free it once the
-           code object is dead. */
-        if (native == generated)
-            vm_track_native(vm, code);
     }
-    if (native)
+    if (native) {
+        size_t sites = e.ncalls + e.nraises, patches = e.nselfs + e.nguards;
+        size_t bytes = sizeof(Native) + sites * sizeof(Site) + patches * sizeof(Patch) + jit->nchains * sizeof(uint32_t);
+        Native *body = bytes <= UINT32_MAX ? malloc(bytes) : NULL;
+        if (!body)
+            fatal("out of memory");
+        Native **list = in_program(vm, co) ? &jit->permanent : &jit->weak;
+        *body = (Native){*list, code, generated, sites, patches};
+        *list = body;
+        Site *site = (Site *)(body + 1);
+        Patch *patch = (Patch *)(site + sites);
+        uint32_t *chains = (uint32_t *)(patch + patches);
+        if (jit->nchains)
+            memcpy(chains, jit->chains, jit->nchains * sizeof *chains);
         for (size_t i = 0; i < e.ncalls; i++)
-            site_put(vm->program->jit, (uintptr_t)sljit_get_label_addr(e.calls[i].back), e.calls[i].window,
-                     e.calls[i].chain);
-    for (size_t i = 0; native && i < e.nraises; i++)
-        site_put(vm->program->jit, (uintptr_t)sljit_get_label_addr(e.raises[i].ret), 0, e.raises[i].chain);
-    for (size_t i = 0; native && i < e.nselfs; i++)
-        patch_put(vm, native, symbol_cell(co[CODE_NAME]), JUMP_INSN(e.selfs[i].jump),
-                  sljit_get_label_addr(e.selfs[i].other));
-    for (size_t i = 0; native && i < e.nguards; i++)
-        patch_put(vm, native, e.guards[i].cell, sljit_get_label_addr(e.guards[i].at),
-                  sljit_get_label_addr(e.guards[i].stub->start));
+            site_put(jit, site++, sljit_get_label_addr(e.calls[i].back), e.calls[i].window, e.calls[i].chain, chains);
+        for (size_t i = 0; i < e.nraises; i++)
+            site_put(jit, site++, sljit_get_label_addr(e.raises[i].ret), 0, e.raises[i].chain, chains);
+        for (size_t i = 0; i < e.nselfs; i++)
+            patch_put(vm, patch++, symbol_cell(co[CODE_NAME]), JUMP_INSN(e.selfs[i].jump),
+                      sljit_get_label_addr(e.selfs[i].other));
+        for (size_t i = 0; i < e.nguards; i++)
+            patch_put(vm, patch++, e.guards[i].cell, sljit_get_label_addr(e.guards[i].at),
+                      sljit_get_label_addr(e.guards[i].stub->start));
+    }
     if (native && is_symbol(co[CODE_NAME])) {
         V name = ptr(co[CODE_NAME])[SYM_NAME];
         size_t size = sljit_get_generated_code_size(c);
@@ -4849,16 +4847,36 @@ void *jit_compile_stub(Jit *jit) { return jit->compile; }
 
 void *jit_foreign_stub(Jit *jit) { return jit->foreign; }
 
-/* A collection found this code object dead (heap.c), so nothing can run its
-   native code again. Kept while something names code by address: the
-   profiler and the perf map. */
-static void free_native(VM *vm, uint64_t *code)
+/* Only the builder's movable code needs a forwarding check. The profiler
+   and perf map keep addresses valid even after the code object dies. */
+static void sweep_native(VM *vm)
 {
-    if (vm->program->jit->perf_map || profile_running())
-        return;
-    patches_drop(vm->program->jit, false, (uintptr_t)code[CODE_NATIVE]);
-    sljit_free_code((void *)(uintptr_t)code[CODE_NATIVE], NULL);
-    vm->program->jit->nfreed++;
+    Jit *jit = vm->program->jit;
+    for (Native **at = &jit->weak; *at;) {
+        Native *body = *at;
+        uint64_t *o = ptr(body->code);
+        if (o[0] == V_FORWARD) {
+            body->code = o[1];
+            at = &body->next;
+            continue;
+        }
+        *at = body->next;
+        if (jit->perf_map || profile_running()) {
+            body->next = jit->permanent;
+            jit->permanent = body;
+            continue;
+        }
+        Site *site = (Site *)(body + 1);
+        for (size_t i = 0; i < body->nsites; i++)
+            remove_link(&site[i].link);
+        Patch *patch = (Patch *)(site + body->nsites);
+        for (size_t i = 0; i < body->npatches; i++)
+            if (patch[i].link.prev)
+                remove_link(&patch[i].link);
+        sljit_free_code(body->entry, NULL);
+        free(body);
+        jit->nfreed++;
+    }
 }
 
 void jit_stats(VM *vm, size_t *compiled, size_t *freed, size_t *bytes)
@@ -4897,7 +4915,13 @@ void jit_catch_interrupts(VM *vm)
     program_shared_lock();
     uncompile(vm, vm->space, vm->live_end);
     uncompile(vm, vm->program->space.objects, vm->program->space.objects_next);
-    vm->program->nnatives = 0; /* never freed: frames may be running it */
+    /* Frames may still be running this code. */
+    while (jit->weak) {
+        Native *body = jit->weak;
+        jit->weak = body->next;
+        body->next = jit->permanent;
+        jit->permanent = body;
+    }
     program_shared_unlock();
     program_compile_unlock(vm);
 }
@@ -4915,7 +4939,7 @@ void jit_attach(VM *vm, Jit *jit)
     vm->program->jit = jit;
     vm->program->compile_stub = jit->compile;
     vm->program->foreign_stub = jit->foreign;
-    vm->program->free_native = free_native;
+    vm->program->sweep_native = sweep_native;
     vm->program->redefine = redefine;
 }
 
@@ -4930,13 +4954,20 @@ bool jit_init(VM *vm)
 void jit_destroy(VM *vm)
 {
     if (vm->program->jit) {
-        for (size_t i = 0; i < vm->program->nnatives; i++)
-            sljit_free_code((void *)(uintptr_t)ptr(vm->program->natives[i])[CODE_NATIVE], NULL);
-        vm->program->nnatives = 0;
-        vm->program->free_native = NULL;
+        vm->program->sweep_native = NULL;
         vm->program->redefine = NULL;
         jit_dispose(vm->program->jit);
         vm->program->jit = NULL;
+    }
+}
+
+static void free_bodies(Native *body)
+{
+    while (body) {
+        Native *next = body->next;
+        sljit_free_code(body->entry, NULL);
+        free(body);
+        body = next;
     }
 }
 
@@ -4944,10 +4975,8 @@ void jit_dispose(Jit *jit)
 {
     if (!jit)
         return;
-    free(jit->patches);
-    free(jit->site_addr);
-    free(jit->site_window);
-    free(jit->site_chain);
+    free_bodies(jit->weak);
+    free_bodies(jit->permanent);
     free(jit->chains);
     if (jit->perf_map)
         fclose(jit->perf_map);

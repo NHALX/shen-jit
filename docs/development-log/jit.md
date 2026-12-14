@@ -428,6 +428,51 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+**Backtrace data and patches owned by each body** (2026-12-14).
+Compared with the global call-site table and patch array on an M3 Max running macOS and a Ryzen 5 5600X
+running Linux in Hyper-V. Temporary expressions and installed definitions
+have different lifetimes. An `eval-kl` of `(+ (inc N) 1)` with an open
+`inc` makes a temporary caller with an inline guard. After 30,000 such
+expressions and an exit collection, the old arm64 runtime had freed
+30,001 native bodies but still held 32,348 return addresses and 60,000
+words of inlining chains. Dropping patches searched 113 million entries.
+Repeatedly replacing an installed function calling the same `inc` instead
+kept every version in program space. Redefining the caller 20,000 times
+searched 200 million patch entries, almost all for the callee.
+
+Keep the sites, patches and chain cells in one allocation per native body.
+A site links into a bucket by return address and a patch by function cell.
+Links point back to the pointer that refers to them, so freeing a body
+unlinks only its own records. Redefinition unlinks a patch once it fires.
+The collector walks only movable code. The compiler reuses a scratch array
+for the current body's chains. Counters in separate builds on both machines
+found 740 sites, one patch and room for 256 scratch words after either
+50 or 30,000 temporary expressions.
+
+Median CPU milliseconds from seven shuffled runs after warmup. Each
+workload checked its result. The closed build also ran the reach query
+with both executables and compared the reports.
+
+| Workload | arm64 | Ryzen |
+| --- | ---: | ---: |
+| 30,000 temporary expressions with an inline guard | 206 → 174 | 318 → 252 |
+| 30,000 with an ordinary call | 99 → 97 | 143 → 140 |
+| 20,000 replacements of a caller with an inline guard | 203 → 128 | 298 → 189 |
+| 20,000 replacements of a self-recursive function | 90 → 90 | 129 → 130 |
+| Kernel suite | 162 → 162 | 221 → 221 |
+| Load Datalog | 65 → 65 | 82 → 81 |
+| Typed suite | 65 → 64 | 85 → 85 |
+| Build closed `depends` | 126 → 125 | 160 → 161 |
+
+In two runs per binary in opposite orders, 300,000 temporary expressions
+with an inline guard took 2.10 → 1.65 s CPU on arm64 and 3.17 → 2.40 s
+on the Ryzen. Peak RSS averaged 52.0 → 49.5 MiB and 51.6 → 45.5 MiB.
+There is a cost to keeping the links with the body. In the self-recursive
+case each replacement fires the old patch but keeps the installed body
+and its record. Peak RSS rose 1.6 MiB and 1.3 MiB. The typed suite also
+rose 1.8 MiB on the Ryzen. The advantage is in repeated evaluation and
+in avoiding scans of unrelated patches.
+
 **Sharing conditional primitive calls and allocation retries** (2026-12-14).
 A closed build of `depends` emitted 12,374 primitive slow paths outside inlined
 bodies and 2,174 allocation retries. Many repeated the same call into C, heap

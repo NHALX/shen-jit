@@ -922,6 +922,27 @@ else
     fail=$((fail + 1))
     echo "FAIL constant-reuse: $(slots "$dir/slots-start.out") slots at start, $(slots "$dir/slots-end.out") after"
 fi
+# Temporary callers share a patch bucket with a surviving caller. Free
+# them, patch the survivor, then check its call site after another sweep.
+cat > "$dir/sites.shen" <<'SHEN'
+(define site-inc X -> (+ X 1))
+(define site-live X -> (+ 2 (site-inc X)))
+(define site-churn
+  0 -> (shen-jit.collect)
+  N -> (do (eval-kl [+ 2 [site-inc N]]) (site-churn (- N 1))))
+(output "warm ~A~%" (site-live 3))
+(site-churn 600)
+(define site-inc X -> (+ X 10))
+(output "patched ~A~%" (site-live 3))
+(site-churn 600)
+(site-live bad)
+SHEN
+"$SHEN" script "$dir/sites.shen" > "$dir/sites.out" 2>&1
+check site-warm "$dir/sites.out" "warm 6"
+check site-patched "$dir/sites.out" "patched 15"
+check site-callee "$dir/sites.out" "  in site-inc"
+check site-caller "$dir/sites.out" "  in site-live"
+
 # The native code of code objects that died goes back to the JIT: evaluating
 # 2000 expressions, each calling a lambda of its own, compiles 2000 of them,
 # and a few hundred at most stay. A definition's code stays, in the program

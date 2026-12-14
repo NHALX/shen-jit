@@ -307,7 +307,6 @@ void vm_destroy(VM *vm)
         free(p->published.retired);
         ra_free(&p->cells);
         ra_free(&p->consts);
-        free(p->natives);
         free(p->free_cells);
         free(p->free_globals);
         free(p->owned);
@@ -372,8 +371,6 @@ static bool weak_push(V **list, size_t *n, size_t *cap, V v)
 }
 
 bool vm_track_file(VM *vm, V stream) { return weak_push(&vm->files, &vm->nfiles, &vm->files_cap, stream); }
-
-bool vm_track_native(VM *vm, V code) { return weak_push(&vm->program->natives, &vm->program->nnatives, &vm->program->natives_cap, code); }
 
 bool vm_guard(VM *vm, V pointer, V value)
 {
@@ -918,22 +915,9 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         }
     }
     vm->nfiles = kept;
-    /* The native code of code objects that nothing reached goes back to the
-       JIT. */
-    kept = 0;
-    if (owner)
-        program_compile_lock(vm); /* an isolate may be compiling, and adding to the list */
-    for (size_t i = 0; owner && i < vm->program->nnatives; i++) {
-        uint64_t *o = ptr(vm->program->natives[i]);
-        if (o[0] == V_FORWARD)
-            vm->program->natives[kept++] = o[1];
-        else if (in_program(vm, o))
-            vm->program->natives[kept++] = vm->program->natives[i];
-        else if (vm->program->free_native)
-            vm->program->free_native(vm, o);
-    }
-    if (owner) {
-        vm->program->nnatives = kept;
+    if (owner && vm->program->sweep_native) {
+        program_compile_lock(vm); /* an isolate may be compiling */
+        vm->program->sweep_native(vm);
         program_compile_unlock(vm);
     }
 

@@ -118,11 +118,8 @@ typedef struct Program {
     /* Sealed-call constant slot for each target cell, or SIZE_MAX (loader.c). */
     size_t *sealed_slot;
     size_t sealed_cap;
-    /* Code objects with native code, held weakly: a collection hands
-       those that nothing else reaches to free_native, which the JIT sets. */
-    V *natives;
-    size_t nnatives, natives_cap;
-    void (*free_native)(struct VM *vm, uint64_t *code);
+    /* Drop native bodies whose weak code objects were not forwarded. */
+    void (*sweep_native)(struct VM *vm);
     /* Called with a name's cell before a new definition replaces it. */
     void (*redefine)(struct VM *vm, size_t cell);
     /* Process-specific addresses restored when an image loads. */
@@ -421,7 +418,6 @@ size_t jit_backtrace(VM *vm, V *names, size_t max, bool *evaluated);
 size_t sj_trace_text(VM *vm, char *text, size_t size, bool newline_first);
 V make_stream(VM *vm, uint64_t flags, void *handle);
 bool vm_track_file(VM *vm, V stream);
-bool vm_track_native(VM *vm, V code);
 V intern(VM *vm, const char *bytes, size_t len);
 V intern_string(VM *vm, V string);
 V symbol_find(VM *vm, const char *bytes, size_t len);

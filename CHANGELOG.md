@@ -22,7 +22,7 @@ All notable changes to this project are documented in this file. The format is b
 - `read-file`, `read-from-string` and `read-from-string-unprocessed` now read ordinary input directly from strings, avoiding a temporary list of every byte. This also reduces memory use when loading modules and running scripts.
 - `make-string` scans format strings by byte offset to avoid copying each suffix. The collector links consecutive list pairs as it copies them.
 - `map` and `remove` build short results with fewer temporary pairs. `map` processes two elements per iteration on longer lists.
-- The reader allocates fewer temporary lists when reading symbols and nested forms. Macro expansion avoids creating a callback for each short list. Change maps scan stage 0 bytecode directly in the source strings.
+- The reader allocates fewer temporary lists when reading symbols and nested forms. Macro expansion and variable substitution avoid creating a callback for each short list. The compiler checks tail calls to frozen expressions without building temporary lists. Change maps scan stage 0 bytecode directly in the source strings.
 - The reader and change-map tool now build quoted strings and joined text in buffers, avoiding repeated copies of each suffix.
 - The heap grows more slowly when large strings and byte buffers exceed eight times the rest of the live data and pending allocation.
 - Release builds produce smaller `--closed` executables by omitting the bootstrap and builder from their native runtime. Installation still needs only one executable.

@@ -1400,6 +1400,35 @@ kernel's rendering and pass the remaining format string to shen.app."
                     (let Result (shen.app Arg Rest Mode)
                       (if (= Left "") Result (cn Left Result)))))))))))
 
+"Substitute through fresh lists without a callback for every node.
+A matching lambda shadows X. A matching let still evaluates its value
+outside the binding. Recognise only the kernel's exact binding shapes."
+
+(defun shen.beta (X W Form)
+  (cond ((= X Form) W)
+        ((not (cons? Form)) Form)
+        ((and (= (hd Form) lambda) (shen-jit.shadows? X (tl Form) false)) Form)
+        ((and (= (hd Form) let) (shen-jit.shadows? X (tl Form) true))
+         (let Name (hd (tl Form))
+           (let Rest (tl (tl Form))
+             (cons let (cons Name (cons (shen.beta Name W (hd Rest)) (tl Rest)))))))
+        (true (shen-jit.beta-parts X W Form 32))))
+
+(defun shen-jit.shadows? (X Args Let)
+  (and (cons? Args) (and (= X (hd Args))
+    (let Rest (tl Args)
+      (and (cons? Rest)
+           (if Let (and (cons? (tl Rest)) (= (tl (tl Rest)) ()))
+                   (= (tl Rest) ())))))))
+
+(defun shen-jit.beta-parts (X W Ys N)
+  (if (= Ys ()) ()
+      (if (and (cons? Ys) (> N 0))
+          (let Y (hd Ys)
+            (cons (if (cons? Y) (shen.beta X W Y) (if (= X Y) W Y))
+                  (shen-jit.beta-parts X W (tl Ys) (- N 1))))
+          (map (lambda Y (shen.beta X W Y)) Ys))))
+
 "Give each macro a fresh list of its children's results in source order.
 Registered forms are opaque. Only a long or improper tail needs a map
 callback. With no handlers the kernel uses its ordinary walker."

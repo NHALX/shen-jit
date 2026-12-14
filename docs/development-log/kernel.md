@@ -219,6 +219,42 @@ image grew by 360 bytes. The override tests compare the kernel and port on
 both sides of the cutoff, improper tails, errors and a 100,000-element list.
 A separate callback records visit order and checks list identity.
 
+### Substitution and tail calls to frozen expressions (2026-12-14)
+
+After the source macro change, `shen.beta` still accounted for 94 of 863 allocation
+samples while loading Datalog on the M3 Max. It now substitutes directly through
+32 children before handing the rest to `map`. Matching a whole form still takes
+precedence over shadowing. A matching lambda stays intact, and a matching let
+keeps its body while substituting in the value. The override tests cover those
+identities, malformed forms, improper tails and a list of 100,000 elements.
+
+The emitter used to build a list of children paired with tail-position flags,
+then walk it to count tail calls to a frozen expression. It now checks the children
+directly and stops at the first invalid use. A non-tail child can only invalidate
+the count or contribute zero. Only the lowerer's own generated files changed in
+this step. Both bootstrap hosts agreed.
+
+Estimated MiB allocated in the small-object area, summing use at collection
+boundaries every 8,191 words on macOS arm64. Each load includes startup and
+evaluating `(+ 1 2)`. The last column includes both changes.
+
+| Module | After source macro change | With direct substitution | With direct tail checks |
+| --- | ---: | ---: | ---: |
+| Datalog | 54.22 | 48.21 | 46.30 |
+| HTTP | 60.65 | 55.38 | 54.74 |
+| Git | 143.74 | 132.14 | 131.32 |
+
+Substitution alone saved about 1–2% of CPU time on these loads in 25 shuffled
+pairs. The tail checks made little difference to CPU time in 13 pairs. Together
+they added 268 bytes to the development image.
+
+Two other trials stopped here. Passing a count and a flag together to combine
+`frozen-uses` and `frozen-binds?` saved no allocation. Looking up each symbol
+in the pattern bindings instead of walking the branch once per binding also
+saved none. In 13 shuffled rounds, median CPU time for a closed build of
+`depends` went from 124.4 ms with direct substitution to 125.6 and 126.2 ms
+respectively. Kept the existing walks.
+
 ## Prolog
 
 - **`shen-jit.deref` follows a chain inline** (2026-11-07, A/B against the build before). Past one step it called C, which THORN `ec` did 1.08 million times a run. Three lines more. Ryzen 5 5600X cycles, median of 9: `ec` 0.970, L 0.989, schubert 1.004, set 1.003, kernel suite 1.000, where each run's spread is 1% to 3%. Apple M3 Max, 11 rounds: `ec` 0.98, L 0.993 to 0.997, schubert and set about 1.00.

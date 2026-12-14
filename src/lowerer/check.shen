@@ -355,11 +355,22 @@
 (define shen-jit.check.run-units
   -> (do (map (/. U (shen-jit.check.unit U)) (shen-jit.check.units))
          (shen-jit.check.inline-units)
+         (shen-jit.check.thaw-units)
          (map (/. M (shen-jit.check.must-fail M)) (shen-jit.check.malformed))
          (map (/. C (shen-jit.check.must-reject C)) (shen-jit.check.broken))
          (output "unit cases: ~A, malformed cases: ~A, broken codes: ~A~%"
                  (length (shen-jit.check.units)) (length (shen-jit.check.malformed))
                  (length (shen-jit.check.broken)))))
+
+(define shen-jit.check.thaw-units
+  -> (let T [apply [var g]]
+          C [const true]
+       (map (/. Case (let Body (hd (tl Case))
+                         (shen-jit.check.assert (= (hd Case) (stage0.lower.thaws g Body true))
+                                                "unit" "wrong tail thaw count" Body)))
+            [[2 [if C T T]] [-1 [if T T T]] [1 [do C T]] [-1 [do T C]]
+             [-1 [call f [C T]]] [-1 [apply T C]] [-1 [apply [var f] T]]
+             [0 [call f [C C]]] [-1 [trap C e T]] [-1 [let g C T]]])))
 
 (define shen-jit.check.unit
   [Form Sealed Expected]

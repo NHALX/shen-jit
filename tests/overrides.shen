@@ -401,7 +401,7 @@
       tuple? vector vector? symbol? variable? shen.compute-E shen.compute-fraction-h shen.compute-integer
       shen.<sym> shen.<s-exprs1> shen.<s-exprs2> shen.<alphanums> shen.<strcontents>
       shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
-      read-from-string read-from-string-unprocessed shen.source-macro-walk
+      read-from-string read-from-string-unprocessed shen.source-macro-walk shen.beta
       read-file read-file-as-bytelist read-file-as-string pr get fn hash shen.update-lambdatable
       shen.record-kl shen.record-and-evaluate shen.shendef->kldef-h shen.sysfunc? shen.internal?])
 
@@ -468,9 +468,29 @@
                                      [[a [opaque 2] b] [opaque 2] (o.range 0 31)
                                       (o.range 0 32) (o.range 0 33) (o.run-of 33 0 1)]))
                            [(o.v []) (o.v [[opaque handler]])]))
+               (o.substitution More)
                (o.walk-order)
                (o.map-order)
                (o.fresh-lists))))
+
+(define o.substitution
+  Lists -> (let Forms [[lambda x x] [lambda y x] [let x x x] [let y x x]
+                       [let x [let x x x] [lambda y x]] [lambda x] [lambda x x x]
+                       [let x x] [let x x x x] [let x x | y] [lambda x | y]
+                       [let 1.0 1 1] [x [x y]] (o.run-of 32 x []) (o.run-of 33 x y)]
+                Lambda [lambda x x]
+                Body [f x]
+                Input [let x [g x] Body]
+                Beta (o.p shen.beta)
+                Got (Beta x z Input)
+             (do (o.run shen.beta 3 (o.cases3 (map (/. X (o.v X)) [x [x y] 1 []])
+                                              [(o.v [g x])]
+                                              (append Lists (map (/. X (o.v X)) Forms))))
+                 (o.check)
+                 (if (and (shen-jit.same? Lambda (Beta x z Lambda))
+                          (shen-jit.same? (tl (tl (tl Input))) (tl (tl (tl Got))))
+                          (not (shen-jit.same? Body (Beta y z Body))))
+                     skip (o.fail "substitution changed list sharing")))))
 
 (define o.walk-order
   -> (let Seen (absvector 1)
@@ -513,6 +533,7 @@
 
 (define o.long
   -> (do (output "long inputs~%")
+         (o.same-long shen.beta [x y (o.run-of 100000 x [])])
          (o.same-long shen.source-macro-walk [(/. X X) (o.run-of 100000 1 []) [[opaque handler]]])
          (o.same-long map [(/. X X) (o.run-of 100000 1 [])])
          (o.same-long remove [0 (o.run-of 100000 1 [])])

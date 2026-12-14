@@ -229,3 +229,44 @@ rounds, in ms. Shen/Scheme cannot install the standard library, which defines a 
 - **It shows compile costs.** Open inlining and exact traces (2026-11-03) cost these workloads 3 to 5% of compile time while the benchmarks
   gained: open inlining 1%, the rest most likely the bookkeeping for exact backtraces.
 - **THORN rows, added 2026-11-06.** Nothing above runs for long, so these time a prover searching, with its wall-clock limit taken away, on the problems of `tests/thorn.expected` that take it long enough: `set`, `L`, `schubert` and `ec`. The other three take little more than loading it, which is 42 ms on the M3 Max and 48 ms on the Ryzen VM. Median of nine rounds, in ms, at the build of that date: M3 Max 268, 217, 212 and 268, Ryzen VM 334, 293, 273 and 347. Each binary makes its own executable with the standard library, and each run is checked against that file. Not quite never used for tuning: profiling THORN is how `get-time`'s interning was found. Against Shen/Scheme 0.54, the same day, median of nine: on the M3 0.22, 0.38, 0.32 and 0.47, and on the VM 0.20, 0.38, 0.32 and 0.47. Loading THORN takes it 190 and 244 ms; less that on both sides, 0.23, 0.46, 0.37 and 0.61, and 0.20, 0.47, 0.37 and 0.60.
+
+## Release builds compared with 0.17 (2026-12-14)
+
+Built the 0.17 tag and the tree with direct substitution and tail checks using
+`make release` on the same M3 Max (macOS arm64) and Ryzen 5 5600X (Linux x86-64
+VM). Each used its own libraries and generated files. Both manifests matched.
+These figures include all changes since 0.17, including changes to the libraries
+being loaded. The kernel tests and numeric sources were the same for both builds.
+
+Median process CPU in ms and peak RSS in MiB, 0.17 → current. Each pair ran in
+random order after a warm-up pair. Used 13 pairs except for startup on Linux
+(61) and repeats on macOS (41 for startup, both test suites, THORN set and
+the numeric run). Startup evaluates `1`. Module loads evaluate `(+ 1 2)`.
+The independent suite supplied the kernel, extension and THORN checks. Each
+binary built its own standard library executable for THORN. The numeric rows
+build `tests/bench/numeric-typed.shenmod` closed and run it separately, checking
+all five results.
+
+| Workload | M3 CPU | Ryzen CPU | M3 RSS | Ryzen RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Startup | 2.82 → 2.63 | 2.03 → 1.74 | 3.9 → 3.4 | 7.3 → 7.3 |
+| Kernel tests | 172.8 → 156.7 | 228.1 → 212.6 | 48.6 → 47.4 | 48.9 → 48.8 |
+| Extension tests | 30.0 → 26.7 | 35.6 → 32.0 | 31.3 → 17.5 | 32.6 → 19.0 |
+| THORN set | 234.1 → 194.0 | 298.5 → 258.0 | 202.8 → 197.2 | 202.3 → 197.9 |
+| THORN L | 181.0 → 168.7 | 245.9 → 236.4 | 50.4 → 47.9 | 51.1 → 48.4 |
+| THORN schubert | 176.7 → 165.8 | 234.2 → 224.4 | 47.3 → 46.9 | 49.1 → 47.9 |
+| THORN ec | 212.7 → 205.7 | 282.1 → 280.3 | 42.0 → 41.9 | 45.2 → 44.6 |
+| Load Datalog | 70.6 → 64.7 | 90.0 → 79.7 | 44.3 → 39.7 | 47.3 → 42.3 |
+| Load HTTP | 64.8 → 60.3 | 84.8 → 77.5 | 40.9 → 40.3 | 41.9 → 40.8 |
+| Load Git | 136.3 → 123.6 | 181.6 → 162.0 | 44.2 → 43.5 | 47.2 → 44.7 |
+| Build numeric | 30.5 → 29.3 | 37.9 → 36.3 | 23.6 → 18.8 | 25.7 → 21.0 |
+| Run numeric | 125.1 → 125.2 | 148.5 → 148.6 | 15.7 → 15.0 | 17.4 → 16.8 |
+
+The initial 13 pairs put the numeric run 0.3% slower on the M3. Repeating
+reduced the difference to 0.1%. Median startup wall time fell from 3.57 to
+3.39 ms on the M3 and from 2.17 to 1.86 ms on the Ryzen.
+
+| Executable size in bytes | macOS arm64 | Linux x86-64 |
+| --- | ---: | ---: |
+| Shen/JIT | 1,849,056 → 1,806,193 | 1,878,568 → 1,832,433 |
+| Closed numeric | 374,672 → 320,584 | 404,184 → 368,840 |

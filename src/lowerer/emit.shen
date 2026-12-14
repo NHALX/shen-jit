@@ -154,25 +154,25 @@
 (define thaws
   G [apply [var G]] true -> 1
   G [var G] _ -> -1
-  G [if C X Y] Tail -> (thaws-all G [[C false] [X Tail] [Y Tail]])
+  G [if C X Y] Tail -> (if (< (thaws G C false) 0) -1 (thaws-both G X Tail Y Tail))
   G [let G _ _] _ -> -1
   \\ A frozen E that is itself a label is code in tail position.
   G [let _ [freeze E] Body] true -> (thaws G Body true)
       where (not (shen-jit.lower.occurs? G E))
-  G [let H [freeze E] Body] true -> (thaws-all G [[E true] [Body true]])
+  G [let H [freeze E] Body] true -> (thaws-both G E true Body true)
       where (> (thaws H Body true) 0)
-  G [let _ V Body] Tail -> (thaws-all G [[V false] [Body Tail]])
-  G [do X Y] Tail -> (thaws-all G [[X false] [Y Tail]])
-  G [and X Y] _ -> (thaws-all G [[X false] [Y false]])
-  G [or X Y] _ -> (thaws-all G [[X false] [Y false]])
+  G [let _ V Body] Tail -> (thaws-both G V false Body Tail)
+  G [do X Y] Tail -> (thaws-both G X false Y Tail)
+  G [and X Y] _ -> (thaws-both G X false Y false)
+  G [or X Y] _ -> (thaws-both G X false Y false)
   G [lambda G _] _ -> -1
   G [lambda _ Body] _ -> (thaws G Body false)
   G [freeze Body] _ -> (thaws G Body false)
-  G [prim _ Args] _ -> (thaws-all G (non-tail Args))
-  G [call _ Args] _ -> (thaws-all G (non-tail Args))
-  G [apply F | Arg] _ -> (thaws-all G (non-tail [F | Arg]))
+  G [prim _ Args] _ -> (non-tail G Args)
+  G [call _ Args] _ -> (non-tail G Args)
+  G [apply F | Arg] _ -> (if (< (thaws G F false) 0) -1 (non-tail G Arg))
   G [trap _ G _] _ -> -1
-  G [trap X _ H] _ -> (thaws-all G [[X false] [H false]])
+  G [trap X _ H] _ -> (thaws-both G X false H false)
   _ _ _ -> 0)
 
 \\ (let G (freeze E) Body), where Body uses G once, as (thaw G): that thaw
@@ -220,17 +220,17 @@
   [X | Xs] -> (union-all (map (/. Y (binders Y)) [X | Xs]))
   _ -> [])
 
-(define thaws-all
-  _ [] -> 0
-  G [[X Tail] | Xs] -> (let N (thaws G X Tail)
-                         (if (< N 0)
-                             N
-                             (let M (thaws-all G Xs)
-                               (if (< M 0) M (+ N M))))))
+\\ A non-tail child can only return 0 or -1. Stop at the first invalid
+\\ use without constructing a list of [child tail-position] pairs.
+(define thaws-both
+  G X TX Y TY -> (let N (thaws G X TX)
+                   (if (< N 0) -1
+                       (let M (thaws G Y TY)
+                         (if (< M 0) -1 (+ N M))))))
 
 (define non-tail
-  [] -> []
-  [X | Xs] -> [[X false] | (non-tail Xs)])
+  _ [] -> 0
+  G [X | Xs] -> (if (< (thaws G X false) 0) -1 (non-tail G Xs)))
 
 \\ Compute X into slot D, which is below Top.
 (define shen-jit.lower.value

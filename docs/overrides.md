@@ -60,6 +60,7 @@ The functions that Shen/Scheme 0.54 replaces in its `src/overrides.shen`, with w
 | `shen.<sym>`, `shen.<alphanums>` | Measure the run of symbol bytes and copy them into one buffer. Only the first rule requires an initial alphabetic or punctuation byte |
 | `shen.<s-exprs1>`, `shen.<s-exprs2>` | Return the result of `shen.<s-exprs>` directly, avoiding two new cons cells for the same input remainder and output |
 | `shen.<shortnatters>`, `shen.<whitespaces>`, `shen.<digits>` | Loops over a run of bytes, where the kernel's rules call a rule and build a parse result per byte. Same results, including where a comment ends at a tab |
+| `shen.source-macro-walk` | With source handlers registered, visit up to 32 children directly before using `map`. Preserve registered forms and give the macro fresh lists in the same order |
 | `map`, `shen.map-h` | Apply the function left to right, two elements per call. Build the first 64 output pairs directly and use the tail loop and reverse for the rest |
 | `remove` | Copy up to 64 initial nonmatching elements directly. At the first match, pass the matched value and the remaining input to the kernel helper |
 | `shen.proc-nl`, `shen.insert-h` | Scan by byte offset. Allocate a newline buffer only on the first `~%`. Pass the suffix after the first `~A`, `~R` or `~S` to the kernel’s `shen.app` |

@@ -189,6 +189,36 @@ Neither primitive helped both change maps. The full map used about
 walkers and list operations. The [change map](change-map.md) could
 avoid repeated calls to `remove` in the first place.
 
+### Source macro traversal (2026-12-14)
+
+Revisited the fresh-list walker after sampling allocation during source reading.
+Of 136 samples in `map-prefix` across three collection intervals, 108 came through
+`shen.source-macro-walk`. The kernel creates a callback capturing the macro and
+handler list for every list it visits. With handlers registered the port now calls
+the macro directly on atoms, visits up to 32 children in order and leaves any
+remaining tail to `map`. Each ordinary list is still fresh. Registered forms
+remain opaque and keep their identity. An empty registry still selects `shen.walk`.
+
+Compared with the kernel walker after the lowerer's direct use counts. Medians of
+25 pairs in random order, including startup, on an M3 Max running macOS and a
+Ryzen 5 5600X running Linux in a VM. The first row reads the file and counts
+its forms. The others load the module and evaluate `(+ 1 2)`. A separate arm64
+build estimated small-object allocation as in “Counting uses during lowering”.
+
+| Workload | Allocated (MiB) | arm64 CPU (ms) | x86-64 CPU (ms) |
+| --- | ---: | ---: | ---: |
+| Read Datalog | 13.25 → 11.13 | 21.5 → 20.9 | 24.6 → 24.2 |
+| Datalog | 58.35 → 54.17 | 68.1 → 67.4 | 81.8 → 80.8 |
+| HTTP | 64.22 → 60.61 | 61.9 → 60.7 | 79.7 → 78.0 |
+| Git | 158.80 → 143.71 | 131.6 → 126.7 | 169.0 → 164.0 |
+
+Reading Datalog reduced median peak RSS from 18.8 to 16.7 MiB on arm64 and
+20.4 to 18.1 MiB on x86-64. Peak RSS for whole modules varied between runs,
+particularly for Git. The main gain is less temporary allocation. The macOS
+image grew by 360 bytes. The override tests compare the kernel and port on
+both sides of the cutoff, improper tails, errors and a 100,000-element list.
+A separate callback records visit order and checks list identity.
+
 ## Prolog
 
 - **`shen-jit.deref` follows a chain inline** (2026-11-07, A/B against the build before). Past one step it called C, which THORN `ec` did 1.08 million times a run. Three lines more. Ryzen 5 5600X cycles, median of 9: `ec` 0.970, L 0.989, schubert 1.004, set 1.003, kernel suite 1.000, where each run's spread is 1% to 3%. Apple M3 Max, 11 rounds: `ec` 0.98, L 0.993 to 0.997, schubert and set about 1.00.

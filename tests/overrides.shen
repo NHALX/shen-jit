@@ -401,7 +401,7 @@
       tuple? vector vector? symbol? variable? shen.compute-E shen.compute-fraction-h shen.compute-integer
       shen.<sym> shen.<s-exprs1> shen.<s-exprs2> shen.<alphanums> shen.<strcontents>
       shen.<atom> shen.<digits> shen.<shortnatters> shen.<whitespaces>
-      read-from-string read-from-string-unprocessed
+      read-from-string read-from-string-unprocessed shen.source-macro-walk
       read-file read-file-as-bytelist read-file-as-string pr get fn hash shen.update-lambdatable
       shen.record-kl shen.record-and-evaluate shen.shendef->kldef-h shen.sysfunc? shen.internal?])
 
@@ -463,8 +463,28 @@
            (do (o.run map 2 (o.cases2 Fns More))
                (o.run shen.map-h 3 (o.cases3 Fns Lists (map (/. X (o.v X)) [[] [a b] [a | b]])))
                (o.run remove 2 (o.cases2 (map (/. X (o.v X)) [0 1 63 64 [1] a]) More))
+               (o.run shen.source-macro-walk 3
+                 (o.cases3 Fns (append More (map (/. X (o.v X))
+                                     [[a [opaque 2] b] [opaque 2] (o.range 0 31)
+                                      (o.range 0 32) (o.range 0 33) (o.run-of 33 0 1)]))
+                           [(o.v []) (o.v [[opaque handler]])]))
+               (o.walk-order)
                (o.map-order)
                (o.fresh-lists))))
+
+(define o.walk-order
+  -> (let Seen (absvector 1)
+          _ (address-> Seen 0 [])
+          Hidden [opaque 2]
+          Input [a [b] Hidden c]
+          Visit (/. X (do (address-> Seen 0 [X | (<-address Seen 0)]) X))
+          Got (o.apply (o.p shen.source-macro-walk) [Visit Input [[opaque handler]]])
+       (do (o.check)
+           (if (and (= (<-address Seen 0) [Input c [b] b a])
+                    (not (shen-jit.same? Got Input))
+                    (not (shen-jit.same? (hd (tl Got)) (hd (tl Input))))
+                    (shen-jit.same? (hd (tl (tl Got))) Hidden))
+               skip (o.fail "source macro walk changed callback order or sharing")))))
 
 (define o.fresh-lists
   -> (let Cell (absvector 1) Input (o.run-of 70 Cell [])
@@ -493,6 +513,7 @@
 
 (define o.long
   -> (do (output "long inputs~%")
+         (o.same-long shen.source-macro-walk [(/. X X) (o.run-of 100000 1 []) [[opaque handler]]])
          (o.same-long map [(/. X X) (o.run-of 100000 1 [])])
          (o.same-long remove [0 (o.run-of 100000 1 [])])
          (o.same-long append [(o.run-of 300000 1 []) [2 3]])

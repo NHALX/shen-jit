@@ -1400,6 +1400,25 @@ kernel's rendering and pass the remaining format string to shen.app."
                     (let Result (shen.app Arg Rest Mode)
                       (if (= Left "") Result (cn Left Result)))))))))))
 
+"Give each macro a fresh list of its children's results in source order.
+Registered forms are opaque. Only a long or improper tail needs a map
+callback. With no handlers the kernel uses its ordinary walker."
+
+(defun shen.source-macro-walk (F X H)
+  (if (= H ()) (shen.walk F X)
+      (if (cons? X)
+          (if (cons? (shen.source-form-handler X H)) X
+              (F (shen-jit.walk-parts F X H 32)))
+          (F X))))
+
+(defun shen-jit.walk-parts (F X H N)
+  (if (= X ()) ()
+      (if (and (cons? X) (> N 0))
+          (let A (hd X)
+            (cons (if (cons? A) (shen.source-macro-walk F A H) (F A))
+                  (shen-jit.walk-parts F (tl X) H (- N 1))))
+          (map (lambda Y (shen.source-macro-walk F Y H)) X))))
+
 "Build up to 64 results directly, two at a time. After 32 pending
 calls, accumulate and reverse only the remaining result.
 Call F from left to right before building the pairs on return. Leave any

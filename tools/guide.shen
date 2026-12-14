@@ -133,6 +133,7 @@
   [".." | Rest] [_ | Acc] -> (resolve Rest Acc)
   [".." | _] [] -> (error "guide: path leaves repository")
   ["." | Rest] Acc -> (resolve Rest Acc)
+  [""] [] -> ""
   [""] Acc -> (cn (md.join "/" (reverse Acc)) "/")
   ["" | _] _ -> (error "guide: empty path component")
   [X | Rest] Acc -> (resolve Rest [X | Acc]))
@@ -142,6 +143,7 @@
                  where (md.starts? Path (repo))
   _ Path -> false where (or (md.starts? Path "https://") (md.starts? Path "http://")
                             (md.starts? Path "mailto:"))
+  _ Path -> (error "guide: unsupported URL ~A" Path) where (contains? (hd (md.split Path "/")) ":")
   From "" -> From
   From Path -> (resolve (md.split Path "/") (tl (reverse (md.split From "/")))))
 
@@ -338,9 +340,12 @@
   _ _ [] _ -> (error "guide: extra search section")
   Page File [_ | Bs] Ss -> (sections Page File Bs Ss))
 
+\\ Drop the text between pairs of fences, as the Python checks' pattern does:
+\\ an unpaired last fence stays, with what follows it.
 (define unfenced
+  [S T] -> [S "```" T]
   [S _ | Rest] -> [S | (unfenced Rest)]
-  [S] -> [S])
+  Ss -> Ss)
 
 (define index
   [Path [[heading 1 Xs _] | Bs] Text] ->
@@ -380,7 +385,7 @@
          Ids (lookup Pages Full)
       (cases (= Full false) true
              (< (md.find Full 0 ":") (md.size Full)) (error "~A: unsupported URL ~A" From Url)
-             (= Ids false) (if (ok Full (fs.exists? Full)) true (error "~A: missing ~A" From Url))
+             (= Ids false) (if (or (= Full "") (ok Full (fs.exists? Full))) true (error "~A: missing ~A" From Url))
              (>= (+ I 1) (md.size Url)) true
              (lookup Ids (md.drop Url (+ I 1))) true
              true (error "~A: broken fragment ~A" From Url))))

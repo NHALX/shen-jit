@@ -328,3 +328,18 @@ after complete rules removed the ambiguity. The new grammar recognised
 every definition and matched the reader's rule contents directly.
 Allowing literal bars in the first element and tail slots also fixed
 the one syntax error, in stlib's `Strings/regex.shen`.
+
+## Indexing written Shen definitions (2026-12-14)
+
+The optional source index walks the root and package and namespace
+bodies in source order, without loading forms or expanding macros.
+It emits JSON Lines with the written scope, signature and byte ranges
+for a definition and its rules. Keeping repeated names separate avoids
+guessing which version is running.
+
+On macOS arm64 the index matched the reader comparison above for all
+239 files. Repeating it on the current sources, including the indexer,
+gave 8,899 definitions and 16,113 rules in 240 files. Checked the row
+and byte column against each original byte range. The Tree-sitter suite
+covers CRLF, UTF-8, names repeated across scopes, definitions in data,
+literal bars, missing tokens and syntax errors.

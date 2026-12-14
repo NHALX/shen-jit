@@ -47,6 +47,10 @@ ${CC:-cc} -std=c11 ${CFLAGS:--O2 -g} -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
     "$TREE_SITTER_C_SOURCE/src/parser.c" -o "$oracle"
 python=python3
 if ! command -v "$python" > /dev/null; then python=python; fi
+mkdir "$dir/build"
+cp "$adapter" "$dir/build/"
+${CC:-cc} -std=c11 ${CFLAGS:--O2 -g} -shared -fPIC vendor/tree-sitter-shen/src/parser.c -o "$dir/build/tree-sitter-shen.$extension"
+"$python" tests/source_index.py "$SHEN" "$dir"
 "$python" tests/tree_sitter.py "$SHEN" "$adapter" "$grammar" "$fixture" "$oracle" "$fs_adapter"
 "$python" tests/source_context.py "$SHEN" "$adapter" "$grammar" "$fs_adapter" "$process_adapter"
 "$python" tests/source_reference.py "$SHEN" "$adapter" "$grammar" "$fs_adapter" "$process_adapter"

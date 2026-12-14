@@ -194,6 +194,39 @@ Use `treesitter.error?` to recognize an error value and a labelled pattern such 
 `limit` and `timeout`. Query error codes are upstream `TSQueryError` categories; offsets are bytes in
 the query, starting at zero. A language error's code records its rejected ABI when available.
 
+## Index Shen definitions
+
+From a checkout, build the optional adapter and the vendored Shen grammar.
+`make source-index` uses the runtime from `make deps-tree-sitter` if present,
+or the installed development package. It needs a build that can load libraries.
+The generated parser is included, so the Tree-sitter CLI is optional.
+
+```sh
+make source-index
+build/shen-jit script tools/source-index.shenmod lib/net/ipv6-headers.shen tools/guide.shen > build/definitions.jsonl
+```
+
+The prototype writes one JSON object per explicit `define`, `defmacro`,
+`defcc`, `defprolog` or `datatype`, in file and source order. It never
+evaluates the input. Each row has the file path, kind, name as written,
+enclosing package and namespace names in `scope` from outermost to innermost,
+and the signature text or `null`. Repeated definitions have separate rows.
+
+For each definition and each entry in its `rules` array, `line` and `column`
+start at one and count lines and bytes. The zero-based byte range
+`[start, end)` slices the original file. Only functions and macros have
+individual rule ranges. This jq command lists the rules of `header`.
+
+```sh
+jq 'select(.name == "header") | .rules' build/definitions.jsonl
+```
+
+A file over 16 MiB, a read or parse failure, or a tree containing syntax
+errors stops the command with a nonzero status. Earlier files may already
+have produced output. A clean tree does not imply valid Shen. The index
+does not resolve imports, expand macros or identify which definition is
+running.
+
 ## Source facts application
 
 [The source-fact extractor](../example-apps/source-facts/README.md) walks C headers/sources through

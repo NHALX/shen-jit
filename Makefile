@@ -35,6 +35,7 @@ FFI_TEST_LIB := $(BUILD)/ffi_test$(if $(EXE),.dll,.so)
 CURL_ADAPTER := $(BUILD)/shen-curl$(if $(EXE),.dll,.so)
 FS_ADAPTER := $(BUILD)/shen-fs$(if $(EXE),.dll,.so)
 PROCESS_ADAPTER := $(BUILD)/shen-process$(if $(EXE),.dll,.so)
+SHEN_GRAMMAR := $(BUILD)/tree-sitter-shen$(if $(EXE),.dll,.so)
 TREE_SITTER_ADAPTER := $(BUILD)/shen-tree-sitter$(if $(EXE),.dll,.so)
 # Your own paths and targets, which git ignores: see the variables below.
 -include local.mk
@@ -208,6 +209,13 @@ tree-sitter: $(TREE_SITTER_ADAPTER)
 
 $(TREE_SITTER_ADAPTER): lib/tree-sitter.c lib/build-tree-sitter.sh include/shen.h | $(BUILD)
 	CC="$(CC)" CFLAGS="$(CFLAGS)" sh lib/build-tree-sitter.sh $@
+
+.PHONY: source-index
+source-index: export TREE_SITTER_SOURCE ?= $(if $(wildcard .deps/tree-sitter/lib/src/lib.c),.deps/tree-sitter)
+source-index: $(BUILD)/shen-jit $(TREE_SITTER_ADAPTER) $(SHEN_GRAMMAR)
+
+$(SHEN_GRAMMAR): vendor/tree-sitter-shen/src/parser.c vendor/tree-sitter-shen/src/tree_sitter/parser.h | $(BUILD)
+	$(CC) $(CFLAGS) -shared -fPIC -o $@ $<
 
 deps-tree-sitter:
 	sh tools/tree-sitter-deps.sh .deps

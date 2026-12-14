@@ -204,11 +204,6 @@
 \\ The walkers of normalised code below visit a node's parts one by one, each as a node, and
 \\ never a node's tail, which may look like one: the tail of [lambda apply Body] is [apply Body],
 \\ and that of [call var Args] is [var Args].
-(define counts
-  \\ the uses counted in each part: their sum, or the first that is negative
-  [] -> 0
-  [N | Ns] -> (if (< N 0) N (let M (counts Ns) (if (< M 0) M (+ N M)))))
-
 (define union-all
   [] -> []
   [X | Xs] -> (union X (union-all Xs)))

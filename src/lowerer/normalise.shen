@@ -373,8 +373,13 @@
   X [var X] -> -1000000
   _ [const _] -> 0
   X Y -> -1000000 where (binds? X Y)
-  X [Y | Ys] -> (counts (map (/. Z (frozen-uses X Z)) [Y | Ys]))
+  X Y -> (frozen-uses-each X Y 0) where (cons? Y)
   _ _ -> 0)
+
+(define frozen-uses-each
+  _ [] N -> N
+  X [Y | Ys] N -> (let K (frozen-uses X Y)
+                       (if (< K 0) K (frozen-uses-each X Ys (+ N K)))))
 
 (define frozen-in
   X E [apply [var X]] -> E

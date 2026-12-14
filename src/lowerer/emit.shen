@@ -193,8 +193,13 @@
   G [let G _ _] -> -1
   G [lambda G _] -> -1
   G [trap _ G _] -> -1
-  G [X | Xs] -> (counts (map (/. Y (thaw-count G Y)) [X | Xs]))
+  G X -> (thaw-count-each G X 0) where (cons? X)
   _ _ -> 0)
+
+(define thaw-count-each
+  _ [] N -> N
+  G [X | Xs] N -> (let K (thaw-count G X)
+                       (if (< K 0) K (thaw-count-each G Xs (+ N K)))))
 
 (define thaw-in
   G E [apply [var G]] -> E

@@ -803,6 +803,27 @@ that. Its readings decided nothing below.
   fell from 40.0 to 28.6 ms and the whole stage 0 command from 311.1 to 298.3 ms. Writing still took
   148 ms. Both Shen/JIT and Shen/Scheme produced the same files as before.
 
+### Counting uses during lowering (2026-12-14)
+
+On macOS arm64 (M3 Max), about 30% of the small-object allocation samples while loading
+Datalog fell in `map-prefix`. Two callers mapped a counter over a node's children just to sum
+the results. `frozen-uses` and `thaw-count` now count one child at a time and stop on the
+first negative result. Each loop walks siblings separately so a list tail cannot be mistaken
+for a node. A shared loop taking a function argument lost the allocation savings.
+
+| Module | Small objects allocated (MiB) | CPU time (ms) |
+| --- | ---: | ---: |
+| Datalog | 62.1 → 58.4 | 67.7 → 66.7 |
+| HTTP | 65.5 → 64.2 | 62.8 → 62.4 |
+| Git | 160.8 → 158.8 | 133.0 → 130.8 |
+
+A temporary build summed allocation area use at collections, excluding the final partial
+area. The table gives the median estimate across intervals of 8,191, 12,289 and 16,381
+words. CPU times include startup and evaluating `(+ 1 2)` after loading the module, over
+24 pairs in random order without instrumentation. The timing differences were small.
+Shen/JIT and Shen/Scheme reproduced the same manifest. Only the lowerer's own KLambda,
+forms and bytecode changed.
+
 ## Not tried yet
 
 - **Correctly rounded fractions and negative exponents.** They do not overflow, so they read as the kernel reads them, as under Shen/Scheme: `0.3` as `0.30000000000000004`, and `1e-300` as `1.0000000000000022e-300`. Measured on 2026-11-05, 59% of random fractions land on the nearest double, the worst 1 unit

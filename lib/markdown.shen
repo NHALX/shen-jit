@@ -24,7 +24,7 @@
   S -> (shen-jit.bytes-length S))
 
 (define byte
-  S I -> (if (< I (size S)) (shen-jit.u8 S I) -1))
+  S I -> (if (and (>= I 0) (< I (size S))) (shen-jit.u8 S I) -1))
 
 (define part
   S I J -> (shen-jit.bytes->string S I (- J I)))
@@ -263,7 +263,8 @@
 \\ Strip one item's indentation before parsing its blocks recursively.
 \\ A blank between items or blocks makes every item in this list loose.
 \\ Track the fence while stripping indentation so blank code lines do not
-\\ loosen the list, even when the first block in an item is a fence.
+\\ loosen the list, even when the first block in an item is a fence or the
+\\ fence is in a nested item, indented further.
 (define start-item
   [Kind N] S Rest Items Loose Acc ->
     (let First (drop S N)
@@ -273,7 +274,8 @@
   [K N] [S | Rest] Lines Items Loose Fenced Acc ->
     (let Line (drop S N)
          Gap (and (not Fenced) (not (blank? Line)) (blank? (hd Lines)))
-         Next (if Fenced (not (end-fence? Line)) (starts? Line "```"))
+         Code (trim Line)
+         Next (if Fenced (not (end-fence? Code)) (starts? Code "```"))
       (items [K N] Rest [Line | Lines] Items (or Loose Gap) Next Acc))
     where (>= (indent S) N)
   M [S | Rest] Lines Items Loose Fenced Acc ->

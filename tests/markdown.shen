@@ -30,6 +30,20 @@
 
 - two"))
 
+\\ A fence in a nested item keeps its blank lines from the outer list too.
+(check [[ul false [[[para ["one"]] [ul false [[[para ["inner"]] [pre "" ["a" "" "b"]]]]]]
+                   [[para ["two"]]]]]]
+       (markdown.parse "- one
+  - inner
+    ```
+    a
+
+    b
+    ```
+- two"))
+
+(check -1 (markdown.byte "abc" -1))
+
 (check [[table [["Name"] ["Value"]] [default right] [[[[code "x|y"]] ["2"]]]]]
        (markdown.parse "| Name | Value |
 | --- | ---: |

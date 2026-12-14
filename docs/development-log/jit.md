@@ -523,6 +523,34 @@ executable built from a saved image. The narrower version looks useful
 for repeated installation of unchanged definitions. It leaves general
 reclamation of obsolete definitions open.
 
+**Adopt restricted reuse on reinstall** (2026-12-14). Took the second
+variant above, with an explicit exclusion for `shen-jit.apply`, which
+also calls guest code. The loader keeps the previous definition as a
+candidate only while loading a single top-level definition. A match
+shares its permanent constant range and bytecode. When the inline body
+differs, promotion copies that body and the new code header before the
+loader attaches the existing native entry. Ordinary installation still
+creates a closure and invalidates callers.
+
+Compared with the same baseline on the M3 Max and Ryzen 5 5600X above,
+using the same seven shuffled runs per workload. Median CPU milliseconds:
+
+| Workload | M3 Max | Ryzen |
+| --- | ---: | ---: |
+| Identical file | 61.3 → 44.6 | 74.7 → 55.9 |
+| Ten changes per load | 61.4 → 46.0 | 75.0 → 57.7 |
+| Arithmetic via eval-kl | 183.5 → 64.7 | 246.3 → 86.0 |
+| Direct installs | 63.5 → 13.7 | 75.5 → 16.0 |
+| Changing every constant | 88.7 → 88.9 | 115.1 → 115.3 |
+| Tail recursion | 24.1 → 24.1 | 22.0 → 21.4 |
+
+The retained slot counts and program object sizes matched the trial.
+The arithmetic case used 41.7 MiB peak RSS on each machine, down from
+72.7 and 74.4 MiB. The numeric source reload stayed close to baseline
+at 53.9 → 54.7 and 70.0 → 69.7 ms. Both machines passed the new JIT
+checks under GC stress and all 1,402 KLambda cases with a collection
+before every allocation.
+
 **Backtrace data and patches owned by each body** (2026-12-14).
 Compared with the global call-site table and patch array on an M3 Max running macOS and a Ryzen 5 5600X
 running Linux in Hyper-V. Temporary expressions and installed definitions

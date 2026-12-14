@@ -335,6 +335,12 @@ static V promote_code(Promote *pr, V v)
     uint64_t *q = copy_object(pr, v);
     if (!q)
         return V_CLEARED;
+    /* A reinstalled leaf can share permanent bytecode and its slots.
+       Only the new inline body still needs promotion. */
+    if (in_program(vm, ptr(p[CODE_BYTECODE]))) {
+        q[CODE_INLINE] = promote(pr, p[CODE_INLINE]);
+        return tagged(q, TAG_OBJECT);
+    }
     uint64_t **codes = grow_array(pr->codes, &pr->codes_cap, pr->ncodes, sizeof *codes, 16);
     if (!codes) {
         q[CODE_NCONST] = q[CODE_NCODE] = 0;

@@ -14,6 +14,7 @@ enum { MAX_CAPTURES = 4096, LOOKUP_SIZE = 512 };
 typedef struct {
     VM *vm;
     LoadStats *stats;
+    V previous; /* installed code in permanent space, or zero */
     const char *error;
     uint32_t *buf; /* encoding buffer, outside the heap */
     size_t len, cap;
@@ -383,6 +384,32 @@ static bool make_empty_closures(Loader *l, size_t codes)
     return true;
 }
 
+/* Only reuse an identical top-level leaf. Redefinition patches self
+   calls and inline guards in the previous body. Reusing those jumps
+   would send the new definition down the invalidated path forever. */
+static bool reusable(Loader *l, V name, size_t arity, size_t frame, size_t base, size_t n, size_t bytes)
+{
+    V *old = ptr(l->previous);
+    if (old[CODE_NAME] != name || old[CODE_ARITY] != arity || old[CODE_FRAME] != frame ||
+        old[CODE_NCODE] || old[CODE_NCONST] != n)
+        return false;
+    /* Equal strings or lists may still have distinct identities. */
+    RootArray *slots = &l->vm->program->consts;
+    for (size_t i = 0; i < n; i++)
+        if (*ra_at(slots, base + i) != *ra_at(slots, old[CODE_CBASE] + i))
+            return false;
+    V packed = old[CODE_BYTECODE];
+    if (string_length(packed) != bytes || memcmp(string_bytes(packed), l->packed, bytes))
+        return false;
+    for (size_t i = 0; i < l->len; i += insn_length(l->buf + i)) {
+        unsigned op = l->buf[i];
+        if ((op >= OP_CALL && op <= OP_TAIL_CALL_VALUE) || op == OP_INLINE ||
+            (op == OP_PRIM && (l->buf[i + 2] == P_INLINEDP || l->buf[i + 2] == P_APPLY)))
+            return false;
+    }
+    return true;
+}
+
 /* (code Name Arity FrameSize Constants Instructions Codes) */
 static V build_code(Loader *l, V form)
 {
@@ -401,6 +428,8 @@ static V build_code(Loader *l, V form)
     vm_root(vm, &form);
     V result = V_CLEARED;
     size_t nconst = list_length(nth(form, 4)), ncode = list_length(nth(form, 6));
+    if (ncode)
+        l->previous = 0; /* neither the parent nor any nested code can reuse it */
     bool allocated;
     size_t cbase = vm_consts_alloc(vm, nconst + ncode, &allocated);
     if (!allocated)
@@ -438,6 +467,18 @@ static V build_code(Loader *l, V form)
         goto done;
     l->packed = packed;
     size_t packed_len = bytecode_pack(l->buf, l->len, l->packed);
+    if (l->previous && reusable(l, nth(form, 1), arity, frame, cbase, nconst, packed_len)) {
+        /* Keep a fresh inline body for identity tests. The old permanent
+           range needs no tracking, and build_closure still makes a new procedure. */
+        V *old = ptr(l->previous);
+        V body = n == 8 ? nth(form, 7) : V_NIL;
+        vm_consts_release(vm, cbase, nconst);
+        allocated = false;
+        result = body == old[CODE_INLINE] ? l->previous :
+                 make_code(vm, old[CODE_NAME], old[CODE_BYTECODE], arity, frame, old[CODE_CBASE], nconst, 0, body);
+        goto done;
+    }
+    l->previous = 0;
     V bytes = make_bytes(vm, l->packed, packed_len);
     if (bytes == V_CLEARED)
         goto done;
@@ -581,9 +622,13 @@ V sj_install(VM *vm, V form)
         vm_unroot(vm, 1);
         return sj_raise(vm, "the program cannot change while other isolates run");
     }
-    if (defun)
+    if (defun) {
+        V name = nth(form, 1);
+        V f = *cell_function(vm, symbol_cell(name));
+        if (is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(ptr(f)[CLO_CODE])[CODE_NAME] == name)
+            l.previous = ptr(f)[CLO_CODE];
         result = build_closure(&l, nth(form, 2));
-    else if (is_pair(form) && symbol_named(nth(form, 0), "code"))
+    } else if (is_pair(form) && symbol_named(nth(form, 0), "code"))
         result = build_closure(&l, form);
     else
         fail(&l, "install: expected (defun Name Code) or a code object");
@@ -591,6 +636,8 @@ V sj_install(VM *vm, V form)
     const char *refused = NULL;
     if (!l.error && defun) {
         result = program_promote(vm, result, &refused);
+        if (result != V_CLEARED && l.previous && ptr(result)[CLO_CODE] != l.previous)
+            ptr(ptr(result)[CLO_CODE])[CODE_NATIVE] = ptr(l.previous)[CODE_NATIVE];
         if (result != V_CLEARED && !program_install(vm, nth(form, 1), result))
             refused = "out of memory";
         result = nth(form, 1);

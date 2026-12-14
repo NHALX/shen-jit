@@ -402,6 +402,19 @@ SHEN_JIT_IMAGE="$dir/app2.img" "$SHEN" eval -e '(output "~A ~A~%" (triple 2) (qu
 check save-again "$dir/save2.out" "6 24"
 SHEN_JIT_IMAGE="$dir/app2.img" "$SHEN" eval -e '(define quad X -> X)' > "$dir/save3.out" 2>&1
 check save-sealed "$dir/save3.out" "shen-jit: uncaught error: quad is sealed and cannot be redefined"
+# Reinstalling a leaf keeps the old procedure callable and invalidates
+# inlined callers. A saved image must retain both procedures and bodies.
+"$SHEN" --save "$dir/reinstall.img" eval \
+    -e '(define plus3 X -> (+ X 3))' -e '(define via-plus3 X -> (plus3 X))' \
+    -e '(set *first-result* (via-plus3 5))' -e '(set *old-plus3* (shen-jit.function plus3))' \
+    -e '(set *old-body* (shen-jit.inline-body plus3))' -e '(define plus3 X -> (+ X 3))' \
+    -e '(set *new-plus3* (shen-jit.function plus3))' -e '(set *new-body* (shen-jit.inline-body plus3))' \
+    -e '(define plus3 X -> (+ X 5))' > /dev/null 2>&1
+SHEN_JIT_IMAGE="$dir/reinstall.img" "$SHEN" eval \
+    -e '(output "~A~%" [(value *first-result*) (via-plus3 5) ((value *old-plus3*) 5) ((value *new-plus3*) 5)
+          (shen-jit.same? (value *old-plus3*) (value *new-plus3*)) (shen-jit.same? (value *old-body*) (value *new-body*))])' \
+    > "$dir/reinstall.out" 2>&1
+check save-reinstall "$dir/reinstall.out" "[8 10 8 8 false false]"
 # A lambda that captures nothing is made once, with its definition, and stays one closure in an image.
 "$SHEN" --save "$dir/lambda.img" eval -e '(define lam _ -> (/. X [X]))' \
     -e '(define same-twice F -> (shen-jit.same? (F 1) (F 2)))' > /dev/null 2>&1

@@ -126,9 +126,19 @@ emission, and works on plain Shen lists. At runtime `eval-kl` is ordinary guest 
 executable has no KLambda reader or lowerer in C, and the installer and the JIT translate instructions
 mechanically.
 
-A code object owns its bytecode, constants, frame size and compiled code. Closures and active frames hold their
-code independently of named bindings, so replacing a binding does not disturb an old closure or a running
-frame.
+A code object describes a frame and refers to bytecode, constants and compiled code. Closures and active
+frames hold their code independently of named bindings, so replacing a binding leaves old closures and
+running frames intact.
+
+When reinstalling a definition, the loader compares it with the current binding after checking and
+packing the instructions. Reuse requires the same name, arity, frame size, packed bytes and constants
+by identity. It excludes nested code, guest calls (including `shen-jit.apply`), inline marks and inline
+guards. Redefinition patches self-calls and guards in the old body, so reusing them could permanently
+disable a fast path.
+
+On a match the loader returns the temporary constant slots to the free list and shares the installed
+range, bytecode and any compiled entry. A different inline body gets a new code object so identity
+tests still see the new body. The loader always makes a fresh closure and invalidates callers as usual.
 
 ### Prolog clauses
 

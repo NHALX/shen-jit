@@ -91,6 +91,64 @@ static void correctness(const char *label)
     printf("%s: correctness checks done (%zu collections so far)\n", label, vm->collections);
 }
 
+static V install(const char *text)
+{
+    Reader r = {vm, text, text + strlen(text), NULL, false};
+    V form = reader_read(&r);
+    V name = sj_install(vm, form);
+    if (!is_symbol(name)) {
+        fprintf(stderr, "could not install %s\n", text);
+        exit(1);
+    }
+    return *cell_function(vm, symbol_cell(name));
+}
+
+static void test_reinstall(void)
+{
+    const char *leaf = "[defun add3 [code add3 1 4 [3] [[prim 3 + 2 [const 0]] [return 3]] [] [[x] [+ x 3]]]]";
+    V first = install(leaf);
+    CHECK(call("add3", 1, fix(5)) == fix(8));
+    V *old = ptr(ptr(first)[CLO_CODE]);
+    CHECK(old[CODE_NATIVE]);
+    size_t count = vm->program->consts.count;
+    for (int i = 0; i < 8; i++) {
+        V next = install(leaf);
+        V *code = ptr(ptr(next)[CLO_CODE]);
+        CHECK(next != first && code[CODE_INLINE] != old[CODE_INLINE]);
+        CHECK(code[CODE_NATIVE] == old[CODE_NATIVE]);
+        CHECK(code[CODE_BYTECODE] == old[CODE_BYTECODE] && code[CODE_CBASE] == old[CODE_CBASE]);
+        CHECK(call("add3", 1, fix(6)) == fix(9));
+    }
+    CHECK(vm->program->consts.count <= count + 1); /* one reusable scratch slot */
+
+    /* A change to either a constant or an instruction needs fresh code. */
+    install("[defun add3 [code add3 1 4 [4] [[prim 3 + 2 [const 0]] [return 3]] []]]");
+    CHECK(call("add3", 1, fix(5)) == fix(9));
+    install("[defun add3 [code add3 1 4 [4] [[prim 3 - 2 [const 0]] [return 3]] []]]");
+    CHECK(call("add3", 1, fix(5)) == fix(1));
+    V arg = fix(5);
+    CHECK(jit_call(vm, first, 1, &arg) == fix(8));
+
+    /* Equal string literals in two installations are different objects. */
+    const char *literal = "[defun text1 [code text1 0 2 [\"text\"] [[return [const 0]]] []]]";
+    install(literal);
+    V text = call("text1", 0);
+    install(literal);
+    CHECK(text != call("text1", 0));
+
+    /* Without an inline body the entire code object can stay. A tail
+       caller, even with identical bytecode, must get its own body. */
+    const char *plain = "[defun id1 [code id1 1 3 [] [[return 2]] []]]";
+    V f = install(plain);
+    V g = install(plain);
+    CHECK(f != g && ptr(f)[CLO_CODE] == ptr(g)[CLO_CODE]);
+    const char *caller = "[defun via [code via 1 6 [] [[move 5 2] [tail-call 3 id1 1]] []]]";
+    f = install(caller);
+    CHECK(call("via", 1, fix(6)) == fix(6));
+    g = install(caller);
+    CHECK(ptr(f)[CLO_CODE] != ptr(g)[CLO_CODE] && !ptr(ptr(g)[CLO_CODE])[CODE_NATIVE]);
+}
+
 static void timed(const char *what, double calls, V result, double start)
 {
     double t = now() - start;
@@ -160,6 +218,7 @@ int main(int argc, char **argv)
     correctness("normal");
     vm->stress = true;
     correctness("GC stress");
+    test_reinstall();
     vm->stress = false;
     vm_collect(vm, 0);
     jit_destroy(vm);

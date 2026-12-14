@@ -18,7 +18,8 @@ def check_links(root):
             return
         name, _, fragment = link.partition("#")
         target = (source.parent / name).resolve() if name else source
-        if not target.exists() or (fragment and target in pages and fragment not in anchors[target]):
+        # A link out of the archive finds nothing once it is unpacked elsewhere.
+        if root not in target.parents or not target.exists() or (fragment and target in pages and fragment not in anchors[target]):
             raise SystemExit(f"{source.name}: broken link {link}")
 
     for page, text in pages.items():

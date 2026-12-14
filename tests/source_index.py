@@ -52,4 +52,101 @@ for invalid in [b"(define bad X -> X", b"(define bad X -> X))"]:
     failure = index("bad.shen", success=False)
     assert not failure.stdout and b"bad.shen:2:" in failure.stderr, failure
 assert b"missing.shen" in index("missing.shen", success=False).stderr
+
+
+def records(*args):
+    return [json.loads(line) for line in index(*args).stdout.splitlines()]
+
+
+def write(name, text):
+    (work / name).write_text(text, encoding="utf-8")
+
+
+# The consumer comes first. Exports accumulate across blocks and can name
+# imports, even through a rename. The more specific dotted prefix wins.
+client = r'''(shen.x.namespace client
+  (use facade => f)
+  (use producer => f.deep)
+  (import facade public => local)
+  (shadow length)
+  (externals [global])
+  (define length X -> X)
+  (define ask {number --> number}
+    (pattern X) -> (do (local X) (f.public X) (f.deep.read-it X)
+                      (length X) (global X) (fn local)
+                      (with-externals [local] (local X))
+                      (protect (ignored X)) (f.secret X)) where (local X))
+  (define pass -> (function local))
+  (define invoke F X -> (F X)))
+'''
+write("client.shen", client)
+write("provider.shen", """(shen.x.namespace facade
+  (import producer read-it => impl)
+  (export impl => public))
+(shen.x.namespace producer (export other))
+(shen.x.namespace producer (export actual => read-it)
+  (define actual X -> X))
+(define global X -> X)
+(define global X -> X)
+""")
+files = ["client.shen", "provider.shen"]
+refs = records("--xref", *files)
+assert [r["written"] for r in refs] == [
+    "local", "f.public", "f.deep.read-it", "length", "global", "local",
+    "local", "f.secret", "local", "local", "F"]
+for r in refs:
+    assert client.encode()[r["start"]:r["end"]].decode() == r["written"]
+assert refs[3]["qualified"] == "client.length"
+assert refs[4]["status"] == "ambiguous" and len(refs[4]["candidates"]) == 2
+assert refs[6]["qualified"] == "local" and refs[6]["status"] == "unresolved"
+assert refs[7]["qualified"] is None and refs[7]["status"] == "unknown"
+assert refs[-1]["status"] == "dynamic" and not refs[-1]["candidates"]
+target, = records("--definition", "facade.public", *files)
+assert target["qualified"] == "producer.actual"
+links = records("--references", "producer.actual", *files)
+assert len(links) == 6 and sum(r["kind"] == "function" for r in links) == 2
+assert all(r["candidates"][0]["start"] == target["start"] for r in links)
+caller, = records("--callers", "facade.public", *files)
+assert caller["caller"]["qualified"] == "client.ask"
+
+write("special.shen", """(package p [free] (define free -> (inner)) (define inner -> (free)))
+(shen.x.namespace net (import layout write-layout => store flag-bits)
+  (define send B -> (store header B 0 (length (size B)) (flags (flag-bits control ack))))
+  (define wrap X -> (:ok (inner X))))
+(shen.x.namespace more (use layout => l)
+  (define put-value B -> (l.write-layout header B 0 (length (measure B)))))
+(shen.x.namespace uncertain (externals (error "never evaluate")) (define example -> (f)))
+""")
+special = records("--xref", "special.shen")
+assert [r["written"] for r in special] == ["inner", "free", "size", "inner", "measure", "f"]
+assert [r["qualified"] for r in special[:2]] == ["p.inner", "free"]
+assert special[-1]["status"] == "unknown" and special[-1]["caller"]["qualified"] is None
+
+
+def descriptor(name, requires=""):
+    write(name + ".shenmod", f'''(shen.module (version 1) (name {name})
+      (requires {requires}) (sources tc- "{name}.shen"))''')
+
+
+# Only the transitive dependency supplies a visible definition. Reading
+# a descriptor must not execute its source, even when it has a main form.
+for name, needs in [("consumer", "middle"), ("middle", "leaf"), ("leaf", ""), ("other", "")]:
+    descriptor(name, needs)
+write("leaf.shen", '(error "never run") (define target -> 1)')
+write("middle.shen", '(define unrelated -> 2)')
+write("other.shen", '(define target -> 3)')
+write("consumer.shen", '(define caller -> (target)) (shen.x.namespace n (define plus -> (fx+ 1 2)))')
+modules = ["consumer.shenmod", "middle.shenmod", "other.shenmod", "leaf.shenmod"]
+ref, plus = records("--xref", *modules)
+assert ref["caller"]["module"] == "consumer"
+assert [c["module"] for c in ref["candidates"]] == ["leaf"]
+assert plus["qualified"] == "n.fx+"
+# A dependency present on the module search path need not be named on
+# the command line. Its registered numeric operators stay unqualified.
+descriptor("consumer", "numbers")
+numeric, = records("--references", "fx+", "consumer.shenmod")
+assert numeric["candidates"][0]["module"] == "numbers"
+descriptor("consumer", "middle")
+descriptor("leaf", "consumer")
+assert b"cyclic dependency" in index(*modules, success=False).stderr
 print("Shen source index checks passed")

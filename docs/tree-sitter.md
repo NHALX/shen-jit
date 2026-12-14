@@ -206,7 +206,7 @@ make source-index
 build/shen-jit script tools/source-index.shenmod lib/net/ipv6-headers.shen tools/guide.shen > build/definitions.jsonl
 ```
 
-The prototype writes one JSON object per explicit `define`, `defmacro`,
+The indexer writes one JSON object per explicit `define`, `defmacro`,
 `defcc`, `defprolog` or `datatype`, in file and source order. It never
 evaluates the input. Each row has the file path, kind, name as written,
 enclosing package and namespace names in `scope` from outermost to innermost,
@@ -221,11 +221,60 @@ individual rule ranges. This jq command lists the rules of `header`.
 jq 'select(.name == "header") | .rules' build/definitions.jsonl
 ```
 
-A file over 16 MiB, a read or parse failure, or a tree containing syntax
-errors stops the command with a nonzero status. Earlier files may already
-have produced output. A clean tree does not imply valid Shen. The index
-does not resolve imports, expand macros or identify which definition is
-running.
+The `qualified` field gives the name after resolving package or namespace
+prefixes, imports, aliases, shadows and literal externals. An unknown
+name is `null`. The indexer collects interfaces across blocks before
+matching names, so files can refer to definitions supplied later.
+It follows renamed exports and re-exports. Computed externals are left
+unknown. The indexer never runs the expressions that would compute them.
+
+### Find definitions, references and callers
+
+Pass a `.shenmod` file to include its sources and transitive dependencies.
+The indexer reads the descriptors without loading the program. These
+commands follow the indexer's own use of `ts.parse` to `treesitter.parse`.
+
+```sh
+build/shen-jit script tools/source-index.shenmod --definition treesitter.parse tools/source-index.shenmod
+build/shen-jit script tools/source-index.shenmod --references treesitter.parse tools/source-index.shenmod
+build/shen-jit script tools/source-index.shenmod --callers treesitter.parse tools/source-index.shenmod
+build/shen-jit script tools/source-index.shenmod --xref tools/source-index.shenmod > build/references.jsonl
+```
+
+Use a qualified name or a published alias. `--definition` returns every
+matching definition. `--xref` emits all reference sites and `--references`
+selects one name. `--callers` reports the first direct call in each
+calling definition. A function passed by `fn` or `function` appears as
+a reference of kind `function` and does not count as a direct call.
+
+Each reference has a `caller`, the name as `written`, the resolved
+`qualified` name, a `kind`, the location of the name and a list of
+`candidates` with definition locations. The `status` describes the match.
+
+| Status | Meaning |
+| --- | --- |
+| `candidate` | One visible written function definition |
+| `ambiguous` | Several definitions, all retained |
+| `system` | System name with no indexed definition |
+| `unresolved` | No visible definition, as for some generated helpers |
+| `unknown` | Qualification depends on computed externals or an unavailable or conflicting export |
+| `dynamic` | A variable in function position |
+
+Descriptor inputs have a `module` name. Dependencies come from explicitly
+supplied descriptors first, then the [module path](modules.md). A module
+sees its own definitions and those of its requirements. Unrelated roots
+cannot supply candidates. Loose files have `module` set to `null` and
+share a separate search space using the indexer's system names, including
+those from `numbers`.
+
+The search covers expressions and guards in written `define` rules. It
+skips patterns, signatures and protected data. It does not expand macros,
+run custom syntax handlers, follow dynamic module loads or pick the
+definition installed at a particular time. Treat matches as navigation
+hints. A clean syntax tree does not imply valid Shen.
+
+A source file over 16 MiB, a read or parse failure, or a tree containing
+syntax errors stops the command with a nonzero status.
 
 ## Source facts application
 

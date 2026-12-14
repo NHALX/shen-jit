@@ -343,3 +343,29 @@ gave 8,899 definitions and 16,113 rules in 240 files. Checked the row
 and byte column against each original byte range. The Tree-sitter suite
 covers CRLF, UTF-8, names repeated across scopes, definitions in data,
 literal bars, missing tokens and syntax errors.
+
+## Names and references in the Shen source index (2026-12-14)
+
+Read module descriptors through the port without loading their programs.
+Keep namespace interfaces private to the index. Collect definition and
+use locations before resolving names so a use can precede the file
+that exports it. Follow renamed exports and filter candidates by the
+caller's transitive requirements. Numeric operators are system names
+when numbers is loaded, including in the indexer itself. Keep those
+names local in unrelated modules. A layout field called length looked
+like a call to the kernel function until the walk visited just the
+expression in a field assignment.
+
+On macOS arm64 the 242 loose files in the kernel, stlib, libraries,
+tools, examples and port produced 8,941 definitions and 62,577
+reference sites under a 64 MiB Shen heap cap. Of these, 37,286 had
+one written candidate and 31 had several. The remainder included
+system names, variable calls and computed package externals. On the
+unchanged files, qualified names and candidate paths matched an
+experimental resolver at 61,798 comparable sites.
+
+Indexing the 94 project descriptors together gave 25,086 single
+candidates, including 5,522 across modules. Checked each reference
+range against the source in both runs. These are navigation results.
+The static index cannot determine runtime dispatch or follow a
+module loaded by code.

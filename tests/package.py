@@ -1,5 +1,6 @@
 """Smoke-test a binary archive in isolation, including the offline examples."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -17,9 +18,10 @@ def check_links(root):
         if link.startswith(("https:", "http:", "mailto:")):
             return
         name, _, fragment = link.partition("#")
-        target = (source.parent / name).resolve() if name else source
-        # A link out of the archive finds nothing once it is unpacked elsewhere.
-        if root not in target.parents or not target.exists() or (fragment and target in pages and fragment not in anchors[target]):
+        target = Path(os.path.normpath(source.parent / name)) if name else source
+        # A link out of the archive finds nothing once it is unpacked elsewhere. Paths are
+        # compared as written: compared resolved, every link failed on Windows.
+        if os.path.relpath(target, root).split(os.sep)[0] == os.pardir or not target.exists() or (fragment and target in pages and fragment not in anchors[target]):
             raise SystemExit(f"{source.name}: broken link {link}")
 
     for page, text in pages.items():

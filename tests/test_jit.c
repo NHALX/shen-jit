@@ -119,7 +119,22 @@ static void test_reinstall(void)
         CHECK(code[CODE_BYTECODE] == old[CODE_BYTECODE] && code[CODE_CBASE] == old[CODE_CBASE]);
         CHECK(call("add3", 1, fix(6)) == fix(9));
     }
-    CHECK(vm->program->consts.count <= count + 1); /* one reusable scratch slot */
+    CHECK(vm->program->consts.count == count); /* reuse takes no slots */
+
+    /* Nor do identical leaves of several sizes, reinstalled in turn. */
+    const char *leaves[] = {
+        "[defun lc1 [code lc1 1 4 [3] [[prim 3 + 2 [const 0]] [return 3]] []]]",
+        "[defun lc2 [code lc2 1 4 [4] [[prim 3 + 2 [const 0]] [return 3]] []]]",
+        "[defun lc3 [code lc3 1 4 [5 6 7] [[prim 3 + 2 [const 0]] [return 3]] []]]",
+    };
+    for (int i = 0; i < 3; i++)
+        install(leaves[i]);
+    count = vm->program->consts.count;
+    for (int round = 0; round < 20; round++)
+        for (int i = 0; i < 3; i++)
+            install(leaves[i]);
+    CHECK(vm->program->consts.count == count);
+    CHECK(call("lc3", 1, fix(1)) == fix(6));
 
     /* A change to either a constant or an instruction needs fresh code. */
     install("[defun add3 [code add3 1 4 [4] [[prim 3 + 2 [const 0]] [return 3]] []]]");

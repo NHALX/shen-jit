@@ -389,20 +389,15 @@ static bool make_empty_closures(Loader *l, size_t codes)
     return true;
 }
 
-/* Share an identical leaf or a loop back to this very code object.
-   A self jump bypasses the procedure lookup. If the loop can observe
-   slot 1, an old closure must take the call to the new procedure. */
-static bool reusable(Loader *l, V name, V body, size_t arity, size_t frame, size_t base, size_t n, size_t bytes)
+/* Share an identical leaf, whose constants same_constants has checked, or
+   a loop back to this very code object. A self jump bypasses the procedure
+   lookup. If the loop can observe slot 1, an old closure must take the call
+   to the new procedure. */
+static bool reusable(Loader *l, V name, V body, size_t arity, size_t frame, size_t bytes)
 {
     V *old = ptr(l->previous);
-    if (old[CODE_NAME] != name || old[CODE_ARITY] != arity || old[CODE_FRAME] != frame ||
-        old[CODE_NCODE] || old[CODE_NCONST] != n)
+    if (old[CODE_NAME] != name || old[CODE_ARITY] != arity || old[CODE_FRAME] != frame)
         return false;
-    /* Equal strings or lists may still have distinct identities. */
-    RootArray *slots = &l->vm->program->consts;
-    for (size_t i = 0; i < n; i++)
-        if (*ra_at(slots, base + i) != *ra_at(slots, old[CODE_CBASE] + i))
-            return false;
     V packed = old[CODE_BYTECODE];
     if (string_length(packed) != bytes || memcmp(string_bytes(packed), l->buf + l->len, bytes))
         return false;
@@ -416,6 +411,26 @@ static bool reusable(Loader *l, V name, V body, size_t arity, size_t frame, size
             return false;
     }
     return true;
+}
+
+/* Whether a list of n constants holds the very values of the code being
+   replaced: equal strings or lists may still have distinct identities. */
+static bool same_constants(Loader *l, V consts, size_t n)
+{
+    V *old = ptr(l->previous);
+    if (old[CODE_NCONST] != n || old[CODE_NCODE])
+        return false;
+    for (size_t i = 0; i < n; i++, consts = ptr(consts)[1])
+        if (ptr(consts)[0] != *ra_at(&l->vm->program->consts, old[CODE_CBASE] + i))
+            return false;
+    return true;
+}
+
+/* Nothing here allocates, so the list stays where it is. */
+static void copy_constants(VM *vm, V consts, size_t base, size_t n)
+{
+    for (size_t i = 0; i < n; i++, consts = ptr(consts)[1])
+        *ra_at(&vm->program->consts, base + i) = ptr(consts)[0];
 }
 
 /* (code Name Arity FrameSize Constants Instructions Codes) */
@@ -437,14 +452,14 @@ static V build_code(Loader *l, V form)
     V result = V_CLEARED;
     if (ncode)
         l->previous = 0; /* neither the parent nor any nested code can reuse it */
-    bool allocated;
-    size_t cbase = vm_consts_alloc(vm, nconst + ncode, &allocated);
-    if (!allocated)
+    /* A leaf whose constants are those of the code it replaces reads them
+       there, and takes slots of its own only if it cannot reuse that code. */
+    bool allocated = false, shared = l->previous && !ncode && same_constants(l, nth(form, 4), nconst);
+    size_t cbase = shared ? ptr(l->previous)[CODE_CBASE] : vm_consts_alloc(vm, nconst + ncode, &allocated);
+    if (!shared && !allocated)
         goto done;
-    /* Nothing here allocates, so the list stays where it is. */
-    V consts = nth(form, 4);
-    for (size_t i = 0; i < nconst; i++, consts = ptr(consts)[1])
-        *ra_at(&vm->program->consts, cbase + i) = ptr(consts)[0];
+    if (!shared)
+        copy_constants(vm, nth(form, 4), cbase, nconst);
     l->stats->constants += nconst;
     for (size_t i = 0; i < ncode; i++) {
         V nested = build_code(l, nth(nth(form, 6), i));
@@ -478,17 +493,21 @@ static V build_code(Loader *l, V form)
     uint8_t *packed = (uint8_t *)(buf + l->len);
     size_t packed_len = bytecode_pack(buf, l->len, packed);
     V body = n == 8 ? nth(form, 7) : V_NIL;
-    if (l->previous && reusable(l, nth(form, 1), body, arity, frame, cbase, nconst, packed_len)) {
+    if (shared && reusable(l, nth(form, 1), body, arity, frame, packed_len)) {
         /* Keep a fresh inline body for identity tests. The old permanent
            range needs no tracking, and build_closure still makes a new procedure. */
         V *old = ptr(l->previous);
-        vm_consts_release(vm, cbase, nconst);
-        allocated = false;
         result = body == old[CODE_INLINE] ? l->previous :
                  make_code(vm, old[CODE_NAME], old[CODE_BYTECODE], arity, frame, old[CODE_CBASE], nconst, 0, body);
         goto done;
     }
     l->previous = 0;
+    if (shared) {
+        cbase = vm_consts_alloc(vm, nconst, &allocated);
+        if (!allocated)
+            goto done;
+        copy_constants(vm, nth(form, 4), cbase, nconst);
+    }
     V bytes = make_bytes(vm, packed, packed_len);
     if (bytes == V_CLEARED)
         goto done;

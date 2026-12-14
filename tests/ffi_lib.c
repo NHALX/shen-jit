@@ -246,6 +246,22 @@ shen_value on_each(shen_vm *vm, shen_value *args)
     return SHEN_TRUE;
 }
 
+/* Before deep recursion the Windows worker should have room to grow
+   into an 8 MiB stack without having committed it all. */
+shen_value worker_stack(shen_vm *vm, shen_value *args)
+{
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION page = {0}, first;
+    if (!VirtualQuery(&page, &page, sizeof page) ||
+        !VirtualQuery(page.AllocationBase, &first, sizeof first))
+        return SHEN_FALSE;
+    size_t bytes = (uintptr_t)page.BaseAddress + page.RegionSize - (uintptr_t)page.AllocationBase;
+    return shen_make_bool(bytes >= 8 * 1024 * 1024 && first.State == MEM_RESERVE);
+#else
+    return SHEN_TRUE;
+#endif
+}
+
 /* [X | (F X)], with X held in C across the call. */
 shen_value call_in_c(shen_vm *vm, shen_value *args)
 {

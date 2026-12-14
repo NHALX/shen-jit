@@ -919,10 +919,12 @@ static bool start_thread(Isolate *p)
     if (pthread_attr_init(&attr) != 0)
         return false;
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&attr, C_STACK_BYTES);
 #ifdef _WIN32
+    /* The linker reserves C_STACK_BYTES. Setting the size explicitly
+       makes winpthreads commit all 8 MiB before the worker starts. */
     bool ok = pthread_create(&id, &attr, isolate_main, p) == 0;
 #else
+    pthread_attr_setstacksize(&attr, C_STACK_BYTES);
     sigset_t block, mask;
     sigemptyset(&block);
     sigaddset(&block, SIGINT); /* a Ctrl-C is the builder's */

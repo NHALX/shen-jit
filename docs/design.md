@@ -564,6 +564,10 @@ reserves 8 GiB for each region rather than the builder's 64, as reserving and re
 much took most of a spawn, a small stack that grows, and a slot for each global number. It
 starts as above and copies the fragment into its heap.
 
+On Windows the worker inherits the executable's 8 MiB C stack reservation.
+Windows commits pages as the stack grows. Asking winpthreads for the same
+size explicitly would commit the whole stack at thread creation.
+
 On macOS, a program can keep one empty isolate heap reservation. Only a
 worker that never collected and got the full reservation can leave it.
 It clears the entire 128 KiB allocation area first. Neither copying space

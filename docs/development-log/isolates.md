@@ -915,3 +915,29 @@ only took the four-worker map from 261 to 250 µs. Left Linux unchanged.
 
 The runtime test dirties the allocation area, checks that two workers
 leave only one cleared mapping, and covers collection and explicit trim.
+
+## Committing the Windows worker stack on demand (2026-12-14)
+
+On Windows 10 x86-64 (Ryzen 5 5600X, UCRT64), starting the thread took
+more time than setting up its VM. Passing 8 MiB to `pthread_attr_setstacksize`
+made winpthreads commit the entire C stack. With the default attribute
+the worker gets the 8 MiB reservation already set by the linker.
+`VirtualQuery` at worker entry found only 20 KiB committed. This measures
+commit charge, not resident memory.
+
+Repeated the two workloads above, eleven shuffled rounds after warm-up.
+Median elapsed µs against the runtime before the global slot change.
+
+| Workload | Original | Smaller batches | Also grow the C stack on demand |
+| --- | ---: | ---: | ---: |
+| Spawn, reply and end | 119.0 | 100.4 | 92.5 |
+| Four-worker map | 527.2 | 493.5 | 426.3 |
+
+Committing VM storage in 4 KiB steps instead of 64 KiB gave no clear
+gain. In a separate nine-round trial, decommitting and keeping one
+spare heap reservation on top of the stack change took a spawn from
+93 to 85 µs but a map from 426 to 442 µs and held 24 GiB of address
+space idle. Kept the spare on macOS only.
+
+The nested C call test checks the worker's stack reservation and unused
+pages on Windows before recursing until Shen catches stack overflow.

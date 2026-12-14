@@ -1507,11 +1507,14 @@ EOF
     cat > "$dir/nest-lib.shen" <<EOF
 (shen-jit.library c.lib ["$ffi_test"])
 (define-foreign-procedure c.call c.lib "call_in_c" 2)
+(define-foreign-procedure c.worker-stack c.lib "worker_stack" 0)
 (define c.deep N -> (c.call (/. X (c.deep (+ X 1))) N))
 EOF
     cat > "$dir/nest.shen" <<'EOF'
 (output "main: ~A~%" (trap-error (c.deep 0) (/. E (error-to-string E))))
-(define c.in-isolate Out -> (channel.send Out (trap-error (c.deep 0) (/. E (error-to-string E)))))
+(define c.in-isolate Out ->
+  (channel.send Out (trap-error (if (c.worker-stack) (c.deep 0) "invalid worker stack")
+                                (/. E (error-to-string E)))))
 (set c.out (channel.new 1))
 (isolate.spawn c.in-isolate (channel.sender (value c.out)))
 (output "isolate: ~A~%" (channel.receive (value c.out)))

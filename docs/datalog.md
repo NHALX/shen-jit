@@ -182,6 +182,8 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
 - **Adding facts** with `datalog.add` gives what a run of all of them would. It goes on from what grew where it can, and
   evaluates again only what negates or aggregates something that changed, a recursion through a relation of one tuple a key,
   or what reads what was evaluated again. The database changes, so a value from before the add sees the new tuples too.
+  When only the final result matters, pass the new facts together. For example, adding ten edges to the shortest-path
+  program above in one call evaluates the affected recursion once. Adding them separately can evaluate it ten times.
 - **Removing facts** with `datalog.remove` evaluates again whatever holds a relation that lost a fact, or reads something evaluated
   again, and keeps the rest. That costs about a full run of what it reaches, and nothing for the parts of a program a removal
   does not reach. It removes facts given, not tuples derived: a tuple that still follows from what is left stays.

@@ -1352,3 +1352,17 @@ nothing the next.
   atoms, which reach the chain planning above in 13 of 300 programs where none did, and, for
   `tests/datalog.shen` only, `min` and `max` relations, which take part in a recursion in 49. With the
   evaluator before, the new tests fail 17 checks.
+
+## Batching additions to shortest paths (2026-12-14)
+
+On an M3 Max, started two databases from the same 100,000 weighted
+edges over 20,000 nodes, with node zero as the source. Added ten
+unit-weight edges from zero to nodes 1 through 10, one database
+receiving ten calls and the other one batch. The sorted distances
+agreed in all eight pairs. After the first pair the medians were
+183 and 16 ms respectively, timing only the additions, singles first.
+
+In a separate run the scan for input facts of the distance relation
+took 0.31 ms against 16.1 ms for a single update. Skipping that scan
+alone would recover little of the cost. Batching helps when callers
+need only the final result. It leaves the cost of a single add open.

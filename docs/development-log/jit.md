@@ -428,6 +428,40 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+**Identical definitions and native code reuse** (2026-12-14).
+Tried three changes in disposable builds on an M3 Max running macOS
+and a Ryzen 5 5600X running Linux in Hyper-V, against the runtime with
+constant-slot skipping and the fixed-address guest stack. Five shuffled
+runs per case, comparing median process CPU and peak RSS.
+
+- Reusing the previous code object under a fresh closure cut installed
+  constants from 132,394 to 12,402 after 30,000 identical installations
+  of a caller with an inline guard. But retaining the previous inline
+  body changes the result of comparing it by identity with the new
+  one. Excluding inline bodies removed the gain for that caller.
+- Reusing just the native entry after promotion kept the new inline
+  body and the old slot count. Compared name, arity, frame, packed
+  instructions and each constant by identity, excluding nested code.
+  The same workload compiled 259 bodies instead of 30,258. CPU went
+  from 196 to 82 ms on arm64 and 278 to 119 on the Ryzen. Peak RSS
+  went from 70 to 44 MiB and 73 to 44 MiB. Changing the constant
+  each time left the number of bodies unchanged.
+- Reinstalling an identical tail-recursive definition three times and
+  calling it each time exposed the cost of the old self-call patch.
+  Redefinition sends that jump through the function cell. Reusing
+  the patched body took 40 instead of 25 ms on arm64 and 66 instead
+  of 21 on the Ryzen for 30 million steps. Excluding all code with
+  call or tail-call instructions brought the loop back to 25 and 21 ms.
+  Reloading a file of 100 simple additions and calling them all 100
+  times took 63 → 46 and 74.6 → 57.8 ms with this restriction.
+
+Leave reuse experimental. Even the restricted trial retained the same
+3,199 KiB of program objects and 22,370 constant slots in the file test.
+It warrants checking on real reloads, including callers with inline
+guards, source locations and saved images, before adding a second
+definition comparison to the loader. None of these trials reclaims a
+changed definition still reachable from an old closure or a running frame.
+
 **Backtrace data and patches owned by each body** (2026-12-14).
 Compared with the global call-site table and patch array on an M3 Max running macOS and a Ryzen 5 5600X
 running Linux in Hyper-V. Temporary expressions and installed definitions

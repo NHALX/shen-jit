@@ -884,3 +884,34 @@ heap reservation helped further on macOS but would limit how large an
 isolate can grow. Kept the existing limits. The isolate suite now numbers
 600 globals in a worker, checks them in the builder and again in a new
 worker, including with collection at every allocation.
+
+## One spare heap reservation on macOS (2026-12-14)
+
+On the M3 Max, reserving the three 8 GiB regions alone took about 15 µs
+per worker. The program now keeps at most one of these mappings after a
+worker ends without collecting. It clears the full 128 KiB allocation
+area before offering the mapping. A worker that collected gives its
+mapping back to the OS. Each spawn still starts its own thread and VM.
+
+Repeated the two measurements above and served a small HTTP response
+on loopback with `http/listener`. Each request opened a new connection
+and checked the status and body. Median elapsed µs, eleven shuffled rounds
+for the first two rows and nine rounds of 500 connections for HTTP.
+
+| Workload | Original | Smaller batches | Also keep one reservation |
+| --- | ---: | ---: | ---: |
+| Spawn, reply and end | 45.4 | 40.2 | 23.7 |
+| Four-worker map | 234.1 | 211.2 | 181.6 |
+| HTTP request | 130.8 | 128.1 | 110.8 |
+
+Four spares helped the four-worker map more (108 µs in a separate trial),
+but left about 96 GiB of address space idle. One captured most of the
+HTTP gain. After a burst, median process RSS in seven fresh processes
+was 7.1 MiB with smaller batches alone and 7.6 MiB with one spare.
+Trimming in the builder released the spare's 24 GiB plus spacing and
+brought RSS to 6.4 MiB. The reservation itself holds no live objects.
+On the Ryzen VM reserving the heap took under 1 µs. Even four spares
+only took the four-worker map from 261 to 250 µs. Left Linux unchanged.
+
+The runtime test dirties the allocation area, checks that two workers
+leave only one cleared mapping, and covers collection and explicit trim.

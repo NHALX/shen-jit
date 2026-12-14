@@ -78,6 +78,8 @@ requests or there were no pages to release. A `false` result means some
 requests failed. The heap keeps its capacity. A stack that grew beyond
 512 KiB can shrink and grow again. If a macOS stack remap fails, the stack
 stays capped at the prefix known to be writable. Native code stays in place.
+On macOS, the builder also releases any empty heap reservation kept for the
+next isolate (about 24 GiB of address space, with a 128 KiB allocation area).
 On macOS, trimming can temporarily raise peak memory while the collector
 copies live objects into fresh pages. Trimming between jobs can slow the
 next one down as it touches released pages again.

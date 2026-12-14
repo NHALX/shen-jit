@@ -219,6 +219,31 @@ static void test_heap_prefix(void)
 }
 #endif
 
+#ifdef __APPLE__
+static void test_isolate_reservation(void)
+{
+    VM *owner = vm_create(4096, 64);
+    Program *p = owner->program;
+    VM *first = vm_create_context(p, ISOLATE_HEAP_WORDS, 64);
+    VM *second = vm_create_context(p, ISOLATE_HEAP_WORDS, 64);
+    memset(first->area, 0xff, ISOLATE_HEAP_WORDS * sizeof(V));
+    uint64_t *base = first->space;
+    vm_destroy(first);
+    vm_destroy(second);
+    CHECK(p->spare_heap == base);
+    VM *next = vm_create_context(p, ISOLATE_HEAP_WORDS, 64);
+    CHECK(next->space == base && !p->spare_heap);
+    for (size_t i = 0; i < ISOLATE_HEAP_WORDS; i++)
+        CHECK(next->area[i] == 0);
+    CHECK(vm_collect(next, 0));
+    vm_destroy(next);
+    CHECK(!p->spare_heap);
+    vm_destroy(vm_create_context(p, ISOLATE_HEAP_WORDS, 64));
+    CHECK(p->spare_heap && vm_trim_heap(owner) && !p->spare_heap);
+    vm_destroy(owner);
+}
+#endif
+
 /* Both copying spaces change roles between trims. Keep a partial page
    live, drop a large spare, then refill the area past the old prefix. */
 static void test_trim_heap(void)
@@ -852,6 +877,9 @@ int main(void)
     test_heap_prefix();
 #endif
     test_trim_heap();
+#ifdef __APPLE__
+    test_isolate_reservation();
+#endif
     test_constant_tail();
     test_long_list();
     test_large_growth();

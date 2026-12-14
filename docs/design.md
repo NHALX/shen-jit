@@ -564,6 +564,13 @@ reserves 8 GiB for each region rather than the builder's 64, as reserving and re
 much took most of a spawn, a small stack that grows, and a slot for each global number. It
 starts as above and copies the fragment into its heap.
 
+On macOS, a program can keep one empty isolate heap reservation. Only a
+worker that never collected and got the full reservation can leave it.
+It clears the entire 128 KiB allocation area first. Neither copying space
+has been used. An atomic exchange gives the reservation to one new worker,
+which still starts with a fresh VM, stack and globals on a new thread.
+Trimming the builder's heap or destroying the program releases any spare.
+
 **Copying.** Arguments and messages go through one copier, breadth first as a collection
 copies, out of the sender's heap into a fragment with a table from old addresses to copies
 instead of forwarding pointers, so the sender's objects are untouched and nothing allocates in

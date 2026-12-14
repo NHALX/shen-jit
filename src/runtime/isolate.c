@@ -25,8 +25,8 @@
 #include <sys/resource.h>
 #endif
 
-/* A fragment's inline buffer and overflow blocks, and a new isolate's heap and stack, in words. */
-enum { INLINE_WORDS = 32, BLOCK_WORDS = 1 << 12, CONTEXT_WORDS = 1 << 14, CONTEXT_STACK = 1 << 12 };
+/* A fragment's inline buffer and overflow blocks, and a new isolate's stack, in words. */
+enum { INLINE_WORDS = 32, BLOCK_WORDS = 1 << 12, CONTEXT_STACK = 1 << 12 };
 
 /* ---------------------------------------------------------------------------------------------
    Fragments */
@@ -824,7 +824,7 @@ static void *isolate_main(void *argument)
     Isolate *p = argument;
     Program *program = p->program;
     Isolates *ps = program->isolates;
-    VM *vm = vm_create_context(program, CONTEXT_WORDS, CONTEXT_STACK);
+    VM *vm = vm_create_context(program, ISOLATE_HEAP_WORDS, CONTEXT_STACK);
     if (vm) {
         vm->isolate = p;
         vm->stress = ps->stress;

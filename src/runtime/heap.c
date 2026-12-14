@@ -228,10 +228,36 @@ bool vm_stack_grow(VM *vm, size_t need_words)
     return true;
 }
 
+#ifdef __APPLE__
+/* Reserving and releasing 24 GiB costs tens of microseconds on macOS.
+   A worker that never collected has written only to the allocation area.
+   Clear that entire prefix before publishing the mapping. No VM, global,
+   stack, large block or thread is reused. */
+static bool keep_isolate_heap(VM *vm)
+{
+    if (vm->collections || vm->space_words != ISOLATE_HEAP_WORDS ||
+        vm->reserved_words != ISOLATE_RESERVED_WORDS || vm_is_builder(vm) ||
+        __atomic_load_n(&vm->program->spare_heap, __ATOMIC_RELAXED))
+        return false;
+    memset(vm->area, 0, vm->space_words * sizeof(V));
+    uint64_t *empty = NULL;
+    return __atomic_compare_exchange_n(&vm->program->spare_heap, &empty, vm->space, false,
+                                       __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+static void release_spare_heap(Program *p)
+{
+    uint64_t *base = __atomic_exchange_n(&p->spare_heap, NULL, __ATOMIC_ACQUIRE);
+    if (base)
+        munmap(base, HEAP_BYTES(ISOLATE_RESERVED_WORDS));
+}
+#endif
+
 /* The heap and stack of a new VM, whose program is set. */
 static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t reserved_words)
 {
-    vm->space = reserve_heap(semispace_words, reserved_words, &vm->reserved_words);
+    if (!vm->space)
+        vm->space = reserve_heap(semispace_words, reserved_words, &vm->reserved_words);
     vm->area = vm->space ? vm->space + vm->reserved_words + STAGGER_WORDS : NULL;
     vm->other = vm->space ? vm->area + vm->reserved_words + STAGGER_WORDS : NULL;
     size_t initial = semispace_words;
@@ -288,6 +314,12 @@ VM *vm_create_context(Program *program, size_t semispace_words, size_t stack_wor
     if (!vm)
         return NULL;
     vm->program = program;
+#ifdef __APPLE__
+    if (semispace_words == ISOLATE_HEAP_WORDS) {
+        vm->space = __atomic_exchange_n(&program->spare_heap, NULL, __ATOMIC_ACQUIRE);
+        vm->reserved_words = ISOLATE_RESERVED_WORDS;
+    }
+#endif
     return vm_heap(vm, semispace_words, stack_words, ISOLATE_RESERVED_WORDS);
 }
 
@@ -306,6 +338,10 @@ void vm_destroy(VM *vm)
     if (!vm)
         return;
     ffi_drain_roots(vm);
+#ifdef __APPLE__
+    if (vm->space && keep_isolate_heap(vm))
+        vm->space = NULL;
+#endif
     if (vm->space) {
 #ifdef _WIN32
         win_release(vm->space < vm->other ? vm->space : vm->other);
@@ -326,6 +362,9 @@ void vm_destroy(VM *vm)
     free(vm->guards);
     Program *p = vm->program;
     if (p && p->owner == vm && isolates_free(p)) { /* or isolates still run it, an embedder's mistake */
+#ifdef __APPLE__
+        release_spare_heap(p);
+#endif
         program_release(&p->space);
         free(p->published.slots);
         for (size_t i = 0; i < p->published.nretired; i++)
@@ -1125,6 +1164,8 @@ bool vm_trim_heap(VM *vm)
     /* Even the new to-space can hold poison from the previous collection. */
     uint64_t *fresh = NULL;
 #ifdef __APPLE__
+    if (vm_is_builder(vm))
+        release_spare_heap(vm->program);
     /* MADV_DONTNEED leaves pages resident. Collect into a fresh reservation
        so a failed mapping cannot punch a hole in any of the three regions. */
     uint64_t *base = vm->space < vm->other ? vm->space : vm->other;

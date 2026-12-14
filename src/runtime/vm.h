@@ -129,6 +129,9 @@ typedef struct Program {
     /* The isolates running it, their channels and the locks they share (isolate.c): NULL until
        the first spawn. */
     struct Isolates *isolates;
+#ifdef __APPLE__
+    uint64_t *spare_heap; /* one empty isolate reservation, exchanged atomically */
+#endif
 } Program;
 
 typedef struct VM {
@@ -344,6 +347,7 @@ static inline bool vm_is_builder(const VM *vm) { return vm->program->owner == vm
 
 /* Isolates over one program (docs/design.md, "The builder and isolates"): isolate.c, with their
    contexts made in heap.c and the published names and strings they read in objects.c and program.c. */
+#define ISOLATE_HEAP_WORDS ((size_t)1 << 14)
 VM *vm_create_context(Program *program, size_t semispace_words, size_t stack_words);
 V sj_isolate(VM *vm);
 extern const char *const isolate_constants[]; /* the globals every isolate starts with, up to NULL */

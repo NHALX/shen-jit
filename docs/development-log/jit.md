@@ -787,3 +787,37 @@ slowdown. Keep the default alignment.
 - **First-argument clause indexing** (2026-11-04, M3 Max). Sound. `hamilton` 0.66 with `edge` split by hand;
   estimated 6% on `subset`, 4% on `queens-8`, under 1% on the kernel suite. A lookup in 1,000 clauses takes 2.784
   µs against 0.043 for SWI-Prolog with -O.
+
+**Reuse identical self loops** (2026-12-14). The earlier trial reused a
+jump that redefinition had redirected through the function cell.
+When both closures have the same code object, keep its jumps direct
+and its patches linked until the code actually changes. Exclude loops
+that read the running procedure, change inline body or call any other
+guest code. The tests call old closures after a real change and check a
+handwritten loop that returns the procedure in slot 1.
+
+The first version cost 88.3 → 91.9 ms on the Ryzen for 300,000 direct
+installs of an unchanged leaf, median of 31 shuffled pairs. Checking
+slot use only after matching a loop and checking code identity only
+when patching did not recover that time. Dropped both trials. Instead
+retain the lengths already checked in the loader, skip both closure
+scans without nested code and pack after the words in the instruction
+buffer, saving a separate allocation. The final control took
+88.2 → 85.8 ms on the Ryzen and 74.9 → 61.3 ms on the Mac.
+
+Compared with leaf reuse alone. Median process CPU in milliseconds,
+eleven shuffled pairs on each machine, including startup and exit.
+
+| Workload | M3 Max, macOS | Ryzen 5 5600X, Linux VM |
+| --- | ---: | ---: |
+| Install and call an identical countdown 30,000 times | 143.4 → 57.7 | 186.7 → 74.1 |
+| Three installs then 30 million tail calls | 25.1 → 25.1 | 20.6 → 20.2 |
+| Change the constant every time | 91.9 → 91.5 | 115.5 → 114.1 |
+| Reload numeric source 100 times | 58.1 → 56.2 | 69.7 → 66.2 |
+
+The countdown compiled 249 bodies including startup, down from 30,248.
+It kept 12,410 constant slots instead of 72,316. Peak RSS fell from
+58.9 to 38.2 MiB on arm64 and 59.4 to 38.8 MiB on x86-64. Numeric
+reloads compiled 301 bodies instead of 400. An apparent slowdown on
+the short deep-stack control disappeared over 51 further pairs on the
+Mac (8.73 → 8.71 ms).

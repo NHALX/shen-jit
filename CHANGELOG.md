@@ -16,7 +16,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
-- Reloading unchanged functions that make no guest calls can reuse their native code, bytecode and constants. Each installation still creates a fresh procedure.
+- Reloading unchanged functions can reuse their native code, bytecode and constants when they make no guest calls or only tail calls to themselves. Each installation still creates a fresh procedure.
 - The reader uses less time and memory for decimal integers of up to 18 digits, including signed values.
 - Change maps use less memory when collecting facts and resolving calls. Area names containing `|` no longer collide in the reachability index.
 - `read-file`, `read-from-string` and `read-from-string-unprocessed` now read ordinary input directly from strings, avoiding a temporary list of every byte. This also reduces memory use when loading modules and running scripts.

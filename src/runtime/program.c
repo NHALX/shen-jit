@@ -551,7 +551,13 @@ bool program_install(VM *vm, V name, V proc)
 /* The function of the symbol with this cell is proc from now on, for the JIT and for sealed calls. */
 void program_define(VM *vm, size_t cell, V proc)
 {
-    if (vm->program->redefine)
+    /* Identical code keeps both self jumps and inline guards valid.
+       Leave their patches linked for the next change of code. */
+    V old = *cell_function(vm, cell);
+    bool same = is_proc(old) && hdr_type(ptr(old)[0]) == T_CLOSURE &&
+                is_proc(proc) && hdr_type(ptr(proc)[0]) == T_CLOSURE &&
+                ptr(old)[CLO_CODE] == ptr(proc)[CLO_CODE];
+    if (!same && vm->program->redefine)
         vm->program->redefine(vm, cell);
     *cell_function(vm, cell) = proc;
     program_clear_sealed_slot(vm->program, cell, true);

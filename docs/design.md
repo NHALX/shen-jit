@@ -131,14 +131,17 @@ frames hold their code independently of named bindings, so replacing a binding l
 running frames intact.
 
 When reinstalling a definition, the loader compares it with the current binding after checking and
-packing the instructions. Reuse requires the same name, arity, frame size, packed bytes and constants
-by identity. It excludes nested code, guest calls (including `shen-jit.apply`), inline marks and inline
-guards. Redefinition patches self-calls and guards in the old body, so reusing them could permanently
-disable a fast path.
+packing the instructions. It packs into the unused tail of the instruction buffer. Reuse requires
+the same name, arity, frame size, packed bytes and constants by identity. It excludes nested code,
+captures, inline marks and inline guards. The only guest call allowed is a named tail call to the
+same function at its own arity. Such a loop also requires the same inline body and no explicit use
+of slot 1, since an old closure could otherwise observe the change of procedure on the next iteration.
 
 On a match the loader returns the temporary constant slots to the free list and shares the installed
-range, bytecode and any compiled entry. A different inline body gets a new code object so identity
-tests still see the new body. The loader always makes a fresh closure and invalidates callers as usual.
+range, bytecode and any compiled entry. A leaf with a different inline body gets a new code object
+so identity tests still see the new body. The loader always makes a fresh closure. When both closures
+point to the same code object, self jumps and inline guards stay valid. The next change of code still
+patches those sites, including the jumps in old closures.
 
 ### Prolog clauses
 

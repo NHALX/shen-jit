@@ -137,7 +137,7 @@ static void test_reinstall(void)
     CHECK(text != call("text1", 0));
 
     /* Without an inline body the entire code object can stay. A tail
-       caller, even with identical bytecode, must get its own body. */
+       call to another function still needs its own body. */
     const char *plain = "[defun id1 [code id1 1 3 [] [[return 2]] []]]";
     V f = install(plain);
     V g = install(plain);
@@ -147,6 +147,27 @@ static void test_reinstall(void)
     CHECK(call("via", 1, fix(6)) == fix(6));
     g = install(caller);
     CHECK(ptr(f)[CLO_CODE] != ptr(g)[CLO_CODE] && !ptr(ptr(g)[CLO_CODE])[CODE_NATIVE]);
+
+    /* The back edge stays direct across identical installations. A real
+       change must still redirect the self calls of both old closures. */
+    const char *loop = "[defun down [code down 1 4 [0 1] [[prim 3 = 2 [const 0]] "
+                       "[jump-if-false 3 0] [return 2] [label 0] [prim 2 - 2 [const 1]] [tail-call 0 down 1]] []]]";
+    f = install(loop);
+    CHECK(call("down", 1, fix(4)) == fix(0));
+    g = install(loop);
+    CHECK(f != g && ptr(f)[CLO_CODE] == ptr(g)[CLO_CODE]);
+    CHECK(call("down", 1, fix(4)) == fix(0));
+    install("[defun down [code down 1 3 [] [[return 2]] []]]");
+    CHECK(jit_call(vm, f, 1, &arg) == fix(4));
+    CHECK(jit_call(vm, g, 1, &arg) == fix(4));
+
+    /* A tail call through the name must see the new procedure in slot 1. */
+    const char *who = "[defun who [code who 1 4 [0] [[prim 3 = 2 [const 0]] "
+                      "[jump-if-false 3 0] [return 1] [label 0] [const 2 0] [tail-call 0 who 1]] []]]";
+    f = install(who);
+    CHECK(call("who", 1, fix(0)) == f);
+    g = install(who);
+    CHECK(jit_call(vm, f, 1, &arg) == g);
 }
 
 static void timed(const char *what, double calls, V result, double start)

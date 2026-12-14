@@ -14,12 +14,11 @@ enum { MAX_CAPTURES = 4096, LOOKUP_SIZE = 512 };
 typedef struct {
     VM *vm;
     LoadStats *stats;
+    bool uses_proc; /* an explicit operand names the running procedure in slot 1 */
     V previous; /* installed code in permanent space, or zero */
     const char *error;
     uint32_t *buf; /* encoding buffer, outside the heap */
     size_t len, cap;
-    uint8_t *packed; /* packing buffer, reused across code objects */
-    size_t packed_cap;
     size_t *touched; /* cells whose sealed slots need binding after this load */
     size_t ntouched, touched_cap;
 } Loader;
@@ -232,6 +231,8 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         if (!emit(l, reg) || !emit(l, store ? P_SET_F64 : P_F64) || !emit(l, store ? 3 : 2) || !emit(l, m) ||
             !emit(l, i) || (store && !emit(l, m)))
             return false;
+        if (m == 1 || i == 1)
+            l->uses_proc = true;
         l->stats->instructions++;
         return true;
     }
@@ -277,6 +278,8 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         }
         if (!ok || !emit(l, x))
             return fail(l, "bad operand");
+        if (x == 1 && (kind[i] == 'o' || kind[i] == 's'))
+            l->uses_proc = true;
     }
 
     if (op >= OP_CALL && op <= OP_TAIL_CALL_VALUE) {
@@ -304,6 +307,8 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
             bool ok = op == OP_PRIM ? operand(v, frame, nconst, &x) : small_int(v, frame, &x);
             if (!ok || !emit(l, x))
                 return fail(l, "bad operand");
+            if (x == 1)
+                l->uses_proc = true;
         }
     }
     l->stats->instructions++;
@@ -384,10 +389,10 @@ static bool make_empty_closures(Loader *l, size_t codes)
     return true;
 }
 
-/* Only reuse an identical top-level leaf. Redefinition patches self
-   calls and inline guards in the previous body. Reusing those jumps
-   would send the new definition down the invalidated path forever. */
-static bool reusable(Loader *l, V name, size_t arity, size_t frame, size_t base, size_t n, size_t bytes)
+/* Share an identical leaf or a loop back to this very code object.
+   A self jump bypasses the procedure lookup. If the loop can observe
+   slot 1, an old closure must take the call to the new procedure. */
+static bool reusable(Loader *l, V name, V body, size_t arity, size_t frame, size_t base, size_t n, size_t bytes)
 {
     V *old = ptr(l->previous);
     if (old[CODE_NAME] != name || old[CODE_ARITY] != arity || old[CODE_FRAME] != frame ||
@@ -399,11 +404,14 @@ static bool reusable(Loader *l, V name, size_t arity, size_t frame, size_t base,
         if (*ra_at(slots, base + i) != *ra_at(slots, old[CODE_CBASE] + i))
             return false;
     V packed = old[CODE_BYTECODE];
-    if (string_length(packed) != bytes || memcmp(string_bytes(packed), l->packed, bytes))
+    if (string_length(packed) != bytes || memcmp(string_bytes(packed), l->buf + l->len, bytes))
         return false;
     for (size_t i = 0; i < l->len; i += insn_length(l->buf + i)) {
         unsigned op = l->buf[i];
-        if ((op >= OP_CALL && op <= OP_TAIL_CALL_VALUE) || op == OP_INLINE ||
+        if (op == OP_TAIL_CALL && is_symbol(name) && l->buf[i + 2] == symbol_cell(name) &&
+            l->buf[i + 3] == arity && !l->uses_proc && old[CODE_INLINE] == body)
+            continue;
+        if ((op >= OP_CALL && op <= OP_TAIL_CALL_VALUE) || op == OP_INLINE || op == OP_CAPTURE ||
             (op == OP_PRIM && (l->buf[i + 2] == P_INLINEDP || l->buf[i + 2] == P_APPLY)))
             return false;
     }
@@ -416,18 +424,17 @@ static V build_code(Loader *l, V form)
     VM *vm = l->vm;
     uint64_t arity, frame;
     /* (code Name Arity Frame Constants Instructions Codes [Inline]) */
-    size_t n = list_length(form);
+    size_t n = list_length(form), nconst, ncode;
     if ((n != 7 && n != 8) || !symbol_named(nth(form, 0), "code") ||
         !byte_count(l, nth(form, 2), &arity, "function has more than 255 parameters") ||
         !small_int(nth(form, 3), 1u << 20, &frame) ||
-        frame < arity + 2 || list_length(nth(form, 4)) == (size_t)-1 ||
-        list_length(nth(form, 5)) == (size_t)-1 || list_length(nth(form, 6)) == (size_t)-1) {
+        frame < arity + 2 || (nconst = list_length(nth(form, 4))) == (size_t)-1 ||
+        list_length(nth(form, 5)) == (size_t)-1 || (ncode = list_length(nth(form, 6))) == (size_t)-1) {
         fail(l, "malformed code object");
         return V_CLEARED;
     }
     vm_root(vm, &form);
     V result = V_CLEARED;
-    size_t nconst = list_length(nth(form, 4)), ncode = list_length(nth(form, 6));
     if (ncode)
         l->previous = 0; /* neither the parent nor any nested code can reuse it */
     bool allocated;
@@ -450,7 +457,7 @@ static V build_code(Loader *l, V form)
     for (V insns = nth(form, 5); insns != V_NIL; insns = ptr(insns)[1])
         if (!encode(l, ptr(insns)[0], frame, nconst, ncode))
             goto done;
-    if (!check_control(l) || !make_empty_closures(l, cbase + nconst))
+    if (!check_control(l) || (ncode && !make_empty_closures(l, cbase + nconst)))
         goto done;
     /* entry N L: a call with N arguments starts at L, with them in slots
        2 to N+1. The code's arity word carries N above the arity. */
@@ -461,17 +468,20 @@ static V build_code(Loader *l, V form)
         }
         arity |= (uint64_t)l->buf[1] << 32;
     }
-    size_t need = 5 * l->len + 1;
-    uint8_t *packed = grow_to(l->packed, &l->packed_cap, need, 1, 1024);
-    if (!packed)
+    /* Pack after the instructions, which reusable still needs to scan.
+       Round the worst case of five bytes per word up to whole words. */
+    size_t extra = (5 * l->len + sizeof *l->buf - 1) / sizeof *l->buf;
+    uint32_t *buf = grow_to(l->buf, &l->cap, l->len + extra, sizeof *buf, 256);
+    if (!buf)
         goto done;
-    l->packed = packed;
-    size_t packed_len = bytecode_pack(l->buf, l->len, l->packed);
-    if (l->previous && reusable(l, nth(form, 1), arity, frame, cbase, nconst, packed_len)) {
+    l->buf = buf;
+    uint8_t *packed = (uint8_t *)(buf + l->len);
+    size_t packed_len = bytecode_pack(buf, l->len, packed);
+    V body = n == 8 ? nth(form, 7) : V_NIL;
+    if (l->previous && reusable(l, nth(form, 1), body, arity, frame, cbase, nconst, packed_len)) {
         /* Keep a fresh inline body for identity tests. The old permanent
            range needs no tracking, and build_closure still makes a new procedure. */
         V *old = ptr(l->previous);
-        V body = n == 8 ? nth(form, 7) : V_NIL;
         vm_consts_release(vm, cbase, nconst);
         allocated = false;
         result = body == old[CODE_INLINE] ? l->previous :
@@ -479,7 +489,7 @@ static V build_code(Loader *l, V form)
         goto done;
     }
     l->previous = 0;
-    V bytes = make_bytes(vm, l->packed, packed_len);
+    V bytes = make_bytes(vm, packed, packed_len);
     if (bytes == V_CLEARED)
         goto done;
     l->stats->bytecode_bytes += packed_len;
@@ -591,7 +601,6 @@ bool load_stage0_sealed(VM *vm, const char *text, size_t len, size_t seal_until,
     /* Sealed calls bind once everything is loaded, so they may refer forward. */
     bind_sealed(&l, false);
     free(l.buf);
-    free(l.packed);
     free(l.touched);
     *error = l.error;
     return !l.error;
@@ -644,7 +653,6 @@ V sj_install(VM *vm, V form)
     }
     vm_unroot(vm, 1);
     free(l.buf);
-    free(l.packed);
     free(l.touched);
     if (refused)
         return sj_raise_text_value(vm, refused, result);

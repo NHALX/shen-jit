@@ -89,6 +89,7 @@ A pointer's kind is a symbol used when reading the pointer and printing messages
 | `(shen-jit.pointer-owner P)` | The pointer that P was sized or made read only from, the V it was guarded with, or `[]` |
 | `(shen-jit.pointers-dead)` | The values of the guarded pointers that have died since it was last called, as a list |
 | `(shen-jit.collect)` | Collects now |
+| `(shen-jit.trim-heap)` | Collects now and asks the OS to reclaim unused heap pages in this isolate |
 
 `=` compares kind, address and whether it is read only, and a pointer prints as `#<pointer sqlite3 0x...>`. One saved in an image loads dead.
 

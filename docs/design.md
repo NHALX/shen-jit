@@ -445,7 +445,7 @@ in separate blocks cost little to mark. The portion above twice the rest counts 
 and the portion above eight times the rest counts at 1.25 times instead. For example,
 with 48 MiB of such buffers, 4 MiB of other data and no pending allocation, the first
 12 MiB count five times, the next 24 MiB twice and the last 16 MiB at 1.25 times,
-giving a target of 128 MiB. The heap never shrinks.
+giving a target of 128 MiB. The logical capacity never shrinks.
 The [heap limit](cli.md#environment-variables) still counts every live word in full.
 
 - **Lists stay contiguous.** Cheney's breadth-first order scatters a list's pairs among everything else live, so when a pair is
@@ -458,6 +458,13 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
   constant slots of dead code are reused; and a guarded pointer nothing reaches has its value put on a list for Shen. That value is a root until then, so nothing has to come back
   from the dead, and what one value uses outlasts it. The list's pair takes less to-space than the pointer, which is not copied, leaves free.
 - **Repeated pointers** are skipped while scanning, which matters for the Prolog engine's big vectors.
+
+`shen-jit.trim-heap` collects, frees all spare large blocks and discards unused pages
+without giving up the address ranges. Linux uses `MADV_DONTNEED` and macOS replaces
+the unused pages with fresh anonymous mappings. Windows decommits pages beyond a
+common writable prefix in all three regions. The allocator lowers its limit before
+the first decommit so it can safely grow again even if only some requests succeed.
+Stress collections keep the overwritten words available for detecting stale pointers.
 
 **The program space** is a range of reserved address space, committed as it fills, that collections neither copy nor scan:
 a pointer into it is recognised by one range test and left as it is. Every symbol has a slot at its start. A definition,

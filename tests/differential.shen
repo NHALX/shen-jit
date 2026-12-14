@@ -223,7 +223,7 @@
 
 (define d.boolean-prims
   -> [< > <= >= = number? cons? string? absvector? shen-jit.symbol? shen-jit.fixnum? shen-jit.integer? shen-jit.vector?
-      shen-jit.bytes? shen-jit.pvar? shen-jit.pointer? shen-jit.same? shen-jit.tagged?])
+      shen-jit.bytes? shen-jit.pvar? shen-jit.pointer? shen-jit.same? shen-jit.tagged? shen-jit.trim-heap])
 
 (define d.boolean?
   P -> (element? P (d.boolean-prims)))
@@ -241,6 +241,7 @@
   captured P Ps F -> (if (= Ps [])
                          [[defun F [] [[lambda x [P]] 0]]]
                          [[defun F Ps [[lambda x [P | (subst x (hd Ps) Ps)]] (hd Ps)]]])
+  value-of P [] F -> [[defun F [] [let g [freeze [P]] [thaw g]]]]
   value-of P Ps F -> [[defun F Ps [let g [function P] [g | Ps]]]]
   let-bound P Ps F -> [[defun F Ps [let r [P | Ps] r]]]
   nested P Ps F -> [[defun F Ps [let r [P | Ps] [let s [cons r []] [hd s]]]]]
@@ -801,7 +802,8 @@
 \\ what the rest depends on.
 
 (define d.prims
-  -> [[1 number? cons? string? absvector? hd tl tlstr str n->string string->n intern absvector value error-to-string
+  -> [[0 shen-jit.trim-heap]
+      [1 number? cons? string? absvector? hd tl tlstr str n->string string->n intern absvector value error-to-string
          shen-jit.symbol? shen-jit.fixnum? shen-jit.integer? shen-jit.vector? shen-jit.bytes? shen-jit.bytes shen-jit.bytes-length
          shen-jit.string->bytes shen-jit.bit-not shen-jit.bswap32 shen-jit.popcount shen-jit.clz shen-jit.ctz
          shen-jit.pvar shen-jit.pvar? shen-jit.pvar-offset shen-jit.pointer? simple-error

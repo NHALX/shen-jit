@@ -69,7 +69,15 @@ shen-jit: uncaught error: hd: 1 is not a pair
 | `(shen-jit.backtrace)` | The names of the active functions, innermost first |
 | `(shen-jit.code F)` | The bytecode of F, a function defined after startup, not by a library that comes with Shen/JIT ([Modules](modules.md#loading)) |
 | `(shen-jit.collect)` | Collects now |
+| `(shen-jit.trim-heap)` | Collects now and asks the OS to reclaim unused heap pages in this isolate |
 | `(shen-jit.exit N)` | Ends the process with exit status N |
+
+Use `(shen-jit.trim-heap)` after a large job if the process will sit idle.
+It frees spare large blocks and returns `true` if the OS accepted all page
+requests or there were no pages to release. A `false` result means some
+pages may still be resident. The heap keeps its capacity, and the stack
+and native code stay in place. Trimming between jobs can slow the next
+one down as it touches those pages again.
 
 ```repl
 (0-) (define twice X -> (+ X X))

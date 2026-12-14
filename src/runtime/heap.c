@@ -1012,6 +1012,60 @@ bool vm_collect(VM *vm, size_t need_words)
     return true;
 }
 
+/* Round the start up, including when the reservation is only page
+   aligned. Leave the address range in place for the next burst. */
+static bool discard_tail(uint64_t *base, size_t keep, size_t words)
+{
+    uintptr_t from = page_round((uintptr_t)(base + keep));
+    uintptr_t end = (uintptr_t)(base + words);
+    if (from >= end)
+        return true;
+#ifdef _WIN32
+    return win_decommit((void *)from, end - from);
+#elif defined(__APPLE__)
+    /* MADV_DONTNEED on macOS leaves the pages resident. */
+    return mmap((void *)from, end - from, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED;
+#else
+    return madvise((void *)from, end - from, MADV_DONTNEED) == 0;
+#endif
+}
+
+bool vm_trim_heap(VM *vm)
+{
+    /* Preserve the ranges poisoned by a stress collection. */
+    size_t old = vm->stress ? (size_t)(vm->live_end - vm->space) : 0;
+    size_t area = vm->stress ? (size_t)(vm->hp - vm->area) : 0;
+    vm_collect(vm, 0);
+    free_spares(vm);
+    size_t live = (size_t)(vm->live_end - vm->space);
+    size_t words = vm->space_words;
+#ifdef _WIN32
+    /* All three regions must back the same prefix. Lower the limit
+       before decommitting any of them, so even partial failure is safe.
+       Keep the initial 1 MiB and the current stress allocation window. */
+    words = vm->committed_words;
+    size_t keep = live + (vm->stress ? (size_t)(vm->hlimit - vm->area) : 0);
+    if (keep < old)
+        keep = old;
+    if (keep < area)
+        keep = area;
+    if (keep < (1 << 17))
+        keep = 1 << 17;
+    keep = page_round(keep * sizeof(V)) / sizeof(V);
+    if (keep >= words)
+        return true;
+    vm->committed_words = keep;
+    if (!vm->stress)
+        area_limit(vm, (size_t)(vm->hlimit - vm->area) + vm->deferred_words);
+    live = old = area = keep;
+#endif
+    bool ok = discard_tail(vm->other, old, words);
+    ok &= discard_tail(vm->area, area, words);
+    ok &= discard_tail(vm->space, live, words);
+    return ok;
+}
+
 #ifdef _WIN32
 /* A short writable prefix is not a collection threshold. If extending
    it fails, collect normally and try to satisfy the request with less. */

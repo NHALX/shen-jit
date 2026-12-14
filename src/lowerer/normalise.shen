@@ -9,7 +9,7 @@
 \\ dictionary, made the first time it is needed.
 (define fixed-names
   -> [[0 [shen-jit.quiet? shen-jit.mark-toplevel shen-jit.backtrace shen-jit.errno shen-jit.c-errno
-       shen-jit.pointers-dead shen-jit.collect]]
+       shen-jit.pointers-dead shen-jit.collect shen-jit.trim-heap]]
    [1 [number? hd tl cons? tlstr str string? n->string string->n
        intern absvector absvector? value simple-error error-to-string
        get-time close read-byte char-stream? read-unit-string

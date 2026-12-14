@@ -1312,3 +1312,29 @@ the pages back in cost 19% and 12% CPU in the three-burst case. Leave
 ordinary collections alone. A portable implementation still needs to
 coordinate Windows decommit with the committed prefixes of all three
 regions and cover stress collections and partial failures.
+
+## Adopt shen-jit.trim-heap (2026-12-14)
+
+Added a separate zero-argument primitive so callers can choose when
+to pay for touching the pages again. It collects the calling isolate,
+frees spare large blocks and asks the OS to discard the unused pages.
+Ordinary collections keep their reuse policy. Stress runs preserve
+the words poisoned by the collection.
+
+Windows needs a writable prefix in all three regions large enough for
+the next evacuation. Keep at least the initial commitment, lower the
+allocation limit before decommitting, then use the existing growth
+path to extend the prefixes again. This also handles partial failure.
+The result reports whether all requests succeeded.
+
+Repeated the preceding workloads on the M3 Max with the two primitives
+in the same macOS build. With collect and trim respectively, idle RSS
+was 295.4 and 6.0 MiB, live RSS was 199.3 and 53.0 MiB, and CPU time
+for three bursts was 224 and 256 ms. Peak RSS was unchanged.
+
+Ran the kernel, library and KLambda stress suites and sanitizers on
+macOS. Also checked the runtime, a closed program that trims twice
+and allocates again, and all 1,402 KLambda cases under stress on
+Windows x86-64 UCRT64 and dynamic and static Linux builds for arm64
+and x86-64 in Docker. The Windows test decommits one region and
+extends all three to exercise recovery from a partial trim.

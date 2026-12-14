@@ -378,6 +378,7 @@ uint64_t *vm_alloc_object(VM *vm, size_t words); /* a vector or string, maybe la
 bool vm_large_room(VM *vm, size_t words, size_t n);
 void vm_adopt_large(VM *vm, uint64_t *p, size_t words);
 bool vm_collect(VM *vm, size_t need_words);
+bool vm_trim_heap(VM *vm);
 #ifdef _WIN32
 bool vm_commit_heap(VM *vm, size_t words);
 bool vm_make_room(VM *vm, size_t words);

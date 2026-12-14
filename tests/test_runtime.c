@@ -204,6 +204,40 @@ static void test_heap_prefix(void)
 }
 #endif
 
+/* Both copying spaces change roles between trims. Keep a partial page
+   live, drop a large spare, then refill the area past the old prefix. */
+static void test_trim_heap(void)
+{
+    const size_t words = 1 << 22, count = (1 << 17) + 1;
+    VM *vm = vm_create(words, 64);
+    vm->max_words = words;
+    V *s = slots(vm, 2);
+    s[0] = make_bytes(vm, NULL, LARGE_WORDS * sizeof(V));
+    ptr(s[0])[LARGE_WORDS] = 42;
+    size_t large = vm->large_words;
+    for (int round = 0; round < 3; round++) {
+        s[1] = V_NIL;
+        for (size_t i = 0; i < count; i++)
+            s[1] = make_pair(vm, fix(i), s[1]);
+        CHECK(make_bytes(vm, NULL, LARGE_WORDS * sizeof(V)) != V_CLEARED);
+        CHECK(vm->large_words == 2 * large);
+        CHECK(vm_trim_heap(vm));
+        CHECK(vm->space_words == words && vm->large_words == large);
+        CHECK(ptr(s[0])[LARGE_WORDS] == 42);
+        for (size_t i = count; i; i--) {
+            CHECK(is_pair(s[1]) && ptr(s[1])[0] == fix(i - 1));
+            s[1] = ptr(s[1])[1];
+        }
+        CHECK(s[1] == V_NIL);
+        CHECK(vm_trim_heap(vm));
+#ifdef _WIN32
+        CHECK(vm->committed_words == (1 << 17));
+        CHECK((size_t)(vm->hlimit - vm->area) + vm->deferred_words == words / 10 * 9 - large);
+#endif
+    }
+    vm_destroy(vm);
+}
+
 static void test_long_list(void)
 {
     VM *vm = vm_create(4096, 1024);
@@ -742,6 +776,7 @@ int main(void)
 #ifdef _WIN32
     test_heap_prefix();
 #endif
+    test_trim_heap();
     test_long_list();
     test_large_growth();
     test_large_limit();

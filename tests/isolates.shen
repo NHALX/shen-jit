@@ -150,7 +150,7 @@
 
 (define pt.big-echo
   [B Out] -> (let _ (shen-jit.u8! B 0 7)
-                  _ (shen-jit.collect)
+                  _ (shen-jit.trim-heap)
                (channel.send Out [(shen-jit.bytes-length B) (shen-jit.u8 B 0) (shen-jit.u8 B 299999) B])))
 
 (define pt.spin-on

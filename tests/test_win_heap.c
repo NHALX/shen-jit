@@ -31,6 +31,14 @@ int main(void)
         !win_grow_heap(a, b, c, 2 * page, 2 * page + 8))
         return 1;
     a[2 * page] = b[2 * page] = c[2 * page] = 1;
+
+    /* A partial trim leaves a mixture of reserved and committed pages.
+       Growing all three prefixes again must preserve the live bytes. */
+    if (!win_decommit(a + 2 * page, 8) || !reserved(a + 2 * page) ||
+        !win_grow_heap(a, b, c, 2 * page, 2 * page + 8) ||
+        a[2 * page] != 0 || b[2 * page] != 1 || c[2 * page] != 1 ||
+        a[old - 1] != 42 || b[old - 1] != 42 || c[old - 1] != 42)
+        return 1;
     win_release(a);
     win_release(b);
     win_release(c);

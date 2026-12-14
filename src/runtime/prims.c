@@ -145,6 +145,7 @@ const Primitive primitive_table[] = {
     {"shen-jit.printer", 1, NULL},
     {"shen-jit.reserve-pvars", 3, NULL},
     {"shen-jit.gc-pvars", 3, NULL},
+    {"shen-jit.trim-heap", 0, NULL},
 };
 
 const size_t primitive_count = sizeof primitive_table / sizeof primitive_table[0];
@@ -2163,6 +2164,7 @@ V sj_primitive(VM *vm, size_t index)
     case P_COLLECT:
         vm_collect(vm, 0);
         return V_TRUE;
+    case P_TRIM_HEAP: return boolean(vm_trim_heap(vm));
     case P_WRITE_BYTES: return write_bytes(vm);
     case P_XXH64: return xxh64(vm);
     case P_DEREF: {

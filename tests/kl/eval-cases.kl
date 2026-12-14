@@ -1230,6 +1230,8 @@ goes through the stub, and a function that cannot be found raises as anything do
 (value 5 (shen-jit.bytes-length (shen-jit.pointer-guard (shen-jit.pointer-sized (p.make 200) 5) r)))
 (value r (shen-jit.pointer-owner (shen-jit.pointer-guard (p.make 200) r)))
 (value true (shen-jit.collect))
+(value true (shen-jit.trim-heap))
+(value (1 2) (let X (cons 2 ()) (do (shen-jit.trim-heap) (cons 1 X))))
 (value p.guard (defun p.guard (N V) (if (= N 0) (let H (shen-jit.pointer-guard (p.make 1) V) 0) (let R (p.guard (- N 1) V) (if (= N -1) 0 R)))))
 (value p.others (defun p.others (L) (if (cons? L) (if (= (hd L) r) (p.others (tl L)) (cons (hd L) (p.others (tl L)))) ())))
 (value p.dead (defun p.dead () (do (shen-jit.hash 0 1) (do (shen-jit.collect) (p.others (shen-jit.pointers-dead))))))

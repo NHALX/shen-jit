@@ -149,6 +149,7 @@ bool win_executable(char *path, size_t size)
 void *win_reserve(size_t bytes) { return VirtualAlloc(NULL, bytes, MEM_RESERVE, PAGE_NOACCESS); }
 
 bool win_commit(void *at, size_t bytes) { return VirtualAlloc(at, bytes, MEM_COMMIT, PAGE_READWRITE) != NULL; }
+bool win_decommit(void *at, size_t bytes) { return VirtualFree(at, bytes, MEM_DECOMMIT) != 0; }
 
 /* Recommitting the prefix can charge it again at peak. Start after the
    last committed page, even if the logical end is partway through it.

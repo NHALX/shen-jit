@@ -161,6 +161,8 @@ plus:
   the last one left. `shen-jit.pointer-sized` (arity 2) states a length, `shen-jit.pointer!` (arity 3) stores an address, and `shen-jit.pointer-read-only` (arity 1) marks one against stores. `shen-jit.pointer-guard` (arity 2), `shen-jit.pointer-owner` (arity 1) and `shen-jit.pointers-dead` (arity 0)
   tell Shen when a pointer has died, and `shen-jit.collect` (arity 0) collects. [ffi.md](ffi.md) has their use.
   `shen-jit.pointer?` is inline, a test of the object's type, and fuses with a branch like the other type tests.
+- `shen-jit.trim-heap`: arity 0, collects and requests release of unused heap pages.
+  See [Command line and debugging](cli.md) for the boolean result.
 - `shen-jit.fixnum?`: arity 1, true exactly for immediate integers, excluding boxed floats even when
   integral. The value codec uses this representation test; the JIT emits a tag check.
 - `shen-jit.integer?`: arity 1, the kernel's `integer?` as a primitive: true of a fixnum and of a

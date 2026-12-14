@@ -1272,3 +1272,43 @@ collecting after building the head records let the temporary lists go
 before constructing the base records and indexes. Peaks settled at 165
 and 168 MiB. The full report fell from 195 to 193 MiB on both machines.
 Both saved JSON reports matched byte for byte.
+
+## Explicit page reclamation after a collection (2026-12-14)
+
+Tried returning pages only on request in a disposable build, keeping
+the normal growth policy, logical capacity and address reservations.
+After an explicit collection the allocation area and old copying space
+are empty. The other space holds the survivors. Discarded pages beyond
+each live prefix, rounded up to 64 KiB, by replacing the mappings on
+macOS and using `MADV_DONTNEED` on Linux. Also tried keeping the first
+32 MiB of each region. The control performed the same collections.
+
+On an M3 Max running macOS and a Ryzen 5 5600X running Linux under
+Hyper-V, held 3,145,728 pairs through 42 million temporary pairs, then
+dropped the list and collected. Sampled RSS while waiting for input
+twice per configuration. For the live case held 2,097,152 pairs across
+the request, allocated a million more pairs and checked the original
+list's length. For the repeated case built and dropped 2,097,152 pairs
+three times, collecting after each burst. CPU medians over five fresh
+processes in shuffled order exclude the sampling runs.
+
+| Measurement | Collect only | Keep 32 MiB per region | Discard all unused pages |
+| --- | ---: | ---: | ---: |
+| arm64 idle RSS (MiB) | 295.5 | 102.0 | 5.9 |
+| Ryzen idle RSS (MiB) | 300.5 | 102.2 | 6.5 |
+| arm64 live case RSS (MiB) | 199.4 | 101.9 | 53.1 |
+| Ryzen live case RSS (MiB) | 201.8 | 102.4 | 54.4 |
+| arm64 three bursts CPU (ms) | 226 | 242 | 270 |
+| Ryzen three bursts CPU (ms) | 309 | 329 | 346 |
+
+Peak RSS barely changed. A separate run returning from 400,000 nested
+calls still held about 37 MiB on arm64 and 22 MiB on the Ryzen after
+discarding unused heap pages. The guest stack has its own allocation.
+Moving it inside the current collection primitive would invalidate the
+frame pointer held by the JIT. Keep stack resizing separate.
+
+An explicit trim looks useful before an idle period. Repeatedly faulting
+the pages back in cost 19% and 12% CPU in the three-burst case. Leave
+ordinary collections alone. A portable implementation still needs to
+coordinate Windows decommit with the committed prefixes of all three
+regions and cover stress collections and partial failures.

@@ -611,24 +611,26 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
         const unsigned char *src = (const unsigned char *)p->base + i * stride;
         V *s = p->base + i * SYM_WORDS;
         V name, hash, cell;
+        /* A name is a string in the heap or the program space, never a
+           symbol record, which this loop may not have unpacked yet. */
         if (width == sizeof(V)) {
             memcpy(&name, src, width);
-            if (!unpack_wide(r, name, &name))
+            if ((is_ptr(name) && image_base(name) == 3) || !unpack_wide(r, name, &name))
                 return false;
         } else {
             uint32_t x;
             memcpy(&x, src, width);
-            if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &name))
+            if (x >> OFFSET_BITS == 3 || !unpack(r, x >> OFFSET_BITS, x & ESCAPE, &name))
                 return false;
         }
         memcpy(&hash, src + width, sizeof hash);
         memcpy(&cell, src + width + sizeof hash, sizeof cell);
-        if (name ? !is_object(name) : hash > h->symbol_words / SYM_WORDS)
+        if (name ? !is_type(name, T_STRING) : hash > h->symbol_words / SYM_WORDS)
             return false;
         s[0] = name ? HEADER(T_SYMBOL, 0) : 0;
         s[SYM_NAME] = name ? name : hash;
         s[SYM_HASH] = name ? hash : 0;
-        s[SYM_CELL] = cell;
+        s[SYM_CELL] = cell & ~(UINT64_C(1) << MARK_BIT);
         if (name) {
             if (symbol_published(tagged(s, TAG_SYMBOL)))
                 npub++;
@@ -678,7 +680,7 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     size_t stride = image_symbol_bytes(h.program_words, h.heap_words);
     uint64_t left = t.length - sizeof h - sizeof t;
     if (h.symbol_words % SYM_WORDS || h.symbol_words / SYM_WORDS > left / stride ||
-        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK ||
+        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK || h.cell_entries % 2 ||
         h.const_entries > UINT32_MAX || h.global_entries < 1 || h.global_entries > CELL_MASK)
         goto fail;
     left -= h.symbol_words / SYM_WORDS * stride;

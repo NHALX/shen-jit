@@ -612,7 +612,7 @@ test-isolates-stress: $(BUILD)/shen-jit
 
 # Every library's suite, without the collections test-lib-stress adds (about 30 s).
 test-libs: test-buffer test-bytes test-layout test-hyperloglog test-json test-io test-net-udp test-net-tcp test-net-interface test-net-clients test-net-ipv6 test-net-multicast test-fs test-process test-tree-sitter test-http test-datalog test-curl test-namespaces \
-  test-parallel test-shen-git test-fault-proxy test-bignum test-smt test-prop test-egraph test-regex test-codec
+  test-parallel test-shen-git test-fault-proxy test-bignum test-smt test-prop test-egraph test-regex test-codec test-markdown
 
 .PHONY: test-isolates test-isolates-stress test-parallel
 

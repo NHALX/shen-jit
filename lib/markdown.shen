@@ -58,10 +58,14 @@
 (define join
   _ [] -> ""
   _ [S] -> S
-  Sep [S | Ss] -> (let B (buffer.builder 16777216)
+  Sep [S | Ss] -> (let B (buffer.builder (joined-size Sep Ss (size S)))
                        _ (buffer.append-string! B S 0 (size S))
                        _ (add B Sep Ss)
                     (buffer.string (buffer.finish B))))
+
+(define joined-size
+  _ [] N -> N
+  Sep [S | Ss] N -> (joined-size Sep Ss (+ N (size Sep) (size S))))
 
 (define add
   _ _ [] -> true

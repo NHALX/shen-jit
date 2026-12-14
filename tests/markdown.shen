@@ -50,4 +50,11 @@
 (check [[heading 2 ["Title"]] [para ["first"]] [para ["second"]]]
        (markdown.parse "##  Title  ##c#10;firstc#10;  c#10;second"))
 
+\\ A joined text has no fixed size limit: this one is 16 MiB and two bytes.
+(define doubled
+  0 S -> S
+  N S -> (doubled (- N 1) (markdown.join "" [S S])))
+
+(check 16777218 (markdown.size (markdown.join "-" [(doubled 24 "x") "y"])))
+
 )

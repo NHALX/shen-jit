@@ -166,7 +166,8 @@ On macOS, Guard Malloc finds a write past a block or into a freed one at once:
 New behaviour gets cases in `tests/kl/eval-cases.kl` (KL) or `tests/cli.sh` (the executable). Note that the readers turn `8.0` into the integer 8, as Shen's reader does.
 
 CI (`.github/workflows/ci.yml`) checks the rendered guide, including table widths in Chrome.
-`tools/ci-mode.sh` selects the guide alone for documentation changes. Code pushes and fork PRs
+`tools/ci-mode.sh` selects the guide alone for documentation changes, apart from the pages whose
+examples a suite runs, which it lists: a test that runs a page's examples adds the page there. Code pushes and fork PRs
 also build and test the same source archive on six platforms. They run the differential tests,
 sanitizers and mutated code checks, with GC stress on dynamic Linux x86-64. Nightly runs,
 manual runs and release tags extend GC stress to all six. `tools/ci-deps.sh` verifies archive

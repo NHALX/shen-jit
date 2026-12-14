@@ -41,6 +41,10 @@ def kernel_copy(kernel, bins):
     of THORN to run in, and for each binary one with the standard library, which
     THORN needs, made by that binary."""
     work = Path(tempfile.mkdtemp(prefix='shen-jit-kernel-'))
+    return work, prepare_kernel(kernel, bins, work)
+
+
+def prepare_kernel(kernel, bins, work):
     shutil.copytree(kernel / 'tests', work / 'tests')
     shutil.copytree(kernel / 'extensions', work / 'extensions')
     shutil.copytree(kernel / 'lib' / 'thorn', work / 'thorn')
@@ -50,7 +54,7 @@ def kernel_copy(kernel, bins):
         with_stlib[b] = str(work / f'stlib-{i}{Path(b).suffix}')
         subprocess.run([b, 'script', str(REPO / 'tools' / 'stlib.shen'), str(kernel / 'klambda' / 'stlib.kl'),
                         with_stlib[b]], check=True, capture_output=True)
-    return work, with_stlib
+    return with_stlib
 
 
 def thorn_expected():

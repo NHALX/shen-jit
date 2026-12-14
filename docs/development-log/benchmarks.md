@@ -270,3 +270,23 @@ reduced the difference to 0.1%. Median startup wall time fell from 3.57 to
 | --- | ---: | ---: |
 | Shen/JIT | 1,849,056 → 1,806,193 | 1,878,568 → 1,832,433 |
 | Closed numeric | 374,672 → 320,584 | 404,184 → 368,840 |
+
+### Repeating the release comparison (2026-12-14)
+
+`tests/bench/releases.py` runs the
+same twelve workloads on demand. It shares the independent suite's kernel and
+THORN setup and checks. It alternates the order of each timed pair and keeps
+the raw samples in JSON. The regular benchmark and CI keep their existing jobs.
+
+Ran 13 timed pairs after warm-up on each machine above, comparing 0.17 with
+the same compiler and runtime as in the first comparison. All executable
+sizes matched the earlier measurements exactly. Median kernel CPU fell from
+172.6 to 159.3 ms on the M3 Max and from 229.4 to 212.5 ms on the Ryzen.
+Numeric CPU differed by at most 0.2% on each machine.
+
+Linux can count the launcher's memory between fork and exec in the peak.
+Holding an extra 15 MiB in Python raised the peak reported for `/bin/true`
+by 15 MiB on the Ryzen VM. The tool reports that reference separately.
+It measured 9.82 MiB alongside 9.83 MiB at startup for both builds, so
+neither this run nor the earlier Linux startup row resolves the memory
+used by Shen/JIT alone.

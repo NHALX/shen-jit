@@ -124,6 +124,38 @@ make test-core test-libs
 | `make guide` | Renders this guide and its documents' pages to `build/guide/`, with [pandoc](https://pandoc.org) |
 | `make dist` | Writes a source tarball, `build/shen-jit-VERSION.tar.gz`, with this guide rendered, once the generated files match |
 
+## Compare two release builds
+
+On macOS or Linux, run the following from a checkout with Python 3.8 or later and
+the kernel from `make deps`. Give the baseline first and keep each executable
+with its own installed libraries. For example, compare an unpacked release
+with the result of `make release` on the same machine.
+
+```sh
+python3 tests/bench/releases.py /path/to/old/shen-jit build/shen-jit
+python3 tests/bench/releases.py --rounds 13 --json /path/to/old/shen-jit build/shen-jit > comparison.json
+```
+
+The command runs only on request. Each workload gets one checked warm-up pair
+and seven timed pairs by default, alternating which binary goes first. Use
+`--kernel DIR` to select the kernel sources. The tool clears `SHEN_JIT_*`
+settings for the comparison. Run on an idle machine.
+
+The table gives median wall time, process CPU time and peak resident memory
+for startup, the kernel and extension tests, four THORN problems, loading
+Datalog, HTTP and Git, and building and running the closed numeric benchmark.
+It also gives both executables' sizes and those of the programs they build.
+The tool checks the test and prover output and requires all five numeric
+results to agree across runs. Each binary builds its own standard library
+executable for THORN. All builds go in a temporary directory.
+
+`--json` includes binary hashes, individual samples and medians. Each workload
+lists the baseline first. Wall and CPU times are in milliseconds and peak RSS
+is in MiB. Linux can include memory inherited before the child starts its
+executable. If available, the report gives the peak for `/bin/true` as
+`launcher_rss_mib`. Treat similar peaks as upper bounds. Do not subtract
+this value from the measurements.
+
 ## Test a source tarball
 
 To run the test suites from a source tarball, point `KERNEL_DIR` at a directory with the kernel's `tests` and

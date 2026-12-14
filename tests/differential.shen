@@ -241,7 +241,8 @@
   captured P Ps F -> (if (= Ps [])
                          [[defun F [] [[lambda x [P]] 0]]]
                          [[defun F Ps [[lambda x [P | (subst x (hd Ps) Ps)]] (hd Ps)]]])
-  value-of P [] F -> [[defun F [] [let g [freeze [P]] [thaw g]]]]
+  \\ A thaw the lowerer can see through becomes a jump to the frozen code, so hide the closure.
+  value-of P [] F -> [[defun F [] [let g [freeze [P]] [let s [cons g []] [thaw [hd s]]]]]]
   value-of P Ps F -> [[defun F Ps [let g [function P] [g | Ps]]]]
   let-bound P Ps F -> [[defun F Ps [let r [P | Ps] r]]]
   nested P Ps F -> [[defun F Ps [let r [P | Ps] [let s [cons r []] [hd s]]]]]

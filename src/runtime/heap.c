@@ -1074,10 +1074,12 @@ static bool collect(VM *vm, size_t need_words, uint64_t *fresh)
     /* At SHEN_JIT_MAX_HEAP, the last tenth of the heap is a reserve: an
        allocation that does not fit below it fails, and raising the "out of
        memory" error may then use it. Without it, a heap full of live data
-       would leave no room for the error. */
-    if (vm->max_words && vm->space_words * 2 > vm->max_words) {
-        size_t usable = vm->space_words / 10 * 9;
-        area_limit(vm, live < usable ? usable - live : 0);
+       would leave no room for the error. Large objects count, as in
+       past_limit, though they take no room in the semispace. */
+    if (vm->max_words) {
+        size_t usable = vm->max_words / 10 * 9, space = vm->space_words - (size_t)(vm->live_end - vm->space);
+        if (usable - (live < usable ? live : usable) < space)
+            area_limit(vm, live < usable ? usable - live : 0);
     }
 #ifdef _WIN32
     extend_area(vm, need_words);

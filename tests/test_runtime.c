@@ -372,6 +372,29 @@ static void test_large_limit(void)
     vm_destroy(vm);
 }
 
+/* Buffers holding half the limit leave the area what the limit leaves
+   them, less the reserve, not a tenth of a semispace sized for them. */
+static void test_large_room(void)
+{
+    const size_t block = LARGE_WORDS;
+    VM *vm = vm_create(block, 64);
+    vm->max_words = 40 * block;
+    V *s = slots(vm, 1);
+    s[0] = make_bytes(vm, NULL, (20 * block - 1) * sizeof(V));
+    CHECK(s[0] != V_CLEARED);
+    CHECK(vm_collect(vm, 0));
+    size_t live = (size_t)(vm->live_end - vm->space) + vm->large_words;
+    size_t room = (size_t)(vm->hlimit - vm->area);
+#ifdef _WIN32
+    room += vm->deferred_words;
+#endif
+    size_t space = vm->space_words - (size_t)(vm->live_end - vm->space);
+    size_t limit = vm->max_words / 10 * 9 - live;
+    CHECK(vm->space_words * 2 > vm->max_words);
+    CHECK(room == (space < limit ? space : limit));
+    vm_destroy(vm);
+}
+
 /* One value of every family, with sharing and a cycle. */
 static V build_world(VM *vm, V *s)
 {
@@ -884,6 +907,7 @@ int main(void)
     test_long_list();
     test_large_growth();
     test_large_limit();
+    test_large_room();
     test_world_under_stress();
     test_stale_under_stress();
     test_clear_above_top();

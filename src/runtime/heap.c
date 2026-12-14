@@ -1126,7 +1126,9 @@ bool vm_trim_heap(VM *vm)
     /* MADV_DONTNEED leaves pages resident. Collect into a fresh reservation
        so a failed mapping cannot punch a hole in any of the three regions. */
     uint64_t *base = vm->space < vm->other ? vm->space : vm->other;
-    size_t reserved;
+    size_t reserved, remaining = HEAP_BYTES(vm->reserved_words);
+    size_t bytes = vm->reserved_words * sizeof(V);
+    bool released = true;
     if (!vm->stress)
         fresh = reserve_heap(vm->reserved_words, vm->reserved_words, &reserved);
     if (fresh) {
@@ -1135,6 +1137,13 @@ bool vm_trim_heap(VM *vm)
         if (!commit_regions(fresh, area, other, vm->space_words)) {
             munmap(fresh, HEAP_BYTES(reserved));
             fresh = NULL;
+        } else if (page_round(bytes) == bytes) {
+            /* The unused copying space lies at one end of the old mapping.
+               Release it before faulting in pages for the survivors. */
+            if (base == vm->other)
+                base += reserved;
+            remaining -= bytes;
+            released = munmap(vm->other, bytes) == 0;
         }
     }
 #endif
@@ -1144,7 +1153,7 @@ bool vm_trim_heap(VM *vm)
     if (vm->stress)
         return ok;
 #ifdef __APPLE__
-    if (!fresh || munmap(base, HEAP_BYTES(reserved)) != 0)
+    if (!fresh || munmap(base, remaining) != 0 || !released)
         return false;
     return ok;
 #else

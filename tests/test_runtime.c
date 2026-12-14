@@ -236,6 +236,8 @@ static void test_trim_heap(void)
             s[1] = make_pair(vm, fix(i), s[1]);
         CHECK(make_bytes(vm, NULL, LARGE_WORDS * sizeof(V)) != V_CLEARED);
         CHECK(vm->large_words == 2 * large);
+        if (round == 1)
+            CHECK(vm_collect(vm, 0)); /* trim with the other copying space active */
         CHECK(vm_trim_heap(vm));
         CHECK(vm->space_words == words && vm->large_words == large);
         CHECK(ptr(s[0])[LARGE_WORDS] == 42);

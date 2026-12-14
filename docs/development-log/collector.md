@@ -1448,3 +1448,23 @@ All six cases returned false and preserved the rooted list through
 Runtime tests also cover Windows growth across a collection, poison
 across two flips under stress, and a stack starting at 96 words growing
 to its 256-word limit.
+
+## Release the inactive copying space before copying on macOS (2026-12-14)
+
+Once all three replacement regions are writable, the old inactive
+copying space has no readers. It lies at one end of the old reservation,
+so when page aligned it can be released separately before copying.
+Release the rest afterward. If the first release fails, still switch
+to the new heap and report failure. Stress runs keep the old behavior.
+
+Compared with the preceding fresh-reservation implementation on the
+M3 Max. Nine paired runs in shuffled order after two sampling pairs
+lowered median peak RSS for the live list from 231.7 to 199.3 MiB.
+Median CPU time went from 117.4 to 116.4 ms for that list and 277.1
+to 279.2 ms for three bursts. Idle peak RSS stayed within 1 MiB.
+The benefit is the lower peak while copying live data.
+
+Repeated fault injection with each copying space active, including
+partial failures of each of the two releases. All fourteen cases
+reported failure and preserved the list through further allocation,
+collection and trimming.

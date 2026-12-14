@@ -474,7 +474,8 @@ new objects even if Windows refuses the next extension.
 `shen-jit.trim-heap` collects, frees spare large blocks and releases unused pages.
 Linux uses `MADV_DONTNEED`. Windows lowers the allocation limit before decommitting
 the tails so it can grow again even if only some requests succeed. On macOS the
-collector copies survivors into a fresh reservation before releasing the old one.
+collector prepares a fresh reservation, releases the inactive copying space when
+page alignment allows, then copies survivors and releases the rest of the old heap.
 If it cannot prepare the new regions, it collects in the existing heap and returns
 `false`. Stress runs keep all three heap regions intact to preserve poison from
 earlier collections.

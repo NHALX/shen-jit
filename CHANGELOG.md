@@ -5,6 +5,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- An uncaught error in an executable built from a module, open or closed, prints its backtrace. It printed only the error.
+
 ## [0.18] - 2026-12-14
 
 ### Added

@@ -21,6 +21,23 @@ module() { # name, main, and what else its descriptor holds
     printf '(shen.module (version 1) (name %s) (main %s) %s)\n' "$1" "$2" "$3" > "$dir/$1.shenmod"
 }
 
+# A saved entry runs without eval-kl. A caught error must not supply the trace.
+module trace trace.main '(sources tc- "trace.shen")'
+cat > "$dir/trace.shen" <<'EOF'
+(define trace.inner X -> (hd X))
+(define trace.main -> (do (trap-error (hd 0) (/. E 0)) (+ 1 (trace.inner 1))))
+EOF
+for mode in open closed; do
+    app=$dir/trace-$mode
+    if "$SHEN" build "$dir/trace.shenmod" "--$mode" -o "$app" > "$app.out" 2>&1 &&
+       { "$app" >> "$app.out" 2>&1; test "$?" = 1; } &&
+       grep -q '^  in trace.inner$' "$app.out" && grep -q '^  in trace.main$' "$app.out"; then
+        passed
+    else
+        failed "trace-$mode" "missing entry backtrace" "$app.out"
+    fi
+done
+
 # The closed executable runs as the sealed one, and prints the expected line. One sealed executable has
 # every main of closed.shen, named by its argument. With TEST_GC_STRESS=1 (make test-kernel-stress) the
 # closed one runs again with a collection at every allocation.

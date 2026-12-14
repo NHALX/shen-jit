@@ -211,6 +211,8 @@ typedef struct VM {
        and backtraces stop there. */
     V trace;
     size_t trace_floor;
+    size_t apply_depth; /* nested shen-jit.apply handlers, which always propagate errors */
+    bool saved_entry; /* main called a saved program directly, without the launcher */
     /* The executable's file, or NULL when not started from one; and where on
        the stack main keeps *hush* and *argv* as the image had them. For
        shen-jit.save-executable. */

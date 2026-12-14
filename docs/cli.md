@@ -56,7 +56,8 @@ after its function returns or raises.
 
 ## Debugging
 
-An error that nothing catches prints a backtrace, even through inlined functions:
+An uncaught error in running code prints a backtrace, including inlined
+functions. This also works in open and closed executables.
 
 ```text
 shen-jit: uncaught error: hd: 1 is not a pair

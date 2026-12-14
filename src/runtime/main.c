@@ -466,6 +466,7 @@ static int run(int argc, char **argv)
     vm->top = args + 2;
     V result;
     if (program) {
+        vm->saved_entry = true;
         *argv_slot = list;
         result = jit_call(vm, *cell_function(vm, symbol_cell(global_value(vm, entry))), 0, NULL);
     } else {

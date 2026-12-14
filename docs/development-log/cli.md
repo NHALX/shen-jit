@@ -52,6 +52,14 @@ Built from a table of call sites the JIT records when it compiles, so nothing is
 - **Inlined bodies (2026-11-03)** stay in backtraces, at a cost in the first version: `h_prim` noted its own return address, so it kept
   a frame, about 1 ns on every primitive called through C (`append` 1.21, `trap-error` raising 1.22 to 1.33). Slow paths in inlined
   bodies now store the site themselves.
+- **Saved programs printed no backtrace (2026-12-14, macOS arm64).** An open or closed executable that called `hd` on a number
+  printed only the error, although `shen-jit.backtrace` just before it returned the frames. The walk never reaches `eval-kl` when
+  `main` calls a saved entry directly, and only the launcher needs that boundary, to tell running code from reader and checker errors:
+  `main` now marks the VM. The closed build then differed from the sealed one in `tests/closed.sh`, as it dispatches through
+  `shen-jit.apply`, whose nested call pushes a handler that always passes the error on. Those handlers are counted apart, so they
+  allow a trace inside the callee, while a guest handler or a foreign callback still stops capture. The walk still stops at C. Without
+  the mark, both new cases fail; without the count, the existing `raises` case does. Found while prototyping source locations
+  in backtraces.
 
 ## Profiler and heap statistics
 

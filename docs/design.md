@@ -395,6 +395,11 @@ The kernel raises in ordinary control flow, so this stays cheap. A handler that 
 an error raised while it is innermost builds no exception at all. Under a quiet handler of the same code, a primitive that would
 raise jumps to it directly, popping the record.
 
+An uncaught error keeps a backtrace when no handler that might catch it is active. The launcher also needs the walk to
+reach `eval-kl`, so that an error of the reader or the checker prints none; a saved program's entry, which `main` calls
+directly, and an isolate need no such frame. The handler that `shen-jit.apply`'s nested call pushes always passes the
+error on, so it does not count as one that might catch it. The walk stops at C.
+
 ### Re-entry and stack growth
 
 Of the helpers, only `shen-jit.apply` calls guest code, for `fn`'s templates past four arguments and for

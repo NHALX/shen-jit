@@ -194,13 +194,14 @@ enum { TRACE_FRAMES = 256, TRACE_LINES = 24 };
 static void capture_trace(VM *vm)
 {
     if (vm->trace != V_NIL ||
-        (vm->nhandlers && (vm->trace_floor == SIZE_MAX ||
+        (vm->nhandlers > vm->apply_depth && (vm->trace_floor == SIZE_MAX ||
                            (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) > vm->trace_floor)))
         return;
     bool evaluated;
     size_t n = jit_backtrace(vm, NULL, 0, &evaluated);
-    /* An isolate does not evaluate, so its errors all come from running code. */
-    if ((!evaluated && vm->program->owner == vm) || n == 0)
+    /* Only the launcher needs an evaluation boundary to distinguish running
+       code from errors raised while reading or checking the input. */
+    if ((!evaluated && !vm->saved_entry && vm->program->owner == vm) || n == 0)
         return; /* not from running code, or raised where it was written */
     size_t k = n < TRACE_FRAMES ? n : TRACE_FRAMES;
     V t = make_vector(vm, 1 + k, V_NIL);
@@ -1420,7 +1421,12 @@ static V apply_function(VM *vm, V f, V list)
     }
     if (list != V_NIL)
         return sj_raise_value(vm, "shen-jit.apply: ~S is not a list", vm->args[1]);
-    return jit_call_nested(vm, proc, n, args);
+    /* The C boundary always propagates the error. Unlike a foreign callback
+       or trap-error it must not hide the callee from a saved program. */
+    vm->apply_depth++;
+    V result = jit_call_nested(vm, proc, n, args);
+    vm->apply_depth--;
+    return result;
 }
 
 static bool vector_index(V v, V i)

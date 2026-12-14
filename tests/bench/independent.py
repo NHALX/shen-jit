@@ -114,7 +114,7 @@ def main(argv):
         for r in range(rounds):
             order = everyone[r % len(everyone):] + everyone[:r % len(everyone)]
             for w, (cwd, args, stdin, ok) in jobs.items():
-                for b in (order if r % 2 == 0 else order[::-1]):
+                for b in order:
                     if b == scheme and w in ('standard library install', 'contract examples'):
                         continue
                     t = time.perf_counter()

@@ -461,6 +461,39 @@ general structural equality to C. None consistently improved both builds
 enough to justify more compiler state or losing the string and pair loops.
 
 
+**Native x86-64 and the kernel suite** (2026-12-14). Compared the shared stubs
+with 93128e26 on Linux on a Ryzen 5 5600X in a Hyper-V VM. Each runtime
+loaded the same image. Medians after warmup, ten runs per binary for each
+column, twenty for the kernel JIT and code columns and 48 for kernel wall
+time. The wall clock runs used binaries without JIT timers.
+
+| Workload | JIT (ms) | Generated code (KiB) | Wall time (ms) |
+| --- | ---: | ---: | ---: |
+| Load Datalog | 15.16 → 14.60 | 1951 → 1747 | 82.12 → 82.15 |
+| Typed suite | 31.17 → 30.00 | 4214 → 3789 | 85.92 → 85.32 |
+| Build closed `depends` | 30.08 → 29.29 | 3798 → 3488 | 161.60 → 161.04 |
+| Kernel suite | 41.24 → 40.42 | 5414 → 5079 | 222.97 → 221.90 |
+
+The earlier 2% kernel slowdown on the M3 Max did not repeat. With two
+binaries, reversing every other rotation in `tests/bench/independent.py`
+always put the baseline first. The driver now rotates once per round.
+Ten rounds took 168 → 166 ms on macOS. A separate test ran 24 blocks
+of four fresh processes per machine, randomly choosing ABBA or BAAB
+for each block. Every kernel run passed all 154 checks. Median wall
+time on the M3 Max was 172.15 → 172.34 ms. Comparing total times within
+each block, the median change was −0.08% on arm64 and −0.46% on the
+Ryzen. Approximate 95% bootstrap intervals from 5,000 resamples of
+whole blocks were −0.79% to +1.03% and −0.77% to −0.23% respectively.
+Of the 2,024 ways to pick three baseline-first arm64 pairs, 23% gave
+a slowdown of at least 2% when comparing the two medians.
+
+With `SHEN_JIT_SLOW_PRIMS=1` the Ryzen took 2.8% longer to load Datalog
+in two trials. In the second, 18 pairs at the default 32-byte C function
+alignment took 549 → 564 ms. With 64-byte alignment the same test took
+550 → 551 ms, with a median block change of +0.64% (−0.33% to +2.02%).
+This suggests sensitivity to layout. The normal load showed no such
+slowdown. Keep the default alignment.
+
 - **Where compilation time goes** (2026-12-13, M3 Max on macOS and Ryzen 5 5600X on Linux).
   In one instrumented closed build of `depends`, analysis and instruction emission took
   13.5 and 21.6 ms. SLJIT generated code in 3.5 and 4.5 ms, including 0.84 and 1.01 ms

@@ -1147,13 +1147,12 @@ static bool trim_stack(VM *vm)
         return true;
     if (!discard_tail(vm->stack, want, vm->stack_words)) {
 #ifdef __APPLE__
-        /* A failed fixed mapping may have removed part of the tail. */
-        size_t end = page_round(vm->stack_words * sizeof(V));
-        size_t reserved = vm->block_bytes - (size_t)((char *)vm->stack - (char *)vm);
-        if (end < reserved)
-            munmap((char *)vm->stack + end, reserved - end);
+        /* A failed fixed mapping may have removed part of the tail: give
+           up all of it, holes included, so that vm_destroy unmaps the rest. */
+        uintptr_t from = page_round((uintptr_t)(vm->stack + want)), end = (uintptr_t)vm + vm->block_bytes;
+        if (from < end && munmap((void *)from, end - from) == 0)
+            vm->block_bytes = from - (uintptr_t)vm;
         vm->stack_words = vm->stack_max_words = want;
-        vm->block_bytes = (size_t)((char *)(vm->stack + want) - (char *)vm);
 #endif
         return false;
     }
@@ -1173,7 +1172,6 @@ bool vm_trim_heap(VM *vm)
     uint64_t *base = vm->space < vm->other ? vm->space : vm->other;
     size_t reserved, remaining = HEAP_BYTES(vm->reserved_words);
     size_t bytes = vm->reserved_words * sizeof(V);
-    bool released = true;
     if (!vm->stress)
         fresh = reserve_heap(vm->reserved_words, vm->reserved_words, &reserved);
     if (fresh) {
@@ -1182,13 +1180,13 @@ bool vm_trim_heap(VM *vm)
         if (!commit_regions(fresh, area, other, vm->space_words)) {
             munmap(fresh, HEAP_BYTES(reserved));
             fresh = NULL;
-        } else if (page_round(bytes) == bytes) {
+        } else if (page_round(bytes) == bytes && munmap(vm->other, bytes) == 0) {
             /* The unused copying space lies at one end of the old mapping.
-               Release it before faulting in pages for the survivors. */
+               Release it before faulting in pages for the survivors; if
+               that fails, it goes with the rest. */
             if (base == vm->other)
-                base += reserved;
+                base += vm->reserved_words;
             remaining -= bytes;
-            released = munmap(vm->other, bytes) == 0;
         }
     }
 #endif
@@ -1198,7 +1196,7 @@ bool vm_trim_heap(VM *vm)
     if (vm->stress)
         return ok;
 #ifdef __APPLE__
-    if (!fresh || munmap(base, remaining) != 0 || !released)
+    if (!fresh || munmap(base, remaining) != 0)
         return false;
     return ok;
 #else

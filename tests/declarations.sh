@@ -72,6 +72,16 @@ check_limit 20000 -e '(maxinferences 15000)' -m "$work/client.shenmod"
 } | "$shen" eval -m result --repl > "$work/out" 2>&1
 grep -Fq 'maximum inferences exceeded while checking decl.bad (limit 1000000)' "$work/out"
 
+# A check that a checked file's form runs as it evaluates is not that file's:
+# here an unchecked load in it checks a definition read from a string.
+cat > "$work/dynamic.shen" <<'EOF'
+(datatype decl.loop X : decl.loop; ____ X : decl.loop;)
+(shen.work-through (read-from-string-unprocessed "(define decl.dyn {number --> decl.loop} X -> X)"))
+EOF
+printf '(define decl.outer {number --> number} X -> X)\n(tc -)\n(load "%s/dynamic.shen")\n' "$work" > "$work/outer.shen"
+if "$shen" eval -e '(maxinferences 2000)' -e '(tc +)' -l "$work/outer.shen" > "$work/out" 2>&1; then exit 1; fi
+grep -Fq 'maximum inferences exceeded while checking decl.dyn (limit 2000)' "$work/out"
+
 # Ordinary errors still identify the rule. Errors from running a checked
 # form are not diagnostics from the checker, even with the same text.
 echo '(define decl.bad {number --> number} X -> "bad")' > "$work/client.shen"

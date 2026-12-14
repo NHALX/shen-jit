@@ -1293,7 +1293,7 @@ it. Module sources evaluate without printing the inferred types."
                                 (lambda E (shen-jit.module.check-error (hd V) E)))
            (if (= (hd Check) false)
                (shen.type-error)
-               (let Eval (shen-jit.eval-checked (hd (tl Check)))
+               (let Eval (shen-jit.module.evaluating (freeze (shen-jit.eval-checked (hd (tl Check)))))
                  (do (thaw (tl (tl Check)))
                      (do (if Report
                              (pr (shen.app Eval (cn " : " (shen.app (shen.pretty-type (hd Check)) "

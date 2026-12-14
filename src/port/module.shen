@@ -395,6 +395,15 @@
                          (freeze (do (set *checking-file* File) (shen.load-help true Forms)))
                          (freeze (set *checking-file* Outer)))))
 
+\\ A checked form evaluates outside its file's check: a check that its evaluation runs, as
+\\ shen.work-through on forms read from a string, names no file, unless a load in it names its own.
+(define evaluating
+  F -> (let File (value *checking-file*)
+         (if (= File "")
+             (thaw F)
+             (shen-jit.finally (freeze (do (set *checking-file* "") (thaw F)))
+                               (freeze (set *checking-file* File))))))
+
 \\ Only a failure of the checker gets this context. A checked form may itself
 \\ run a proof search at evaluation time, outside its definition's check.
 (define check-error

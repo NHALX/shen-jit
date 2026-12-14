@@ -993,7 +993,7 @@ static void mark(size_t *entries, size_t *attributes)
 
 static uint32_t *new_cell, *new_const;
 
-/* Calls and inline marks hold absolute indexes. Operands and nested code are relative to
+/* Calls, float calls and inline marks hold absolute indexes. Operands and nested code are relative to
    CODE_CBASE. A branch ruled out while marking can still be compiled, so its discarded
    targets must also name valid slots. */
 static void relocate_calls(V bytes)
@@ -1010,6 +1010,7 @@ static void relocate_calls(V bytes)
         case OP_INLINE: op[1] = new_cell[op[1]]; break;
         case OP_CALL: op[3] = new_cell[op[3]]; break;
         case OP_TAIL_CALL: op[2] = new_cell[op[2]]; break;
+        case OP_FLOAT_CALL1: case OP_FLOAT_CALL2: case OP_FLOAT_CALL3: op[2] = new_cell[op[2]]; break;
         case OP_CALL_SEALED: op[3] = new_const[op[3]]; break;
         case OP_TAIL_CALL_SEALED: op[2] = new_const[op[2]]; break;
         default: break;

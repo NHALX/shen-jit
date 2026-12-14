@@ -289,6 +289,18 @@ EOF
     runs callback '42' callback
     runs procedure '6' procedure --keep sum-list
     refused unkept-procedure 'a C procedure, which may look names up (--keep it, and those): sum-list' procedure
+    # Typed code calls a C function of doubles with float-call, whose cell is renumbered too.
+    cp tests/typed/foreign-c.shen "$dir"
+    cat > "$dir/float-call.shen" <<'EOF'
+(define fc-sum
+  {fixnum --> float --> float}
+  0 Acc -> Acc
+  N Acc -> (fc-sum (fx- N 1) (fl+ Acc (float (foreign-cos (fl->number (fx->fl N)))))))
+EOF
+    printf '(define fc-main -> (output "~A~%%" (fc-sum 2 0.0)))\n' > "$dir/float-call-main.shen"
+    parts='(requires numbers ffi memory) (typed) (sources tc- "foreign-c.shen" tc+ "float-call.shen" tc- "float-call-main.shen")'
+    runs float-call '0.12415546932099736' fc-main
+    parts=
     # A server whose handler, named with an argument, runs in each connection's isolate, and its client.
     cat > "$dir/serves.shen" <<'EOF'
 (define handle Tag Request

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -53,7 +54,9 @@ def failure(marked, rule=1, count=None, expansion=False, multi=False, hint=None,
     if rule:
         msg += f" in rule {rule} of bad"
     trace = run('(study.load "broken.shen")', status=1)
-    assert trace[0] == msg, (text, trace)
+    module = run('(module.load "broken.shenmod")', status=1)
+    assert module[0] == trace[0] == msg, (text, trace, module)
+    assert f"broken.shen:{label}" in module[2], (text, module)
     expected = f"  @ {filename}:{label}"
     if hint:
         expected += " " + hint
@@ -65,6 +68,8 @@ def failure(marked, rule=1, count=None, expansion=False, multi=False, hint=None,
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source = root / filename
+    (root / "broken.shenmod").write_text(
+        '(shen.module (version 1) (name broken) (sources tc+ "broken.shen"))')
     equality = "Expected number, but = is declared to return boolean."
     string = "Expected number, found a string literal."
     numeric = "Expected boolean, found a numeric literal."
@@ -110,4 +115,43 @@ with tempfile.TemporaryDirectory() as tmp:
                '(= [(tc?) (value study.file) (value shen-jit.module.*checking-file*)] [false "" ""])')[-1] == "true"
     source.write_text(prefix + "X -> (+ X 1))")
     assert run('(study.load "broken.shen") (bad 1)')[-1] == "2"
+    (root / "caller.shenmod").write_text(
+        '(shen.module (version 1) (name caller) (sources tc- "caller.shen" tc+ "use.shen"))')
+    (root / "caller.shen").write_text('(module.load "broken.shenmod")')
+    (root / "use.shen").write_text('(define use { number --> number } X -> (bad X))')
+    assert run('(module.load "caller.shenmod") (use 1)')[-1] == "2"
+    source.write_text(prefix + 'X -> (+ X "bad"))')
+    err = run('(module.load "caller.shenmod")', status=1)
+    assert "broken.shen:1:45 [44,49)" in "\n".join(err), err
+    assert run('(trap-error (module.load "broken.shenmod") (/. E 0)) '
+               '(= [(tc?) (value study.file) (value shen-jit.module.*checking-file*)] [false "" ""])')[-1] == "true"
+    source.write_text('(shen.x.namespace who (define bad {number --> number} X -> (+ X "oops")))')
+    err = run('(module.load "broken.shenmod")', status=1)
+    assert "who.bad" in err[0] and "broken.shen:1:65 [64,70)" in err[2], err
+    source.write_text('(define bad {number --> number} X -> (+ X "oops"))')
+    # A trap observes the extended message only in the opt-in image.
+    probe = '(trap-error (module.load "broken.shenmod") (/. E (error-to-string E)))'
+    assert "broken.shen:" in "\n".join(run(probe))
+    plain = subprocess.check_output([binary, "eval", "-e", probe], cwd=root, text=True,
+                                    env={k: v for k, v in os.environ.items() if k != "SHEN_JIT_IMAGE"})
+    assert "type error in rule 1 of bad" in plain and "broken.shen:" not in plain, plain
+
+    # Exercise the generator on disposable port inputs. A changed
+    # signature must fail even if the hook pattern no longer matches.
+    shutil.copytree("tools/type-study", root / "tools/type-study")
+    port = Path("build/port/shen-jit.kl")
+    (root / port.parent).mkdir(parents=True)
+    for name in ("shen-jit.forms", "shen-jit.typecheck", "shen-jit.module.load-source"):
+        start = f"(defun {name} ("
+        (root / port).write_text(port.read_text().replace(start, start + "Extra ", 1))
+        p = subprocess.run([binary, "script", "tools/type-study/build.shen",
+                            Path(".deps/kernel/klambda").resolve()], cwd=root,
+                           capture_output=True, text=True, timeout=30)
+        assert p.returncode == 1 and f"structure in {name} " in p.stderr, p
+
+for mode in ("+", "-"):
+    result = subprocess.check_output(
+        [binary, "eval", "-e", f"(optimise {mode})", "-m", "tests/typed/loops.shenmod",
+         "-e", "(loop-triangle 3 0)"], text=True, env=dict(os.environ, SHEN_JIT_IMAGE=str(image)))
+    assert result.splitlines()[-1] == "6", result
 print("type study passed")

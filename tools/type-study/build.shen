@@ -49,21 +49,40 @@
                     ((= F shen-jit.work-through)
                      (subst [source-type.reject [hd (hd Params)]] [shen.type-error] Raw))
                     ((= F shen.process-applications) [study.link (hd Params) Raw])
+                    ((= F shen.x.namespaces.qualify) [study.qualified (hd Params) Raw])
                     (true Raw))
       [defun (study.renamed F) Params Code]))
 
 (define source-build.write
   Out [File Kind Form] ->
-    (let X (cond ((= File t-star) (source-proof.instrument Form))
+    (let _ (source-proof.guard Form)
+         X (cond ((= File t-star) (source-proof.instrument Form))
                  ((= Kind reader) (study.reader Form))
                  (true (source-build.copy Form)))
-         Text (make-string "~R" X)
-      (if (= [X] (read-from-string-unprocessed Text))
-          (pr (cn Text "c#10;") Out)
-          (error "Cannot print ~A" (nth 2 Form)))))
+      (study.write Out X)))
 
 (set *maximum-print-sequence-size* 100000)
 (shen.x.launcher.quiet-load "tools/type-study/proof.shen")
+\\ Preserve the original unchecked route. The typed branch enters
+\\ before the ordinary reader, so macros and checks still run once.
+(define study.port
+  Form ->
+    (let _ (source-proof.guard Form)
+         S (hd (nth 3 Form))
+         Body (nth 4 Form)
+      [defun shen-jit.module.load-source [S]
+        [if [and [cons? S] [= [hd S] tc+]]
+            [do [tc +] [study.module [tl S]]] Body]]))
+
+(define study.helper
+  [define F | Rules] -> (shen.shendef->kldef F Rules))
+
+(define study.write
+  Out Form -> (let Text (make-string "~R" Form)
+                (if (= [Form] (read-from-string-unprocessed Text))
+                    (pr (cn Text "c#10;") Out)
+                    (error "Cannot print ~A" (nth 2 Form)))))
+
 (define source-build.main
   Dir ->
     (let Port (source-build.forms "build/port/shen-jit.kl")
@@ -72,6 +91,8 @@
          Groups [[reader [shen.process-sexprs shen.unpackage&macroexpand shen.process-applications
                            shen.process-cond-clauses shen.special-case shen.process-after-type]]
                  [macros [macroexpand]]
+                 [extension-namespaces [shen.x.namespaces.expand shen.x.namespaces.header
+                                        shen.x.namespaces.qualify shen.x.namespaces.qualify-list]]
                  [load [shen.check-eval-and-print shen.assumetypes shen.unwind-types]]
                  [t-star (value source-proof.functions)]
                  [port [shen-jit.typecheck shen.work-through shen-jit.work-through]]]
@@ -79,7 +100,11 @@
          Names (set study.names (shen.dict 64))
          _ (shen.for-each (/. X (let F (nth 2 (nth 3 X)) (shen.dict-> Names F (concat study.copy. F)))) Copies)
          _ (shen.dict-> Names shen.macroexpand-h study.expand)
-         Out (open "build/checker.kl" out)
+         _ (shen.dict-> Names shen.source-form-expansion study.expand-handler)
+         Out (open "build/study-extra.kl" out)
+         _ (study.write Out (study.port (source-build.find Port shen-jit.module.load-source)))
+         _ (shen.for-each (/. File (shen.for-each (/. X (study.write Out (study.helper X))) (read-file File)))
+                          ["tools/type-study/read.shen" "tools/type-study/type.shen"])
          _ (shen.for-each (source-build.write Out) (append Readers Copies))
          _ (if (= (value source-proof.edges) []) true (error "missing proof edges ~S" (value source-proof.edges)))
       (close Out)))

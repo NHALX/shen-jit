@@ -88,23 +88,38 @@
                    (if (= Origin written) "" " (expansion)"))))
 
 (define study.check-file
-  File ->
-    (let Text (read-file-as-string File)
-         _ (tc +)
+  File Text ->
+    (let _ (tc +)
          _ (set study.file File)
          _ (set study.lines (study.starts Text 0 (shen-jit.bytes-length Text) [0]))
          Forms (study.copy.shen.process-sexprs (study.read Text))
          _ (set shen-jit.module.*checking-file* File)
       (study.copy.shen.check-eval-and-print Forms)))
 
-(define study.load
-  File ->
+(define study.run
+  File Text ->
     (let Mode (tc?)
          Outer (value shen-jit.module.*checking-file*)
          Lines (value study.lines)
          Path (value study.file)
          Table (value study.table)
-      (shen-jit.finally (freeze (study.check-file File))
+      (shen-jit.finally (freeze (study.check-file File Text))
         (freeze (do (set shen-jit.module.*checking-file* Outer)
                     (set study.lines Lines) (set study.file Path)
                     (set study.table Table) (set shen.*tc* Mode))))))
+
+(define study.load
+  File -> (study.run File (read-file-as-string File)))
+
+(define study.module
+  File -> (study.run File (shen-jit.module.without-home-directory (freeze (read-file-as-string File)))))
+
+\\ A user replacement for the namespace handler must still run.
+(define study.expand-handler
+  X H -> (study.copy.shen.x.namespaces.expand X)
+          where (and (= (hd H) shen.x.namespace)
+                     (shen-jit.same? (tl H) (value study.namespace)))
+  X H -> (shen.source-form-expansion X H))
+
+(define study.qualified
+  X Result -> (do (study.link X (fst Result)) Result))

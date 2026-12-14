@@ -1,5 +1,24 @@
 (set source-proof.reviewed
-  [[shen.typecheck | 699385268]
+  [[shen-jit.module.load-source | 1780035907]
+   [shen-jit.read-source | 1545217494]
+   [shen-jit.forms | 1798149571]
+   [shen-jit.read-atoms | 648816094]
+   [shen-jit.quoted-token | 1341942096]
+   [shen.process-sexprs | 1333322675]
+   [shen.unpackage&macroexpand | 1129073210]
+   [shen.process-applications | 999171939]
+   [shen.process-cond-clauses | 1432858219]
+   [shen.special-case | 563256910]
+   [shen.process-after-type | 684157964]
+   [shen.x.namespaces.expand | 139539620]
+   [shen.x.namespaces.header | 1647468736]
+   [shen.x.namespaces.qualify | 1650481807]
+   [shen.x.namespaces.qualify-list | 1663106647]
+   [macroexpand | 1807405433]
+   [shen.check-eval-and-print | 1971538866]
+   [shen.assumetypes | 953019565]
+   [shen.unwind-types | 392220179]
+   [shen.typecheck | 699385268]
    [shen.toplevel-forms | 648381625]
    [shen.system-S | 366524494]
    [shen.system-S-h | 1453000500]
@@ -8,7 +27,10 @@
    [shen.t*-rule | 1415482777]
    [shen.t*-rule-h | 1659520660]
    [shen.t*-correct | 2054380965]
-   [shen.t*-integrity | 1602724520]])
+   [shen.t*-integrity | 1602724520]
+   [shen-jit.typecheck | 417243532]
+   [shen.work-through | 795608829]
+   [shen-jit.work-through | 1555566066]])
 
 (set source-proof.functions
   [shen.typecheck shen.toplevel-forms shen.system-S shen.system-S-h shen.t* shen.t*-rules
@@ -69,19 +91,25 @@
   F [X | Xs] -> (map (source-proof.patch F) [X | Xs])
   _ X -> X)
 
+\\ The handwritten reader matches local names as well as shapes.
+(define source-proof.guard
+  [defun F Args Body] ->
+    (let _ (set source-proof.names (shen.dict 256))
+         _ (set source-proof.count 0)
+         _ (shen.for-each (fn source-proof.bind) Args)
+         Normal (source-proof.normal Body)
+         Shape (if (element? F [shen-jit.read-source shen-jit.forms shen-jit.read-atoms shen-jit.quoted-token])
+                   [Args Body] [(length Args) Normal])
+         Digest (hash (make-string "~R" Shape) 2147483647)
+      (if (element? [F | Digest] (value source-proof.reviewed)) []
+          (error "Review changed checker structure in ~A (digest ~A)" F Digest))))
+
 \\ Proof is lexical. In a frozen next premise it still denotes the
 \\ enclosing goal, never the preceding sibling on the dynamic stack.
 (define source-proof.instrument
   [defun F Args Body] ->
     (let P (intern "Proof") Parent (intern "Parent") Edge (intern "Edge")
          Name (study.renamed F)
-         _ (set source-proof.names (shen.dict 256))
-         _ (set source-proof.count 0)
-         _ (shen.for-each (fn source-proof.bind) Args)
-         Normal (source-proof.normal Body)
-         Digest (hash (make-string "~R" [(length Args) Normal]) 2147483647)
-         _ (if (= Digest (tl (assoc F (value source-proof.reviewed)))) []
-               (error "Review changed checker structure in ~A (digest ~A)" F Digest))
          Code (source-proof.patch F Body)
       (cond ((= F shen.system-S-h)
              (let K (nth 7 Args) Success (intern "Success") R (intern "ProofResult")

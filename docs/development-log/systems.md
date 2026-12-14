@@ -567,48 +567,88 @@ Record a new path only after installation succeeds.
 
 ## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
 
-The experiment in `tools/type-study` checks and runs a typed file. It
-generates 27 KLambda definitions under fresh names. Four read bytes and
-tokens, seven process applications and macros, ten follow the checker's
-proofs, three connect the port's checker and evaluation loop, and three handle
-checked loading, declarations and unwinding.
-
-That is 20 kernel definitions and seven from the port. All 405 lowerer
-definitions, the native runtime and the ordinary image stay untouched.
-The checker appends the file, line, byte column, half-open byte range
-and any supported explanation to the message passed to `simple-error`.
-The existing launcher prints it. This means a trap sees the augmented
-message and the launcher may show cleanup frames. The experiment has
-no module or namespace integration and no runtime expression backtraces.
+Use the separate study image to opt into longer type errors. The file,
+line, byte column, half-open byte range and supported explanation travel
+in the `simple-error` string. The existing launcher prints it. A trap in
+that image sees the extension too, so use the ordinary image for code
+that compares exact messages. This keeps both the ordinary behavior and
+the runtime independent of the tools. The tests compare both messages.
+A direct study load can show cleanup frames.
 
 From a checkout with the kernel and bootstrap installed, run
 
 ```sh
-make -j4 build/shen-jit
-build/shen-jit script tools/type-study/build.shen .deps/kernel/klambda
-build/shen-jit --save build/study.img script tools/type-study/image.shen
+sh tools/type-study/build.sh
 python3 tools/type-study/test.py
+SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -m example.shenmod
 SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -e '(study.load "example.shen")'
 ```
 
-The tests selected the written occurrence in 27 failures, including
+The study version of the module loader routes tc+ files through the
+position-aware reader before any expansion. The ordinary loader still
+handles tc− sources, dependency order, sealing and module state. Scope
+the file, line table, reader records and checking mode to the load and
+restore them on either exit. Keep the ordinary around-typecheck callback.
+Only the study image changes. The kernel and all 405 lowerer definitions
+are unchanged.
+
+The tests selected the written occurrence in 27 failures through both
+file and module loading, including
 repeated calls, UTF-8 strings, rules, guards, patterns, macro expansions
 and forward declarations. The 24 single-form checks also compared the
 underlying checker outcomes, inference and gensym deltas. Only present
 an explanation when the evidence agrees. A custom datatype can give
 the same literal several types.
 
-The proof edges use the expression operand with binders numbered in
-definition order. The build checks the digest of the printed normalized
-body and arity for each of the ten proof functions. Printing first avoids
-the runtime's 256-node hash budget for lists. Renumbering generated
-variables throughout the checker passed. Changing an inference operation
-failed and named the function. For a kernel update, review changed
-proofs, argument positions, continuation edges and digest entries in
-`proof.shen`. Check reader shapes and port overrides against the occurrence
-tests too. Those functions have no digest guard in this experiment.
+All 31 copies and the module loader entry have digest checks. Four
+copies read tokens and forms, seven process applications and macros,
+ten follow proofs, six handle declarations, checking and evaluation.
+These first 27 lost locations in a namespace. Four additional kernel
+functions carry them through qualification. The namespace regression
+now identifies the literal in who.bad at bytes [64,70). In all there
+are 24 kernel copies and seven from the port. The suite also exercises
+nested mixed modules and typed loops with optimization on and off.
 
-The image grew from 1,386,284 to 1,522,800 bytes (+136,516, 9.85%).
+The proof edges use the expression operand with binders numbered in
+definition order. Hash the printed normalized body and arity to avoid
+the list hash budget of 256 nodes. The four handwritten byte reader
+functions also check local names because their hooks match those names.
+Renumbering generated checker variables passed. Changing a proof operation
+failed. The tests inject changed signatures into the reader, port checker
+and module loader and require an error naming each one. On a kernel or
+port update, review the reported functions, operand roles and proof edges
+before updating `proof.shen`.
+
+### Where the study image grew
+
+The first build installed the 27 copies with eval-kl and loaded the Shen
+helpers as source. Saving after each group gave these incremental sizes.
+Shared symbols are charged to the first group using them.
+
+| Addition | Bytes |
+| --- | ---: |
+| Resave without tools | 96 |
+| Reader and location helpers | 26,468 |
+| Proof and explanation helpers | 66,908 |
+| Four byte reader copies | 2,452 |
+| Processing and macro copies | 3,976 |
+| Checked loader and declaration copies | 880 |
+| Ten proof copies | 33,608 |
+| Port checking copies | 1,912 |
+| Signature reference, empty tables and context, net | 216 |
+| Total | 136,516 |
+
+No file records exist at save time. Most growth came from loading the
+helpers as user definitions, including the material kept for inspection.
+Compiling them with the copies at stage 0 instead brought the module
+image to 1,442,684 bytes. Namespace support brought it to 1,446,588,
+60,304 bytes above ordinary (+4.35%). This includes 356 bytes for the
+final resave and globals. The change saves 76,212 bytes overall.
+Repeating the checker benchmark below on the module image gave 60.44 ms
+ordinary, 61.21 ms for its ordinary checker and 62.97 ms for its proof
+checker (+4.26% paired against the ordinary image).
+
+The original standalone image grew from 1,386,284 to 1,522,800 bytes (+136,516, 9.85%).
 These are image sizes alone. In 41 alternating runs, 20,000 checks of
 a previously read numeric definition with an equality test and two
 branches took 59.76 ms median CPU time in the ordinary image, 59.72 ms

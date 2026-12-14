@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.18] - 2026-12-14
+
 ### Added
 
 - `(shen-jit.trim-heap)` collects and releases unused heap and guest stack pages before an idle period.
@@ -35,6 +37,8 @@ All notable changes to this project are documented in this file. The format is b
 - The JIT generates less native code by sharing the calls that handle allocation retries and primitive fallbacks.
 - The JIT frees backtrace data with temporary code and looks up patches by function when a name is redefined.
 - On Windows the heap commits memory as allocations need it rather than at startup, so a refused commitment shows at that allocation.
+- Spawning an isolate costs less: a new worker clears only the global slots it needs, on macOS reuses a cleared heap reservation left by a short-lived worker, and on Windows commits its stack as it grows.
+- Collections skip runs of permanent constants, so collecting after many temporary evaluations takes about half the time.
 
 ### Fixed
 
@@ -43,6 +47,8 @@ All notable changes to this project are documented in this file. The format is b
 - `datalog.add` of a fact to a `min`, `max` or lattice relation in a recursion evaluates the recursion again even when the relation's key already holds a better tuple, as a run of all the facts reads that fact for a round.
 - Under `SHEN_JIT_MAX_HEAP`, large strings and byte buffers holding much of the limit no longer make the collector run several times more often than the limit requires.
 - `make change-map` cuts long texts at a character boundary, so a report no longer carries part of a UTF-8 character.
+- When type checking hits its limit in a check that a checked file's form runs as it is evaluated, such as `shen.work-through` on a definition read from a string, the error no longer names that file.
+- The `depends` example no longer counts `protect` as a call.
 
 ## [0.17] - 2026-12-12
 
@@ -1083,7 +1089,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - Initial release
 
-[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.17...HEAD
+[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.18...HEAD
+[0.18]: https://github.com/tizoc/shen-jit/compare/v0.17...v0.18
 [0.17]: https://github.com/tizoc/shen-jit/compare/v0.16...v0.17
 [0.16]: https://github.com/tizoc/shen-jit/compare/v0.15...v0.16
 [0.15]: https://github.com/tizoc/shen-jit/compare/v0.14...v0.15

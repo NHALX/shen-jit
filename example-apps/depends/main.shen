@@ -77,7 +77,7 @@
 
 (define special?
   S -> (element? S [define defun let lambda /. if cases cond do freeze trap-error and or where -> <-
-                    package defmacro datatype type function fn]))
+                    package defmacro datatype type function fn protect]))
 
 (define source-forms
   File -> (if (shen-jit.builder?) (read-file File) (closed-forms File)))

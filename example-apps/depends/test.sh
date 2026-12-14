@@ -59,6 +59,13 @@ check macros "demo reaches 6 functions
 echo '(define wrap X -> (:result.ok X))' > "$dir/result.shen"
 check constructor "wrap reaches 1 functions
   result.ok.%make" "$("$dir/depends" --reach wrap "$dir/result.shen")"
+# A struct's field names, which a namespace protects, are not calls.
+cat > "$dir/fields.shen" <<'EOF'
+(shen.x.namespace t (use struct) (import struct defstruct)
+  (defstruct sb (source : string))
+  (define src (:sb source <- S ...) -> S _ -> []))
+EOF
+check fields "" "$("$dir/depends" --reach t.src "$dir/fields.shen" | grep protect)"
 if [ "$mode" = --closed ]; then
     for form in '(package app (append [] []))' '(shen.x.namespace app (externals (append [] [])))'; do
         echo "$form" > "$dir/computed.shen"

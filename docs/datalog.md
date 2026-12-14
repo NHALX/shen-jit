@@ -166,8 +166,10 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
   With a function of your own, such as a flat lattice, a constant or a value for many, for constant propagation, rules that
   add to it run as KL, which calls `F`.
 
-  While its own recursion runs, a rule may still read a tuple that a better one has since replaced, so another relation in the
-  same recursion may hold what follows from it; relations evaluated after it see only the best. `datalog.add` evaluates again
+  While its own recursion runs, a rule reads each tuple that was the best of its key when a round ended, even once a better one
+  has replaced it, so another relation in the same recursion may hold what follows from it; a tuple replaced in the round it
+  came in is never read, so what holds does not depend on the order of facts, rules or atoms. Relations evaluated after it see
+  only the best. `datalog.add` evaluates such a recursion again, as which tuples were the best depends on all the facts, and
   what reads such a relation, once it has changed.
 - **Results** are sets, and the order of rules, atoms and facts does not change them, except under `choice`.
 - **Recursion** can be through several atoms of a rule, as in `(rule (path X Z) <-- (path X Y) (path Y Z))`: each combination
@@ -178,8 +180,8 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
   by trying atoms whose variables both occur elsewhere first. This often avoids multiplying matches at
   the ends of a chain before a selective join in the middle. Explanations keep the written rule order.
 - **Adding facts** with `datalog.add` gives what a run of all of them would. It goes on from what grew where it can, and
-  evaluates again only what negates or aggregates something that changed, or reads what was evaluated again. The database
-  changes, so a value from before the add sees the new tuples too.
+  evaluates again only what negates or aggregates something that changed, a recursion through a relation of one tuple a key,
+  or what reads what was evaluated again. The database changes, so a value from before the add sees the new tuples too.
 - **Removing facts** with `datalog.remove` evaluates again whatever holds a relation that lost a fact, or reads something evaluated
   again, and keeps the rest. That costs about a full run of what it reaches, and nothing for the parts of a program a removal
   does not reach. It removes facts given, not tuples derived: a tuple that still follows from what is left stays.

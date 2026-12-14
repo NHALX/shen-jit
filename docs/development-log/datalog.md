@@ -1303,3 +1303,52 @@ With the development runtime, source-deps shrank from 810,364 to 785,936 bytes.
 The schema alone grew depends by 1,996 bytes because `datalog.explain` could still
 read any definition. Capturing the proof program brought it from the original
 769,724 bytes to 762,392. Clearing the reader caches brought it to 745,288.
+
+## Reading a key's best as rounds end (2026-12-14, Apple M3 Max, against a946fa28)
+
+A review compared `datalog.run` with `datalog.run-naive` over random programs of three base and
+three derived binary relations, each sometimes `min`, `max` or an equivalence: 20 of 1,000
+differed, and v0.16 differed on the same ones. Shrunk, two causes remained.
+
+- **A tuple replaced in the round it came in was read.** A better tuple was added after a worse one
+  of its key in the same round, and the next round read both, as dead tuples stay until the
+  component ends. With `(rule (best 0 V) <-- (seen X) (cand X V))` and `(rule (seen V) <-- (best _ V))`
+  in one recursion, `seen` held 2 when the facts listed `[cand 4 3]` before `[cand 4 2]`, and not
+  the other way round. Now a better tuple replaces in place one that came in the same round,
+  past the position the last merge left in the relation's meta, and appends only after one a round
+  has read. A key decides whether a tuple is new, so the relation's own table takes tuples at the
+  merge, by a kernel over the new range, and an overwrite leaves nothing stale there. A round reads
+  each tuple that was the best when a round ended, which is what the guide already said; the
+  reference now keeps those too, until its stratum ends, and the order no longer matters.
+- **The reference closed equivalences a pair a round,** by their three rules among the others, so a
+  `min` relation over an equivalence kept a value from a partly closed class for a round. The
+  classes close at each merge, so the reference now runs the equivalence rules to a fixed point after
+  each round.
+- **Adds:** which tuples were ever the best depends on all the facts, so a run on the first facts,
+  then an add, could keep what a run of all of them never had, as `[k 2]` best before the add and
+  `[k 3]` with it. `datalog.add` now evaluates again a recursion through a relation of one tuple a
+  key. Adding one edge at a time to the shortest paths below went from 2.2 to 23 ms an add, a run
+  of the component, as a removal costs; without it, generated programs differed in 2 of 300.
+
+Shortest and widest paths over 20,000 nodes and 200,000 edges, three runs each, alternating builds:
+
+| ms | Before | After |
+| --- | ---: | ---: |
+| `dist`, `min` | 45–48 | 37–40 |
+| `widest`, `max` | 110–113 | 79–88 |
+
+`dist` made 96,669 derivations instead of 107,439, as tuples overwritten within a round derive
+nothing the next.
+
+- **Rejected: compacting at each merge.** Making the relation again from its keys after any round
+  that replaced a tuple, as the component's end does, matched the reference without stale tuples,
+  but cost a pass over the relation a round: `dist` went from 45 to 70 ms and `widest` from 110 to
+  146.
+- **Not done: adds from what grew for monotone uses,** as `dist` is, where a stale value derives only
+  what is refused. Telling them apart needs an analysis of how each rule uses the value.
+- **Checked:** 5,000 random programs of the review's kind, no difference in runs, fixed plans,
+  adds, adds after removals or removals; `make test-datalog`, and `make test-closed`, whose closed
+  program has a lattice. `tests/datalog-generate.shen` now makes chains of three to five binary
+  atoms, which reach the chain planning above in 13 of 300 programs where none did, and, for
+  `tests/datalog.shen` only, `min` and `max` relations, which take part in a recursion in 49. With the
+  evaluator before, the new tests fail 17 checks.

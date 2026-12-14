@@ -715,8 +715,8 @@
           Tables (map (/. R [(hd R)]) Relations)
           Closure (mapcan (function equivalence-rules) (nth 8 Program))
           _ (set *naive-keyed* (nth 9 Program))
-       [naive Name (naive-strata 0 (highest Strata 0) (append Rules Closure) Strata
-                                        (naive-add-all Facts Tables))]))
+       [naive Name (naive-strata 0 (highest Strata 0) Rules Closure Strata
+                                        (naive-loop Closure [] (naive-add-all Facts Tables Tables)))]))
 
 \\ What an equivalence is, as rules: reflexive, symmetric and transitive.
 (define equivalence-rules
@@ -724,13 +724,23 @@
         [[R [var "Y"] [var "X"]] [[R [var "X"] [var "Y"]]]]
         [[R [var "X"] [var "Z"]] [[R [var "X"] [var "Y"]] [R [var "Y"] [var "Z"]]]]])
 
-\\ Each stratum's rules to a fixed point, lowest first, so that what one negates is complete.
+\\ Each stratum's rules to a fixed point, lowest first, so that what one negates is complete, and
+\\ then each relation of one tuple a key keeps only its best.
 (define naive-strata
-  K Top Rules Strata Tables
+  K Top Rules Closure Strata Tables
   -> (if (> K Top)
          Tables
-         (naive-strata (+ K 1) Top Rules Strata
-           (naive-loop (in-stratum K Rules Strata) Tables))))
+         (naive-strata (+ K 1) Top Rules Closure Strata
+           (map (function naive-best) (naive-loop (in-stratum K Rules Strata) Closure Tables)))))
+
+(define naive-best
+  [Rel | Tuples] -> (if (empty? (assoc Rel (value *naive-keyed*))) [Rel | Tuples] [Rel | (first-of-keys Tuples [])]))
+
+(define first-of-keys
+  [] _ -> []
+  [T | Ts] Seen -> (if (element? (key-of T) Seen)
+                       (first-of-keys Ts Seen)
+                       [T | (first-of-keys Ts [(key-of T) | Seen])]))
 
 (define in-stratum
   _ [] _ -> []
@@ -747,24 +757,25 @@
   N [X | Xs] -> (if (= N 1) X (nth (- N 1) Xs)))
 
 (define naive-add
-  [Rel | Values] [[Rel | Tuples] | Tables]
+  [Rel | Values] [[Rel | Tuples] | Tables] Before
   -> (let Mode (assoc Rel (value *naive-keyed*))
        (cases (element? Values Tuples) [[Rel | Tuples] | Tables]
               (empty? Mode) [[Rel Values | Tuples] | Tables]
-              true [[Rel | (keep-best (tl Mode) Values Tuples)] | Tables]))
-  Fact [Table | Tables] -> [Table | (naive-add Fact Tables)])
+              true [[Rel | (keep-best (tl Mode) Values Tuples (tl (assoc Rel Before)))] | Tables]))
+  Fact [Table | Tables] Before -> [Table | (naive-add Fact Tables Before)])
 
-\\ A relation of one tuple a key: the new tuple in place of its key's, if it is better, or beside
-\\ the others if its key has none.
+\\ A relation of one tuple a key: the first tuple of a key is its best, which a better one replaces,
+\\ in place if it came in this round, else in front of it, as a tuple that was the best when a
+\\ round ended is read until its stratum ends.
 (set *naive-keyed* [])
 
 (define keep-best
-  Mode Values [] -> [Values]
-  Mode Values [T | Ts] -> (if (= (key-of Values) (key-of T))
-                              (if (better? Mode (hd (reverse Values)) (hd (reverse T)))
-                                  [(kept Mode Values T) | Ts]
-                                  [T | Ts])
-                              [T | (keep-best Mode Values Ts)]))
+  Mode Values [] _ -> [Values]
+  Mode Values [T | Ts] Before
+  -> (cases (not (= (key-of Values) (key-of T))) [T | (keep-best Mode Values Ts Before)]
+            (not (better? Mode (hd (reverse Values)) (hd (reverse T)))) [T | Ts]
+            (element? T Before) [(kept Mode Values T) T | Ts]
+            true [(kept Mode Values T) | Ts]))
 
 \\ What a key keeps of a better value: a lattice the bound of both.
 (define kept
@@ -781,12 +792,19 @@
   choice _ _ -> false)
 
 (define naive-add-all
-  [] Tables -> Tables
-  [F | Fs] Tables -> (naive-add-all Fs (naive-add F Tables)))
+  [] Tables _ -> Tables
+  [F | Fs] Tables Before -> (naive-add-all Fs (naive-add F Tables Before) Before))
 
+\\ Rounds of the rules until one adds nothing. After each, every equivalence is closed, by its
+\\ rules to a fixed point, as a merge closes its classes: a round reads all that follows from the
+\\ pairs it has, which matters to a relation of one tuple a key that reads it.
 (define naive-loop
-  Rules Tables -> (let Next (naive-add-all (naive-round Rules Tables []) Tables)
-                    (if (= Next Tables) Tables (naive-loop Rules Next))))
+  Rules Closure Tables -> (let Next (naive-close Closure (naive-add-all (naive-round Rules Tables []) Tables Tables))
+                            (if (= Next Tables) Tables (naive-loop Rules Closure Next))))
+
+(define naive-close
+  [] Tables -> Tables
+  Closure Tables -> (naive-loop Closure [] Tables))
 
 (define naive-round
   [] _ Acc -> Acc
@@ -1394,9 +1412,13 @@
 (define insert-code
   N -> (table-code (kernel-name "datalog.k.insert." N []) N 1 0 2))
 
-\\ Add a tuple to a relation of one tuple a key, as datalog.insert-kernel adds one, if its key has
-\\ no tuple, or if it is better than the one it has: then the key's entry in the table at KTab moves
-\\ to it, and the other stays where it is, dead. Mode is min, max or choice.
+\\ Add a tuple to a relation of one tuple a key, if its key has no tuple, or if it is better than the
+\\ one it has: 1 if it changed, 0 if not, 2 if there is no room. A better tuple replaces one that came
+\\ in this round, at or after the position at 32 in Meta, in place, so that no round reads what it
+\\ was; it goes after one that came earlier, and the key's entry in the table at KTab moves to it,
+\\ the other staying where it is, which rounds still read until its component ends. A key decides
+\\ whether a tuple is new, so its tuples go into the relation's own table when merged, by
+\\ datalog.keyed-table-kernel. Mode is min, max, choice or replace.
 (define keyed-insert-kernel
   N Mode -> (kernel (kernel-name (cn "datalog.k.keyed-" (cn (str Mode) ".")) N [])
               (freeze (keyed-insert-code N Mode))))
@@ -1406,6 +1428,7 @@
   -> (let Cols (map (function column-parameter) (upto 1 N))
           Keys (reverse (tl (reverse Cols)))
           Last (* 4 (- N 1))
+          Value (hd (reverse Cols))
        (shen-jit.assemble (kernel-name (cn "datalog.k.keyed-" (cn (str Mode) ".")) N [])
          [(protect Table) (protect Tuples) (protect Meta) (protect KTab) | Cols]
          (append (hash-setup)
@@ -1418,27 +1441,42 @@
               [word (protect E) [u64 (protect KTab) [shift-left (protect Ki) 3]]]
               [when [= (protect E) 0] [exit probe]]
               [when [= [shift-right (protect E) 32] (protect Kfp)]
-                [word (protect P) [* [- [bit-and (protect E) 4294967295] 1] (stride N)]]
+                [word (protect At) [- [bit-and (protect E) 4294967295] 1]]
+                [word (protect P) [* (protect At) (stride N)]]
                 [when [and | (same-columns Keys 0)]
-                  | (keyed-check Mode (hd (reverse Cols)) [s32 (protect Tuples) [+ (protect P) Last]] [return-word 0] [exit probe])]]
+                  | (keyed-check Mode Value [s32 (protect Tuples) [+ (protect P) Last]] [return-word 0]
+                      [do [when [>= (protect At) [u64 (protect Meta) 32]]
+                            [u32! (protect Tuples) [+ (protect P) Last] Value]
+                            [return-word 1]]
+                          [exit probe]])]]
               [word (protect Ki) [bit-and [+ (protect Ki) 1] (protect Mask)]]]
-            [word (protect Fp) [shift-right (hash-form Cols) 32]]
-            [word (protect I) [bit-and (protect Fp) (protect Mask)]]
-            [while true
-              [word (protect Off) [shift-left (protect I) 3]]
-              [word (protect E) [u64 (protect Table) (protect Off)]]
-              [when [= (protect E) 0]
-                [unless [< (protect Count) [u64 (protect Meta) 16]] [return-word 2]]
-                [u64! (protect Table) (protect Off) [bit-or [shift-left (protect Fp) 32] [+ (protect Count) 1]]]
-                [word (protect P) [* (protect Count) (stride N)]]
-                [do | (store-columns Cols 0)]
-                [u64! (protect Meta) 0 [+ (protect Count) 1]]
-                [u64! (protect KTab) [shift-left (protect Ki) 3] [bit-or [shift-left (protect Kfp) 32] [+ (protect Count) 1]]]
-                [return-word 1]]
-              [when [= [shift-right (protect E) 32] (protect Fp)]
-                [word (protect P) [* [- [bit-and (protect E) 4294967295] 1] (stride N)]]
-                [when [and | (same-columns Cols 0)] [return-word 0]]]
-              [word (protect I) [bit-and [+ (protect I) 1] (protect Mask)]]]]))))
+            [unless [< (protect Count) [u64 (protect Meta) 16]] [return-word 2]]
+            [word (protect P) [* (protect Count) (stride N)]]
+            [do | (store-columns Cols 0)]
+            [u64! (protect Meta) 0 [+ (protect Count) 1]]
+            [u64! (protect KTab) [shift-left (protect Ki) 3] [bit-or [shift-left (protect Kfp) 32] [+ (protect Count) 1]]]
+            [return-word 1]]))))
+
+\\ The tuples From up to To of a relation of one tuple a key into its own table, at a merge.
+(define keyed-table-kernel
+  N -> (kernel (kernel-name "datalog.k.keyed-table." N [])
+         (freeze (keyed-table-code N))))
+
+(define keyed-table-code
+  N -> (shen-jit.assemble (kernel-name "datalog.k.keyed-table." N [])
+         [(protect Table) (protect Tuples) (protect Mask) (protect From) (protect To)]
+         (append (hash-setup)
+           [[for (protect Pos) (protect From) (protect To)
+              [word (protect Base) [* (protect Pos) (stride N)]]
+              [word (protect Fp) [shift-right (hash-form (tuple-columns (key-offsets (upto 1 N)) (protect Base))) 32]]
+              [word (protect I) [bit-and (protect Fp) (protect Mask)]]
+              [while probe true
+                [word (protect Off) [shift-left (protect I) 3]]
+                [when [= [u64 (protect Table) (protect Off)] 0]
+                  [u64! (protect Table) (protect Off) [bit-or [shift-left (protect Fp) 32] [+ (protect Pos) 1]]]
+                  [exit probe]]
+                [word (protect I) [bit-and [+ (protect I) 1] (protect Mask)]]]]
+            [return-word 0]])))
 
 \\ Statements for a key that has a tuple: Refuse, which leaves it as it is, unless the new value is
 \\ better, and then Go on to add it. Under choice no value is better.
@@ -1597,7 +1635,7 @@
   -> (let Room (+ 10 (shen-jit.shift-left 1 (if (> Arity 6) 6 Arity)))
           R (absvector Room)
           Stride (stride Arity)
-          Meta (shen-jit.bytes 32)
+          Meta (shen-jit.bytes 40)
           _ (shen-jit.s64! Meta 8 15)
           _ (shen-jit.s64! Meta 16 8)
           _ (address-> R 0 Room)
@@ -2827,15 +2865,16 @@
   -> (native-keyed-probe Slot Stride Values Again
        (/. Old Keep Add (keyed-check Mode (hd (reverse Values)) [shift-right-signed [shift-left Old 32] 32] Keep Add))))
 
-\\ The probe of the table by key, then the insert. Check gives the statements for a key that has a
-\\ tuple, given the word of its value and two exits: Keep leaves the tuple as it is, and Add goes on
-\\ to add the new one.
+\\ The probe of the table by key, then the insert, as datalog.keyed-insert-kernel does. Check gives
+\\ the statements for a key that has a tuple, given the word of its value and two exits: Keep leaves
+\\ the tuple as it is, and Add goes on to add the new one.
 (define native-keyed-probe
   Slot Stride Values Again Check
   -> (let Tuples (tuples-param Slot)
           KTab (param (word-name "Ktab" Slot) [<-address (record-form Slot) 8])
           Meta (param (word-name "Meta" Slot) [<-address (record-form Slot) 4])
           Keys (reverse (tl (reverse Values)))
+          Last (* 4 (length Keys))
           Block (native-label "keyed")
           Probe (native-label "probe")
        [[block Block
@@ -2845,13 +2884,23 @@
             [word (protect E) [u64 KTab [shift-left (protect Ki) 3]]]
             [when [= (protect E) 0] [exit Probe]]
             [when [= [shift-right (protect E) 32] (protect Kfp)]
-              [word (protect Pe) [* [- [bit-and (protect E) (mask)] 1] Stride]]
+              [word (protect At) [- [bit-and (protect E) (mask)] 1]]
+              [word (protect Pe) [* (protect At) Stride]]
               [when [and | (equal-columns Tuples (protect Pe) Keys 1)]
-                | (Check [u32 Tuples [+ (protect Pe) (* 4 (length Keys))]] [exit Block] [exit Probe])]]
+                | (Check [u32 Tuples [+ (protect Pe) Last]] [exit Block]
+                    [do [when [>= (protect At) [u64 Meta 32]]
+                          [u64! Meta 24 [+ [u64 Meta 24] 1]]
+                          [u32! Tuples [+ (protect Pe) Last] (hd (reverse Values))]
+                          [exit Block]]
+                        [exit Probe]])]]
             [word (protect Ki) [bit-and [+ (protect Ki) 1] [u64 Meta 8]]]]
-          | (native-store Slot Stride Values Again (native-label "insert")
-              [[u64! KTab [shift-left (protect Ki) 3] [bit-or [shift-left (protect Kfp) 32] [+ (protect E) 1]]]]
-              [])]]))
+          [u64! Meta 24 [+ [u64 Meta 24] 1]]
+          [word (protect E) [u64 Meta 0]]
+          [unless [< (protect E) [u64 Meta 16]] [return-word Again]]
+          [word (protect Pe) [* (protect E) Stride]]
+          [do | (store-values Tuples Values 0)]
+          [u64! Meta 0 [+ (protect E) 1]]
+          [u64! KTab [shift-left (protect Ki) 3] [bit-or [shift-left (protect Kfp) 32] [+ (protect E) 1]]]]]))
 
 \\ What a kernel with no room returns: where to start again from, plus one.
 (define again-code
@@ -3037,10 +3086,25 @@
                     (do (set *merges* (+ 1 (value *merges*)))
                         (address-> Rec 9 [[(value *merges*) | From] | (<-address Rec 9)]))
                     skip)
+              _ (if (shen-jit.bytes? (<-address Rec 8)) (keyed-merge Rec From To) skip)
               _ (index-all (<-address Rec 1) Rec From To)
               _ (address-> Rec 5 From)
               _ (address-> Rec 6 To)
            (> To From)))
+
+\\ A relation of one tuple a key: what came since its last merge into its own table, and the round
+\\ that starts now replaces in place only what it adds.
+(define keyed-merge
+  Rec From To -> (do ((keyed-table-function (/ (<-address Rec 7) 4)) Rec From To)
+                     (shen-jit.s64! (<-address Rec 4) 32 To)))
+
+(define keyed-table-function
+  N -> (let Name (intern (cn "datalog.keyed-table." (str N)))
+            F (prepared (value *kernels*) Name)
+         (if (and (= F []) (shen-jit.builder?))
+             (made (value *kernels*) Name [r f t]
+               [(keyed-table-kernel N) [<-address r 3] [<-address r 2] [shen-jit.u32 [<-address r 4] 8] f t])
+             F)))
 
 \\ An equivalence keeps classes, not pairs. Rules add pairs to its own storage as to any relation's,
 \\ an inbox, which each merge empties into a union-find: for each value, its class's cell, which holds
@@ -3612,6 +3676,7 @@
                    [[0 | 0] | (reverse (<-address Rec 9))] [])
           _ (address-> New 6 (count-of New))
           _ (address-> New 9 Merges)
+          _ (keyed-merge New 0 (count-of New))
           _ (shen-jit.s64! (<-address New 4) 24 (shen-jit.s64 (<-address Rec 4) 24))
        (address-> S Slot New)))
 
@@ -3952,8 +4017,10 @@
 \\ what is past its mark; one that negates or aggregates a relation that changed, or reads one
 \\ that was evaluated again or that keeps one tuple a key and grew, as a better tuple replaces one,
 \\ could lose tuples, so it is emptied to its facts and evaluated again, as is one that reads an
-\\ equivalence that grew, whose new pairs since the mark its classes no longer tell; one that reads
-\\ nothing that changed stays as it is. The database changes in place.
+\\ equivalence that grew, whose new pairs since the mark its classes no longer tell, or a recursion
+\\ through a relation of one tuple a key, which reads each tuple that was the best of its key when a
+\\ round ended, and which tuples were depends on all the facts; one that reads nothing that changed
+\\ stays as it is. The database changes in place.
 
 (define add
   [parts | _] _ -> (only-parts)
@@ -4013,8 +4080,10 @@
           Changed (union Grown Again)
           Complete (all-complete In)
           Positive (difference (all-positive In) C)
+          Program (datalog.program (hd Run))
+          KeyedRecursion (and (cons? Variants) (cons? (keep-in C (map (function hd) (nth 9 Program)))))
           Kind (cases (or (cons? (keep-in Complete Changed)) (cons? (keep-in Positive Again))) again
-                      (cons? (keep-in (union Positive C) Grown)) grow
+                      (cons? (keep-in (union Positive C) Grown)) (if KeyedRecursion again grow)
                       true same)
           More (cases (= Kind again) (datalog.again [C First Variants] Run Facts Rounds)
                       (= Kind grow) (grow-component [C First Variants] In Run Marks Grown Rounds)
@@ -4022,7 +4091,6 @@
           S (nth 4 Run)
           Relations (hd (tl Run))
           Grew (keep-in C (grown Relations S Marks 1))
-          Program (datalog.program (hd Run))
           Keyed (keep-in C (append (nth 8 Program) (map (function hd) (nth 9 Program))))
        (add-components Cs Rules Run Marks Facts
          (if (= Kind grow) (union Grew Grown) Grown)
@@ -4957,7 +5025,7 @@
   -> (let N (length Types)
           Mode (assoc Rel Keyed)
           _ (if (> N 0) (finder N) skip)
-          _ (if (empty? Mode) skip (do (key-finder N) (keyed-closure N (tl Mode))))
+          _ (if (empty? Mode) skip (do (key-finder N) (keyed-table-function N) (keyed-closure N (tl Mode))))
           _ (if (element? Rel Equivalences) (do (key-finder-5) (index-function 5 [1])) skip)
        (prepare-relations Rs Keyed Equivalences)))
 

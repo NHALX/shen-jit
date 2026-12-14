@@ -188,7 +188,37 @@
   [[= [var "G"] _] | _] -> true
   [_ | Ls] -> (dtg.binds-g? Ls))
 
+\* Now and then a chain of three to five binary atoms, R1(V0 V1) R2(V1 V2) ..., in some order, and
+   nothing else, which the planner orders by the variables they share; otherwise atoms of any
+   relations and conditions on what they bind. *\
 (define dtg.rule
+  Relations -> (let Chain (if (= 0 (dtg.random 4)) (dtg.links (dtg.binary Relations) any 0 (+ 3 (dtg.random 3))) [])
+                 (if (>= (length Chain) 3)
+                     [(dtg.head (dtg.choose Relations) (dtg.body-bound Chain Relations [])) (dtg.shuffle Chain)]
+                     (dtg.general-rule Relations))))
+
+(define dtg.binary
+  [] -> []
+  [[Rel A B] | Rs] -> [[Rel A B] | (dtg.binary Rs)]
+  [_ | Rs] -> (dtg.binary Rs))
+
+\* Links from I up to N, each of a relation whose first column has the type of the last one's second. *\
+(define dtg.links
+  _ _ N N -> []
+  Binary Type I N -> (let Next (dtg.from Binary Type)
+                       (if (empty? Next)
+                           []
+                           (let R (dtg.choose Next)
+                             [[(hd R) [var (cn "V" (str I))] [var (cn "V" (str (+ I 1)))]]
+                              | (dtg.links Binary (hd (tl (tl R))) (+ I 1) N)]))))
+
+(define dtg.from
+  [] _ -> []
+  [R | Rs] any -> [R | (dtg.from Rs any)]
+  [[Rel Type B] | Rs] Type -> [[Rel Type B] | (dtg.from Rs Type)]
+  [_ | Rs] Type -> (dtg.from Rs Type))
+
+(define dtg.general-rule
   Relations
   -> (let Atoms (dtg.times (+ 1 (dtg.random 3)) (freeze (dtg.atom (dtg.choose Relations))))
           Atomic (dtg.body-bound Atoms Relations [])
@@ -249,20 +279,35 @@
   Relations Rules -> (append [[type pair [pr symbol integer] [one symbol]] | (map (function dtg.declare) Relations)]
                              (dtg.rule-items Rules)))
 
-\* A relation of two columns of one type is sometimes an equivalence: the last program's are here. *\
+\* A relation of two columns of one type is sometimes an equivalence, and one of a key and an
+   integer, when dtg.*keyed* is true, one tuple a key, min or max: the last program's are here.
+   SWI-Prolog has no such relations, so only tests/datalog.shen asks for them. *\
 (set dtg.*equivalences* [])
+(set dtg.*keyed* false)
+(set dtg.*keys* [])
 
 (define dtg.declare
-  R -> (if (element? (hd R) (value dtg.*equivalences*)) [relation (hd R) (tl R) equivalence] [relation (hd R) (tl R)]))
+  R -> (let Mode (assoc (hd R) (value dtg.*keys*))
+         (cases (element? (hd R) (value dtg.*equivalences*)) [relation (hd R) (tl R) equivalence]
+                (cons? Mode) [relation (hd R) (tl R) (tl Mode)]
+                true [relation (hd R) (tl R)])))
 
 (define dtg.equivalences
   [] -> []
   [[Rel A A] | Rs] -> [Rel | (dtg.equivalences Rs)] where (= 0 (dtg.random 3))
   [_ | Rs] -> (dtg.equivalences Rs))
 
+(define dtg.keys
+  [] -> []
+  [[Rel | Types] | Rs] -> [[Rel | (dtg.choose [min max])] | (dtg.keys Rs)]
+                          where (and (> (length Types) 1) (= integer (hd (reverse Types)))
+                                     (not (element? Rel (value dtg.*equivalences*))) (= 0 (dtg.random 2)))
+  [_ | Rs] -> (dtg.keys Rs))
+
 (define dtg.program
   -> (let Relations (dtg.map (function dtg.relation) (dtg.upto (+ 2 (dtg.random 3))))
           _ (set dtg.*equivalences* (dtg.equivalences Relations))
+          _ (set dtg.*keys* (if (value dtg.*keyed*) (dtg.keys Relations) []))
           Rules (dtg.stratified Relations (dtg.times (+ 1 (dtg.random 5)) (freeze (dtg.rule Relations))))
           Facts (dtg.times (dtg.random 25) (freeze (dtg.fact (dtg.choose Relations))))
        [Relations Rules Facts]))

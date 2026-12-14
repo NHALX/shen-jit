@@ -1142,6 +1142,31 @@
                    [(datalog.run dt.paths Facts) (dt.run-kl dt.paths Facts) (dt.run-added dt.paths Facts) (dt.run-readded dt.paths Facts)])
          (dt.random-paths (- K 1))))
 (dt.random-paths 30)
+
+\* Within its own recursion, a relation of one tuple a key is read as the reference keeps it, the
+   best of each key as a round ends: a tuple replaced in the round it came in has no consequences,
+   whichever order the facts came in, nor one replaced by the facts an add brings. Here the value
+   of the greatest is used as a join variable, so what follows from a lesser one is not refused. *\
+(defdatalog dt.greatest-seen
+  (relation start [integer])
+  (relation cand [integer integer])
+  (relation best [integer integer] max)
+  (relation seen [integer])
+  (rule (seen X) <-- (start X))
+  (rule (best 0 V) <-- (seen X) (cand X V))
+  (rule (seen V) <-- (best _ V)))
+(dt.same "the greatest in its recursion" [[start 4] [cand 4 2] [cand 4 3]] dt.greatest-seen seen [[3] [4]])
+(dt.same "the greatest in its recursion, other order" [[start 4] [cand 4 3] [cand 4 2]] dt.greatest-seen seen [[3] [4]])
+\* Each round of the reference reads every pair of an equivalence that follows from those it has,
+   as the classes do, and so it keeps (d 3 1) at once, not (d 3 2) for a round first. *\
+(defdatalog dt.least-of-class
+  (relation same [integer integer] equivalence)
+  (relation e2 [integer integer])
+  (relation e3 [integer integer])
+  (relation d [integer integer] min)
+  (rule (d D A) <-- (d 3 D) (e3 A _))
+  (rule (d D A) <-- (same A _) (e2 _ D)))
+(dt.same "the least of a class" [[e2 2 3] [same 2 4] [e3 2 2] [same 3 1]] dt.least-of-class d [[1 2] [3 1]])
 (defdatalog dt.signs
   (relation v [symbol integer])
   (relation low [symbol integer] min)
@@ -1604,6 +1629,7 @@
             _ (dt.check (make-string "generated ~A explained" N) Unproved [])
          (dt.generated (- N 1))))
 
+(set dtg.*keyed* true)
 (dt.generated 300)
 
 (output "~A checks, ~A failed~%" (value dt.*checks*) (value dt.*failures*))

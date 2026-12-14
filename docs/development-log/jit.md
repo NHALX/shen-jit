@@ -462,6 +462,67 @@ guards, source locations and saved images, before adding a second
 definition comparison to the loader. None of these trials reclaims a
 changed definition still reachable from an old closure or a running frame.
 
+**Sharing constants and bytecode on identical reloads** (2026-12-14).
+Compared the fixed-address stack runtime with three disposable builds on
+an M3 Max running macOS and a Ryzen 5 5600X running Linux in Hyper-V.
+The loader compared the incoming definition with the current binding
+after checking and packing the instructions. It required the same name,
+arity, frame, packed bytes and constant values by identity. It excluded
+nested code, guest calls, inline marks and inline guard tests. No cache
+or search through older definitions.
+
+The first build reused only the native entry. The second also gave back
+the temporary constant range and used the previous definition's permanent
+slots and packed bytecode. Each install still made a fresh closure and
+went through normal redefinition. A distinct inline body got its own code
+header. With the same inline value, including two absent bodies, the new
+closure could point to the previous code object. The third build allowed
+matching callers to share data while compiling fresh native code for them.
+
+Median process CPU in milliseconds over seven shuffled runs. The triples
+give baseline, native entry alone and entry with shared data.
+
+| Workload | M3 Max | Ryzen |
+| --- | ---: | ---: |
+| 100 reloads of 100 additions, calling all after each load | 61.8 / 46.1 / 43.8 | 74.9 / 57.8 / 55.8 |
+| Same, alternating a change to 10 additions | 61.0 / 48.1 / 46.7 | 76.2 / 61.2 / 59.5 |
+| 30,000 installs and calls of `(+ (* (+ (* X 9) 4) 6) 2)` via eval-kl | 185 / 67 / 65 | 244 / 90 / 86 |
+| 30,000 direct installs of addition without an inline body | 64.8 / 16.5 / 13.6 | 75.1 / 19.8 / 16.2 |
+| 30,000 additions changing the constant every time | 89.6 / 90.5 / 90.9 | 114 / 115 / 115 |
+| 30 million tail steps after three identical installs | 24.3 / 24.2 / 24.2 | 20.8 / 20.4 / 20.5 |
+
+Retained counts after explicit trim agreed across machines. Native reuse
+alone left the baseline counts. Sharing data gave the following totals,
+including startup.
+
+| Workload | Constant slots | Program objects (KiB) |
+| --- | ---: | ---: |
+| Identical file | 22,370 → 12,505 | 3,199 → 3,044 |
+| Ten changes per load | 22,372 → 13,462 | 3,199 → 3,060 |
+| Arithmetic via eval-kl | 132,356 → 12,404 | 6,084 → 4,912 |
+| Direct installs | 42,270 → 12,403 | 4,444 → 1,631 |
+
+For the identical file, compiled bodies fell from 10,258 to 358 and
+the saved image from 3,972,216 to 3,774,332 bytes. For the arithmetic
+case peak RSS fell from 72.7 to 41.7 MiB on arm64 and 74.5 to 41.6 MiB
+on the Ryzen. Old closures and distinct inline lists still accumulate.
+
+Reloading the first 22 definitions of `tests/bench/numeric.shen` through
+`spectral` 100 times and calling `mat.at` and `mand.iter` saved only
+5 KiB of program objects and 198 slots. Sharing data for callers too
+saved 88 KiB and 3,038 slots against baseline, with little change in CPU
+or peak RSS. Changing every constant saved nothing. The macOS kernel,
+typed, Datalog load and closed depends build medians were within 2% of
+baseline after warmup. Small differences under load are inconclusive.
+
+Both data-sharing trials passed all 1,402 KLambda cases under GC stress
+on both machines. Checked distinct closures, inline bodies and strings,
+old closures across a changed definition, nested functions, a caller
+after its callee changed, error backtraces, image reload and a closed
+executable built from a saved image. The narrower version looks useful
+for repeated installation of unchanged definitions. It leaves general
+reclamation of obsolete definitions open.
+
 **Backtrace data and patches owned by each body** (2026-12-14).
 Compared with the global call-site table and patch array on an M3 Max running macOS and a Ryzen 5 5600X
 running Linux in Hyper-V. Temporary expressions and installed definitions

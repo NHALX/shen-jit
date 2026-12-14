@@ -674,3 +674,43 @@ hooks and 64.90 ms with disabled hooks. For the port the medians were
 each site costs time. Keep expression tracking separate for now.
 A build-time choice that erases the checks in the ordinary lowerer
 would avoid that cost without maintaining a second lowerer.
+
+### What lowering costs in a whole load (2026-12-14, macOS arm64)
+
+Timed the outermost `shen-jit.lower.toplevel` on entry and exit,
+including exceptional exits, with a monotonic clock in a separate
+scratch runtime. The interval includes calls into the JIT and collector
+during lowering and a small timer cost. The timer returned to depth
+zero on each run. Divide its median across seven processes by the
+ordinary whole-process median. The kernel, extension, StLib without Tk
+and contract jobs use the independent benchmark drivers and checks.
+The two module jobs load the descriptor and evaluate 1.
+
+Each workload ran in 41 fresh-process rounds with varying order. The
+last two columns are median paired wall-time changes from the unmodified
+executable with 95% bootstrap intervals. None of the timed comparison
+binaries contains the timer.
+
+| Workload | Whole ms | Lower ms | Share | Global off | Erased at build time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Datalog | 70.21 | 21.83 | 31.1% | +0.96% [+0.19, +2.59] | −0.09% [−0.60, +0.73] |
+| Typed loops | 18.30 | 5.13 | 28.0% | +1.72% [+0.86, +2.46] | −0.29% [−0.90, +0.22] |
+| Kernel suite | 159.58 | 32.33 | 20.3% | +0.41% [−0.55, +1.22] | +0.08% [−0.61, +1.28] |
+| Extension tests | 27.47 | 7.74 | 28.2% | +1.17% [−0.05, +1.89] | −0.06% [−0.75, +0.42] |
+| StLib install | 51.52 | 11.28 | 21.9% | +0.08% [−0.46, +0.80] | +0.13% [−0.93, +0.86] |
+| Contract examples | 15.08 | 4.55 | 30.1% | +2.09% [+1.04, +3.31] | −0.46% [−1.19, +0.88] |
+
+Scaling the warm 0.74–1.32% lowering changes by those shares predicts
+roughly 0.15–0.41% of a load. Several cold loads cost more. The warm
+tests skip first compilation of the hooked functions and use different
+inputs. The measurements do not isolate the reason. A second contract
+sample also found a slowdown (+2.95%, interval +1.48% to +3.34%).
+
+The build-time experiment used the same hooked KLambda input. Before
+stage 0, replace each guarded hook with the original result expression
+and remove the temporary instruction-count bindings. The result matched
+all 405 parsed definitions. The lowerer bytecode, full image and complete
+development executable compared byte for byte equal to ordinary. The
+last column thus measures timing noise. Prefer build-time removal in a
+single source if expression mapping resumes. No hooks or transformation
+pass were added to the ordinary build.

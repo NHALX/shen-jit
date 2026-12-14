@@ -1,0 +1,8 @@
+(shen.x.launcher.quiet-load "tools/type-study/read.shen")
+(shen.x.launcher.quiet-load "tools/type-study/type.shen")
+(shen.for-each (fn eval-kl) (read-from-string-unprocessed (read-file-as-string "build/checker.kl")))
+(set source-type.signatures (value shen.*sigf*))
+(set source-type.declarations (shen.dict 64))
+(set study.table (shen.dict 16))
+(set study.file "")
+(set study.lines [])

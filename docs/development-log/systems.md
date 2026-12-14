@@ -564,3 +564,73 @@ With file tracking enabled the private closure captures the installed
 procedure as the origin key. It survives collection and an in-flight
 untrack or replacement. The wrapper itself stays out of the trace.
 Record a new path only after installation succeeds.
+
+## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
+
+The experiment in `tools/type-study` checks and runs a typed file. It
+generates 27 KLambda definitions under fresh names. Four read bytes and
+tokens, seven process applications and macros, ten follow the checker's
+proofs, three connect the port's checker and evaluation loop, and three handle
+checked loading, declarations and unwinding.
+
+That is 20 kernel definitions and seven from the port. All 405 lowerer
+definitions, the native runtime and the ordinary image stay untouched.
+The checker appends the file, line, byte column, half-open byte range
+and any supported explanation to the message passed to `simple-error`.
+The existing launcher prints it. This means a trap sees the augmented
+message and the launcher may show cleanup frames. The experiment has
+no module or namespace integration and no runtime expression backtraces.
+
+From a checkout with the kernel and bootstrap installed, run
+
+```sh
+make -j4 build/shen-jit
+build/shen-jit script tools/type-study/build.shen .deps/kernel/klambda
+build/shen-jit --save build/study.img script tools/type-study/image.shen
+python3 tools/type-study/test.py
+SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -e '(study.load "example.shen")'
+```
+
+The tests selected the written occurrence in 27 failures, including
+repeated calls, UTF-8 strings, rules, guards, patterns, macro expansions
+and forward declarations. The 24 single-form checks also compared the
+underlying checker outcomes, inference and gensym deltas. Only present
+an explanation when the evidence agrees. A custom datatype can give
+the same literal several types.
+
+The proof edges use the expression operand with binders numbered in
+definition order. The build checks the digest of the printed normalized
+body and arity for each of the ten proof functions. Printing first avoids
+the runtime's 256-node hash budget for lists. Renumbering generated
+variables throughout the checker passed. Changing an inference operation
+failed and named the function. For a kernel update, review changed
+proofs, argument positions, continuation edges and digest entries in
+`proof.shen`. Check reader shapes and port overrides against the occurrence
+tests too. Those functions have no digest guard in this experiment.
+
+The image grew from 1,386,284 to 1,522,800 bytes (+136,516, 9.85%).
+These are image sizes alone. In 41 alternating runs, 20,000 checks of
+a previously read numeric definition with an equality test and two
+branches took 59.76 ms median CPU time in the ordinary image, 59.72 ms
+using the ordinary checker in the study image and 62.02 ms with proof
+tracking. Paired median changes were −0.43% (95% bootstrap interval
+−0.96% to +0.54%) and +4.35% (+3.59% to +5.09%). This isolates checking
+and excludes reading, indexing and reporting.
+
+### Disabled hooks in the lowerer
+
+In a separate scratch build, put a global test in the generated KLambda
+of 18 lowerer functions before stage 0. Use the existing false spy
+global as a stand-in for the switch. Bind a result once, then test the
+global before dispatching a hook for normalization, rewrites, marks,
+emission or the final instruction. Save the pre-emission instruction
+count where the hook needs it. The experiment measures only the off path.
+
+Lower each already parsed file ten times after two warmups. Across 41
+alternating pairs the lowerer itself took 64.15 ms of CPU time without
+hooks and 64.90 ms with disabled hooks. For the port the medians were
+23.08 and 23.28 ms. Paired changes were +1.32% (95% bootstrap interval
++0.94% to +2.05%) and +0.74% (+0.29% to +1.24%). A global guard at
+each site costs time. Keep expression tracking separate for now.
+A build-time choice that erases the checks in the ordinary lowerer
+would avoid that cost without maintaining a second lowerer.

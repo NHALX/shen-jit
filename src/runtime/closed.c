@@ -1165,7 +1165,9 @@ static int by_size(const void *a, const void *b)
    the property table. Recover the names only when a report was requested. */
 static V *property_subjects(void)
 {
-    V *subjects = memory(calloc(objects + nnodes, sizeof *subjects));
+    V *subjects = memory(malloc((objects + nnodes) * sizeof *subjects));
+    for (size_t i = 0; i < objects + nnodes; i++)
+        subjects[i] = V_CLEARED; /* a subject can be any value, 0 included */
     if (has_properties) {
         size_t n;
         V *buckets = sj_dict_buckets(property_table, &n);
@@ -1184,7 +1186,7 @@ static V *property_subjects(void)
 static const char *kind_of(size_t id, const V *subjects)
 {
     if (id >= objects)
-        return subjects[id] ? "property" : is_type(object(id)->value, T_CODE) ? "code" : "data";
+        return subjects[id] != V_CLEARED ? "property" : is_type(object(id)->value, T_CODE) ? "code" : "data";
     if (id >= globals)
         return "global";
     if (id >= constants)
@@ -1198,7 +1200,7 @@ static void report_path(size_t id, const V *subjects)
 {
     V last = V_NIL;
     for (bool first = true; id; first = false) {
-        bool property = subjects[id] != 0;
+        bool property = subjects[id] != V_CLEARED;
         V name = id < constants ? cell_names[(id - cells) / 2] : node_name(id);
         if (property)
             name = ptr(object(id)->value)[0];
@@ -1232,7 +1234,7 @@ void closed_report(const ImageContents *image, size_t bytes, bool all)
         size_t id = queue[i];
         bool slot = id < objects;
         size_t parent = slot ? slots[id] - 1 : object(id)->parent;
-        if (slot || subjects[id] || is_type(object(id)->value, T_CODE) || !owner[parent]) {
+        if (slot || subjects[id] != V_CLEARED || is_type(object(id)->value, T_CODE) || !owner[parent]) {
             owner[id] = ++count;
             rows[count].id = id;
         } else {

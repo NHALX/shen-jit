@@ -476,6 +476,15 @@ for level in 1 all; do
         failed "report $level" "image or accounting changed" "$dir/report.out"
     fi
 done
+# A property belongs to its subject, whatever that is: 0 too.
+cat > "$dir/zero.shen" <<'EOF'
+(put 0 zero-prop [a b c d])
+(define zero.main -> (output "~S~%" (get 0 zero-prop)))
+EOF
+module zero zero.main '(sources tc- "zero.shen")'
+SHEN_JIT_CLOSED_REPORT=all "$SHEN" build "$dir/zero.shenmod" --closed -o "$dir/zero.closed" > "$dir/zero.out" 2>&1
+if grep -q '^ *[0-9]*  property  zero-prop$' "$dir/zero.out"; then passed; else
+    failed "report zero" "no row for the property of 0" "$dir/zero.out"; fi
 # Allow spare cells after startup, but no large gaps. Only a discarded sealed
 # target may need a constant slot beyond those listed in the full report.
 if SHEN_JIT_STATS=1 "$dir/data.closed" data two > "$dir/roots" 2>&1 &&

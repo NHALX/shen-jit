@@ -59,7 +59,8 @@ def records(*args):
 
 
 def write(name, text):
-    (work / name).write_text(text, encoding="utf-8")
+    # As bytes: on Windows write_text writes \r\n, and the offsets checked are of the text.
+    (work / name).write_bytes(text.encode("utf-8"))
 
 
 # The consumer comes first. Exports accumulate across blocks and can name

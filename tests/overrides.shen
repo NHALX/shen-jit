@@ -43,7 +43,11 @@
            (/. File (o.for-each
                       (/. Form (shen.dict-> (value o.*kernel*) (hd (tl Form)) Form))
                       (o.defuns (cn Dir (cn "/klambda/" (cn File ".kl"))))))
-           ["core" "dict" "prolog" "macros" "reader" "t-star" "sys" "writer" "yacc" "track" "toplevel" "sequent" "extension-launcher" "extension-namespaces"]))
+           \\ Every kernel file stage 0 loads (src/runtime/stage0.h), so that no override goes unseen.
+           ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
+            "writer" "macros" "declarations" "types" "t-star" "init"
+            "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
+            "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"]))
 
 (define o.for-each
   _ [] -> done
@@ -89,12 +93,26 @@
   V -> (and (number? V) (shen-jit.same? V (+ V 0))))
 
 \\ Equal as values and as kinds of number, which = is not: (= [1] [1.0]) is true. A float
-\\ compares by its bits, so a NaN is the same as itself.
+\\ compares by its bits, so a NaN is the same as itself. So do the elements of a vector or a
+\\ tuple; a dictionary, bytes and a variable compare as = compares them.
 (define o.identical?
   X Y -> (and (cons? Y) (o.identical? (hd X) (hd Y)) (o.identical? (tl X) (tl Y))) where (cons? X)
   X Y -> (and (number? Y) (= (o.fixnum? X) (o.fixnum? Y))
               (if (o.fixnum? X) (= X Y) (= (o.float-bits X) (o.float-bits Y)))) where (number? X)
+  X Y -> (and (o.plain-vector? Y) (o.identical-from? X Y 0)) where (o.plain-vector? X)
   X Y -> (= X Y))
+
+(define o.plain-vector?
+  V -> (and (absvector? V) (not (string? V)) (not (shen.dict? V)) (not (shen-jit.bytes? V))
+            (not (shen-jit.pvar? V)) (not (o.kernel-pvar? V))))
+
+\\ Element by element, until both end at the same place.
+(define o.identical-from?
+  X Y I -> (let A (trap-error [(<-address X I)] (/. E []))
+                B (trap-error [(<-address Y I)] (/. E []))
+             (cases (= A []) (= B [])
+                    (= B []) false
+                    true (and (o.identical? (hd A) (hd B)) (o.identical-from? X Y (+ I 1))))))
 
 (define o.kernel-pvar?
   V -> (and (absvector? V) (= (trap-error (<-address V 0) (/. E none)) shen.pvar)))
@@ -1304,8 +1322,11 @@ b" (n->string 0) (n->string 255)] (o.strings)))
       \\ Compiles datatypes and records module ownership, covered by tests/modules.shen.
       shen.rules->prolog
       \\ They change the program, which a check must not: arities and eval.
-      eval shen.execute-store-arity update-lambda-table
+      eval shen.execute-store-arity shen.initialise-arity-table update-lambda-table
       shen.update-lambda-table/precompiled
+      \\ It reads the arities kept beside function cells, where the kernel's reads the property
+      \\ vector, which holds none here: the two cannot agree.
+      arity
       \\ They typecheck and evaluate, which tests/typed.shen, tests/smt.sh and the kernel's tests run.
       load shen.work-through shen.input-h+])
 

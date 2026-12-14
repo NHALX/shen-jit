@@ -26,27 +26,29 @@ All notable changes to this project are documented in this file. The format is b
 - The reader and change-map tool now build quoted strings and joined text in buffers, avoiding repeated copies of each suffix.
 - The heap grows more slowly when large strings and byte buffers exceed eight times the rest of the live data and pending allocation.
 - Release builds produce smaller `--closed` executables by omitting the bootstrap and builder from their native runtime. Installation still needs only one executable.
-
 - Saved images and executables pack symbols and root arrays to reduce file size. Format 7 requires a matching runtime. Rebuild standalone images when upgrading.
 - Datalog prefers interior joins in simple chains when preparing plans without row counts. Closed executables can omit bookkeeping for kernel installation and unused lookup functions.
 - Closed Datalog programs omit unused rules and generated source forms. `datalog.explainer` can keep the rules for just the program whose proofs are needed.
 - Closed builds discard the reader’s namespace lookup caches. The reader rebuilds them on first use.
 - `make shen-git` builds a smaller closed executable. It uses the same filesystem and Git adapters.
 - Closed builds using `process` or `curl` no longer need `--keep` for their native procedures.
+- The JIT generates less native code by sharing the calls that handle allocation retries and primitive fallbacks.
+- The JIT frees backtrace data with temporary code and looks up patches by function when a name is redefined.
+- On Windows the heap commits memory as allocations need it rather than at startup, so a refused commitment shows at that allocation.
 
 ### Fixed
 
 - Datalog: in a recursion through a `min`, `max` or lattice relation, a tuple replaced in the round it came in is no longer read, so what follows no longer depends on the order of facts, rules or atoms. It does depend on which rules form the recursion, as rounds are a recursion's own. Such a recursion also derives less: shortest and widest paths over 20,000 nodes run about a fifth faster. `datalog.add` reevaluates affected recursions to account for changes in earlier rounds. It reuses prior results for the guide’s widest-path rules and for shortest paths with bounded nonnegative weights and zero starting costs when neither receives explicit result facts.
 - `datalog.run-naive` closes equivalences after each round and evaluates each recursion in its own rounds, in the order `datalog.run` does, so they agree where a `min` or `max` relation reads an equivalence or a relation from a recursion of its own.
 - `datalog.add` of a fact to a `min`, `max` or lattice relation in a recursion evaluates the recursion again even when the relation's key already holds a better tuple, as a run of all the facts reads that fact for a round.
+- Under `SHEN_JIT_MAX_HEAP`, large strings and byte buffers holding much of the limit no longer make the collector run several times more often than the limit requires.
+- `make change-map` cuts long texts at a character boundary, so a report no longer carries part of a UTF-8 character.
 
 ## [0.17] - 2026-12-12
 
 ### Changed
 
 - The compiler simplifies `(thaw (freeze E))` to `E` and skips redundant calls to `shen.lazyderef` on known atoms and cons cells.
-- The JIT frees backtrace data with temporary code and looks up patches by function when a name is redefined.
-- The JIT generates less native code by sharing the calls that handle allocation retries and primitive fallbacks.
 - The JIT collects information about calls and loops in a single pass over the bytecode.
 - The collector grows the heap more slowly when large byte buffers and strings dominate live data. They still count in full against `SHEN_JIT_MAX_HEAP`.
 - When type checking exceeds the inference limit, the diagnostic includes the definition, source file when available and active limit.

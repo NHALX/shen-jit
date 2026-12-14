@@ -400,6 +400,18 @@ reach `eval-kl`, so that an error of the reader or the checker prints none; a sa
 directly, and an isolate need no such frame. The handler that `shen-jit.apply`'s nested call pushes always passes the
 error on, so it does not count as one that might catch it. The walk stops at C.
 
+With `SHEN_JIT_TRACE_SOURCES=1`, the loader marks the name and file around
+evaluation of each top-level `define`. Installation copies the path into a
+shared program table keyed by the permanent closure address. Two definitions
+can share code and still have distinct closures. The frame walk looks up
+paths into a per-VM buffer before compressing repeated names. In tracking mode, inline chains
+also record the installed procedure for each cell at native compilation.
+An older frame therefore keeps its original path after a redefinition.
+Earlier compilation stages can precede that snapshot. Neither the table
+nor captured paths enter saved images. The printer skips paths with ASCII
+control characters, paths over 512 bytes and paths that would overflow its
+output buffer.
+
 ### Re-entry and stack growth
 
 Of the helpers, only `shen-jit.apply` calls guest code, for `fn`'s templates past four arguments and for

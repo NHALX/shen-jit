@@ -430,6 +430,21 @@ static int run(int argc, char **argv)
     }
     if (getenv("SHEN_JIT_PROFILE") && !profile_start())
         fprintf(stderr, "shen-jit: cannot start the profiler\n");
+    /* Set the switch afresh even for an image saved during a debug run. */
+    static const char tracking[] = "shen-jit.module.*track-sources*";
+    V flag = symbol_find(vm, tracking, sizeof tracking - 1);
+    V *tracking_slot = flag == V_NIL ? NULL : global_slot(vm, flag);
+    if (tracking_slot) {
+        const char *setting = getenv("SHEN_JIT_TRACE_SOURCES");
+        if (setting && !strcmp(setting, "1")) {
+            vm->program->origins = calloc(1, sizeof *vm->program->origins);
+            if (!vm->program->origins) {
+                fprintf(stderr, "shen-jit: cannot allocate source origins\n");
+                return 1;
+            }
+        }
+        *tracking_slot = vm->program->origins ? V_TRUE : V_FALSE;
+    }
     /* Looked up first: interning a new name may collect, and the list of arguments below is held
        only in a local until the call. */
     V launcher = program ? V_NIL : function(vm, "shen.x.launcher.main");

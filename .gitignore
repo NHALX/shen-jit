@@ -9,3 +9,4 @@ AGENTS.local.md
 local.mk
 .deps/
 __pycache__/
+*.shenmap

@@ -527,6 +527,32 @@ V program_promote(VM *vm, V closure, const char **why)
     return copy;
 }
 
+/* A definition gets a new permanent closure even when it reuses the
+   previous code. Keep debug paths out of both the GC heap and the image. */
+static void record_origin(VM *vm, V name, V proc)
+{
+    static const char marker[] = "shen-jit.module.*origin*";
+    V sym = symbol_find(vm, marker, sizeof marker - 1);
+    V pair = sym == V_NIL ? V_NIL : global_value(vm, sym);
+    if (!is_pair(pair) || ptr(pair)[0] != name || !is_type(ptr(pair)[1], T_STRING))
+        return;
+    V file = ptr(pair)[1];
+    size_t n = string_length(file);
+    const char *path = string_bytes(file);
+    if (!n || n > TRACE_PATH)
+        return;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)path[i] < 32 || path[i] == 127)
+            return;
+    char *copy = malloc(n + 1);
+    if (copy) {
+        memcpy(copy, path, n);
+        copy[n] = 0;
+        if (!addr_map_put(vm->program->origins, (uintptr_t)ptr(proc), (V)copy))
+            free(copy);
+    }
+}
+
 /* Install a promoted procedure. Record a name the current module seals before
    publishing it, so a failed load can unseal it on retry. */
 bool program_install(VM *vm, V name, V proc)
@@ -542,6 +568,8 @@ bool program_install(VM *vm, V name, V proc)
             *slot = entry;
         }
     }
+    if (vm->program->origins)
+        record_origin(vm, name, proc);
     program_define(vm, symbol_cell(name), proc);
     if (vm->seal_user)
         symbol_seal(name);

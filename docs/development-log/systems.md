@@ -369,3 +369,84 @@ candidates, including 5,522 across modules. Checked each reference
 range against the source in both runs. These are navigation results.
 The static index cannot determine runtime dispatch or follow a
 module loaded by code.
+
+## Source locations in printed backtraces (2026-12-14)
+
+Tested a separate filter on macOS arm64. A JSON parse failure identified
+the definition of json.scan-fail at line 18. Snapshotting the first line
+at index time keeps the excerpt and location together even if the file
+changes. The runtime and shen-jit.backtrace still deal in names.
+
+Reloading a function from a second file while its first invocation was
+active produced one line, `in same (2 times)`. Matching the current binding
+would send both frames to the second file. With both files indexed the
+filter marks the name ambiguous.
+
+In both open and closed executables, calling hd on a number printed
+only the error. Calling shen-jit.backtrace immediately before hd returned
+`[sample.inner sample.main]` in both. Automatic trace capture in the main
+VM checks for an eval boundary, which a saved entry point need never cross.
+
+For loader integration, the checker's file context ends before evaluation.
+Unchecked module loads translate forms directly and plain scripts use
+quiet-load. A separate file context would have to cover these paths,
+restore the outer context on return or error and exclude unrelated eval.
+Record the origin at installation and preserve it through trace capture
+before compressing frames. A name can be rebound and identical code can
+be reused. Inlined calls would also need the origin of the version inlined.
+This can locate a written definition. Locating the expression that failed
+would require carrying source positions through expansion and lowering.
+
+## Loader origins (2026-12-14)
+
+With SHEN_JIT_TRACE_SOURCES=1, mark a single define after the reader
+has resolved its name. Checked forms pass the original form to the
+evaluation wrapper before it clears the checker context. Scripts and
+unchecked loads use the same marker. It is restored on both exits.
+A call to eval in a top-level expression gets no marker.
+
+The first probe recovered both versions of same but missed both
+frames in a small namespace. Both functions had been inlined and the
+inline chains kept only cells. Withholding inline bodies fixed the
+probe but the typed suite, which inspects the generated code, ran for
+over 90 seconds before being stopped. The normal run took half a second.
+
+Instead, record the procedure installed for each inlined name at native
+compilation, only in tracking mode. The usual chains keep their original
+size. The typed suite then passed all 194 checks and 14 comparisons with
+untyped code. This snapshot covers a redefinition during a call. It is
+not a source map for transformations before native compilation.
+
+The trace filter narrows candidates by exact file path when given one.
+Checked both module modes, failed nested loads, dynamic eval and live
+redefinition with different and identical bodies on macOS arm64.
+A collection on every allocation also kept the two files distinct.
+
+## External source maps for saved programs (2026-12-14)
+
+Keep the optional build wrapper outside the runtime and the default
+image. Collect the static definition index, keep just the trace fields,
+compress them and pair them with the executable by SHA-256. Resolve the
+log with the existing filter. The source map stays with the developer.
+
+On macOS arm64, compared with the ordinary local development builder
+after loader tracking, the first wrapper used an absolute builder path.
+That lengthened the module roots in the open sample by 112 bytes.
+Using the same builder path gave byte-identical output with and without
+maps. The two-function sample was 1,833,364 bytes open, 1,833,332 sealed
+and 446,404 closed. The map took 242 bytes. For depends the open and
+closed binaries were 3,496,560 and 769,236 bytes respectively, again
+identical to the ordinary builds. Its 1,102 definition rows took 10,660
+bytes with the header and compression. No excerpts in these measurements.
+
+## Definition locations without a debug compiler (2026-12-14)
+
+Use the same @ file suffix for live and offline frames. The index
+adds a line to that suffix. Keep the saved-entry and apply behavior
+from main. The launcher already reports image load failure if it
+cannot create the JIT. The loader only marks top-level define forms.
+
+An isolate can compile a caller first. Share the procedure-to-file
+table with all workers so its inline sites retain the same origins
+in either compilation order. Only the VM reporting an uncaught
+error allocates the captured array of file pointers.

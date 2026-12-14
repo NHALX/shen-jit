@@ -189,7 +189,7 @@ static bool quiet_handler(VM *vm)
    each REPL evaluation is kept, since the kernel's REPL raises some again
    from its own frames. Errors that the program catches record nothing, so
    they stay as cheap as before. */
-enum { TRACE_FRAMES = 256, TRACE_LINES = 24 };
+enum { TRACE_LINES = 24 };
 
 static void capture_trace(VM *vm)
 {
@@ -198,7 +198,7 @@ static void capture_trace(VM *vm)
                            (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) > vm->trace_floor)))
         return;
     bool evaluated;
-    size_t n = jit_backtrace(vm, NULL, 0, &evaluated);
+    size_t n = jit_backtrace(vm, NULL, 0, &evaluated, NULL);
     /* Only the launcher needs an evaluation boundary to distinguish running
        code from errors raised while reading or checking the input. */
     if ((!evaluated && !vm->saved_entry && vm->program->owner == vm) || n == 0)
@@ -208,7 +208,11 @@ static void capture_trace(VM *vm)
     if (t == V_CLEARED)
         return;
     ptr(t)[1] = fix((int64_t)n);
-    jit_backtrace(vm, ptr(t) + 2, k, &evaluated); /* after the allocation, which may move them */
+    if (vm->program->origins) {
+        free(vm->trace_files);
+        vm->trace_files = calloc(k, sizeof *vm->trace_files);
+    }
+    jit_backtrace(vm, ptr(t) + 2, k, &evaluated, vm->trace_files); /* after the allocation, which may move them */
     vm->trace = t;
 }
 
@@ -224,8 +228,11 @@ size_t sj_trace_text(VM *vm, char *text, size_t size, bool newline_first)
     size_t total = (size_t)fixval(ptr(vm->trace)[1]), k = hdr_size(ptr(vm->trace)[0]) - 1, lines = 0, i = 0;
     while (i < k && lines < TRACE_LINES && len + 128 < size) {
         V name = ptr(vm->trace)[2 + i];
+        const char **files = vm->trace_files;
+        const char *file = files ? files[i] : NULL;
         size_t run = 1;
-        while (i + run < k && ptr(vm->trace)[2 + i + run] == name)
+        while (i + run < k && ptr(vm->trace)[2 + i + run] == name &&
+               (!files || files[i + run] == file))
             run++;
         int namelen = is_symbol(name) ? (int)string_length(ptr(name)[SYM_NAME]) : 1;
         const char *bytes = is_symbol(name) ? string_bytes(ptr(name)[SYM_NAME]) : "?";
@@ -233,6 +240,9 @@ size_t sj_trace_text(VM *vm, char *text, size_t size, bool newline_first)
                                 namelen > 64 ? 64 : namelen, bytes);
         if (run > 1)
             len += (size_t)snprintf(text + len, size - len, " (%zu times)", run);
+        /* Leave room for the count of omitted frames. Never print a partial path. */
+        if (file && len + strlen(file) + 48 < size)
+            len += (size_t)snprintf(text + len, size - len, " @ %s", file);
         i += run;
         lines++;
     }
@@ -1452,14 +1462,14 @@ static __attribute__((noinline)) V trace_text(VM *vm, V message)
 static __attribute__((noinline)) V backtrace(VM *vm)
 {
     bool evaluated;
-    size_t n = jit_backtrace(vm, NULL, 0, &evaluated);
+    size_t n = jit_backtrace(vm, NULL, 0, &evaluated, NULL);
     if (n > TRACE_FRAMES)
         n = TRACE_FRAMES;
     uint64_t *p = vm_alloc(vm, 2 * n);
     if (!p && n)
         return sj_raise(vm, "out of memory");
     V names[TRACE_FRAMES];
-    jit_backtrace(vm, names, n, &evaluated); /* after the allocation, which may move them */
+    jit_backtrace(vm, names, n, &evaluated, NULL); /* after the allocation, which may move them */
     V list = V_NIL;
     for (size_t i = n; i-- > 0;) {
         p[2 * i] = names[i];

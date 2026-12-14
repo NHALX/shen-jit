@@ -33,6 +33,8 @@ The executable runs the entry point with its arguments in `*argv*`. See
 [Building a program](modules.md#building-a-program) for a complete descriptor and the rules
 for sealing, [closed builds](modules.md#closed-builds) and [typed programs](modules.md#typed-programs).
 
+See [Optional source maps](cli.md#optional-source-maps) to keep definition locations alongside an executable.
+
 ## Saving a program
 
 A program can write its own binary, with nothing but the `shen-jit` it runs on. The result is about 1.7 MB, and

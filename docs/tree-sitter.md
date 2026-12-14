@@ -276,6 +276,8 @@ hints. A clean syntax tree does not imply valid Shen.
 A source file over 16 MiB, a read or parse failure, or a tree containing
 syntax errors stops the command with a nonzero status.
 
+See [Annotate a backtrace](cli.md#annotate-a-backtrace) to match frames to definitions.
+
 ## Source facts application
 
 [The source-fact extractor](../example-apps/source-facts/README.md) walks C headers/sources through

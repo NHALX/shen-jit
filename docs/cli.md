@@ -96,12 +96,137 @@ next one down as it touches released pages again.
 The kernel's `track`, `spy` and `step` work as in other ports. For where the time goes, `SHEN_JIT_PROFILE=1` prints a
 flat profile at exit, and `SHEN_JIT_STATS=1` prints the collector's work and the live heap by type.
 
+### Source files in backtraces
+
+A frame prints as `in NAME`, with an optional repetition count. File
+tracking adds ` @ FILE`. The offline tools print ` @ FILE:LINE`, where
+the line is the start of the definition, counted from one. They can
+also annotate a names-only trace. For a shipped program, keep an
+[external map](#optional-source-maps) with the executable.
+
+Set `SHEN_JIT_TRACE_SOURCES=1` to include filenames for definitions
+loaded during this run. The optional [source trace filter](#annotate-a-backtrace)
+adds line numbers and excerpts from a matching index.
+
+```sh
+SHEN_JIT_TRACE_SOURCES=1 build/shen-jit eval -m lib/json.shenmod -e '(json.parse "[" [])'
+```
+
+```text
+shen-jit: uncaught error: json: byte 1: unexpected end
+  in json.scan-fail @ lib/json.shen
+```
+
+Tracking keeps a file path per installed definition for the life of the
+builder. It also records which procedures were installed when the JIT
+compiled inlined calls. Leave it off when measuring memory use.
+Workers share the installed paths. Saved programs start without them.
+Only a top-level `define` from the loader gets a path. Generated
+definitions from `defprolog`, `defcc` and `datatype`, and dynamic
+definitions from `eval`, have no such marker. `shen-jit.backtrace` still returns names alone.
+
+### Annotate a backtrace
+
+For a saved executable, the [source map tool](#optional-source-maps)
+pairs the index with the binary and checks both before annotating a log.
+
+Use the same source revision and modules as the failing program. After
+`make source-index`, build the index once and keep it alongside the logs.
+The middle command below deliberately passes incomplete JSON.
+
+```sh
+build/shen-jit script tools/source-index.shenmod --excerpts lib/json.shenmod > build/sources.jsonl
+build/shen-jit eval -m json -e '(json.parse "[" [])' 2> build/error.log
+build/shen-jit script tools/source-trace.shenmod build/sources.jsonl < build/error.log
+```
+
+```text
+shen-jit: uncaught error: json: byte 1: unexpected end
+  in json.scan-fail @ lib/json.shen:18
+    (define scan-fail
+```
+
+The location points to the opening of the definition. The failing
+expression can be elsewhere in its body. Omit `--excerpts` for locations
+alone. With it, the index includes source text from the first line of
+each definition, clipped at a UTF-8 boundary after at most 120 bytes.
+Check for sensitive text before sharing it.
+
+The filter reads a definition index of up to 64 MiB and standard input.
+It needs neither Tree-sitter nor the source files. It matches printed
+`  in NAME` lines by qualified function name, marks multiple definitions
+as ambiguous and skips unknown or potentially truncated names. A stale
+or incomplete index can give a misleading match after redefinition.
+To distinguish two definitions with the same name, use
+[`SHEN_JIT_TRACE_SOURCES=1`](#debugging) on the failing command.
+Pass the same source or descriptor path to both commands. For instance,
+use `-m lib/json.shenmod` with the index above. A frame ending in
+`@ lib/json.shen` matches that exact file and becomes
+`@ lib/json.shen:18`. Different path spellings stay unmatched.
+Multiple definitions in one file can still be ambiguous.
+
+The filter cannot recover missing frames, such as callers removed by
+tail calls.
+
+### Optional source maps
+
+To look up a crash after shipping an executable, keep its source map
+with the build artifacts. From a checkout with Python 3, build the
+[Shen source index](tree-sitter.md#index-shen-definitions) tools once.
+This example deliberately calls `hd` on a number.
+
+```sh
+make source-index
+echo '(define demo.main -> (hd 1))' > build/demo.shen
+echo '(shen.module (version 1) (name demo) (main demo.main) (sources tc- "demo.shen"))' > build/demo.shenmod
+python3 tools/source-map.py build build/demo.shenmod --closed -o build/demo
+build/demo 2>build/demo.log
+python3 tools/source-map.py trace build/demo <build/demo.log
+```
+
+```text
+shen-jit: uncaught error: hd: 1 is not a pair
+  in demo.main @ build/demo.shen:1
+```
+
+The wrapper runs the ordinary builder and writes `build/demo.shenmap`
+separately. It requires `-o` and accepts the usual `--open`, `--closed`,
+`--keep` and `--dispatch` options. On Windows give the output a `.exe`
+suffix. The executable runs on its own. Ordinary `shen-jit build` skips
+the map entirely.
+
+For an existing executable, including one written by
+[`shen-jit.save-executable`](programs.md#saving-a-program), supply its matching
+descriptor or source files. Add `--excerpts` to either `build` or
+`create` to keep the first line of each definition.
+
+```sh
+python3 tools/source-map.py create build/demo build/demo.shen --excerpts
+```
+
+The compressed map contains qualified names, file paths and definition
+lines from the indexed sources and their declared dependencies. Even
+a closed build can have entries for unused functions. Keep maps private
+if the paths or excerpts are sensitive. The uncompressed index limit is
+64 MiB.
+
+`trace` reads the saved executable without running it, verifies the
+SHA-256 hashes of the executable and index, then passes the log to the
+[trace filter](#annotate-a-backtrace). Use `--map PATH`
+to read a separately archived map. Tracing needs the tools and Shen/JIT,
+but no grammar or original program sources. If signing changes the
+binary, use `create` after signing. Keep the matching source revision
+when creating maps. Identical executable bytes can come from sources
+with different line breaks. A name can also have several definitions,
+in which case the filter reports ambiguity.
+
 ## Environment variables
 
 | Variable | What it does |
 | --- | --- |
 | `SHEN_JIT_IMAGE` | An image to load instead of the executable's own, unless that is a program's, with an entry point |
 | `SHEN_JIT_PATH=DIRS` | Directories to look for modules in, before the installation's `lib/`, separated by `:`, or `;` on Windows ([Modules](modules.md)) |
+| `SHEN_JIT_TRACE_SOURCES=1` | [Show source files](#debugging) for definitions loaded by the builder |
 | `SHEN_JIT_SEAL=1` | The same as `--seal` |
 | `SHEN_JIT_SEMISPACE=SIZE` | Starts the heap at SIZE bytes (with K, M or G; anything that is not a size is refused) instead of 32 MB, or at what the image needs if that is more: what a collection keeps and the room for new objects add up to this. It still grows with live data, up to 64 GiB, or stays at SIZE if that is more. Less collects more often and uses less memory |
 | `SHEN_JIT_MAX_HEAP=SIZE` | Limits the heap to SIZE bytes (with K, M or G; anything that is not a size is refused). The heap starts no larger than SIZE, unless the image or `SHEN_JIT_SEMISPACE` needs more, which raises SIZE to that. What the heap holds stays below SIZE, and an allocation past that raises `out of memory`. The collector copies, so the process can use two to three times SIZE: vectors and strings of 256 KB or more stay apart, uncopied, and count once |

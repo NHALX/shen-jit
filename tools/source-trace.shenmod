@@ -1,0 +1,5 @@
+(shen.module
+  (version 1)
+  (name source-trace)
+  (requires bytes buffer io/file json)
+  (sources tc- "source-trace.shen"))

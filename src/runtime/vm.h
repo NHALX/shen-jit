@@ -129,6 +129,7 @@ typedef struct Program {
     /* The isolates running it, their channels and the locks they share (isolate.c): NULL until
        the first spawn. */
     struct Isolates *isolates;
+    struct AddrMap *origins; /* permanent procedure -> owned file path, shared with workers */
 #ifdef __APPLE__
     uint64_t *spare_heap; /* one empty isolate reservation, exchanged atomically */
 #endif
@@ -210,6 +211,7 @@ typedef struct VM {
        outside the REPL): handlers of frames at or below it are the REPL's,
        and backtraces stop there. */
     V trace;
+    const char **trace_files; /* captured paths for this VM only */
     size_t trace_floor;
     size_t apply_depth; /* nested shen-jit.apply handlers, which always propagate errors */
     bool saved_entry; /* main called a saved program directly, without the launcher */
@@ -332,13 +334,16 @@ void program_define(VM *vm, size_t cell, V proc);
 
 /* From an object's old address to its copy, so that a copy keeps sharing and cycles (program.c). */
 enum { ADDR_MAP_SMALL = 16 };
-typedef struct {
+typedef struct AddrMap {
     uintptr_t *keys;
     V *values;
     size_t cap, n;
     uintptr_t small_keys[ADDR_MAP_SMALL];
     V small_values[ADDR_MAP_SMALL];
 } AddrMap;
+
+enum { TRACE_FRAMES = 256, TRACE_PATH = 512 };
+
 V addr_map_get(const AddrMap *m, uintptr_t key);
 bool addr_map_put(AddrMap *m, uintptr_t key, V value);
 void addr_map_free(AddrMap *m);
@@ -420,7 +425,7 @@ V make_exception(VM *vm, V message, V value);
 V exception_message(VM *vm, V e);
 /* Prints the error in vm->exception, with its backtrace, to stderr. */
 void sj_report(VM *vm, const char *what);
-size_t jit_backtrace(VM *vm, V *names, size_t max, bool *evaluated);
+size_t jit_backtrace(VM *vm, V *names, size_t max, bool *evaluated, const char **files);
 size_t sj_trace_text(VM *vm, char *text, size_t size, bool newline_first);
 V make_stream(VM *vm, uint64_t flags, void *handle);
 bool vm_track_file(VM *vm, V stream);

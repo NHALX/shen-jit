@@ -23,6 +23,8 @@
 
 (define initialise
   -> (do (set *checking-file* "")
+         (set *track-sources* false)
+         (set *origin* [])
          (shen.x.namespaces.publish module
            [[use | module.use] [load | module.load] [path | module.path] [set-path | module.set-path]
             [loaded | module.loaded]])
@@ -388,7 +390,26 @@
                _ (if Checked (output "~%typechecked in ~A inferences~%" (inferences)) shen.skip)
             loaded))
 
+\\ Scope the marker to a single definition. A top-level call to eval or load
+\\ must never lend its filename to arbitrary code it runs.
+(define with-origin
+  File [define Name | _] F ->
+    (let Outer (value *origin*)
+      (shen-jit.finally (freeze (do (set *origin* [Name | File]) (thaw F)))
+                        (freeze (set *origin* Outer))))
+  _ _ F -> (thaw F))
+
+(define quiet-load
+  File -> (map (/. X (with-origin File X (freeze (eval X)))) (read-file File))
+          where (value *track-sources*)
+  File -> (shen.x.launcher.quiet-load File))
+
+(define source-eval
+  File X -> (with-origin File X (freeze (eval-kl (shen.shen->kl X)))))
+
 (define load-forms
+  File false Forms -> (shen.for-each (/. X (output "~S~%" (source-eval File X))) Forms)
+                      where (value *track-sources*)
   File false Forms -> (shen.load-help false Forms)
   File true Forms -> (let Outer (value *checking-file*)
                        (shen-jit.finally
@@ -398,10 +419,11 @@
 \\ A checked form evaluates outside its file's check: a check that its evaluation runs, as
 \\ shen.work-through on forms read from a string, names no file, unless a load in it names its own.
 (define evaluating
-  F -> (let File (value *checking-file*)
+  X F -> (let File (value *checking-file*)
          (if (= File "")
              (thaw F)
-             (shen-jit.finally (freeze (do (set *checking-file* "") (thaw F)))
+             (shen-jit.finally (freeze (do (set *checking-file* "")
+                                          (if (value *track-sources*) (with-origin File X F) (thaw F))))
                                (freeze (set *checking-file* File))))))
 
 \\ Only a failure of the checker gets this context. A checked form may itself
@@ -425,7 +447,9 @@
                        Forms (without-home-directory (freeze (read-file File)))
                     (if Checked
                         (load-forms File true Forms)
-                        (map (/. Form (eval-kl (shen.shen->kl Form))) Forms))))
+                        (if (value *track-sources*)
+                            (map (source-eval File) Forms)
+                            (map (/. Form (eval-kl (shen.shen->kl Form))) Forms)))))
 
 \\ -m on the command line: a descriptor's path, or a module's name.
 (define command

@@ -209,7 +209,7 @@ module.load does (docs/modules.md)."
   (do (set *argv* (cons Script Args))
       (do (if (shen-jit.module.shenmod? Script)
               (module.load Script)
-              (shen.x.launcher.quiet-load Script))
+              (shen-jit.module.quiet-load Script))
           (cons success ()))))
 
 "Arities are program, so they are kept beside function cells, outside the
@@ -1293,7 +1293,7 @@ it. Module sources evaluate without printing the inferred types."
                                 (lambda E (shen-jit.module.check-error (hd V) E)))
            (if (= (hd Check) false)
                (shen.type-error)
-               (let Eval (shen-jit.module.evaluating (freeze (shen-jit.eval-checked (hd (tl Check)))))
+               (let Eval (shen-jit.module.evaluating (hd V) (freeze (shen-jit.eval-checked (hd (tl Check)))))
                  (do (thaw (tl (tl Check)))
                      (do (if Report
                              (pr (shen.app Eval (cn " : " (shen.app (shen.pretty-type (hd Check)) "

@@ -1,5 +1,6 @@
 """Exercise the Shen source index with the temporary native libraries."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -150,4 +151,107 @@ assert numeric["candidates"][0]["module"] == "numbers"
 descriptor("consumer", "middle")
 descriptor("leaf", "consumer")
 assert b"cyclic dependency" in index(*modules, success=False).stderr
+
+trace = Path("tools/source-trace.shenmod").resolve().as_posix()
+
+
+def annotate(definitions, data, success=True):
+    (work / "definitions.jsonl").write_bytes(definitions)
+    result = subprocess.run([shen, "script", trace, "definitions.jsonl"], cwd=work,
+                            input=data, capture_output=True)
+    assert (result.returncode == 0) == success, result
+    return result.stdout
+
+
+def failure(script, tracking=False):
+    env = dict(os.environ, SHEN_JIT_TRACE_SOURCES="1" if tracking else "0")
+    result = subprocess.run([shen, "script", script], cwd=work, capture_output=True, env=env)
+    assert result.returncode != 0, result
+    return result.stderr.replace(b"\r\n", b"\n")
+
+
+write("failure.shen", """(shen.x.namespace failure
+  (define inner X -> (hd X))
+  (define outer X -> (+ 1 (inner X)))
+  (outer 1))""")
+plain = index("failure.shen").stdout
+rich = index("--excerpts", "failure.shen").stdout
+raw = failure("failure.shen")
+assert raw.endswith(b"  in failure.inner\n  in failure.outer\n"), raw
+tracked = failure("failure.shen", tracking=True)
+assert tracked.endswith(b"  in failure.inner @ failure.shen\n  in failure.outer @ failure.shen\n"), tracked
+write("failure.shen", '(error "changed after indexing")')
+assert annotate(plain, raw) == raw.split(b"  in ")[0] + (
+    b"  in failure.inner @ failure.shen:2\n  in failure.outer @ failure.shen:3\n")
+assert annotate(rich, raw).endswith(
+    b"  in failure.inner @ failure.shen:2\n    (define inner X -> (hd X))\n"
+    b"  in failure.outer @ failure.shen:3\n    (define outer X -> (+ 1 (inner X)))\n")
+
+# A redefinition while the old frame is live collapses both into one run.
+write("first.shen", '(define same N -> (do (load "second.shen") (+ 1 (same 0)))) (same 1)')
+write("second.shen", '(define same N -> (simple-error "new"))')
+reload_trace = failure("first.shen")
+assert reload_trace.endswith(b"  in same (2 times)\n"), reload_trace
+assert annotate(index("first.shen", "second.shen").stdout, reload_trace).endswith(
+    b"  in same (2 times) (ambiguous definition)\n")
+
+both = index("first.shen", "second.shen").stdout
+reloaded = failure("first.shen", tracking=True)
+assert annotate(both, reloaded).endswith(
+    b"  in same @ second.shen:1\n  in same @ first.shen:1\n"), reloaded
+assert annotate(both, b"  in same (2 times) @ first.shen\n") == b"  in same (2 times) @ first.shen:1\n"
+assert annotate(plain, b"  in failure.inner @ stale.shen\n") == b"  in failure.inner @ stale.shen\n"
+assert annotate(both + both, reloaded).endswith(b"  in same @ first.shen (ambiguous definition)\n")
+
+# Rebinding an inlined function during its invocation must not redirect its frame.
+write("swap.shen", '(define swap X -> (do (load "replacement.shen") (hd X))) '
+                   '(define wrapper X -> (+ 1 (swap X))) (wrapper 1)')
+write("replacement.shen", '(define swap X -> 42)')
+swap = failure("swap.shen", tracking=True)
+assert swap.endswith(b"  in swap @ swap.shen\n  in wrapper @ swap.shen\n"), swap
+
+# Reuse of identical code must still distinguish the two installations.
+twin = '(define twin 0 -> (hd 0) N -> (do (load "twin-b.shen") (+ 1 (twin 0))))'
+write("twin-a.shen", twin + " (twin 1)")
+write("twin-b.shen", twin)
+twins = failure("twin-a.shen", tracking=True)
+assert twins.endswith(b"  in twin @ twin-b.shen\n  in twin @ twin-a.shen\n"), twins
+
+# Both module loading paths. A failed nested load must not leak its scope.
+write("broken.shen", '(simple-error "failed load")')
+write("nested.shen", '(trap-error (load "broken.shen") (/. E 0)) (define nested X -> (hd X)) (nested 1)')
+assert failure("nested.shen", tracking=True).endswith(b"  in nested @ nested.shen\n")
+write("typed file.shen", '(define typed-fail { number --> number } X -> (simple-error "bad"))')
+write("typed-fail.shenmod", '(shen.module (version 1) (name typed-fail) (sources tc+ "typed file.shen"))')
+descriptor("caller", "typed-fail")
+# Module loaders catch errors to restore state. Call after loading instead.
+write("caller.shen", '(define caller X -> (+ 1 (typed-fail X)))')
+write("load.shen", '(module.set-path ["."]) (module.use [caller]) (caller 1)')
+module_trace = failure("load.shen", tracking=True)
+assert b"  in typed-fail @ " in module_trace and b"typed file.shen\n" in module_trace, module_trace
+assert b"  in caller @ " in module_trace and b"caller.shen\n" in module_trace, module_trace
+
+# eval is not a written definition, even when it replaces one.
+write("dynamic.shen", '(define dynamic X -> X) (eval [define dynamic X -> [hd X]]) (dynamic 1)')
+dynamic = failure("dynamic.shen", tracking=True)
+assert dynamic.endswith(b"  in dynamic\n"), dynamic
+
+# Shared code keeps the installed inline origin when a worker compiles first.
+write("worker.shen", """(define worker-inner X -> (hd X))
+(define worker X -> (+ 1 (worker-inner X)))
+(channel.receive (isolate.monitor (isolate.spawn worker [1])))
+(worker 1)""")
+worker = failure("worker.shen", tracking=True)
+assert worker.endswith(b"  in worker-inner @ worker.shen\n  in worker @ worker.shen\n"), worker
+
+long_name = "x" * 64
+write("long.shen", '(define ' + long_name + ' X -> "' + 'a' * 40 + 'é")')
+long_row, = records("--excerpts", "long.shen")
+assert long_row["excerpt"].endswith("aaa..."), long_row
+unchanged = (b"  in failure.inner extra\n  in ?\n  in unknown\n  ... 3 more\n  in " +
+             long_name.encode() + b"\n" + b"x" * 256 + b"\n")
+assert annotate(plain + index("long.shen").stdout, unchanged) == unchanged
+assert annotate(plain.rstrip(), b"  in failure.inner (3 times)\r\n  in failure.outer") == (
+    b"  in failure.inner (3 times) @ failure.shen:2\r\n  in failure.outer @ failure.shen:3")
+assert annotate(b"invalid", raw, success=False) == b""
 print("Shen source index checks passed")

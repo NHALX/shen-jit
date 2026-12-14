@@ -358,6 +358,7 @@ void vm_destroy(VM *vm)
     for (size_t i = 0; i * FOREIGN_ROOT_CHUNK < vm->nforeign_roots; i++)
         free(vm->foreign_roots[i]);
     free(vm->foreign_roots);
+    free(vm->trace_files);
     free(vm->files);
     free(vm->guards);
     Program *p = vm->program;
@@ -365,6 +366,14 @@ void vm_destroy(VM *vm)
 #ifdef __APPLE__
         release_spare_heap(p);
 #endif
+        if (p->origins) {
+            AddrMap *files = p->origins;
+            for (size_t i = 0; i < files->cap; i++)
+                if (files->keys[i])
+                    free((void *)files->values[i]);
+            addr_map_free(files);
+            free(p->origins);
+        }
         program_release(&p->space);
         free(p->published.slots);
         for (size_t i = 0; i < p->published.nretired; i++)

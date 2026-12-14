@@ -5,6 +5,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `SHEN_JIT_TRACE_SOURCES=1` adds filenames to backtraces for loaded Shen definitions. The offline trace filter and optional external source maps add definition lines and excerpts.
+
 ### Fixed
 
 - An uncaught error in an executable built from a module, open or closed, prints its backtrace. It printed only the error.

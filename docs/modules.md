@@ -207,6 +207,9 @@ a function of no arguments:
   adapter, for `fs`, `process`, `tree-sitter` or `curl`, is still looked for at run time, as for any program.
 - **What it starts with is its own:** its arguments, whatever they are, and its image, whatever `SHEN_JIT_IMAGE` says.
 
+For a separate file of definition locations, see
+[Optional source maps](cli.md#optional-source-maps).
+
 ### Closed builds
 
 ```sh

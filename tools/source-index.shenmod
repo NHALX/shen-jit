@@ -1,5 +1,5 @@
 (shen.module
   (version 1)
   (name source-index)
-  (requires io/file json tree-sitter)
+  (requires bytes io/file json tree-sitter)
   (sources tc- "source-index-names.shen" "source-index-links.shen" "source-index.shen"))

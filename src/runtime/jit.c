@@ -203,13 +203,26 @@ static bool site_get(Jit *jit, uintptr_t addr, uint32_t *window, const uint32_t 
 }
 
 /* The names of the bodies inlined at a site, innermost first. */
-static size_t chain_names(VM *vm, const uint32_t *c, V *names, size_t n, size_t max)
+/* In debugging mode a chain may also hold the installed procedures as
+   of native compilation. They are permanent. Never consult the current
+   function cell when walking an older frame after redefinition. */
+#define CHAIN_PROCS (UINT32_C(1) << 31)
+
+static size_t chain_names(VM *vm, const uint32_t *c, V *names, size_t n, size_t max, const char **files)
 {
     if (!c)
         return n;
-    for (size_t k = 0; k < c[0]; k++, n++)
-        if (n < max)
+    size_t count = c[0] & ~CHAIN_PROCS;
+    for (size_t k = 0; k < count; k++, n++)
+        if (n < max) {
             names[n] = cell_symbol(vm, c[1 + k]);
+            if (files && (c[0] & CHAIN_PROCS)) {
+                V proc;
+                memcpy(&proc, c + 1 + count + 2 * k, sizeof proc);
+                if (is_proc(proc))
+                    files[n] = (const char *)addr_map_get(vm->program->origins, (uintptr_t)ptr(proc));
+            }
+        }
     return n;
 }
 
@@ -323,7 +336,7 @@ static void redefine(VM *vm, size_t cell)
    is returned, and *evaluated says whether the walk reached the expression
    being evaluated, so that the error came from running code rather than,
    say, the reader or the typechecker working on the input. */
-static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated)
+static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated, const char **files)
 {
     size_t n = 0;
     V *floor = vm->trace_floor == SIZE_MAX ? vm->stack : vm->stack + vm->trace_floor + 1;
@@ -345,13 +358,16 @@ static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated)
             name = ptr(ptr(proc)[FOREIGN_DESC])[1];
         else
             break;
-        n = chain_names(vm, chain, names, n, max);
+        n = chain_names(vm, chain, names, n, max, files);
         if (symbol_named(name, "eval-kl") || symbol_named(name, "shen-jit.eval-kl")) {
             *evaluated = true;
             break;
         }
-        if (n < max)
+        if (n < max) {
             names[n] = name;
+            if (files)
+                files[n] = (const char *)addr_map_get(vm->program->origins, (uintptr_t)ptr(proc));
+        }
         n++;
         if (!site_get(vm->program->jit, (uintptr_t)fp[0], &window, &chain) || window == 0 ||
             window > (size_t)(fp - vm->stack))
@@ -362,13 +378,13 @@ static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated)
 }
 
 /* The sites it reads are the Jit's, which an isolate compiling adds to. */
-size_t jit_backtrace(VM *vm, V *names, size_t max, bool *evaluated)
+size_t jit_backtrace(VM *vm, V *names, size_t max, bool *evaluated, const char **files)
 {
     *evaluated = false;
     if (!vm->program->jit)
         return 0;
     program_compile_lock(vm);
-    size_t n = backtrace_frames(vm, names, max, evaluated);
+    size_t n = backtrace_frames(vm, names, max, evaluated, files);
     program_compile_unlock(vm);
     return n;
 }
@@ -901,15 +917,24 @@ static uint32_t inline_chain(Emit *e)
     if (!e->ninl || e->chain)
         return e->ninl ? e->chain : 0;
     Jit *jit = e->vm->program->jit;
-    uint32_t *chains = grow_to(jit->chains, &jit->chains_cap, jit->nchains + 1 + e->ninl, sizeof *chains, 256);
+    bool sources = e->vm->program->origins != NULL;
+    size_t words = 1 + (sources ? 3 : 1) * e->ninl;
+    uint32_t *chains = grow_to(jit->chains, &jit->chains_cap, jit->nchains + words, sizeof *chains, 256);
     if (!chains)
         return 0; /* backtraces then leave these bodies out */
     jit->chains = chains;
-    jit->chains[jit->nchains] = e->ninl;
-    for (uint32_t k = 0; k < e->ninl; k++)
-        jit->chains[jit->nchains + 1 + k] = e->inl_cell[e->ninl - 1 - k];
+    uint32_t *chain = chains + jit->nchains;
+    chain[0] = e->ninl | (sources ? CHAIN_PROCS : 0);
+    for (uint32_t k = 0; k < e->ninl; k++) {
+        size_t cell = e->inl_cell[e->ninl - 1 - k];
+        chain[1 + k] = (uint32_t)cell;
+        if (sources) {
+            V proc = *cell_function(e->vm, cell);
+            memcpy(chain + 1 + e->ninl + 2 * k, &proc, sizeof proc);
+        }
+    }
     e->chain = (uint32_t)jit->nchains + 1;
-    jit->nchains += 1 + e->ninl;
+    jit->nchains += words;
     return e->chain;
 }
 

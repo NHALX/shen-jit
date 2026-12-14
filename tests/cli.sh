@@ -168,6 +168,31 @@ check eval-status "$dir/eval.out" "status 1"
     > "$dir/sealed.out" 2>&1
 check sealed-chain "$dir/sealed.out" "  in g"
 check sealed-chain-outer "$dir/sealed.out" "  in f"
+# Live origins require neither a source index nor a parser installation.
+echo '(define origin-inner X -> (hd X))' > "$dir/inner.shen"
+echo '(define origin-outer X -> (+ 1 (origin-inner X)))' > "$dir/outer.shen"
+(
+    unset SHEN_JIT_TRACE_SOURCES
+    "$SHEN" eval -l "$dir/inner.shen" -l "$dir/outer.shen" -e '(origin-outer 1)'
+) > /dev/null 2> "$dir/plain"
+check origin-off "$dir/plain" '  in origin-inner'
+check origin-outer-off "$dir/plain" '  in origin-outer'
+SHEN_JIT_TRACE_SOURCES=1 "$SHEN" --seal eval -l "$dir/inner.shen" -l "$dir/outer.shen" \
+    -e '(origin-outer 1)' > /dev/null 2> "$dir/origins"
+check origin-inline "$dir/origins" "  in origin-inner @ $dir/inner.shen"
+check origin-loaded "$dir/origins" "  in origin-outer @ $dir/outer.shen"
+echo '(define origin-typed { number --> number } X -> (simple-error "bad"))' > "$dir/typed file.shen"
+echo '(shen.module (version 1) (name origin-typed) (sources tc+ "typed file.shen"))' > "$dir/origin-typed.shenmod"
+SHEN_JIT_TRACE_SOURCES=1 "$SHEN" eval -m "$dir/origin-typed.shenmod" -e '(origin-typed 1)' \
+    > /dev/null 2> "$dir/origins"
+check origin-checked "$dir/origins" "  in origin-typed @ $dir/typed file.shen"
+echo "(define same N -> (do (load \"$dir/second.shen\") (+ 1 (same 0))))" > "$dir/first.shen"
+echo '(define same N -> (simple-error "new"))' > "$dir/second.shen"
+SHEN_JIT_TRACE_SOURCES=1 "$SHEN" eval -l "$dir/first.shen" -e '(same 1)' \
+    > /dev/null 2> "$dir/origins"
+check origin-new "$dir/origins" "  in same @ $dir/second.shen"
+check origin-active "$dir/origins" "  in same @ $dir/first.shen"
+
 # A negated test is a test of its argument with the branches swapped: a value that is no Boolean
 # still raises as not raised it, with not's frame.
 "$SHEN" eval -e '(define cli-not X -> (if (not X) a b))' -e '(cli-not 5)' > "$dir/not.out" 2>&1

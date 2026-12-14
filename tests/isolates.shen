@@ -69,6 +69,18 @@
 (define pt.lambda
   [_ Out] -> (channel.send Out (/. X [X])))
 
+\\ Force several batches of global slots while both VMs are running.
+(define pt.globals
+  0 -> true
+  N -> (let S (intern (cn "pt.slot." (str N)))
+         (and (trap-error (do (value S) false) (/. E true))
+              (= (set S N) N)
+              (pt.globals (- N 1))
+              (= (value S) N))))
+
+(define pt.grow-globals
+  [N Out] -> (channel.send Out (pt.globals N)))
+
 (define pt.start
   [_ Out] -> (channel.send Out [(trap-error (value *pt.global*) (/. E unbound))
                                  (do (set *pt.global* mine) (value *pt.global*))
@@ -299,6 +311,10 @@
   (pt.ask pt.start []))
 
 (pt.check "the builder's global is its own" builder (value *pt.global*))
+
+(pt.check "global slots start unbound in the worker, builder and next worker"
+  [true true true]
+  [(pt.ask pt.grow-globals 600) (pt.globals 600) (pt.ask pt.grow-globals 600)])
 
 (pt.check "Prolog runs in an isolate" [a false] (pt.ask pt.prolog []))
 

@@ -157,7 +157,9 @@ void vm_fresh_area(VM *vm)
    Each grows into fresh pages without moving addresses held by the JIT. */
 #define MAX_STACK_WORDS ((size_t)1 << 27) /* 1 GiB */
 #define MAX_GLOBALS ((size_t)1 << 24)
-#define GLOBALS_STEP ((size_t)1 << 13) /* slots committed at a time: 64 KB */
+/* Clear slots in small batches so a new isolate usually stays in the
+   VM's first page. The backing still grows in 64 KiB increments. */
+#define GLOBALS_STEP 256
 
 static size_t page_round(size_t bytes) { return (bytes + 65535) & ~(size_t)65535; }
 

@@ -860,3 +860,27 @@ builder through a channel of 64, best of 3: 0.674 to 0.211 s.
   another waits. Waking all costs a spurious wakeup at worst, and the time above is the same either way.
 - **Rejected: reading `kill_pending` without the lock,** with atomic stores, in `sj_isolate_killed`, which input waits
   call every 100 ms.
+
+## Initialising fewer global slots (2026-12-14)
+
+A worker in a program with `parallel` loaded needed 84 slots. Initialising
+8,192 and backing the pages took about 6 µs on an M3 Max and 9.5 µs on
+a Ryzen 5 5600X in a Linux VM. Clear 256 slots at a time. The VM header
+and first batch fit in 4 KiB on both machines. The writable range still
+grows in 64 KiB steps and a new slot still starts unbound in every VM.
+
+Median elapsed µs over eleven rounds in shuffled order after warm-up.
+The first case spawned a worker, received its reply on a shared channel
+and waited for its monitor, 4,000 times. The second called `parallel.map`
+400 times with four workers incrementing eight integers.
+
+| Workload | macOS arm64 | Linux x86-64 |
+| --- | ---: | ---: |
+| Spawn, reply and end | 45.5 → 40.4 | 51.3 → 42.1 |
+| Four-worker map | 244.5 → 218.8 | 276.6 → 260.8 |
+
+A batch of 512 also helped but touched another page on Linux. A smaller
+heap reservation helped further on macOS but would limit how large an
+isolate can grow. Kept the existing limits. The isolate suite now numbers
+600 globals in a worker, checks them in the builder and again in a new
+worker, including with collection at every allocation.

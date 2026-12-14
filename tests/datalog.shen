@@ -1161,6 +1161,21 @@
      More (datalog.add Better [[source 4] [road 4 2 0]])
   (dt.check "new source and edges together" (datalog.sorted More answer) [[0 0] [1 0] [2 0] [3 1] [4 0]]))
 
+\* A cost given directly takes no shortcut, whether its key refuses it, holds it already or
+   takes it, so each add gives what the reference does on all the facts. *\
+(define dt.routes-add
+  New -> (let Facts [[source 0] [road 0 1 5] [road 1 2 1] [road 2 3 1] [road 3 4 2]]
+              After (datalog.add (datalog.run dt.routes Facts) New)
+              Naive (datalog.run-naive dt.routes (append Facts New))
+           (dt.check (make-string "routes, adding ~S" New)
+                     [(datalog.sorted After cost) (datalog.sorted After answer)]
+                     [(datalog.sorted Naive cost) (datalog.sorted Naive answer)])))
+(dt.routes-add [[cost 3 100]])
+(dt.routes-add [[cost 3 7]])
+(dt.routes-add [[cost 3 0]])
+(dt.routes-add [[cost 3 100] [road 3 5 1]])
+(dt.routes-add [[cost 2 1] [road 2 5 1]])
+
 \* The final cost of 1 fits, but a previous round's cost plus the new edge does not. *\
 (dt.raises "overflow on an earlier path" "outside 32 bits"
   (freeze (datalog.add (datalog.run dt.routes [[source 0] [road 0 1 2147483647] [road 0 2 1] [road 2 1 1]])
@@ -1204,6 +1219,76 @@
   (rule (d D A) <-- (d 3 D) (e3 A _))
   (rule (d D A) <-- (same A _) (e2 _ D)))
 (dt.same "the least of a class" [[e2 2 3] [same 2 4] [e3 2 2] [same 3 1]] dt.least-of-class d [[1 2] [3 1]])
+\* Rounds are a component's: p is complete before best reads it, so 2 and 3 come to best in one
+   round and only 3 is read, but where a rule that never holds makes p part of the recursion, p
+   grows a round at a time and best reads 2 first. *\
+(defdatalog dt.lower-feeds
+  (relation e [integer integer])
+  (relation start [integer])
+  (relation p [integer integer])
+  (relation best [integer integer] max)
+  (relation seen [integer])
+  (rule (p X Y) <-- (e X Y))
+  (rule (p X Z) <-- (p X Y) (e Y Z))
+  (rule (seen X) <-- (start X))
+  (rule (best 0 V) <-- (seen X) (p X V))
+  (rule (seen V) <-- (best _ V)))
+(dt.same "a lower recursion feeding the greatest" [[start 1] [e 1 2] [e 2 3]] dt.lower-feeds seen [[1] [3]])
+(defdatalog dt.lower-joined
+  (relation e [integer integer])
+  (relation start [integer])
+  (relation p [integer integer])
+  (relation best [integer integer] max)
+  (relation seen [integer])
+  (rule (p X Y) <-- (e X Y))
+  (rule (p X Z) <-- (p X Y) (e Y Z))
+  (rule (p X Y) <-- (seen X) (e X Y) (start Y))
+  (rule (seen X) <-- (start X))
+  (rule (best 0 V) <-- (seen X) (p X V))
+  (rule (seen V) <-- (best _ V)))
+(dt.same "the same recursion feeding the greatest" [[start 1] [e 1 2] [e 2 3]] dt.lower-joined seen [[1] [2] [3]])
+\* A fact given to the greatest that its key refuses still counts for an add, as a run of all the
+   facts reads it for a round. *\
+(defdatalog dt.fact-first
+  (relation cand [integer])
+  (relation best [integer integer] max)
+  (relation seen [integer])
+  (relation start [integer])
+  (rule (best 0 V) <-- (cand V))
+  (rule (seen V) <-- (best _ V))
+  (rule (best 1 V) <-- (seen V) (start V)))
+(dt.same "a fact the greatest refuses" [[best 0 1] [cand 5]] dt.fact-first seen [[1] [5]])
+(dt.check "a fact the greatest refuses, added" (datalog.sorted (datalog.add (datalog.run dt.fact-first [[cand 5]]) [[best 0 1]]) seen) [[1] [5]])
+
+\* On random graphs: a recursion of several rounds whose values the greatest and the least read,
+   and whose nodes they give back, as the join value of the next round. *\
+(defdatalog dt.lower-keyed
+  (relation e [integer integer])
+  (relation start [integer])
+  (relation p [integer integer])
+  (relation high [integer integer] max)
+  (relation low [integer integer] min)
+  (relation seen [integer])
+  (rule (p X Y) <-- (e X Y))
+  (rule (p X Z) <-- (p X Y) (e Y Z))
+  (rule (seen X) <-- (start X))
+  (rule (high X V) <-- (seen X) (p X V))
+  (rule (low X V) <-- (seen X) (p X V))
+  (rule (seen V) <-- (high _ V))
+  (rule (seen V) <-- (low _ V)))
+
+(define dt.edges
+  0 _ Acc -> Acc
+  M N Acc -> (dt.edges (- M 1) N [[e (dtg.random N) (dtg.random N)] | Acc]))
+
+(define dt.random-lower
+  0 -> ok
+  K -> (let Facts (append [[start (dtg.random 10)]] (dt.edges 12 10 []) [[start (dtg.random 10)]])
+            Runs (dt.runs dt.lower-keyed Facts)
+            _ (map (/. Rel (dt.same-h (tl Runs) (make-string "random lower recursion ~A" K) Rel (datalog.sorted (hd Runs) Rel)))
+                   [seen high low])
+         (dt.random-lower (- K 1))))
+(dt.random-lower 40)
 (defdatalog dt.signs
   (relation v [symbol integer])
   (relation low [symbol integer] min)

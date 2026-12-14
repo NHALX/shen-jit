@@ -168,15 +168,21 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
 
   While its own recursion runs, a rule reads each tuple that was the best of its key when a round ended, even once a better one
   has replaced it, so another relation in the same recursion may hold what follows from it; a tuple replaced in the round it
-  came in is never read, so what holds does not depend on the order of facts, rules or atoms. Relations evaluated after it see
-  only the best. `datalog.add` normally evaluates such a recursion again, since new facts can change which tuples were best
-  in earlier rounds. It also reevaluates rules that read the changed relation.
+  came in is never read, so what holds does not depend on the order of facts, rules or atoms. Rounds are those of the
+  recursion: a relation with a recursion of its own is complete before one that reads it starts, so values it gives in
+  several rounds of its own come to the recursion at once, and only the best is read. Which rules make one recursion
+  therefore matters, as a rule that never holds can join two. Relations evaluated after it see only the best.
+
+  `datalog.add` normally evaluates such a recursion again, since new facts can change which tuples were best in earlier
+  rounds. That includes a fact given to the relation itself, even one its key refuses because it already holds a better
+  tuple, as a run of all the facts reads that fact for a round. It also reevaluates rules that read the changed relation.
 
   For the two rules in `shortest` above, a shorter path to `X` can only improve the distance through `X`. When adding
   edges or starts, the engine can continue from the best distances if there are no explicit `dist` facts and every
   weight is nonnegative and at most 2,147,483,647 divided by the number of edges. This conservative bound keeps
   every candidate sum in range, so skipping an earlier path cannot hide an arithmetic error. The test uses the
-  rule structure, so renaming relations and variables or swapping the two atoms or the summands is fine.
+  rule structure, so renaming relations and variables or swapping the two atoms or the summands is fine. Once a
+  `dist` fact has been given, better or not, adds evaluate the recursion again.
 - **Results** are sets, and the order of rules, atoms and facts does not change them, except under `choice`.
 - **Recursion** can be through several atoms of a rule, as in `(rule (path X Z) <-- (path X Y) (path Y Z))`: each combination
   of tuples is derived once, in the round after the last of them was.

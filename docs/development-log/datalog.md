@@ -1401,3 +1401,35 @@ with a fresh reference run on all facts. All matched on arm64 and
 under Rosetta with GC stress every 1,000 words on the latter.
 Regression cases cover atom and summand order, a downstream relation,
 new sources, joins on the distance and overflow in an earlier round.
+
+## Rounds are a component's (2026-12-14, Apple M3 Max)
+
+A review of "Reading a key's best as rounds end" above found two more differences, both as old as v0.17.
+
+- **The reference rounded over a whole stratum.** With `p`, a transitive closure, read by
+  `(rule (best 0 V) <-- (seen X) (p X V))` in a recursion of `best` and `seen`, the reference
+  evaluated `p` and `best` in the same rounds, so `best` read 2 when `p` had it and 3 a round later,
+  and `seen` held 2. The engine completes `p`'s component first, so 2 and 3 come to `best` in one
+  round and only 3 is read. A rule that never holds, `(rule (p X Y) <-- (seen X) (e X Y) (start Y))`,
+  puts `p` into the recursion, and then the engine reads 2 too. So which tuples were the best when a
+  round ended depends on how rules group into components; the guide now says so. The reference now
+  evaluates the engine's components in its order, each a round of the rules that read nothing of
+  it, then rounds of all its rules, then each key's best: the program keeps the components where it
+  kept strata, which only the reference read, and the strata code went. **Not built: rounds that
+  do not hang on the grouping,** such as every relation in a stratum stepping together, would need
+  the engine to interleave components it now finishes one at a time.
+- **An add of a fact its key refused changed nothing.** Running `(rule (best 0 V) <-- (cand V))`,
+  `(rule (seen V) <-- (best _ V))` on `[cand 5]` and adding `[best 0 1]` left `seen` without 1, as
+  the insert refused it and the relation had not grown; a run of both facts reads `[best 0 1]` for a
+  round. A fact given to a relation of one tuple a key in a recursion now counts as a change, so the
+  recursion is evaluated again. The bounded shortest paths above already took no shortcut once a
+  `dist` fact was given, as the bound on sums does not cover one: adding a cost that its key refuses,
+  an equal one or a better one, alone or with an edge, gives what a fresh run and the reference do.
+- **Not fixed: an explanation of a tuple derived from a best since replaced.** `datalog.explain`
+  raises "no derivation of ... found" for such a tuple in about 1 in 400 programs of the review's
+  kind. It is older than v0.17, and left for its own change.
+- **Checked:** 5,000 programs of the review's kind with no difference; `tests/datalog.shen` has both
+  cases, the grouped variant, and 40 random graphs of a closure read by a `max` and a `min` relation
+  whose values give the next round's join value. Against the evaluator before, these fail 277
+  checks, 19 of the 40 graphs among them. `make test-datalog`, `make test-datalog-swipl` and
+  `make test-closed` pass.

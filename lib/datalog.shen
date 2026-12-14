@@ -468,39 +468,6 @@
                        true ok))
           (complete-relations Body)))
 
-\\ Each relation's stratum, as [[Rel | N] ...]: at least that of each relation its rules read, and
-\\ one more than that of each they need complete: what they negate or aggregate, and a relation of
-\\ one tuple a key, Keyed, read from outside its own recursion, as a better tuple can replace one.
-\\ The reference evaluates by these.
-(define strata
-  Relations Rules Keyed
-  -> (let Reach (reach (map (/. R [(hd R) | (depends (hd R) Rules)]) Relations))
-       (strata-h Rules (map (/. R [(hd R) | 0]) Relations) [Keyed Reach])))
-
-(define strata-h
-  Rules S Whole -> (let Next (strata-round Rules S Whole)
-                     (if (= Next S) S (strata-h Rules Next Whole))))
-
-(define strata-round
-  [] S _ -> S
-  [[[Head | _] Body] | Rules] S Whole
-  -> (strata-round Rules (raise Head (body-stratum Body S Head Whole) S) Whole))
-
-(define body-stratum
-  [] _ _ _ -> 0
-  [[not [Rel | _]] | Ls] S H W -> (datalog.max (+ 1 (tl (assoc Rel S))) (body-stratum Ls S H W))
-  [[aggregate _ _ _ [Rel | _] _] | Ls] S H W -> (datalog.max (+ 1 (tl (assoc Rel S))) (body-stratum Ls S H W))
-  [[Rel | _] | Ls] S H [Keyed Reach]
-  -> (datalog.max (+ 1 (tl (assoc Rel S))) (body-stratum Ls S H [Keyed Reach]))
-     where (and (element? Rel Keyed) (not (element? H (tl (assoc Rel Reach)))))
-  [L | Ls] S H W -> (if (atom? L)
-                        (datalog.max (tl (assoc (hd L) S)) (body-stratum Ls S H W))
-                        (body-stratum Ls S H W)))
-
-(define raise
-  Rel N [[Rel | M] | S] -> [[Rel | (datalog.max N M)] | S]
-  Rel N [X | S] -> [X | (raise Rel N S)])
-
 (define datalog.max
   A B -> (if (> A B) A B))
 
@@ -553,7 +520,8 @@
   [lattice F] -> (symbol? F)
   Mode -> (element? Mode [min max choice]))
 
-\\ [program Name Relations Rules Constants Strata Constructors Equivalences Keyed].
+\\ [program Name Relations Rules Constants Components Constructors Equivalences Keyed], the
+\\ components in the order they run.
 (define datalog.check
   Name Items -> (let Types (declared-types Name Items [])
                      Relations (relations Name (map (function hd) Types) Items [])
@@ -562,11 +530,11 @@
                      Rules (rules Name Relations Items)
                      _ (check-strata Name Relations Rules)
                   [program Name Relations Rules (constants Rules [])
-                   (strata Relations Rules (map (function hd) (datalog.keyed Items))) Constructors
+                   (components Relations Rules) Constructors
                    (equivalences Items) (datalog.keyed Items)]))
 
 \\ Keep the data for running prepared kernels separate from the rules and
-\\ strata. A closed program needs the latter for proofs and updates.
+\\ components. A closed program needs the latter for proofs and updates.
 (defstruct schema relations constants constructors equivalences keyed)
 
 (define store-program
@@ -703,20 +671,21 @@
 
 \\ ---------------------------------------------------------------------------
 \\ The reference: the plain definition, over lists. Every rule runs over every tuple until a round
-\\ adds nothing. It shares only the checker with what follows, and the results must agree.
+\\ adds nothing. It shares only the checker and the split into components with what follows, and
+\\ the results must agree: where rounds end decides which tuples a relation of one tuple a key
+\\ reads, and rounds are those of a component.
 
 (define run-naive
   Name Facts
   -> (let Program (datalog.program Name)
           Relations (nth 3 Program)
           Rules (nth 4 Program)
-          Strata (nth 6 Program)
           Check (map (/. F (check-fact Relations (nth 7 Program) F)) Facts)
           Tables (map (/. R [(hd R)]) Relations)
           Closure (mapcan (function equivalence-rules) (nth 8 Program))
           _ (set *naive-keyed* (nth 9 Program))
-       [naive Name (naive-strata 0 (highest Strata 0) Rules Closure Strata
-                                        (naive-loop Closure [] (naive-add-all Facts Tables Tables)))]))
+       [naive Name (naive-components (nth 6 Program) Rules Closure
+                     (naive-loop Closure [] (naive-add-all Facts Tables Tables)))]))
 
 \\ What an equivalence is, as rules: reflexive, symmetric and transitive.
 (define equivalence-rules
@@ -724,14 +693,15 @@
         [[R [var "Y"] [var "X"]] [[R [var "X"] [var "Y"]]]]
         [[R [var "X"] [var "Z"]] [[R [var "X"] [var "Y"]] [R [var "Y"] [var "Z"]]]]])
 
-\\ Each stratum's rules to a fixed point, lowest first, so that what one negates is complete, and
-\\ then each relation of one tuple a key keeps only its best.
-(define naive-strata
-  K Top Rules Closure Strata Tables
-  -> (if (> K Top)
-         Tables
-         (naive-strata (+ K 1) Top Rules Closure Strata
-           (map (function naive-best) (naive-loop (in-stratum K Rules Strata) Closure Tables)))))
+\\ Each component in the order the engine runs them, so that what one negates or aggregates is
+\\ complete: a round of its rules that read nothing of it, then rounds of all its rules until one
+\\ adds nothing, and then each relation of one tuple a key keeps only its best.
+(define naive-components
+  [] _ _ Tables -> Tables
+  [C | Cs] Rules Closure Tables
+  -> (let In (rules-in Rules C)
+       (naive-components Cs Rules Closure
+         (map (function naive-best) (naive-loop In Closure (naive-step (first-rules In C) Closure Tables))))))
 
 (define naive-best
   [Rel | Tuples] -> (if (empty? (assoc Rel (value *naive-keyed*))) [Rel | Tuples] [Rel | (first-of-keys Tuples [])]))
@@ -741,17 +711,6 @@
   [T | Ts] Seen -> (if (element? (key-of T) Seen)
                        (first-of-keys Ts Seen)
                        [T | (first-of-keys Ts [(key-of T) | Seen])]))
-
-(define in-stratum
-  _ [] _ -> []
-  K [[[Head | Terms] Body] | Rules] Strata
-  -> (if (= K (tl (assoc Head Strata)))
-         [[[Head | Terms] Body] | (in-stratum K Rules Strata)]
-         (in-stratum K Rules Strata)))
-
-(define highest
-  [] N -> N
-  [[_ | M] | S] N -> (highest S (datalog.max M N)))
 
 (define nth
   N [X | Xs] -> (if (= N 1) X (nth (- N 1) Xs)))
@@ -766,7 +725,7 @@
 
 \\ A relation of one tuple a key: the first tuple of a key is its best, which a better one replaces,
 \\ in place if it came in this round, else in front of it, as a tuple that was the best when a
-\\ round ended is read until its stratum ends.
+\\ round ended is read until its component ends.
 (set *naive-keyed* [])
 
 (define keep-best
@@ -799,8 +758,11 @@
 \\ rules to a fixed point, as a merge closes its classes: a round reads all that follows from the
 \\ pairs it has, which matters to a relation of one tuple a key that reads it.
 (define naive-loop
-  Rules Closure Tables -> (let Next (naive-close Closure (naive-add-all (naive-round Rules Tables []) Tables Tables))
+  Rules Closure Tables -> (let Next (naive-step Rules Closure Tables)
                             (if (= Next Tables) Tables (naive-loop Rules Closure Next))))
+
+(define naive-step
+  Rules Closure Tables -> (naive-close Closure (naive-add-all (naive-round Rules Tables []) Tables Tables)))
 
 (define naive-close
   [] Tables -> Tables
@@ -1302,14 +1264,14 @@
 \\ component, run once, and Variants the rest as [Rule Position Old], run until nothing is new.
 \\ What order each joins in is chosen when it runs.
 (define make-schedule
-  [program _ Relations Rules _ _ _ _ Keyed]
+  [program _ _ Rules _ Components _ _ Keyed]
   -> (map (/. C (let In (rules-in Rules C)
                      Vs (variants In C)
                      First (if (and (empty? Vs) (empty? (assoc (hd C) Keyed)))
                                (map (function join-order) In)
                                (first-rules In C))
                   [C First Vs]))
-          (components Relations Rules)))
+          Components))
 
 \\ The plan with no sizes to go by.
 (define datalog.plans
@@ -4041,10 +4003,17 @@
           All (append New Facts)
           Run [Name Relations Constants S]
           _ (set *plans* 0)
-          Grown (grown Relations S Marks 1)
+          Grown (union (grown Relations S Marks 1) (keyed-given New (nth 9 Program) (get Name schedule)))
           More (add-components (get Name schedule) (nth 4 Program) Run Marks [All Interned (nth 7 Program)] Grown [] 0)
        [db Name S Interned (+ Rounds More) (+ Plans (value *plans*)) All])
   Db _ -> (error "datalog: datalog.add takes a database that datalog.run made, not ~S" Db))
+
+\\ The relations of one tuple a key in a recursion that facts are given to, whether or not one was
+\\ better than its key's tuple: a run of all the facts reads each for a round, so the recursion is
+\\ evaluated again.
+(define keyed-given
+  New Keyed Schedule -> (let Named (keep-in (map (function hd) Keyed) (map (function hd) New))
+                          (mapcan (/. C (if (cons? (nth 3 C)) (keep-in (hd C) Named) [])) Schedule)))
 
 (define marks
   S I N -> (if (> I N) [] [(<-address (<-address S I) 6) | (marks S (+ I 1) N)]))

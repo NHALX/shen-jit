@@ -235,7 +235,7 @@ V jit_track(VM *vm, V name, V wrapper)
         !is_proc(wrapper) || in_program(vm, ptr(wrapper)) ||
         hdr_type(ptr(wrapper)[0]) != T_CLOSURE || hdr_size(ptr(wrapper)[0]) ||
         ptr(ptr(wrapper)[CLO_CODE])[CODE_NATIVE] ||
-        !symbol_named(ptr(ptr(wrapper)[CLO_CODE])[CODE_NAME], "source-track.wrapper"))
+        !symbol_named(ptr(ptr(wrapper)[CLO_CODE])[CODE_NAME], "shen-jit.track-wrapper"))
         return sj_raise(vm, "tracking needs an open Shen definition");
     if (old)
         return name;

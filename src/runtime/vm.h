@@ -2,6 +2,7 @@
 #ifndef SJ_VM_H
 #define SJ_VM_H
 
+/* The release runner has the same primitive table but no bootstrap or image writer. */
 #ifndef SJ_RUNNER
 #define SJ_RUNNER 0
 #endif

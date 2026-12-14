@@ -16,7 +16,7 @@
                  [let Result [trap-error [let Target [shen-jit.track-body F] Trace]
                               [lambda Err [do [set shen.*call* Depth] [shen-jit.track-exit Saved true Err]]]]
                   [shen-jit.track-exit Saved false Result]]]]
-         Code (nth 3 (shen-jit.lower.toplevel [defun source-track.wrapper Args Guard] []))
+         Code (nth 3 (shen-jit.lower.toplevel [defun shen-jit.track-wrapper Args Guard] []))
       (shen-jit.track F (shen-jit.install Code))))
 
 (define untrack

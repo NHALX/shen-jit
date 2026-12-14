@@ -46,8 +46,6 @@
 #define SJ_VERSION "unknown"
 #endif
 
-/* The release runner has the same primitive table but no bootstrap or image writer. */
-
 static char *slurp(const char *path, size_t *len)
 {
     FILE *f = sj_fopen(path, "rb");

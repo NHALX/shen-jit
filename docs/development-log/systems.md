@@ -464,3 +464,40 @@ propagate. Both the wrapper and nested apply extend it only if no user
 catch intervenes, then restore the previous length. Ordinary exception
 capture keeps the same depth comparison. Even slow primitive tests use
 patchable inline guards so tracking never rewrites the stored inline body.
+
+With tracing off, 31 alternating pairs on macOS arm64 ran three million
+caught errors, checking the message each time. Median CPU time was 40.19 ms
+before and 40.22 ms after. The paired median change was +0.08% (95%
+bootstrap interval −0.21% to +0.57%). The capture guard used the same
+instruction count, with the compare operands and condition reversed.
+One million explicit applications of a one-argument increment took
+11.28 and 11.36 ms (+0.70%, −0.10% to +1.60%). The nested apply boundary
+now checks for a surrounding catch, so a small cost there remains possible.
+The ordinary call path does no tracking check.
+
+The explicit apply loop stresses the path used by `fn` templates past
+four arguments and by programs that dispatch through `shen-jit.apply`,
+including closed programs. A closed `--dispatch` declaration describes
+possible targets. It does not turn every call into an apply.
+
+The slow primitive mode now keeps fused inline guards native so tracking
+can patch and restore them without mutating the stored inline body.
+Differential testing therefore loses the C comparison for those fused
+branches. The core CLI test requests the Boolean as a value with a
+dynamic body argument in slow mode, exercising the C primitive directly
+before and after replacement. It returns true, then false.
+
+Stripped macOS releases in bytes, including the runner delta. Built the
+same one-function printing module three ways and ran every result. The
+x86-64 executables ran under Rosetta.
+
+| Architecture | Artifact | Before | Tracking | Change |
+| --- | --- | ---: | ---: | ---: |
+| arm64 | Launcher | 1,807,496 | 1,810,340 | +2,844 |
+| arm64 | Open | 1,762,420 | 1,764,252 | +1,832 |
+| arm64 | Sealed | 1,762,420 | 1,764,252 | +1,832 |
+| arm64 | Closed | 323,864 | 323,848 | −16 |
+| x86-64 | Launcher | 1,805,003 | 1,811,966 | +6,963 |
+| x86-64 | Open | 1,767,396 | 1,773,316 | +5,920 |
+| x86-64 | Sealed | 1,767,396 | 1,773,316 | +5,920 |
+| x86-64 | Closed | 312,880 | 312,864 | −16 |

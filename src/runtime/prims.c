@@ -1868,7 +1868,7 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
         if (!is_fix(a) || (size_t)fixval(a) > vm->trace_base || !is_proc(proc) ||
             (b != V_FALSE && (b != V_TRUE || !is_type(vm->args[2], T_EXCEPTION))) ||
             in_program(vm, ptr(proc)) || hdr_type(ptr(proc)[0]) != T_CLOSURE ||
-            !symbol_named(ptr(ptr(proc)[CLO_CODE])[CODE_NAME], "source-track.wrapper"))
+            !symbol_named(ptr(ptr(proc)[CLO_CODE])[CODE_NAME], "shen-jit.track-wrapper"))
             return sj_raise(vm, "expected a tracing wrapper");
         vm->trace_base = (size_t)fixval(a);
         if (b == V_FALSE)

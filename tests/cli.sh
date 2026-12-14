@@ -940,6 +940,15 @@ contains track "$dir/debug.out" "<1> Inputs to fact"
 contains code "$dir/debug.out" "(3-) [defun fact [code fact 1 "
 "$SHEN" --seal < "$dir/debug.in" > "$dir/debug-sealed.out" 2>&1
 check track-sealed "$dir/debug-sealed.out" "(1-) fact is sealed and cannot be tracked"
+# The fused branch uses a patchable native guard even in slow mode.
+# Ask for a value with a dynamic operand to exercise the C primitive.
+SHEN_JIT_SLOW_PRIMS=1 "$SHEN" eval -e '(define guard-probe X -> (+ X 1))
+    (set old (shen-jit.inline-body guard-probe))
+    (output "before ~A~%" (eval-kl [shen-jit.inlined? guard-probe [value old]]))
+    (define guard-probe X -> (+ X 2))
+    (eval-kl [shen-jit.inlined? guard-probe [value old]])' > "$dir/guard"
+check guard-current "$dir/guard" 'before true'
+check guard-replaced "$dir/guard" false
 show='(define show X -> (hd X))'
 caller='(define caller X -> (+ 1 (show X)))'
 for mode in fast slow; do
@@ -970,6 +979,33 @@ contains track-recursive "$dir/calls" '<4> Inputs to countdown'
 "$SHEN" --save "$dir/tracked.img" eval -e "$show (track show) (show [1])" > "$dir/calls"
 SHEN_JIT_IMAGE="$dir/tracked.img" "$SHEN" eval -e '[(tracked) (value shen.*call*) (show [2])]' > "$dir/calls"
 check track-image "$dir/calls" '[[] 0 2]'
+
+# A nested apply under a user catch must not publish a stale backtrace.
+"$SHEN" eval -e "$show (define bad X -> (tl X)) (track show)
+    (do (trap-error (shen-jit.apply (shen-jit.function show) [1]) (/. E 0)) (bad 2))" \
+    > "$dir/calls" 2> "$dir/trace"
+check track-caught "$dir/trace" '  in bad'
+absent track-no-stale "$dir/trace" '  in show'
+printf '^' | "$SHEN" eval -e "$show (step +) (track show)
+    (trap-error (show [1]) (/. E 0)) (value shen.*call*)" > "$dir/calls"
+contains track-abort "$dir/calls" '==>0'
+"$SHEN" eval -e "$show (track show)
+    (output \"worker ~A~%\" (channel.receive (isolate.monitor (isolate.spawn show [1]))))
+    (show [2])" > "$dir/calls"
+contains track-worker "$dir/calls" ' normal]'
+grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
+check track-builder-only "$dir/count" 1
+"$SHEN" eval -e "$show $caller (track show) (track caller) (set old (tracked))
+    $show [(tracked) (value old)]" > "$dir/calls"
+check track-retire-same "$dir/calls" '[[caller] [caller show]]'
+
+# A save can happen while the tracing wrapper is still on the stack.
+"$SHEN" eval -e "$show (track show)
+    (define snap-main -> (output \"~A ~A ~A~%\" (tracked) (value shen.*call*) (show [42])))
+    (define snapshot X -> (shen-jit.save-executable \"$dir/snapshot\" snap-main))
+    (track snapshot) (snapshot 1)" > "$dir/calls"
+"$dir/snapshot" > "$dir/snap.out"
+check track-save-active "$dir/snap.out" '[] 0 42'
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(+ 1 2)' > "$dir/stats.out" 2>&1
 contains heap-census "$dir/stats.out" "shen-jit: live heap "
 contains heap-peak "$dir/stats.out" "shen-jit: peak occupied heap "

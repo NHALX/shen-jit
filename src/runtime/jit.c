@@ -4052,10 +4052,6 @@ static void emit_slow_paths(Emit *e)
                     }
                     check_raise(e);
                 }
-                /* shen-jit.apply runs guest code, which may have grown the stack: the frame
-                   is found again, as jit_call left it. */
-                if (p[2] == P_APPLY)
-                    sljit_emit_op1(c, SLJIT_MOV, FP, 0, VMF(fp));
                 fill(e);
             }
             if (s->branch == UINT32_MAX)
@@ -4181,7 +4177,6 @@ static void emit_slow_paths(Emit *e)
             sljit_emit_op1(c, SLJIT_MOV, R1, IMM(e->frame + LEAF_FRAME));
             call_c(c, SLJIT_ARGS2(W, P, W), (void *)h_grow);
             check_raise(e);
-            sljit_emit_op1(c, SLJIT_MOV, FP, 0, VMF(fp));
             if (s->words) /* the body expects the first argument in CACHE */
                 sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(2));
             sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), s->back);
@@ -4196,7 +4191,6 @@ static void emit_slow_paths(Emit *e)
             sljit_emit_op1(c, SLJIT_MOV, R1, IMM(e->frame + LEAF_FRAME));
             call_c(c, SLJIT_ARGS2(W, P, W), (void *)h_grow);
             check_raise(e);
-            sljit_emit_op1(c, SLJIT_MOV, FP, 0, VMF(fp));
             fill(e);
             if (e->entry == 2)
                 sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, 2));
@@ -4814,14 +4808,12 @@ Jit *jit_create(void)
     sljit_set_label(no_arguments, sljit_emit_label(c));
     sljit_emit_ijump(c, SLJIT_JUMP, R0);
 
-    /* The entry of every C function: h_foreign reads what it needs from the window. A nested
-       call may have moved the guest stack, so the frame is found again before returning. */
+    /* The entry of every C function: h_foreign reads what it needs from the window. */
     struct sljit_label *foreign = sljit_emit_label(c);
     PUBLISH_WINDOW();
     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
     call_c(c, SLJIT_ARGS1(W, P), (void *)h_foreign);
     sljit_set_label(sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(V_CLEARED)), unwind);
-    sljit_emit_op1(c, SLJIT_MOV, FP, 0, VMF(fp));
     sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_MEM1(FP), 0);
 #undef PUBLISH_WINDOW
 
@@ -4988,11 +4980,10 @@ V jit_call(VM *vm, V proc, size_t n, const V *args)
 {
     if (!is_proc(proc))
         return sj_raise_value(vm, "~S is not a function", proc);
-    size_t offset = (size_t)(vm->top - vm->stack), fp_offset = (size_t)(vm->fp - vm->stack);
+    V *base = vm->top, *caller = vm->fp;
     /* The callee's window, and room for a leaf, which does not check its frame. */
-    if (!vm_stack_reserve(vm, offset + n + 2 + LEAF_FRAME))
+    if (!vm_stack_reserve(vm, (size_t)(base - vm->stack) + n + 2 + LEAF_FRAME))
         return sj_raise(vm, "stack overflow");
-    V *base = vm->stack + offset;
     base[1] = proc;
     for (size_t i = 0; i < n; i++)
         base[2 + i] = args[i];
@@ -5002,9 +4993,8 @@ V jit_call(VM *vm, V proc, size_t n, const V *args)
     size_t handlers = vm->nhandlers;
     V result = vm->program->jit->adapter(vm);
     vm->nhandlers = handlers;
-    /* The stack may have moved while guest code ran. */
-    vm->top = vm->stack + offset;
-    vm->fp = vm->stack + fp_offset;
+    vm->top = base;
+    vm->fp = caller;
     return result;
 }
 

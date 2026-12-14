@@ -279,7 +279,6 @@ V sj_raise_text_value(VM *vm, const char *text, V value);
 VM *vm_create(size_t semispace_words, size_t stack_words);
 void vm_fresh_area(VM *vm);
 size_t vm_semispace_for(size_t live_words);
-V *vm_cleared_stack(size_t words);
 
 /* OS threads (isolate.c): where nested calls stop on the main thread's C stack and on an
    isolate's; reports for the end of the program; and its end while isolates may be blocked,

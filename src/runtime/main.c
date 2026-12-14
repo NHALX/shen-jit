@@ -479,7 +479,6 @@ static int run(int argc, char **argv)
         return 1;
     }
     if (!SJ_RUNNER && save) {
-        args = vm->stack + base; /* the run may have moved the stack */
         *hush = args[0];
         *argv_slot = args[1];
         /* No frames are live here, so the image holds just what the cells,

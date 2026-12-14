@@ -1338,3 +1338,67 @@ and allocates again, and all 1,402 KLambda cases under stress on
 Windows x86-64 UCRT64 and dynamic and static Linux builds for arm64
 and x86-64 in Docker. The Windows test decommits one region and
 extends all three to exercise recovery from a partial trim.
+
+## Skip permanent constants and drop the free tail (2026-12-14)
+
+The owner scanned the full high-water mark of constant slots for roots,
+then again to sweep code, even after the last temporary expression died.
+After merging free ranges, remove a free suffix from the count used by
+both walks and by the image writer. Keep the chunks for the next allocation
+so addresses stay valid. In both walks skip eight ownership bytes at once
+when all eight belong to permanent program code. A mixed group still
+gets the individual checks, including slots being loaded.
+
+Compared with the initial heap trim implementation on a macOS M3 Max
+and a Ryzen 5 5600X
+running Linux in Hyper-V. After 30,000 evaluations or replacements of
+a caller with an inline guard, trim once and request 1,000 collections.
+Median cumulative GC milliseconds for the process, including setup,
+from three shuffled runs per build. The candidate here changed only
+constant slots. Results matched and live heap stayed at 297 KiB on macOS.
+
+| Work before the collections | M3 Max | Ryzen |
+| --- | ---: | ---: |
+| No expressions | 74 → 72 | 109 → 111 |
+| Temporary expressions | 145 → 77 | 195 → 115 |
+| Installed replacements | 180 → 79 | 243 → 126 |
+
+Temporary expressions left 12,402 slots instead of 43,998. Replacements
+still left 132,390 slots. This reduces the work of repeated collections.
+It does not free installed definitions or reduce the peak of the burst.
+
+## Grow the guest stack in place and trim on request (2026-12-14)
+
+On the same machines, tried shrinking the allocation with realloc and
+copying live frames into a smaller calloc block. Both got the reported
+capacity down after returning from 400,000 nested calls. On macOS the
+allocator still held about 36 MiB resident. On Linux the copying variant
+held 37 MiB after ten bursts and took 85 ms CPU against 35 ms before.
+
+Reserve the 1 GiB stack maximum once after the VM's globals. This costs
+1 GiB of virtual address space per VM. Commit pages as
+the stack grows. Fresh pages read as fixnum zero. The stack never moves,
+so growth needs no copying, overwriting of old frames or reloading of
+frame pointers after calls. Explicit trim discards whole pages above
+the post-collection mark with room for unchecked leaves. Ordinary
+collection leaves capacity alone.
+
+Compared with the constant-slot change alone. Run the recursion, trim
+and check values kept across the call, once or ten times per process.
+Sample RSS while waiting for input. Medians over seven shuffled runs.
+
+| Measurement | M3 Max | Ryzen |
+| --- | ---: | ---: |
+| Stack capacity after trim (MiB) | 16 → 0.5 | 16 → 0.5 |
+| Idle RSS after one burst (MiB) | 36.9 → 5.8 | 21.9 → 6.5 |
+| Peak RSS for one burst (MiB) | 37.3 → 20.8 | 31.6 → 21.4 |
+| CPU for ten bursts with ten trims (ms) | 24.5 → 33.3 | 35.5 → 44.7 |
+
+Against the initial heap trim implementation, one deep call without
+trim took 11.6 → 9.4 ms and
+16.5 → 10.7 ms CPU respectively (nine runs after warmup). A loop
+allocating 42 million pairs took 49.8 → 50.3 and 52.9 → 52.8 ms.
+Seven shuffled macOS runs after warmup put the kernel suite, typed
+suite, Datalog load and closed depends build within 1% of baseline.
+The final Mac runs were under load, so small differences are inconclusive.
+As with heap pages, save trimming for an idle period.

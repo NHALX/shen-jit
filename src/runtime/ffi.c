@@ -1099,7 +1099,7 @@ static const struct shen_api api_table = {
 
 const struct shen_api *ffi_api(void) { return &api_table; }
 
-/* Arguments in an array that stays up to date, as the guest stack may move. Returning unroots what
+/* Root the argument array across calls back into Shen. Returning unroots what
    C rooted, so an early return is safe. */
 CASTS static V call_procedure(VM *vm, void *function, size_t n)
 {

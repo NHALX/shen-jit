@@ -261,8 +261,7 @@ code from slots the registers it reads were boxed into, so that no register is r
 A frame's physical header is one raw word, its return address, at `[FP]`. Slot 1 holds the callee's procedure,
 which is also its closure environment, and the arguments follow in slots 2 to n+1. Everything else is static or
 derivable: the slot span is fixed per function, the caller's frame is recovered by subtracting the window
-offset known at the return label, and no frame stores a pointer into the stack, so moving the stack only
-requires rebasing the frame pointer.
+offset known at the return label, and no frame stores a pointer into the stack.
 
 Calls use overlapping windows, as in Lua. For each call, the lowerer chooses a window offset `A` above every
 slot live across the call, and evaluates the arguments directly into the window, so an ordinary call copies no
@@ -285,8 +284,8 @@ partial-application object.
 
 One SLJIT context is shared by every compiled function and the C entry adapter. Compiled functions have no host
 frames: a return is an indirect jump through the frame's return address, and C is called only through
-`sljit_emit_icall`. SLJIT's own guest calls would put every non-tail call on the C stack, which rules out moving
-the stack and unwinding many frames without `longjmp`.
+`sljit_emit_icall`. SLJIT's own guest calls would put every non-tail call on the C stack, which rules out
+unwinding many frames without `longjmp`.
 
 S0 holds the frame pointer, S1 the VM, S2 CACHE and S3 the heap pointer, which is written back around any call to C
 that may allocate. S4 and up hold what the refinements below keep, and the argument count travels in R2.
@@ -388,15 +387,13 @@ raise jumps to it directly, popping the record.
 Of the helpers, only `shen-jit.apply` calls guest code, for `fn`'s templates past four arguments and for
 `shen-jit.call-target` with arguments: `eval-kl` is guest code, and dictionary folds iterate in guest code over snapshots
 that C produces. C written for Shen does call in, through `jit_call_nested`, which pushes a handler with no catch address, so an
-error stops at the boundary and comes back to C by value, and which checks a bound on the native stack. The stack may grow
-during such a call, so compiled code that calls `shen-jit.apply`, and the stub that calls C, load the frame pointer again
-after it, from where `jit_call` left it.
+error stops at the boundary and comes back to C by value, and which checks a bound on the native stack.
 
-The limit frames check is the mark of how far the stack has been dirtied (see Collection). Passing it raises the mark, with a
-margin, and only past the end of the stack does the stack double, up to 1 GiB, beyond which it raises an error: the used part is copied, the rest filled with the cleared value, and the
-frame pointer rebased. Handler records hold offsets and frames hold no stack pointers, so nothing else needs
-rebasing. The old frames are overwritten before their block is freed, so that a frame pointer kept across a growth fails at
-once. It never shrinks while guest code runs.
+Each VM reserves 1 GiB of address space for its guest stack after the global slots.
+The stack grows in place, so a nested call leaves the caller's frame address valid.
+The limit frames check is the mark of how far the stack has been dirtied (see Collection).
+Passing it raises the mark with a margin. When a frame needs more space, the runtime
+doubles the writable capacity until it fits or reaches the 1 GiB limit.
 
 ## Values
 
@@ -455,7 +452,7 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
   The sweep counts live blocks by kind as it sets dead blocks aside for reuse. It frees unused spares on the next collection.
 - **Weak things:** symbols that are not published are held weakly, and those nothing needs are dropped, their slots, cells and
   global numbers reused, and those above the last one kept taken out of the ranges that collections walk; streams nothing reaches are closed; the
-  constant slots of dead code are reused; and a guarded pointer nothing reaches has its value put on a list for Shen. That value is a root until then, so nothing has to come back
+  constant slots of dead code are reused, with a free tail excluded from scans and images; and a guarded pointer nothing reaches has its value put on a list for Shen. That value is a root until then, so nothing has to come back
   from the dead, and what one value uses outlasts it. The list's pair takes less to-space than the pointer, which is not copied, leaves free.
 - **Repeated pointers** are skipped while scanning, which matters for the Prolog engine's big vectors.
 
@@ -495,7 +492,8 @@ The stack is scanned linearly, from its base to the published top, which three r
 - **Clear above the top.** Each collection clears the slots above the published top, up to a mark of how far the stack has been
   dirtied. Those slots are dead by the call-window invariants, and would hold stale pointers when a larger caller resumes. So every slot always holds
   a current value or the cleared value, and functions need not initialise their slots.
-- **The stack never shrinks during guest execution, and new stack starts cleared.**
+- **Fresh stack pages scan as fixnum zero.** Only `shen-jit.trim-heap` shrinks the stack.
+  It keeps the mark covering suspended frames plus room for leaf calls that skip the limit check.
 - **Return addresses scan as fixnums.** Return labels are aligned to 4 bytes, so their low bits match the zero tag.
 
 Under `SHEN_JIT_GC_STRESS` the collector also overwrites where objects were, and new objects go past those words for as long as they

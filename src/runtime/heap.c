@@ -141,16 +141,9 @@ void vm_fresh_area(VM *vm)
     area_limit(vm, vm->space_words - (size_t)(vm->live_end - vm->space));
 }
 
-V *vm_cleared_stack(size_t words)
-{
-    V *stack = malloc(words * sizeof(V));
-    if (stack)
-        fill_cleared(stack, stack + words);
-    return stack;
-}
-
-/* A VM lies at the start of a block of address space that also holds its global slots
-   (vm.h), committed as numbers grow. */
+/* The VM, its global slots and its guest stack share one reservation.
+   Each grows into fresh pages without moving addresses held by the JIT. */
+#define MAX_STACK_WORDS ((size_t)1 << 27) /* 1 GiB */
 #define MAX_GLOBALS ((size_t)1 << 24)
 #define GLOBALS_STEP ((size_t)1 << 13) /* slots committed at a time: 64 KB */
 
@@ -176,7 +169,8 @@ bool vm_globals_commit(VM *vm, size_t n)
 
 static VM *vm_block(void)
 {
-    size_t bytes = page_round(offsetof(VM, globals) + MAX_GLOBALS * sizeof(V));
+    size_t offset = page_round(offsetof(VM, globals) + MAX_GLOBALS * sizeof(V));
+    size_t bytes = offset + MAX_STACK_WORDS * sizeof(V);
 #ifdef _WIN32
     VM *vm = win_reserve(bytes);
 #else
@@ -196,7 +190,28 @@ static VM *vm_block(void)
     }
     memset(vm, 0, offsetof(VM, globals)); /* fresh pages are zero; this says so */
     vm->block_bytes = bytes;
+    vm->stack = (V *)((char *)vm + offset);
+    vm->stack_max_words = MAX_STACK_WORDS;
     return vm;
+}
+
+/* Fresh pages scan as fixnum zero. Commit only new pages, leaving
+   any partial page at the end of the old prefix intact. */
+bool vm_stack_grow(VM *vm, size_t need_words)
+{
+    size_t want = vm->stack_words ? vm->stack_words : need_words;
+    if (!want || need_words > vm->stack_max_words)
+        return false;
+    while (want < need_words)
+        want *= 2;
+    if (want > vm->stack_max_words)
+        return false;
+    size_t from = page_round(vm->stack_words * sizeof(V)) / sizeof(V);
+    size_t to = page_round(want * sizeof(V)) / sizeof(V);
+    if (to > from && !commit_space(vm->stack + from, to - from))
+        return false;
+    vm->stack_words = want;
+    return true;
 }
 
 /* The heap and stack of a new VM, whose program is set. */
@@ -205,7 +220,6 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
     vm->space = reserve_heap(semispace_words, reserved_words, &vm->reserved_words);
     vm->area = vm->space ? vm->space + vm->reserved_words + STAGGER_WORDS : NULL;
     vm->other = vm->space ? vm->area + vm->reserved_words + STAGGER_WORDS : NULL;
-    vm->stack = vm_cleared_stack(stack_words);
     size_t initial = semispace_words;
 #ifdef _WIN32
     if (initial > (1 << 17))
@@ -213,7 +227,8 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
 #endif
     /* An isolate numbering a global meanwhile commits this one's slot too, under the isolates' lock
        (isolates_commit_globals), once this context is listed. */
-    if (!vm->space || !vm->stack || !vm_globals_commit(vm, __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE)) ||
+    if (!vm->space || !vm_stack_grow(vm, stack_words) ||
+        !vm_globals_commit(vm, __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE)) ||
         !commit_space(vm->space, initial) || !commit_space(vm->area, initial) || !commit_space(vm->other, initial)) {
         vm_destroy(vm);
         return NULL;
@@ -224,8 +239,6 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
     vm->space_words = semispace_words;
     vm->live_end = vm->space;
     vm_fresh_area(vm);
-    vm->stack_words = stack_words;
-    vm->stack_max_words = (size_t)1 << 27; /* 1 GiB of slots */
     vm->fp = vm->top = vm->stack;
     vm_set_limit(vm, vm->stack);
     vm->exception = V_NIL;
@@ -286,7 +299,6 @@ void vm_destroy(VM *vm)
         munmap(vm->space < vm->other ? vm->space : vm->other, HEAP_BYTES(vm->reserved_words));
 #endif
     }
-    free(vm->stack);
     free(vm->own.slots);
     for (size_t i = 0; i < vm->nlarge; i++)
         free(vm->large[i].object);
@@ -469,6 +481,20 @@ void vm_find_free_consts(VM *vm)
     }
 }
 
+/* A run of permanent constants needs neither tracing nor sweeping.
+   Read eight ownership bytes at once, even at an unaligned offset. */
+static size_t skip_permanent(const Program *p, size_t i, size_t end)
+{
+    uint64_t tags;
+    while (end - i >= sizeof tags) {
+        memcpy(&tags, p->owned + i, sizeof tags);
+        if (tags != PROGRAM * UINT64_C(0x0101010101010101))
+            break;
+        i += sizeof tags;
+    }
+    return i;
+}
+
 static int by_start(const void *a, const void *b)
 {
     size_t x = *(const size_t *)a, y = *(const size_t *)b;
@@ -482,6 +508,9 @@ static void sweep_code(VM *vm)
 {
     size_t freed = 0, n = vm->program->owned_cap < vm->program->consts.count ? vm->program->owned_cap : vm->program->consts.count;
     for (size_t i = 0; i < n;) {
+        i = skip_permanent(vm->program, i, n);
+        if (i == n)
+            break;
         if (vm->program->owned[i] != OWNED) {
             if (vm->program->owned[i] == REACHED)
                 vm->program->owned[i] = OWNED;
@@ -506,6 +535,9 @@ static void sweep_code(VM *vm)
         else
             vm->program->free_consts[m++] = vm->program->free_consts[i];
     }
+    /* Keep the chunks for reuse, but stop scanning and saving a free tail. */
+    if (m && vm->program->free_consts[m - 1].start + vm->program->free_consts[m - 1].len == vm->program->consts.count)
+        vm->program->consts.count = vm->program->free_consts[--m].start;
     vm->program->nfree_consts = m;
 }
 
@@ -856,13 +888,21 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         copy_slot(&c, &vm->foreign_roots[i / FOREIGN_ROOT_CHUNK][i % FOREIGN_ROOT_CHUNK].value);
     /* A slot of shared code may be bound by an isolate meanwhile (jit.c, resolving a call), so it is
        written only if what it holds moved, which a value of the program space never does. */
-    for (size_t i = 0; owner && i < vm->program->consts.count; i++)
+    size_t tracked = vm->program->owned_cap;
+    if (tracked > vm->program->consts.count)
+        tracked = vm->program->consts.count;
+    for (size_t i = 0; owner && i < vm->program->consts.count; i++) {
+        if (i < tracked)
+            i = skip_permanent(vm->program, i, tracked);
+        if (i == vm->program->consts.count)
+            break;
         if (!owned_slot(vm, i)) {
             V *slot = ra_at(&vm->program->consts, i);
             V v = __atomic_load_n(slot, __ATOMIC_RELAXED), moved_to = copy_value(&c, v);
             if (moved_to != v)
                 *slot = moved_to;
         }
+    }
     for (size_t i = 0; i < vm->ncroots; i++)
         copy_slot(&c, vm->croots[i]);
     for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
@@ -1031,6 +1071,24 @@ static bool discard_tail(uint64_t *base, size_t keep, size_t words)
 #endif
 }
 
+#define STACK_MARGIN 1024
+
+/* The post-collection dirty mark covers suspended frames. Leave room
+   for unchecked leaf calls, and keep the main stack's initial 512 KiB. */
+static bool trim_stack(VM *vm)
+{
+    size_t mark = (size_t)(vm->stack_limit - vm->stack);
+    size_t want = vm->stack_words;
+    while (want / 2 >= (1 << 16) && want / 2 >= mark + STACK_MARGIN)
+        want /= 2;
+    if (want == vm->stack_words)
+        return true;
+    if (!discard_tail(vm->stack, want, vm->stack_words))
+        return false;
+    vm->stack_words = want;
+    return true;
+}
+
 bool vm_trim_heap(VM *vm)
 {
     /* Preserve the ranges poisoned by a stress collection. */
@@ -1038,6 +1096,7 @@ bool vm_trim_heap(VM *vm)
     size_t area = vm->stress ? (size_t)(vm->hp - vm->area) : 0;
     vm_collect(vm, 0);
     free_spares(vm);
+    bool ok = trim_stack(vm);
     size_t live = (size_t)(vm->live_end - vm->space);
     size_t words = vm->space_words;
 #ifdef _WIN32
@@ -1054,13 +1113,13 @@ bool vm_trim_heap(VM *vm)
         keep = 1 << 17;
     keep = page_round(keep * sizeof(V)) / sizeof(V);
     if (keep >= words)
-        return true;
+        return ok;
     vm->committed_words = keep;
     if (!vm->stress)
         area_limit(vm, (size_t)(vm->hlimit - vm->area) + vm->deferred_words);
     live = old = area = keep;
 #endif
-    bool ok = discard_tail(vm->other, old, words);
+    ok &= discard_tail(vm->other, old, words);
     ok &= discard_tail(vm->area, area, words);
     ok &= discard_tail(vm->space, live, words);
     return ok;
@@ -1202,41 +1261,10 @@ void vm_census(VM *vm, size_t count[T_LIMIT], size_t words[T_LIMIT])
     }
 }
 
-/* Guest stack growth: copy the scanned part, clear the rest and rebase the
-   frame pointer. The stack never shrinks while guest code runs. Nothing is
-   left to read where the frames were, as under stress for objects
-   (vm_collect), so that a frame pointer kept across a call that grew the
-   stack fails at once instead of finding its frame still there; growth is
-   rare, and doubles, so this costs no more than the copy. */
-bool vm_stack_grow(VM *vm, size_t need_words)
-{
-    size_t used = (size_t)(vm->top - vm->stack);
-    size_t want = vm->stack_words;
-    while (want < need_words)
-        want *= 2;
-    if (want > vm->stack_max_words)
-        return false;
-    V *stack = malloc(want * sizeof(V));
-    if (!stack)
-        return false;
-    memcpy(stack, vm->stack, used * sizeof(V));
-    fill_cleared(stack + used, stack + want);
-    for (V *p = vm->stack; p < vm->top; p++)
-        *p = UINT64_C(0xDEADDEADDEADDEAD);
-    vm->fp = stack + (vm->fp - vm->stack);
-    vm->top = stack + used;
-    free(vm->stack);
-    vm->stack = stack;
-    vm->stack_words = want;
-    vm_set_limit(vm, vm->top);
-    return true;
-}
-
 /* Makes the first need_words slots usable by frames: grows the stack if it
    must, and raises the dirty mark, with a margin so that deepening recursion
    reaches the growth stub only now and then. Slots above the mark are clear,
    so raising it needs no clearing. */
-#define STACK_MARGIN 1024
 bool vm_stack_reserve(VM *vm, size_t need_words)
 {
     if (need_words > vm->stack_words && !vm_stack_grow(vm, need_words))

@@ -89,7 +89,7 @@ A pointer's kind is a symbol used when reading the pointer and printing messages
 | `(shen-jit.pointer-owner P)` | The pointer that P was sized or made read only from, the V it was guarded with, or `[]` |
 | `(shen-jit.pointers-dead)` | The values of the guarded pointers that have died since it was last called, as a list |
 | `(shen-jit.collect)` | Collects now |
-| `(shen-jit.trim-heap)` | Collects now and asks the OS to reclaim unused heap pages in this isolate |
+| `(shen-jit.trim-heap)` | Collects now and asks the OS to reclaim unused heap and guest stack pages in this isolate |
 
 `=` compares kind, address and whether it is read only, and a pointer prints as `#<pointer sqlite3 0x...>`. One saved in an image loads dead.
 
@@ -237,7 +237,7 @@ A foreign function is a `T_FOREIGN` object, `[entry][desc][address][arity]`, wit
 the arity and compile stubs. So no instruction is new and there is no code per signature. `desc` is an absvector that `lib/ffi.shen` builds, of the name, the library, its file names, the C name, the result, the flags, the kind of a
 pointer returned, and the argument types.
 
-The stub publishes the window, calls `h_foreign`, jumps to the unwinder on `V_CLEARED`, reloads the frame pointer, since a nested call may have moved the guest stack, and returns through slot 0.
+The stub publishes the window, calls `h_foreign`, jumps to the unwinder on `V_CLEARED`, and returns through slot 0.
 
 `h_foreign` (`src/runtime/ffi.c`) reads the procedure and the arguments from the window, finds the function if this is its first call, converts into argument words and doubles, and calls through a cast:
 

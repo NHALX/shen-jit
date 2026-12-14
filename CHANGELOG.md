@@ -7,7 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- `(shen-jit.trim-heap)` collects and releases unused heap pages before an idle period.
+- `(shen-jit.trim-heap)` collects and releases unused heap and guest stack pages before an idle period.
 - `SHEN_JIT_STATS=1` reports peak occupied heap, large blocks held for reuse, guest stack capacity and total native code generated.
 - `SHEN_JIT_CLOSED_REPORT=1` shows which entries occupy a closed image and why the builder kept them. Use `all` for every entry.
 - `datalog.prepare-program` prepares rules and kernels for closed executables. Both `source-deps` and `depends` now build with `--closed`. Closed `depends` resolves namespaces and expands a subset of macros with literal externals.

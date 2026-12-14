@@ -235,11 +235,14 @@
    (pt.message (freeze (shen-jit.target [(let N 2 (/. X (+ X N))) 1])))])
 
 \\ A target with arguments is called through shen-jit.apply, from C. An isolate's stack starts small,
-\\ and a callee that grows it moves it under the caller, which must find its frame again.
+\\ and the caller must survive growth, a trim and another deep call.
 (define pt.deep
   0 -> 0
   N -> (+ 1 (pt.deep (- N 1))))
-(define pt.deep-plus N X -> (+ N (pt.deep X)))
+(define pt.deep-plus N X ->
+  (let R (pt.deep X)
+       _ (shen-jit.trim-heap)
+    (+ N (if (= (pt.deep X) R) R -1))))
 (pt.check "a target's callee can grow the stack" [100002 200002]
   [(pt.called [pt.deep-plus 2] 100000) (pt.called [pt.deep-plus 2] 200000)])
 

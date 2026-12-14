@@ -238,6 +238,34 @@ static void test_trim_heap(void)
     vm_destroy(vm);
 }
 
+/* A permanent run can end at a root, a live code object or a free tail.
+   Reusing that tail must leave the earlier slots at stable addresses. */
+static void test_constant_tail(void)
+{
+    VM *vm = vm_create(1024, 64);
+    V *s = slots(vm, 1);
+    bool ok;
+    CHECK(vm_consts_alloc(vm, 19, &ok) == 0 && ok);
+    V code = make_code(vm, V_NIL, V_NIL, 0, 2, 0, 16, 0, V_NIL);
+    CHECK(vm_track_code(vm, code));
+    memset(vm->program->owned, PROGRAM, 16);
+    V *root = ra_at(&vm->program->consts, 16);
+    *root = make_pair(vm, fix(42), V_NIL);
+    s[0] = make_code(vm, V_NIL, V_NIL, 0, 2, 17, 1, 0, V_NIL);
+    CHECK(vm_track_code(vm, s[0]));
+    code = make_code(vm, V_NIL, V_NIL, 0, 2, 18, 1, 0, V_NIL);
+    CHECK(vm_track_code(vm, code));
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->program->consts.count == 18);
+    CHECK(vm_consts_alloc(vm, 2, &ok) == 18 && ok);
+    vm_consts_release(vm, 18, 2);
+    s[0] = V_NIL;
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->program->consts.count == 17 && !vm->program->nfree_consts);
+    CHECK(ra_at(&vm->program->consts, 16) == root && ptr(*root)[0] == fix(42));
+    vm_destroy(vm);
+}
+
 static void test_long_list(void)
 {
     VM *vm = vm_create(4096, 1024);
@@ -400,7 +428,17 @@ static void test_stack_growth(void)
     for (int i = 0; i < 40; i++)
         CHECK(vm->stack[i] == fix(i));
     for (size_t i = 40; i < vm->stack_words; i++)
-        CHECK(vm->stack[i] == V_CLEARED);
+        CHECK(vm->stack[i] == fix(0));
+    CHECK(vm->stack == s);
+    CHECK(vm_stack_reserve(vm, 1 << 21));
+    vm->stack[(1 << 21) - 1] = fix(42);
+    vm->program->max_frame = 70000;
+    CHECK(vm_trim_heap(vm));
+    CHECK(vm->stack == s && vm->fp == s + 30 && vm->top == s + 40);
+    CHECK(vm->stack_words == (1 << 17) && vm->stack_limit == s + 70030);
+    CHECK(vm_stack_reserve(vm, 1 << 21));
+    CHECK(vm->stack[(1 << 21) - 1] == fix(0));
+    CHECK(s[39] == fix(39));
     vm->stack_max_words = 256;
     CHECK(!vm_stack_grow(vm, 1000));
     vm_destroy(vm);
@@ -777,6 +815,7 @@ int main(void)
     test_heap_prefix();
 #endif
     test_trim_heap();
+    test_constant_tail();
     test_long_list();
     test_large_growth();
     test_large_limit();

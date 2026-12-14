@@ -385,10 +385,10 @@ come before those arguments.
   vectors in place and skips the contents of strings and byte buffers. The latter two
   can reduce the growth target. All live objects, small and large, count once at their
   full size toward `SHEN_JIT_MAX_HEAP`. Saving an image copies the large objects into its heap.
-- **Guest stack.** It starts at 64K slots, filled with the cleared value, and
-  doubles on overflow up to a maximum of 1 GiB. Exceeding
-  the maximum raises a catchable "stack overflow" error. The stack never shrinks
-  while guest code runs.
+- **Guest stack.** The main stack starts at 64K slots. It doubles in place
+  up to 1 GiB. Exceeding the maximum raises a catchable "stack overflow"
+  error. Fresh slots contain fixnum zero. `shen-jit.trim-heap` can release
+  unused stack pages without moving frames.
 - **Compilation.** If SLJIT cannot allocate executable memory or compilation
   fails, the process terminates with a diagnostic; there is no fallback. The
   loader raises an error on code of the wrong shape.

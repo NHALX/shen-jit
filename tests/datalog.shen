@@ -1143,6 +1143,43 @@
          (dt.random-paths (- K 1))))
 (dt.random-paths 30)
 
+\* A bounded shortest path needs only its best distance so far. Reverse the atoms and the sum,
+   then check that a useless edge avoids replaying the chain and a shortcut reaches later strata. *\
+(defdatalog dt.routes
+  (relation road [integer integer integer])
+  (relation source [integer])
+  (relation cost [integer integer] min)
+  (relation answer [integer integer])
+  (rule (cost Y D) <-- (road X Y W) (cost X C) (= D (+ W C)))
+  (rule (cost X 0) <-- (source X))
+  (rule (answer X D) <-- (cost X D)))
+(let Db (datalog.run dt.routes [[source 0] [road 0 1 5] [road 1 2 1] [road 2 3 1]])
+     Next (datalog.add Db [[road 0 2 10]])
+     _ (dt.check "no new distances" (< (- (datalog.nth 5 Next) (datalog.nth 5 Db)) 4) true)
+     Better (datalog.add Next [[road 0 1 2] [road 2 1 0]])
+     _ (dt.check "replace old distances downstream" (datalog.sorted Better answer) [[0 0] [1 2] [2 3] [3 4]])
+     More (datalog.add Better [[source 4] [road 4 2 0]])
+  (dt.check "new source and edges together" (datalog.sorted More answer) [[0 0] [1 0] [2 0] [3 1] [4 0]]))
+
+\* The final cost of 1 fits, but a previous round's cost plus the new edge does not. *\
+(dt.raises "overflow on an earlier path" "outside 32 bits"
+  (freeze (datalog.add (datalog.run dt.routes [[source 0] [road 0 1 2147483647] [road 0 2 1] [road 2 1 1]])
+                       [[road 1 3 1]])))
+(dt.raises "overflow from an explicit cost" "outside 32 bits"
+  (freeze (datalog.add (datalog.run dt.routes [[source 0] [cost 1 2147483647] [road 0 1 1]])
+                       [[road 1 3 1]])))
+
+\* A shorter path can break a join on the old distance. *\
+(defdatalog dt.match-cost
+  (relation road [integer integer integer])
+  (relation source [integer])
+  (relation cost [integer integer] min)
+  (rule (cost X 0) <-- (source X))
+  (rule (cost Y D) <-- (cost X X) (road X Y W) (= D (+ X W))))
+(let Db (datalog.run dt.match-cost [[source 0] [road 0 5 5] [road 5 7 2]])
+     Next (datalog.add Db [[road 0 5 1]])
+  (dt.check "a cost used as a key" (datalog.sorted Next cost) [[0 0] [5 1]]))
+
 \* Within its own recursion, a relation of one tuple a key is read as the reference keeps it, the
    best of each key as a round ends: a tuple replaced in the round it came in has no consequences,
    whichever order the facts came in, nor one replaced by the facts an add brings. Here the value

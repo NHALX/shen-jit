@@ -4019,8 +4019,9 @@
 \\ could lose tuples, so it is emptied to its facts and evaluated again, as is one that reads an
 \\ equivalence that grew, whose new pairs since the mark its classes no longer tell, or a recursion
 \\ through a relation of one tuple a key, which reads each tuple that was the best of its key when a
-\\ round ended, and which tuples were depends on all the facts; one that reads nothing that changed
-\\ stays as it is. The database changes in place.
+\\ round ended, and which tuples were depends on all the facts. Bounded shortest paths below
+\\ need only the best distance so far. A component that reads nothing that changed stays as it is.
+\\ The database changes in place.
 
 (define add
   [parts | _] _ -> (only-parts)
@@ -4072,6 +4073,38 @@
 (define copy-values
   From To I N -> (if (> I N) To (do (address-> To I (<-address From I)) (copy-values From To (+ I 1) N))))
 
+\\ A shorter path to X can only improve every extension of it. With zero seeds
+\\ and nonnegative weights every accepted path is simple: returning to a node
+\\ cannot improve it. Even the candidate that closes a cycle uses at most as
+\\ many edges as the relation holds. Bound that sum so skipping an earlier
+\\ path cannot hide a signed overflow. Reading weights unsigned rejects negatives.
+(define bounded-weights?
+  _ 0 _ -> true
+  B End Limit -> (and (<= (shen-jit.u32 B (- End 4)) Limit)
+                      (bounded-weights? B (- End 12) Limit)))
+
+(define path-step?
+  [R [var Y] [var D]] [[R [var X] [var Old]] [Edge [var X] [var Y] [var W]]]
+  [[= [var D] [+ [var A] [var B]]]] Run
+  -> (let Rec (run-relation Edge Run)
+          N (count-of Rec)
+       (or (= N 0) (bounded-weights? (<-address Rec 2) (* N 12) (/ 2147483647 N))))
+     where (and (or (and (= A Old) (= B W)) (and (= A W) (= B Old)))
+                (= 5 (length (unique [X Y Old W D] []))))
+  _ _ _ _ -> false)
+
+(define has-fact?
+  _ [] -> false
+  R [[R | _] | _] -> true
+  R [_ | Facts] -> (has-fact? R Facts))
+
+(define grow-paths?
+  [R] [[[R [var X] 0] [[_ [var X]]]]] [[[Head Body] P []]] Keyed Run Facts
+  -> (and (= (assoc R Keyed) [R | min])
+          (path-step? Head (if (= P 1) (atoms Body) (reverse (atoms Body))) (conditions Body) Run)
+          (not (has-fact? R Facts)))
+  _ _ _ _ _ _ -> false)
+
 \\ Facts is [every fact so far, Interned].
 (define add-components
   [] _ _ _ _ _ _ Rounds -> Rounds
@@ -4081,21 +4114,24 @@
           Complete (all-complete In)
           Positive (difference (all-positive In) C)
           Program (datalog.program (hd Run))
-          KeyedRecursion (and (cons? Variants) (cons? (keep-in C (map (function hd) (nth 9 Program)))))
+          Modes (nth 9 Program)
+          Keyed (keep-in C (map (function hd) Modes))
           Kind (cases (or (cons? (keep-in Complete Changed)) (cons? (keep-in Positive Again))) again
-                      (cons? (keep-in (union Positive C) Grown)) (if KeyedRecursion again grow)
-                      true same)
+                      (empty? (keep-in (union Positive C) Grown)) same
+                      (and (cons? Variants) (cons? Keyed)
+                           (not (grow-paths? C First Variants Modes Run (hd Facts)))) again
+                      true grow)
           More (cases (= Kind again) (datalog.again [C First Variants] Run Facts Rounds)
                       (= Kind grow) (grow-component [C First Variants] In Run Marks Grown Rounds)
                       true Rounds)
           S (nth 4 Run)
           Relations (hd (tl Run))
           Grew (keep-in C (grown Relations S Marks 1))
-          Keyed (keep-in C (append (nth 8 Program) (map (function hd) (nth 9 Program))))
+          Replaced (union Keyed (keep-in C (nth 8 Program)))
        (add-components Cs Rules Run Marks Facts
          (if (= Kind grow) (union Grew Grown) Grown)
          (cases (= Kind again) (union C Again)
-                (= Kind grow) (union Keyed Again)
+                (= Kind grow) (union Replaced Again)
                 true Again)
          More)))
 
@@ -4144,7 +4180,7 @@
                                  (variant-functions Variants (estimator Run) Run)
                                  (signature Relations Run) 0))
                    (+ Rounds 1))
-          _ (compact-keyed C Run)
+          _ (if (or Any (cons? (keep-in C Grown))) (compact-keyed C Run) skip)
        More))
 
 (define since-marks

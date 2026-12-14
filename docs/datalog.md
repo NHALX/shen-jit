@@ -148,7 +148,7 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
   their pairs: a class of thousands of values takes room in proportion to its values, and rules read its pairs from it.
 - **One tuple a key:** `(relation dist [symbol integer] min)` keeps, for each value of the columns before the last, the tuple
   whose last column is least, `max` the greatest, and `choice` the first derived, whichever that is. A tuple that is not better
-  than its key's is not added, so a shortest path needs no bound to end on a graph with cycles:
+  than its key's is not added, so the shortest-path rules below terminate even with cycles if edge weights are nonnegative:
 
 ```shen
 (defdatalog shortest
@@ -169,8 +169,14 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
   While its own recursion runs, a rule reads each tuple that was the best of its key when a round ended, even once a better one
   has replaced it, so another relation in the same recursion may hold what follows from it; a tuple replaced in the round it
   came in is never read, so what holds does not depend on the order of facts, rules or atoms. Relations evaluated after it see
-  only the best. `datalog.add` evaluates such a recursion again, as which tuples were the best depends on all the facts, and
-  what reads such a relation, once it has changed.
+  only the best. `datalog.add` normally evaluates such a recursion again, since new facts can change which tuples were best
+  in earlier rounds. It also reevaluates rules that read the changed relation.
+
+  For the two rules in `shortest` above, a shorter path to `X` can only improve the distance through `X`. When adding
+  edges or starts, the engine can continue from the best distances if there are no explicit `dist` facts and every
+  weight is nonnegative and at most 2,147,483,647 divided by the number of edges. This conservative bound keeps
+  every candidate sum in range, so skipping an earlier path cannot hide an arithmetic error. The test uses the
+  rule structure, so renaming relations and variables or swapping the two atoms or the summands is fine.
 - **Results** are sets, and the order of rules, atoms and facts does not change them, except under `choice`.
 - **Recursion** can be through several atoms of a rule, as in `(rule (path X Z) <-- (path X Y) (path Y Z))`: each combination
   of tuples is derived once, in the round after the last of them was.
@@ -180,10 +186,10 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
   by trying atoms whose variables both occur elsewhere first. This often avoids multiplying matches at
   the ends of a chain before a selective join in the middle. Explanations keep the written rule order.
 - **Adding facts** with `datalog.add` gives what a run of all of them would. It goes on from what grew where it can, and
-  evaluates again only what negates or aggregates something that changed, a recursion through a relation of one tuple a key,
-  or what reads what was evaluated again. The database changes, so a value from before the add sees the new tuples too.
-  When only the final result matters, pass the new facts together. For example, adding ten edges to the shortest-path
-  program above in one call evaluates the affected recursion once. Adding them separately can evaluate it ten times.
+  reevaluates rules that negate or aggregate something that changed, most recursions through a relation of one tuple a key,
+  and rules that read what was evaluated again. The database changes, so a value from before the add sees the new tuples too.
+  When only the final result matters, pass the new facts together so the engine checks the bounds and propagates
+  changes once for the batch.
 - **Removing facts** with `datalog.remove` evaluates again whatever holds a relation that lost a fact, or reads something evaluated
   again, and keeps the rest. That costs about a full run of what it reaches, and nothing for the parts of a program a removal
   does not reach. It removes facts given, not tuples derived: a tuple that still follows from what is left stays.

@@ -1366,3 +1366,38 @@ In a separate run the scan for input facts of the distance relation
 took 0.31 ms against 16.1 ms for a single update. Skipping that scan
 alone would recover little of the cost. Batching helps when callers
 need only the final result. It leaves the cost of a single add open.
+
+## Continue bounded shortest paths after an addition (2026-12-14)
+
+A shorter distance can only improve a candidate formed by adding the
+same edge weight. For the guide's two-rule shortest paths, continue
+from the best distances when all seeds are zero, there are no input
+distance facts and all weights are nonnegative and small enough.
+Recognize the rule by its variables and operations. Reusing a distance
+as a join key would invalidate the argument.
+
+With nonnegative weights, closing a cycle cannot give a shorter path.
+Even a rejected candidate needs at most one edge beyond a simple path,
+so it uses at most the number of edges in the graph. Check the weights
+in the stored relation against that bound before each affected update.
+This preserves overflow errors from earlier rounds. Fall back to
+recomputing when the check fails. As before, recompute dependent
+relations that could lose tuples. Skip compaction when neither facts
+nor rules added tuples to the component.
+
+On an M3 Max, compared with recomputing the component on each add.
+Started with 100,000 generated edges over 20,000 nodes, weights 0 to 9,
+source zero. Added unit edges from zero to nodes 15 down to 1, one per
+call. Timed the calls alone. Nine pairs of processes in shuffled order
+after a warm-up pair. Each final set of distances matched a fresh run.
+
+| Median, ms | First addition | All individual additions | Total for fifteen |
+| --- | ---: | ---: | ---: |
+| macOS arm64 | 14.9 → 7.5 | 12.3 → 2.5 | 188 → 50 |
+| macOS x86-64 under Rosetta | 27.3 → 18.1 | 20.1 → 4.4 | 314 → 91 |
+
+Also compared each of five additions on 1,000 small random graphs
+with a fresh reference run on all facts. All matched on arm64 and
+under Rosetta with GC stress every 1,000 words on the latter.
+Regression cases cover atom and summand order, a downstream relation,
+new sources, joins on the distance and overflow in an earlier round.

@@ -36,7 +36,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- Datalog: in a recursion through a `min`, `max` or lattice relation, a tuple replaced in the round it came in is no longer read, so what follows no longer depends on the order of facts, rules or atoms. Such a recursion also derives less: shortest and widest paths over 20,000 nodes run about a fifth faster. `datalog.add` evaluates such a recursion again, as which tuples were ever the best depends on all the facts.
+- Datalog: in a recursion through a `min`, `max` or lattice relation, a tuple replaced in the round it came in is no longer read, so what follows no longer depends on the order of facts, rules or atoms. Such a recursion also derives less: shortest and widest paths over 20,000 nodes run about a fifth faster. `datalog.add` reevaluates affected recursions to account for changes in earlier rounds. For the guide’s shortest-path rules it reuses the best distances when nonnegative weights and zero starting costs guarantee that all path sums tried fit in 32 bits.
 - `datalog.run-naive` closes equivalences after each round, as `datalog.run` does, so it agrees with it where a `min` or `max` relation reads an equivalence.
 
 ## [0.17] - 2026-12-12

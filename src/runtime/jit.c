@@ -4853,11 +4853,7 @@ static void sweep_native(VM *vm)
             continue;
         }
         *at = body->next;
-        if (jit->perf_map || profile_running()) {
-            body->next = jit->permanent;
-            jit->permanent = body;
-            continue;
-        }
+        /* No frame runs it, so nothing will look for its sites or patch it. */
         Site *site = (Site *)(body + 1);
         for (size_t i = 0; i < body->nsites; i++)
             remove_link(&site[i].link);
@@ -4865,6 +4861,11 @@ static void sweep_native(VM *vm)
         for (size_t i = 0; i < body->npatches; i++)
             if (patch[i].link.prev)
                 remove_link(&patch[i].link);
+        if (jit->perf_map || profile_running()) {
+            body->next = jit->permanent;
+            jit->permanent = body;
+            continue;
+        }
         sljit_free_code(body->entry, NULL);
         free(body);
         jit->nfreed++;

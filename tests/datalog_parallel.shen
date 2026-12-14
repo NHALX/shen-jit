@@ -270,7 +270,9 @@
 
 (let Db (datalog.run-parallel 4 dpp.paths (value dpp.facts))
   (do (dpp.check "a database in parts does not take facts" true (dpp.raises? (freeze (datalog.add Db [[edge 1 2]]))))
-      (dpp.check "nor explain" true (dpp.raises? (freeze (datalog.explain Db [path 7 0]))))))
+      (dpp.check "nor explain" true (dpp.raises? (freeze (datalog.explain Db [path 7 0]))))
+      (dpp.check "nor explain as prepared" "datalog: a database run in parts answers datalog.count, holds?, ask, match, tuples and sorted; datalog.run makes one for the rest"
+                 (trap-error ((datalog.explainer dpp.paths) Db [path 7 0]) (/. E (error-to-string E))))))
 
 \* A part that raises gives its own error, after the map's. *\
 (defdatalog dpp.numbers

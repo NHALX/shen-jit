@@ -1618,6 +1618,8 @@
      _ (dt.kept "by demand, after a removal" Kept Left [depends [var "X"] d])
      _ (dt.kept "by demand, everything" Kept Left [depends [var "X"] [var "Y"]])
      _ (dt.raises "by demand, a count" "answers datalog.ask and datalog.match" (freeze (datalog.count Kept depends)))
+     _ (dt.raises "by demand, a prepared explanation" "answers datalog.ask and datalog.match"
+                  (freeze ((datalog.explainer dt.dep) Kept [depends a c])))
   (dt.check "by demand, a query as written" (datalog.sort (datalog.ask Kept (depends c X))) [[c a] [c b] [c d]]))
 (let Kept (datalog.demand-db dt.graph (value dt.graph-facts))
      _ (datalog.match Kept [reach 20 [var "X"]])

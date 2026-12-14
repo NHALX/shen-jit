@@ -4362,6 +4362,8 @@
             (/. Db Tuple (explain-with Program Db Tuple))))
 
 (define explain-with
+  _ [demand | _] _ -> (only-asked)
+  _ [parts | _] _ -> (only-parts)
   Program [db Name S Interned Rounds Plans Facts] [Rel | Values]
   -> (let _ (if (= Name (nth 2 Program)) skip (error "datalog: expected a database of ~A" (nth 2 Program)))
           _ (if (cons? (assoc Rel (nth 3 Program))) skip (error "datalog: no relation ~A" Rel))

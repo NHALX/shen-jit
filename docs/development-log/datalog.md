@@ -1433,3 +1433,27 @@ A review of "Reading a key's best as rounds end" above found two more difference
   whose values give the next round's join value. Against the evaluator before, these fail 277
   checks, 19 of the 40 graphs among them. `make test-datalog`, `make test-datalog-swipl` and
   `make test-closed` pass.
+
+## Continue widest paths after an addition (2026-12-14)
+
+The two recursive rules in the guide compute the minimum of the edge
+weight and the capacity so far. A better incoming capacity can switch
+branches but cannot reduce that minimum. Require complementary tests
+on the same edge relation, distinct variables, a constant start and
+no explicit capacity facts. Otherwise keep the full evaluation.
+
+Used the preceding shortest-path benchmark with weights 0 to 999,
+starting capacity 1,000 and fifteen new edges of weight 999. Compared
+with recomputing on each addition, nine pairs in shuffled order after
+one warm-up pair. The final capacities matched a fresh run each time.
+
+| Median, ms | First addition | All individual additions | Total for fifteen |
+| --- | ---: | ---: | ---: |
+| M3 Max, macOS arm64 | 25.1 → 13.5 | 36.3 → 1.7 | 567 → 78 |
+| Ryzen 5 5600X, Linux VM | 38.8 → 19.7 | 59.0 → 2.8 | 933 → 124 |
+
+Compared 5,000 additions on small random graphs with weights from
+−5 to 5 against a fresh reference run on both machines, under GC
+stress on the Ryzen. All agreed. Regression tests include a change
+of branch and two similar rules on different edge relations where
+an improvement removes a consequence.

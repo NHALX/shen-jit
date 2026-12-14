@@ -1143,6 +1143,39 @@
          (dt.random-paths (- K 1))))
 (dt.random-paths 30)
 
+\* The two halves of a widest path can switch roles as capacity improves.
+   A downstream rule must lose the old value, even when no key was added. *\
+(defdatalog dt.width
+  (relation source [integer])
+  (relation road [integer integer integer])
+  (relation width [integer integer] max)
+  (relation answer [integer integer])
+  (rule (width X 100) <-- (source X))
+  (rule (width V C) <-- (road U V W) (width U C) (>= W C))
+  (rule (width Y W) <-- (width X B) (road X Y W) (< W B))
+  (rule (answer X C) <-- (width X C)))
+(let Facts [[source 0] [road 0 1 3] [road 1 2 5] [road 2 3 5]]
+     Db (datalog.run dt.width Facts)
+     Next (datalog.add Db [[road 0 2 1]])
+     _ (dt.check "no new widths" (< (- (datalog.nth 5 Next) (datalog.nth 5 Db)) 4) true)
+     Better (datalog.add Next [[road 0 1 8]])
+     _ (dt.check "widest path switches branches" (datalog.sorted Better answer) [[0 100] [1 8] [2 5] [3 5]])
+     More (datalog.add Better [[width 2 2] [road 3 4 -1]])
+  (dt.check "explicit width and negative edge" (datalog.sorted More answer) [[0 100] [1 8] [2 5] [3 5] [4 -1]]))
+
+\* On different edge relations the second branch cannot replace a lost first branch. *\
+(defdatalog dt.split-width
+  (relation source [integer])
+  (relation road [integer integer integer])
+  (relation other [integer integer integer])
+  (relation width [integer integer] max)
+  (rule (width X 100) <-- (source X))
+  (rule (width Y W) <-- (width X C) (road X Y W) (< W C))
+  (rule (width Y C) <-- (width X C) (other X Y W) (>= W C)))
+(let Db (datalog.run dt.split-width [[source 0] [road 0 1 3] [other 1 2 5]])
+     Next (datalog.add Db [[road 0 1 8]])
+  (dt.check "different edges can lose a width" (datalog.sorted Next width) [[0 100] [1 8]]))
+
 \* A bounded shortest path needs only its best distance so far. Reverse the atoms and the sum,
    then check that a useless edge avoids replaying the chain and a shortcut reaches later strata. *\
 (defdatalog dt.routes

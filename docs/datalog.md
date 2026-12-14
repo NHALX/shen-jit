@@ -183,6 +183,23 @@ With nodes `a` and `b`, an edge from `a` to `b` and costs 3 and 5 for `a`, `degr
   every candidate sum in range, so skipping an earlier path cannot hide an arithmetic error. The test uses the
   rule structure, so renaming relations and variables or swapping the two atoms or the summands is fine. Once a
   `dist` fact has been given, better or not, adds evaluate the recursion again.
+
+  Widest paths can also continue from the best capacity so far. The engine recognizes a `max` relation with a
+  constant starting capacity and two rules that pass on the smaller of the incoming capacity and the edge weight.
+  For example, these rules send `W` when it is smaller and `C` otherwise.
+
+```shen
+(defdatalog widest-paths
+  (relation edge [symbol symbol integer])
+  (relation start [symbol])
+  (relation width [symbol integer] max)
+  (rule (width X 100) <-- (start X))
+  (rule (width Y W) <-- (width X C) (edge X Y W) (< W C))
+  (rule (width Y C) <-- (width X C) (edge X Y W) (>= W C)))
+```
+
+  The branches must read the same edge relation. With different relations an improved capacity could disable
+  one branch without enabling the other. An explicit `width` fact also makes the engine reevaluate the recursion.
 - **Results** are sets, and the order of rules, atoms and facts does not change them, except under `choice`.
 - **Recursion** can be through several atoms of a rule, as in `(rule (path X Z) <-- (path X Y) (path Y Z))`: each combination
   of tuples is derived once, in the round after the last of them was.

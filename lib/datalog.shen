@@ -3981,8 +3981,8 @@
 \\ could lose tuples, so it is emptied to its facts and evaluated again, as is one that reads an
 \\ equivalence that grew, whose new pairs since the mark its classes no longer tell, or a recursion
 \\ through a relation of one tuple a key, which reads each tuple that was the best of its key when a
-\\ round ended, and which tuples were depends on all the facts. Bounded shortest paths below
-\\ need only the best distance so far. A component that reads nothing that changed stays as it is.
+\\ round ended, and which tuples were depends on all the facts. Bounded shortest paths and widest paths
+\\ need only the best value so far. A component that reads nothing that changed stays as it is.
 \\ The database changes in place.
 
 (define add
@@ -4067,10 +4067,35 @@
   R [[R | _] | _] -> true
   R [_ | Facts] -> (has-fact? R Facts))
 
+\\ The two branches together pass on the lesser of the incoming capacity
+\\ and the edge weight. Either branch alone can lose a consequence when a
+\\ larger capacity replaces a smaller one. Match both on the same edges.
+(define width-branch
+  [[[R [var Y] [var Out]] Body] P []]
+  -> (width-test R Y Out (if (= P 1) (atoms Body) (reverse (atoms Body))) (conditions Body))
+  _ -> [])
+
+(define width-test
+  R Y Out [[R [var X] [var Old]] [Edge [var X] [var Y] [var W]]] [[Op [var W] [var Old]]]
+  -> (cases (and (= Out W) (= Op <)) [Edge <]
+            (and (= Out Old) (= Op >=)) [Edge >=]
+            true [])
+     where (= 4 (length (unique [X Y Old W] [])))
+  _ _ _ _ _ -> [])
+
+(define width-pair?
+  [E <] [E >=] -> true
+  [E >=] [E <] -> true
+  _ _ -> false)
+
 (define grow-paths?
   [R] [[[R [var X] 0] [[_ [var X]]]]] [[[Head Body] P []]] Keyed Run Facts
   -> (and (= (assoc R Keyed) [R | min])
           (path-step? Head (if (= P 1) (atoms Body) (reverse (atoms Body))) (conditions Body) Run)
+          (not (has-fact? R Facts)))
+  [R] [[[R [var X] Seed] [[_ [var X]]]]] [A B] Keyed _ Facts
+  -> (and (= (assoc R Keyed) [R | max]) (int32? Seed)
+          (width-pair? (width-branch A) (width-branch B))
           (not (has-fact? R Facts)))
   _ _ _ _ _ _ -> false)
 

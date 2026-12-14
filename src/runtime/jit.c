@@ -149,6 +149,9 @@ struct Jit {
     uint32_t *chains; /* scratch for one compilation */
     size_t nchains, chains_cap;
     size_t ncompiled, nfreed, generated_bytes;
+#if !SJ_RUNNER
+    struct Tracking *tracking;
+#endif
 };
 
 /* A jump on whether v's tag is `tag` (type: SLJIT_EQUAL or SLJIT_NOT_EQUAL), with
@@ -306,8 +309,16 @@ static void patch_put(VM *vm, Patch *slot, size_t cell, sljit_uw at, sljit_uw ta
 #endif
 }
 
-static void redefine(VM *vm, size_t cell)
+static bool redefine(VM *vm, size_t cell, V proc)
 {
+    /* Identical code keeps both self jumps and inline guards valid.
+       Leave their patches linked for the next change of code. */
+    V old = *cell_function(vm, cell);
+    bool same = is_proc(old) && hdr_type(ptr(old)[0]) == T_CLOSURE &&
+                is_proc(proc) && hdr_type(ptr(proc)[0]) == T_CLOSURE &&
+                ptr(old)[CLO_CODE] == ptr(proc)[CLO_CODE];
+    if (same)
+        return true;
     for (Link *l = vm->program->jit->patches[cell % PATCH_BUCKETS]; l; l = l->next) {
         Patch *p = (Patch *)l;
         if (p->cell != cell)
@@ -324,7 +335,13 @@ static void redefine(VM *vm, size_t cell)
 #endif
         remove_link(l);
     }
+    return true;
 }
+
+/* Even the largest guest stack is smaller than this. A wrapper's
+   return site enters the existing out-of-bounds case, leaving the
+   ordinary walk free of tracking state and name comparisons. */
+#define TRACK_WINDOW (UINT32_C(1) << 31)
 
 /* The names of the frames on the stack, innermost first: from vm->fp, each
    frame's slot 1 is its procedure and slot 0 its return address, which the
@@ -369,9 +386,15 @@ static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated, co
                 files[n] = (const char *)addr_map_get(vm->program->origins, (uintptr_t)ptr(proc));
         }
         n++;
-        if (!site_get(vm->program->jit, (uintptr_t)fp[0], &window, &chain) || window == 0 ||
-            window > (size_t)(fp - vm->stack))
+        if (!site_get(vm->program->jit, (uintptr_t)fp[0], &window, &chain) || !window)
             break;
+        while (window > (size_t)(fp - vm->stack)) {
+            if (!(window & TRACK_WINDOW) || (window ^ TRACK_WINDOW) > (size_t)(fp - floor))
+                return n;
+            fp -= window ^ TRACK_WINDOW;
+            if (!site_get(vm->program->jit, (uintptr_t)fp[0], &window, &chain) || !window)
+                return n;
+        }
         fp -= window;
     }
     return n;
@@ -546,6 +569,7 @@ static void *h_compile(VM *vm)
     program_compile_unlock(vm);
     return (void *)(uintptr_t)entry;
 }
+
 
 /* Emitting a code object. */
 
@@ -3662,8 +3686,9 @@ static void emit_prim(Emit *e, const uint32_t *p)
    testing a Boolean. */
 static bool fusable(const Emit *e, uint32_t prim)
 {
-    return !e->slow_prims && (prim == P_LT || prim == P_GT || prim == P_LE || prim == P_GE ||
-           prim == P_EQ || prim == P_VECTORP || prim == P_ARITYP || prim == P_INLINEDP || type_test(prim));
+    /* Inline guards must stay patchable even in slow primitive tests. */
+    return prim == P_INLINEDP || (!e->slow_prims && (prim == P_LT || prim == P_GT || prim == P_LE || prim == P_GE ||
+           prim == P_EQ || prim == P_VECTORP || prim == P_ARITYP || type_test(prim)));
 }
 
 /* An exit test: = with a constant, fused with its branch, whose true branch
@@ -4760,6 +4785,32 @@ static struct sljit_label *emit_stub(struct sljit_compiler *c, struct sljit_labe
     return entry;
 }
 
+/* Before the callee's frame exists only the window is live: publish
+   FP + count + 2 as the top. */
+#define PUBLISH_WINDOW()                                              \
+    sljit_emit_op1(c, SLJIT_MOV, VMF(fp), FP, 0);                     \
+    sljit_emit_op1(c, SLJIT_MOV, VMF(count), R2);                     \
+    sljit_emit_op2(c, SLJIT_ADD, R3, R2, IMM(2));                     \
+    sljit_emit_op2(c, SLJIT_SHL, R3, R3, IMM(3));                     \
+    sljit_emit_op2(c, SLJIT_ADD, R3, R3, FP, 0);                      \
+    sljit_emit_op1(c, SLJIT_MOV, VMF(top), R3)
+
+static void emit_compiler(struct sljit_compiler *c, void *helper)
+{
+    PUBLISH_WINDOW();
+    sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
+    call_c(c, SLJIT_ARGS1(P, P), helper);
+    sljit_emit_op1(c, SLJIT_MOV, R2, VMF(count));
+    struct sljit_jump *no_arguments = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0));
+    sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(2)); /* compiling may collect */
+    sljit_set_label(no_arguments, sljit_emit_label(c));
+    sljit_emit_ijump(c, SLJIT_JUMP, R0);
+}
+
+#if !SJ_RUNNER
+#include "track.h"
+#endif
+
 /* The adapter and the shared stubs, compiled once per JIT. They hold no
    VM address, so they can exist before an image loads, which needs the
    compile stub's address. */
@@ -4807,16 +4858,6 @@ Jit *jit_create(void)
     struct sljit_label *primitive = emit_stub(c, unwind, (void *)h_prim);
     struct sljit_label *alloc = emit_stub(c, unwind, (void *)h_alloc);
 
-    /* Before the callee's frame exists only the window is live: publish
-       FP + count + 2 as the top. */
-#define PUBLISH_WINDOW()                                              \
-    sljit_emit_op1(c, SLJIT_MOV, VMF(fp), FP, 0);                     \
-    sljit_emit_op1(c, SLJIT_MOV, VMF(count), R2);                     \
-    sljit_emit_op2(c, SLJIT_ADD, R3, R2, IMM(2));                     \
-    sljit_emit_op2(c, SLJIT_SHL, R3, R3, IMM(3));                     \
-    sljit_emit_op2(c, SLJIT_ADD, R3, R3, FP, 0);                      \
-    sljit_emit_op1(c, SLJIT_MOV, VMF(top), R3)
-
     struct sljit_label *arity = sljit_emit_label(c);
     PUBLISH_WINDOW();
     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
@@ -4824,14 +4865,7 @@ Jit *jit_create(void)
     sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), unwind);
 
     struct sljit_label *compile = sljit_emit_label(c);
-    PUBLISH_WINDOW();
-    sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
-    call_c(c, SLJIT_ARGS1(P, P), (void *)h_compile);
-    sljit_emit_op1(c, SLJIT_MOV, R2, VMF(count));
-    no_arguments = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0));
-    sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(2)); /* compiling may collect */
-    sljit_set_label(no_arguments, sljit_emit_label(c));
-    sljit_emit_ijump(c, SLJIT_JUMP, R0);
+    emit_compiler(c, (void *)h_compile);
 
     /* The entry of every C function: h_foreign reads what it needs from the window. */
     struct sljit_label *foreign = sljit_emit_label(c);
@@ -4971,6 +5005,10 @@ bool jit_init(VM *vm)
 
 void jit_destroy(VM *vm)
 {
+#if !SJ_RUNNER
+    if (vm_is_builder(vm) && vm->program->jit && vm->program->jit->tracking)
+        jit_end_tracking(vm);
+#endif
     if (vm->program->jit) {
         vm->program->sweep_native = NULL;
         vm->program->redefine = NULL;

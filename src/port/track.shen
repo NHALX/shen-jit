@@ -1,0 +1,23 @@
+\\ Use the kernel's trace formatting and step logic around a call to
+\\ the original code, without compiling or installing the user's body.
+(define shen.track-function
+  [defun F Args Body] ->
+    \\ The kernel decrements the depth on success. Restore the saved
+    \\ value on any failure, including step aborts and output errors.
+    (let Target (protect TrackTarget)
+         Call [Target | Args]
+         Trace (shen.insert-tracking-code F (shen.prolog-track Body Args) Call)
+         Depth (protect TrackDepth)
+         Err (protect TrackError)
+         Saved (protect TrackSaved)
+         Result (protect TrackResult)
+         Guard [let Depth [value shen.*call*]
+                [let Saved [shen-jit.track-depth]
+                 [let Result [trap-error [let Target [shen-jit.track-body F] Trace]
+                              [lambda Err [do [set shen.*call* Depth] [shen-jit.track-exit Saved true Err]]]]
+                  [shen-jit.track-exit Saved false Result]]]]
+         Code (nth 3 (shen-jit.lower.toplevel [defun source-track.wrapper Args Guard] []))
+      (shen-jit.track F (shen-jit.install Code))))
+
+(define untrack
+  F -> (shen-jit.track F []))

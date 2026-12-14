@@ -9,7 +9,7 @@
 \\ dictionary, made the first time it is needed.
 (define fixed-names
   -> [[0 [shen-jit.quiet? shen-jit.mark-toplevel shen-jit.backtrace shen-jit.errno shen-jit.c-errno
-       shen-jit.pointers-dead shen-jit.collect shen-jit.trim-heap]]
+       shen-jit.pointers-dead shen-jit.collect shen-jit.trim-heap shen-jit.track-depth]]
    [1 [number? hd tl cons? tlstr str string? n->string string->n
        intern absvector absvector? value simple-error error-to-string
        get-time close read-byte char-stream? read-unit-string
@@ -23,7 +23,7 @@
        shen-jit.pointer? shen-jit.pointer-kind shen-jit.pointer-address
        shen-jit.pointer->string shen-jit.pointer-kill shen-jit.pointer-owner
        shen-jit.pointer-read-only shen-jit.arity shen-jit.function shen-jit.float shen-jit.sqrt
-       shen-jit.truncate shen-jit.printer]]
+       shen-jit.truncate shen-jit.printer shen-jit.track-body]]
    [2 [+ - * / < > <= >= = cons cn pos <-address set open write-byte
        write-string shen-jit.hash shen-jit.filled-vector
        shen-jit.save-executable shen-jit.foreign
@@ -34,12 +34,12 @@
        shen-jit.shift-left shen-jit.shift-right shen-jit.rotate32
        shen-jit.decimal shen-jit.s32 shen-jit.s64 shen-jit.f32 shen-jit.f64
        shen-jit.pointer-sized shen-jit.pointer-guard shen-jit.set-arity shen-jit.apply
-       shen-jit.quotient shen-jit.remainder]]
+       shen-jit.quotient shen-jit.remainder shen-jit.track]]
    [3 [address-> shen-jit.struct-ref shen-jit.dict-put shen-jit.absvector3 shen-jit.deref
        shen-jit.u8! shen-jit.u16! shen-jit.u32! shen-jit.bytes->string
        shen-jit.bytes->pointer shen-jit.pointer->bytes
        shen-jit.s32! shen-jit.s64! shen-jit.f32! shen-jit.f64! shen-jit.pointer! shen-jit.isolate
-       shen-jit.word-op shen-jit.save-closed shen-jit.reserve-pvars shen-jit.gc-pvars]]
+       shen-jit.word-op shen-jit.save-closed shen-jit.reserve-pvars shen-jit.gc-pvars shen-jit.track-exit]]
    [4 [shen-jit.write-bytes]]
    [5 [shen-jit.copy-bytes shen-jit.xxh64]]
    [fixed [if and or cond let lambda defun freeze type trap-error do thaw eval-kl protect]]])

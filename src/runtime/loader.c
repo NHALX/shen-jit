@@ -611,7 +611,10 @@ bool load_stage0_sealed(VM *vm, const char *text, size_t len, size_t seal_until,
             fail(&l, why);
             break;
         }
-        program_define(vm, symbol_cell(nth(form, 1)), closure);
+        if (!program_define(vm, symbol_cell(nth(form, 1)), closure)) {
+            fail(&l, "out of memory");
+            break;
+        }
         if (at < seal_until)
             symbol_seal(nth(form, 1));
         stats->defuns++;

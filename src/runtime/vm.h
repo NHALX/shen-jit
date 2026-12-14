@@ -2,6 +2,10 @@
 #ifndef SJ_VM_H
 #define SJ_VM_H
 
+#ifndef SJ_RUNNER
+#define SJ_RUNNER 0
+#endif
+
 #include "value.h"
 
 #include <stdio.h>
@@ -85,6 +89,9 @@ typedef struct SymbolTable {
 
 struct VM;
 
+V jit_track(struct VM *vm, V name, V wrapper);
+bool jit_end_tracking(struct VM *vm);
+
 /* The program (docs/design.md, "The builder and isolates"): what every VM running it shares,
    which only the builder changes. A VM is a context of its own: heap, stack, global slots and
    the rest. The program's roots, its cells and constant slots, may point into the heap of one
@@ -120,8 +127,8 @@ typedef struct Program {
     size_t sealed_cap;
     /* Drop native bodies whose weak code objects were not forwarded. */
     void (*sweep_native)(struct VM *vm);
-    /* Called with a name's cell before a new definition replaces it. */
-    void (*redefine)(struct VM *vm, size_t cell);
+    /* Called before publication, including identical code. False leaves the old definition installed. */
+    bool (*redefine)(struct VM *vm, size_t cell, V proc);
     /* Process-specific addresses restored when an image loads. */
     void *compile_stub;
     void *foreign_stub;
@@ -213,7 +220,7 @@ typedef struct VM {
     V trace;
     const char **trace_files; /* captured paths for this VM only */
     size_t trace_floor;
-    size_t apply_depth; /* nested shen-jit.apply handlers, which always propagate errors */
+    size_t trace_base; /* length of the handler prefix that permits trace capture */
     bool saved_entry; /* main called a saved program directly, without the launcher */
     /* The executable's file, or NULL when not started from one; and where on
        the stack main keeps *hush* and *argv* as the image had them. For
@@ -330,7 +337,7 @@ bool program_publish_all(VM *vm);
 V program_promote(VM *vm, V closure, const char **why);
 V program_promote_foreign(VM *vm, V proc, const char **why);
 bool program_install(VM *vm, V name, V proc);
-void program_define(VM *vm, size_t cell, V proc);
+bool program_define(VM *vm, size_t cell, V proc);
 
 /* From an object's old address to its copy, so that a copy keeps sharing and cycles (program.c). */
 enum { ADDR_MAP_SMALL = 16 };

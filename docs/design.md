@@ -369,6 +369,26 @@ so the loop cannot cache memory addresses.
 - **Open self tail calls are patched too:** they jump straight back to the body, and a `defun` of the name rewrites
   that branch, so the next turn reaches the new definition.
 
+### Tracking open functions
+
+The first `track` temporarily redirects the shared compilation stub.
+A tracked procedure points at this stub even if it has already compiled.
+The builder enters a temporary wrapper that prints the call and invokes
+the original code through a private closure. Workers enter the original
+body. The wrapper and closure occupy two ordinary constant slots.
+The existing inline guards and self jumps exchange their live bytes with
+their fallback branches. The temporary compiler does the same for new
+sites. Untracking reverses the exchanges, and the last untrack restores
+the compile stub. The closed runner omits the tracking compiler.
+
+The wrapper restores the previous nesting depth on failure. On entry
+it checks whether the surrounding handlers would allow backtrace capture.
+If so, it extends the prefix of transparent handlers to include its own cleanup until it returns or
+propagates the error. A user trap inside the call still suppresses
+capture. The frame walker skips the wrapper using a marker on its
+return sites. Ordinary calls and exception handlers never test whether
+a function is tracked.
+
 ### Stubs
 
 Shared stubs and one slow path run before a callee's frame exists: compile-on-first-call, arity mismatch, each function's own stack growth and

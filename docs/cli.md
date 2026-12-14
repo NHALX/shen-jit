@@ -93,7 +93,25 @@ next one down as it touches released pages again.
 [defun twice [code twice 1 4 [] [[prim 3 + 2 2] [return 3]] [] [[V8] [+ V8 V8]]]]
 ```
 
-The kernel's `track`, `spy` and `step` work as in other ports. For where the time goes, `SHEN_JIT_PROFILE=1` prints a
+### Tracing calls
+
+Use `(track F)` to print the arguments and result of each call to an open
+Shen definition. Use `(tracked)` to list those functions and `(untrack F)`
+to stop. With `(step +)`, each input and output waits for a key. Type
+`^` to abort. Use `(step -)` to resume without pauses.
+
+Tracking keeps the original procedure and bytecode.
+Tracing a
+recursive function can use more stack because each call waits to print
+its result. Redefining the function ends its trace.
+
+Only the builder traces calls. Change tracking while no workers are
+running. Sealed functions and functions without retained definitions
+cannot be tracked. Saved programs and images start with no active traces.
+
+### Profiling
+
+For where the time goes, `SHEN_JIT_PROFILE=1` prints a
 flat profile at exit, and `SHEN_JIT_STATS=1` prints the collector's work and the live heap by type.
 
 ### Source files in backtraces

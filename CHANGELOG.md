@@ -13,6 +13,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - An uncaught error in an executable built from a module, open or closed, prints its backtrace. It printed only the error.
 
+### Changed
+
+- `track` and `untrack` preserve the original procedure and bytecode. Redefining a tracked function clears its trace. Caught errors and step aborts restore the previous tracing depth.
+
 ## [0.18] - 2026-12-14
 
 ### Added

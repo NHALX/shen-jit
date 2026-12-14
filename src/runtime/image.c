@@ -353,6 +353,10 @@ static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
    reached in the image, so the next image leaves it out. */
 bool image_collect(VM *vm)
 {
+#if !SJ_RUNNER
+    if (!jit_end_tracking(vm))
+        return false;
+#endif
     for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
         vm->args[i] = V_NIL;
     vm->exception = V_NIL;

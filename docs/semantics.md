@@ -253,6 +253,10 @@ error; a non-symbol raises an error.
 - A definition is published only after it is fully prepared. Replacing a
   binding never invalidates existing closures or active frames; open calls see
   the new binding on their next call, and the arity may change.
+- Tracking an open Shen function preserves its procedure identity, including
+  references obtained before tracking. The builder traces the calls and
+  workers execute the original code. Replacing the definition or saving an
+  image ends its trace. A caught error restores the previous tracing depth.
 - **Fixed names** are lowered directly and cannot be redefined: `defun` of one
   raises an error. They are the 39 KLambda primitives (`input+` is not one; the port
   defines it), the special forms `if`, `and`, `or`, `cond`, `let`, `lambda`,

@@ -1322,6 +1322,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
       \\ Compiles datatypes and records module ownership, covered by tests/modules.shen.
       shen.rules->prolog
       \\ They change the program, which a check must not: arities and eval.
+      shen.track-function untrack
       eval shen.execute-store-arity shen.initialise-arity-table update-lambda-table
       shen.update-lambda-table/precompiled
       \\ It reads the arities kept beside function cells, where the kernel's reads the property

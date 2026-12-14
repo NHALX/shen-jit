@@ -526,6 +526,7 @@ static void primitive(unsigned prim, const V *args)
         return; /* only instructions */
     V a = args[0], b = args[1], op = find(primitive_table[prim].name);
     switch (prim) {
+    case P_TRACK: case P_TRACK_BODY: case P_TRACK_DEPTH: case P_TRACK_EXIT:
     case P_EVAL_KL: case P_INSTALL: case P_SEALING: case P_FOREIGN: case P_SET_ARITY:
     case P_INLINE_BODY: case P_SAVE_EXECUTABLE: case P_SAVE_CLOSED:
         refuse("", op, V_NIL);

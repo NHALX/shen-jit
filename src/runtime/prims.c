@@ -146,6 +146,10 @@ const Primitive primitive_table[] = {
     {"shen-jit.reserve-pvars", 3, NULL},
     {"shen-jit.gc-pvars", 3, NULL},
     {"shen-jit.trim-heap", 0, NULL},
+    {"shen-jit.track", 2, NULL},
+    {"shen-jit.track-body", 1, NULL},
+    {"shen-jit.track-depth", 0, NULL},
+    {"shen-jit.track-exit", 3, NULL},
 };
 
 const size_t primitive_count = sizeof primitive_table / sizeof primitive_table[0];
@@ -191,11 +195,15 @@ static bool quiet_handler(VM *vm)
    they stay as cheap as before. */
 enum { TRACE_LINES = 24 };
 
+static inline bool trace_caught(VM *vm, size_t handlers)
+{
+    return handlers > vm->trace_base && (vm->trace_floor == SIZE_MAX ||
+           (vm->handlers[handlers - 1].fp_offset >> 1) > vm->trace_floor);
+}
+
 static void capture_trace(VM *vm)
 {
-    if (vm->trace != V_NIL ||
-        (vm->nhandlers > vm->apply_depth && (vm->trace_floor == SIZE_MAX ||
-                           (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) > vm->trace_floor)))
+    if (vm->trace != V_NIL || trace_caught(vm, vm->nhandlers))
         return;
     bool evaluated;
     size_t n = jit_backtrace(vm, NULL, 0, &evaluated, NULL);
@@ -969,7 +977,7 @@ static FILE *open_path(VM *vm, const char *mode)
    is written beside Path and renamed, so a binary can replace itself. */
 static V save_executable(VM *vm, bool closed)
 {
-#if defined SJ_RUNNER && SJ_RUNNER
+#if SJ_RUNNER
     return sj_raise(vm, "save-executable: only the builder can save");
 #else
     if (!vm_is_builder(vm))
@@ -1433,9 +1441,11 @@ static V apply_function(VM *vm, V f, V list)
         return sj_raise_value(vm, "shen-jit.apply: ~S is not a list", vm->args[1]);
     /* The C boundary always propagates the error. Unlike a foreign callback
        or trap-error it must not hide the callee from a saved program. */
-    vm->apply_depth++;
+    size_t base = vm->trace_base;
+    if (!trace_caught(vm, vm->nhandlers))
+        vm->trace_base = vm->nhandlers + 1;
     V result = jit_call_nested(vm, proc, n, args);
-    vm->apply_depth--;
+    vm->trace_base = base;
     return result;
 }
 
@@ -1828,6 +1838,49 @@ static V word_op(VM *vm, V op, V a, V b)
     return sj_raise_value(vm, "shen-jit.word-op: ~S is not an operation", op);
 }
 
+#if !SJ_RUNNER
+/* Keep the wrapper's handler walk out of the general primitive
+   dispatcher. Inlining it there spills six more registers on arm64. */
+static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
+{
+    V a = vm->args[0], b = vm->args[1];
+    switch (index) {
+    case P_TRACK:
+        if (!vm_is_builder(vm) || !is_symbol(a))
+            return sj_raise(vm, "tracking requires a function name in the builder");
+        return jit_track(vm, a, b);
+    case P_TRACK_DEPTH:
+        return fix(vm->trace_base);
+    case P_TRACK_BODY: {
+        if (!vm_is_builder(vm) || !is_symbol(a) || !vm->nhandlers ||
+            (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) != (size_t)(vm->fp - vm->stack))
+            return sj_raise(vm, "missing tracking target");
+        V body = jit_track(vm, a, V_CLEARED);
+        /* Only a tracing wrapper does this work. If its caller would
+           capture the error, include our cleanup in the transparent
+           handlers. Inner user traps still suppress capture. */
+        if (body != V_CLEARED && !trace_caught(vm, vm->nhandlers - 1))
+            vm->trace_base = vm->nhandlers;
+        return body;
+    }
+    case P_TRACK_EXIT: {
+        V proc = vm->fp[1];
+        if (!is_fix(a) || (size_t)fixval(a) > vm->trace_base || !is_proc(proc) ||
+            (b != V_FALSE && (b != V_TRUE || !is_type(vm->args[2], T_EXCEPTION))) ||
+            in_program(vm, ptr(proc)) || hdr_type(ptr(proc)[0]) != T_CLOSURE ||
+            !symbol_named(ptr(ptr(proc)[CLO_CODE])[CODE_NAME], "source-track.wrapper"))
+            return sj_raise(vm, "expected a tracing wrapper");
+        vm->trace_base = (size_t)fixval(a);
+        if (b == V_FALSE)
+            return vm->args[2];
+        vm->exception = vm->args[2];
+        return V_CLEARED;
+    }
+    default: return sj_raise(vm, "invalid tracking primitive");
+    }
+}
+#endif
+
 V sj_primitive(VM *vm, size_t index)
 {
     V a = vm->args[0], b = vm->args[1];
@@ -1955,6 +2008,10 @@ V sj_primitive(VM *vm, size_t index)
     case P_READ_UNIT_STRING:
     case P_WRITE_STRING: return sj_raise(vm, "character streams are not supported");
     case P_INSTALL: return sj_install(vm, a);
+#if !SJ_RUNNER
+    case P_TRACK: case P_TRACK_BODY: case P_TRACK_DEPTH: case P_TRACK_EXIT:
+        return track_primitive(vm, index);
+#endif
     case P_FIXNUMP: return boolean(is_fix(a));
     case P_SYMBOLP: return boolean(is_symbol(a));
     case P_HASH: return hash(vm, a, b);

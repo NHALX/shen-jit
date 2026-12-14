@@ -931,7 +931,7 @@ check symbols-grown-in-full-heap "$dir/table.out" "kept beside a grown table: [7
 (ulimit -v 2000000 2> /dev/null; "$SHEN" eval -e '(+ 1 2)') > "$dir/limited.out" 2>&1
 check limited-address-space "$dir/limited.out" "3"
 
-# The kernel's track works on open definitions and is refused on sealed
+# Runtime tracking works on open definitions and is refused on sealed
 # ones; shen-jit.code shows a function's bytecode; SHEN_JIT_STATS ends
 # with the live heap by type.
 printf '(define fact 0 -> 1 N -> (* N (fact (- N 1))))\n(track fact)\n(fact 2)\n(shen-jit.code fact)\n' > "$dir/debug.in"
@@ -939,7 +939,37 @@ printf '(define fact 0 -> 1 N -> (* N (fact (- N 1))))\n(track fact)\n(fact 2)\n
 contains track "$dir/debug.out" "<1> Inputs to fact"
 contains code "$dir/debug.out" "(3-) [defun fact [code fact 1 "
 "$SHEN" --seal < "$dir/debug.in" > "$dir/debug-sealed.out" 2>&1
-check track-sealed "$dir/debug-sealed.out" "(1-) fact is sealed and cannot be redefined"
+check track-sealed "$dir/debug-sealed.out" "(1-) fact is sealed and cannot be tracked"
+show='(define show X -> (hd X))'
+caller='(define caller X -> (+ 1 (show X)))'
+for mode in fast slow; do
+    (
+        if [ "$mode" = slow ]; then export SHEN_JIT_SLOW_PRIMS=1; fi
+        "$SHEN" eval -e "$show $caller (caller [1]) (set old (shen-jit.function show))
+          (track show) (shen-jit.collect) ((value old) [1]) (caller [2])
+          (untrack show) (caller [3]) (shen-jit.same? (value old) (shen-jit.function show))"
+    ) > "$dir/calls"
+    check "track-$mode-identity" "$dir/calls" true
+    grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
+    check "track-$mode-calls" "$dir/count" 2
+done
+"$SHEN" eval -e "$show (track show) (trap-error (show 1) (/. E 0))
+    (show [4]) (value shen.*call*) (define show X -> (tl X)) (tracked)" > "$dir/calls"
+check track-cleared "$dir/calls" '[]'
+grep -c '<1> Inputs to show' "$dir/calls" > "$dir/count"
+check track-depth "$dir/count" 2
+"$SHEN" eval -e "$show (define outer X -> (do (trap-error (show 1) (/. E 0))
+    (+ 1 (show X))))
+    (track show) (track outer) (outer 2)" > "$dir/calls" 2> "$dir/trace"
+check track-inner "$dir/trace" '  in show'
+check track-outer "$dir/trace" '  in outer'
+contains track-escaped "$dir/trace" 'hd: 2'
+"$SHEN" eval -e '(define countdown 0 -> 0 X -> (countdown (- X 1)))
+    (countdown 1) (track countdown) (countdown 3) (untrack countdown) (countdown 100000)' > "$dir/calls"
+contains track-recursive "$dir/calls" '<4> Inputs to countdown'
+"$SHEN" --save "$dir/tracked.img" eval -e "$show (track show) (show [1])" > "$dir/calls"
+SHEN_JIT_IMAGE="$dir/tracked.img" "$SHEN" eval -e '[(tracked) (value shen.*call*) (show [2])]' > "$dir/calls"
+check track-image "$dir/calls" '[[] 0 2]'
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(+ 1 2)' > "$dir/stats.out" 2>&1
 contains heap-census "$dir/stats.out" "shen-jit: live heap "
 contains heap-peak "$dir/stats.out" "shen-jit: peak occupied heap "

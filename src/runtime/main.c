@@ -47,9 +47,6 @@
 #endif
 
 /* The release runner has the same primitive table but no bootstrap or image writer. */
-#ifndef SJ_RUNNER
-#define SJ_RUNNER 0
-#endif
 
 static char *slurp(const char *path, size_t *len)
 {

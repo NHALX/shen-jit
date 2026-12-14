@@ -450,3 +450,17 @@ An isolate can compile a caller first. Share the procedure-to-file
 table with all workers so its inline sites retain the same origins
 in either compilation order. Only the VM reporting an uncaught
 error allocates the captured array of file pointers.
+
+## Runtime tracking (2026-12-14, macOS arm64)
+
+The builder redirects the original procedure and exchanges existing
+inline and loop jumps with their fallbacks. A call through a previously
+saved procedure is traced too. The last untrack restores the compile
+stub. A successful image save ends tracking. The closed runner omits the
+tracking compiler.
+
+The VM records the length of the handler prefix through which errors
+propagate. Both the wrapper and nested apply extend it only if no user
+catch intervenes, then restore the previous length. Ordinary exception
+capture keeps the same depth comparison. Even slow primitive tests use
+patchable inline guards so tracking never rewrites the stored inline body.

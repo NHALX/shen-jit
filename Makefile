@@ -54,7 +54,7 @@ RUNTIME_SRC := src/runtime/heap.c src/runtime/objects.c src/runtime/image.c src/
                src/runtime/reader.c src/runtime/loader.c src/runtime/jit.c src/runtime/dict.c \
                src/runtime/profile.c src/runtime/ffi.c src/runtime/win32.c \
                src/runtime/program.c src/runtime/isolate.c
-RUNTIME_HDR := src/runtime/delta.h src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h include/shen.h
+RUNTIME_HDR := src/runtime/track.h src/runtime/delta.h src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h include/shen.h
 SLJIT_OBJ := $(BUILD)/sljitLir.o
 RUNTIME_OBJ := $(patsubst src/runtime/%.c,$(BUILD)/%.o,$(RUNTIME_SRC))
 
@@ -279,7 +279,7 @@ $(BUILD)/shen-jit: $(BUILD)/runtime $(BUILD)/shen-jit.img
 	$(call AS_EXE,$@)
 
 # Link the closed runner in the same order, omitting the closed builder.
-# Only main, prims and image need recompiling. Section collection drops
+# Only main, prims, jit and image need recompiling. Section collection drops
 # the unused stage loader and image writer. Strip before computing offsets.
 ifeq ($(shell uname -s),Darwin)
 RUNNER_LDFLAGS := -Wl,-dead_strip
@@ -288,6 +288,7 @@ RUNNER_LDFLAGS := -Wl,--gc-sections
 endif
 RUNNER_OBJ := $(filter-out $(BUILD)/closed.o,$(RUNTIME_OBJ))
 RUNNER_OBJ := $(subst $(BUILD)/prims.o,$(BUILD)/prims-runner.o,$(RUNNER_OBJ))
+RUNNER_OBJ := $(subst $(BUILD)/jit.o,$(BUILD)/jit-runner.o,$(RUNNER_OBJ))
 RUNNER_OBJ := $(subst $(BUILD)/image.o,$(BUILD)/image-runner.o,$(RUNNER_OBJ))
 
 $(BUILD)/image-runner.o: CFLAGS += -ffunction-sections -fdata-sections
@@ -405,7 +406,11 @@ $(BUILD)/port/module.kl: src/port/module.shen src/lowerer/tokl.shen $(BUILD)/too
 	mkdir -p $(BUILD)/port
 	$(BOOTSTRAP) script src/lowerer/tokl.shen $@ src/port/module.shen > /dev/null
 
-$(BUILD)/port/shen-jit.kl: src/port/shen-jit.kl $(BUILD)/port/struct.kl $(BUILD)/port/module.kl
+$(BUILD)/port/track.kl: src/port/track.shen src/lowerer/tokl.shen $(BUILD)/tools/namespaces.shen | host
+	mkdir -p $(BUILD)/port
+	$(BOOTSTRAP) script src/lowerer/tokl.shen $@ src/port/track.shen > /dev/null
+
+$(BUILD)/port/shen-jit.kl: src/port/shen-jit.kl $(BUILD)/port/struct.kl $(BUILD)/port/module.kl $(BUILD)/port/track.kl
 	cat $^ > $@
 
 $(BUILD)/stage0/.done: $(BUILD)/port/lower.kl $(BUILD)/port/shen-jit.kl $(STAGE0_TOOLS) $(wildcard $(KERNEL_KL)/*.kl) | host

@@ -568,27 +568,23 @@ bool program_install(VM *vm, V name, V proc)
             *slot = entry;
         }
     }
+    if (!program_define(vm, symbol_cell(name), proc))
+        return false;
     if (vm->program->origins)
         record_origin(vm, name, proc);
-    program_define(vm, symbol_cell(name), proc);
     if (vm->seal_user)
         symbol_seal(name);
     return true;
 }
 
 /* The function of the symbol with this cell is proc from now on, for the JIT and for sealed calls. */
-void program_define(VM *vm, size_t cell, V proc)
+bool program_define(VM *vm, size_t cell, V proc)
 {
-    /* Identical code keeps both self jumps and inline guards valid.
-       Leave their patches linked for the next change of code. */
-    V old = *cell_function(vm, cell);
-    bool same = is_proc(old) && hdr_type(ptr(old)[0]) == T_CLOSURE &&
-                is_proc(proc) && hdr_type(ptr(proc)[0]) == T_CLOSURE &&
-                ptr(old)[CLO_CODE] == ptr(proc)[CLO_CODE];
-    if (!same && vm->program->redefine)
-        vm->program->redefine(vm, cell);
+    if (vm->program->redefine && !vm->program->redefine(vm, cell, proc))
+        return false;
     *cell_function(vm, cell) = proc;
     program_clear_sealed_slot(vm->program, cell, true);
+    return true;
 }
 
 /* A string in the program space, for a value every isolate reads, such as *version*; or

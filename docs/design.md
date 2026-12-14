@@ -364,6 +364,13 @@ foreign functions' entry. Any of them may collect. At each one, the frame pointe
 published scanned extent ends after the window, so the procedure and arguments are rooted in the window, and nothing
 managed is held only in a register.
 
+Two more stubs run with a published frame. One asks for space and the other calls the primitive dispatcher
+when an inline check fails. Each calls C, reloads the heap pointer and jumps to the unwinder on error.
+The caller puts its return address in the callee-saved cache register. On success the stub jumps back
+through that register, and the caller reloads any live cached value from the frame. A primitive that always
+goes to C keeps its own call to avoid the extra jumps. Calls inside inlined bodies also keep their own
+sites so a backtrace can identify the body.
+
 ### Exceptions
 
 There is a handler stack with direct resumption. A handler record holds a frame offset and a catch address, and no

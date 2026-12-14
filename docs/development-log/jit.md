@@ -428,6 +428,39 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+**Sharing conditional primitive calls and allocation retries** (2026-12-14).
+A closed build of `depends` emitted 12,374 primitive slow paths outside inlined
+bodies and 2,174 allocation retries. Many repeated the same call into C, heap
+pointer reload and error check. Two stubs now do this work. The cache register
+holds the continuation across C. The caller already restores the register from
+the frame when it is live, since a collection may have moved the value.
+
+Against 93128e26, using the same image on an M3 Max running macOS. The x86-64
+build ran under Rosetta, so its timings include translation. Medians of nine
+shuffled runs after warmup. Timers around the phases of `compile_code` measure
+elapsed time in the JIT. Code size sums all functions generated during the run,
+including any later freed. Address placement affects arm64 instruction sizes.
+
+| Workload | arm64 JIT (ms) | arm64 code (KiB) | x86-64 JIT (ms) | x86-64 code (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Load Datalog | 11.15 → 10.83 | 1578 → 1429 | 38.87 → 38.13 | 1750 → 1623 |
+| Typed suite | 21.95 → 21.23 | 3664 → 3168 | 86.61 → 85.18 | 3770 → 3504 |
+| Build closed `depends` | 23.03 → 22.59 | 3294 → 2921 | 82.65 → 80.57 | 3440 → 3246 |
+
+Without timers the closed build took 130 → 129 ms CPU on arm64 and 492 → 482 ms
+under Rosetta. Across three rounds of independent arm64 workloads the kernel
+suite took 166 → 170 ms, the standard library install stayed at 52 ms and
+the four THORN problems ranged from 3% faster to 1% slower.
+
+Sharing unconditional calls as well made loading Datalog with
+`SHEN_JIT_SLOW_PRIMS=1` take 376 → 494 ms CPU on arm64 and 839 → 1152 ms under
+Rosetta. Keeping those calls local brought it back to 384 and 816 ms.
+Inlined bodies keep their call sites for backtraces. Other trials deferred
+restart labels until needed, bypassed the cache for immediate returns or sent
+general structural equality to C. None consistently improved both builds
+enough to justify more compiler state or losing the string and pair loops.
+
+
 - **Where compilation time goes** (2026-12-13, M3 Max on macOS and Ryzen 5 5600X on Linux).
   In one instrumented closed build of `depends`, analysis and instruction emission took
   13.5 and 21.6 ms. SLJIT generated code in 3.5 and 4.5 ms, including 0.84 and 1.01 ms

@@ -99,6 +99,8 @@ struct Jit {
     V (*adapter)(VM *);
     void *unwind;
     void *arity;
+    void *alloc;
+    void *primitive;
     void *compile;
     void *foreign;
     void *stubs;
@@ -563,6 +565,7 @@ typedef struct Slow {
     uint32_t chain;            /* the bodies inlined where it comes from */
     struct Slow *exit;         /* for an exit test's SLOW_PRIM: its return, taken on true */
     struct Slow *prim;         /* for SLOW_POINTER: the slow path of the instruction, emitted before it */
+    bool direct;               /* no inline path for this primitive */
     bool store;                /* for SLOW_POINTER and SLOW_MEMORY: the access is a store */
     uint32_t memory, index;    /* for SLOW_MEMORY: operands, the second a word */
     uint32_t kept[KEPT];  /* what the kept registers hold again before going back */
@@ -940,7 +943,15 @@ static Slow *slow_path(Emit *e, SlowKind kind, struct sljit_jump *from)
         e->slow_blocks++;
     }
     Slow *s = slow_at(e, e->nslow++);
-    *s = (Slow){kind, {from}, NULL, NULL, 0, UINT32_MAX, NONE, NONE, NULL, inline_chain(e), NULL, NULL, false, 0, 0, {NONE, NONE}};
+    *s = (Slow){.kind = kind, .from = {from}, .branch = UINT32_MAX, .restore = NONE,
+                .catch_label = NONE, .chain = inline_chain(e), .kept = {NONE, NONE}};
+    return s;
+}
+
+static Slow *dispatch_primitive(Emit *e)
+{
+    Slow *s = slow_path(e, SLOW_PRIM, sljit_emit_jump(e->c, SLJIT_JUMP));
+    s->direct = true;
     return s;
 }
 
@@ -2776,7 +2787,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
     struct sljit_label *restart = sljit_emit_label(c);
 
     if (e->slow_prims) {
-        slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+        slow = dispatch_primitive(e);
         slow->insn = p;
         slow->back = sljit_emit_label(c);
         return;
@@ -3095,7 +3106,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             put_result(e, dst, SLJIT_MEM1(SLJIT_R0),
                        (1 + fixval(*operand_cell(e, arg[1]))) * (sljit_sw)sizeof(V) - TAG_OBJECT);
         } else {
-            slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+            slow = dispatch_primitive(e);
         }
         break;
     case P_FLOAT:
@@ -3112,7 +3123,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             jump_to_catch(e, quiet_catch(e));
             return;
         }
-        slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+        slow = dispatch_primitive(e);
         break;
     case P_SYMBOL_KIND: {
         /* The kind is in the top byte of a symbol's cell word (objects.c). */
@@ -3180,7 +3191,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         if (!(fixnum_operand(e, arg[1]) && fixnum_operand(e, arg[2]) &&
               (uint64_t)*operand_cell(e, arg[1]) < (uint64_t)*operand_cell(e, arg[2]) &&
               (uint64_t)*operand_cell(e, arg[2]) <= fix(4096))) {
-            slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+            slow = dispatch_primitive(e);
             break;
         }
         sljit_sw k = fixval(*operand_cell(e, arg[1])), n = fixval(*operand_cell(e, arg[2]));
@@ -3392,7 +3403,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         if (prim == P_RESERVE_PVARS) {
             if (!fixnum_operand(e, arg[2]) || fixval(*operand_cell(e, arg[2])) < 2 ||
                 fixval(*operand_cell(e, arg[2])) > 16) {
-                slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+                slow = dispatch_primitive(e);
                 break;
             }
             count = fixval(*operand_cell(e, arg[2]));
@@ -3437,7 +3448,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
     case P_GC_PVARS: {
         if (prim == P_GC_PVARS &&
             (!fixnum_operand(e, arg[2]) || fixval(*operand_cell(e, arg[2])) < 1)) {
-            slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+            slow = dispatch_primitive(e);
             break;
         }
         sljit_sw count = prim == P_GC ? 4 : (sljit_sw)*operand_cell(e, arg[2]);
@@ -3625,7 +3636,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         break;
     }
     default:
-        slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+        slow = dispatch_primitive(e);
         break;
     }
     if (slow) {
@@ -3744,7 +3755,7 @@ static void emit_fused(Emit *e, const uint32_t *p, uint32_t label)
         return;
     }
     if (prim == P_ARITYP || prim == P_INLINEDP) {
-        slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_JUMP));
+        slow = dispatch_primitive(e);
     } else if (prim == P_VECTORP) {
         struct sljit_jump *no[3];
         slow = slow_path(e, SLOW_PRIM, emit_vector_test(e, arg, no));
@@ -3878,6 +3889,17 @@ static void emit_slow_raise(Emit *e, const Slow *s, sljit_s32 arg_types, void *f
     sljit_emit_op1(e->c, SLJIT_MOV, R0, VMR, 0);
     call_c_raising(e, s, arg_types, fn);
     to_unwind(e, sljit_emit_jump(e->c, SLJIT_JUMP));
+}
+
+/* CACHE is callee-saved and go_back reloads it when live. Use it for
+   the return address of a shared stub that may collect or raise. */
+static void call_stub(Emit *e, void *stub, size_t arg)
+{
+    struct sljit_compiler *c = e->c;
+    sljit_emit_op1(c, SLJIT_MOV, R1, IMM(arg));
+    struct sljit_jump *back = sljit_emit_op_addr(c, SLJIT_MOV_ADDR, CACHE);
+    sljit_set_target(sljit_emit_jump(c, SLJIT_JUMP), (sljit_uw)stub);
+    sljit_set_label(back, sljit_emit_label(c));
 }
 
 static void emit_slow_paths(Emit *e)
@@ -4029,14 +4051,20 @@ static void emit_slow_paths(Emit *e)
                 for (uint32_t k = 0; k < p[3]; k++)
                     sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(VMR),
                                    (sljit_sw)(offsetof(VM, args) + k * sizeof(V)), OPND(e, p[4 + k]));
-                sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
-                sljit_emit_op1(c, SLJIT_MOV, R1, IMM(p[2]));
-                call_c_raising(e, s, SLJIT_ARGS2(W, P, W), (void *)h_prim);
-                if (p[0] != OP_PRIM) { /* a float register's: it only comes here to raise */
-                    to_unwind(e, sljit_emit_jump(c, SLJIT_JUMP));
-                    break;
+                /* Keep frequent direct calls local. Inlined bodies need their
+                   own return address for backtraces, and raw code only raises. */
+                if (!s->direct && !s->chain && p[0] == OP_PRIM) {
+                    call_stub(e, e->vm->program->jit->primitive, p[2]);
+                } else {
+                    sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
+                    sljit_emit_op1(c, SLJIT_MOV, R1, IMM(p[2]));
+                    call_c_raising(e, s, SLJIT_ARGS2(W, P, W), (void *)h_prim);
+                    if (p[0] != OP_PRIM) { /* a float register's: it only comes here to raise */
+                        to_unwind(e, sljit_emit_jump(c, SLJIT_JUMP));
+                        break;
+                    }
+                    check_raise(e);
                 }
-                check_raise(e);
                 /* shen-jit.apply runs guest code, which may have grown the stack: the frame
                    is found again, as jit_call left it. */
                 if (p[2] == P_APPLY)
@@ -4086,10 +4114,7 @@ static void emit_slow_paths(Emit *e)
             break;
         case SLOW_ALLOC:
             publish(e);
-            sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
-            sljit_emit_op1(c, SLJIT_MOV, R1, IMM(s->words));
-            call_c(c, SLJIT_ARGS2(W, P, W), (void *)h_alloc);
-            check_raise(e);
+            call_stub(e, e->vm->program->jit->alloc, s->words);
             fill(e);
             go_back(e, s);
             break;
@@ -4708,6 +4733,16 @@ done:
     return native;
 }
 
+static struct sljit_label *emit_stub(struct sljit_compiler *c, struct sljit_label *unwind, void *fn)
+{
+    struct sljit_label *entry = sljit_emit_label(c);
+    sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
+    call_c(c, SLJIT_ARGS2(W, P, W), fn);
+    sljit_set_label(sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(V_CLEARED)), unwind);
+    sljit_emit_ijump(c, SLJIT_JUMP, CACHE);
+    return entry;
+}
+
 /* The adapter and the shared stubs, compiled once per JIT. They hold no
    VM address, so they can exist before an image loads, which needs the
    compile stub's address. */
@@ -4752,6 +4787,9 @@ Jit *jit_create(void)
     sljit_set_label(sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(0)), error_exit);
     sljit_emit_ijump(c, SLJIT_JUMP, R0);
 
+    struct sljit_label *primitive = emit_stub(c, unwind, (void *)h_prim);
+    struct sljit_label *alloc = emit_stub(c, unwind, (void *)h_alloc);
+
     /* Before the callee's frame exists only the window is live: publish
        FP + count + 2 as the top. */
 #define PUBLISH_WINDOW()                                              \
@@ -4793,6 +4831,8 @@ Jit *jit_create(void)
     if (jit->stubs) {
         jit->adapter = (V(*)(VM *))jit->stubs;
         jit->unwind = (void *)sljit_get_label_addr(unwind);
+        jit->primitive = (void *)sljit_get_label_addr(primitive);
+        jit->alloc = (void *)sljit_get_label_addr(alloc);
         jit->arity = (void *)sljit_get_label_addr(arity);
         jit->compile = (void *)sljit_get_label_addr(compile);
         jit->foreign = (void *)sljit_get_label_addr(foreign);

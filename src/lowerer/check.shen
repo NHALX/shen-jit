@@ -274,6 +274,9 @@
       \\ thaw of a freeze beta-reduces directly without allocating a closure.
       ["(defun f (X) (thaw (freeze (foo X))))" []
        "(code f 1 3 () ((tail-call 0 foo 1)) ())"]
+      \\ Not when freeze is a variable: thaw applies what it returns.
+      ["(defun f (freeze) (thaw (freeze 1)))" []
+       "(code f 1 8 (1) ((move 6 2) (const 7 0) (call-value 4 5 1) (tail-call-value 3 0)) ())"]
       \\ A dynamic call with two arguments is ((X Y) 3): one call when X takes
       \\ both at once, else one argument at a time.
       ["(defun f (X Y) (X Y 3))" []
@@ -392,6 +395,7 @@
                                     ((code lambda 1 5 () ((capture 4 0) (prim 3 cons 2 4) (return 3)) ())))"])
          (shen-jit.check.unit ["(defun f (X) (let Y X (let Z Y (cons Z Y))))" []
                                  "(code f 1 4 () ((prim 3 cons 2 2) (return 3)) ())"])
+         (shen-jit.check.deref-units)
          (shen-jit.host.index-defuns [])
          (shen-jit.check.assert (and (not (stage0.sealed? g)) (empty? (stage0.inline-body g)))
                                 "unit" "fresh index" g)
@@ -401,6 +405,26 @@
                                       (stage0.lower.inline-form g [y] [cons y 1.5] true)
                                       (stage0.lower.inline-form g [y] [cons y 2] true)])
                                   "unit" "inline bodies" g)))
+
+\\ shen.lazyderef of an atom or a cons is that value, as neither is a Prolog variable,
+\\ once shen.lazyderef is sealed: its stub here calls itself, so it has no inline body.
+\\ Not of a variable, nor when the bindings may have effects or cons is bound.
+(define shen-jit.check.deref-units
+  -> (do (shen-jit.host.index-defuns [[defun shen.lazyderef [x b] [shen.lazyderef x b]]])
+         (shen-jit.check.unit ["(defun f (B) (shen.lazyderef 5 B))" [[shen.lazyderef | 2]]
+                                 "(code f 1 3 (5) ((return (const 0))) ())"])
+         (shen-jit.check.unit ["(defun f (X B) (shen.lazyderef (cons X 1) B))" [[shen.lazyderef | 2]]
+                                 "(code f 2 5 (1) ((prim 4 cons 2 (const 0)) (return 4)) ())"])
+         (shen-jit.check.unit ["(defun f (X B) (shen.lazyderef X B))" [[shen.lazyderef | 2]]
+                                 "(code f 2 4 () ((tail-call-sealed 0 shen.lazyderef 2)) ())"])
+         (shen-jit.check.unit ["(defun f (B) (shen.lazyderef 5 (foo B)))" [[shen.lazyderef | 2]]
+                                 "(code f 1 8 (5) ((const 4 0) (move 7 2) (call 3 5 foo 1) (move 2 4)
+                                    (tail-call-sealed 0 shen.lazyderef 2)) ())"])
+         (shen-jit.check.unit ["(defun f (cons B) (shen.lazyderef (cons 1 2) B))" [[shen.lazyderef | 2]]
+                                 "(code f 2 8 (1 2) ((move 5 2) (const 6 0) (const 7 1) (jump-unless-entry 2 2 0)
+                                    (call-value 2 4 2) (jump 1) (label 0) (move 6 2) (const 7 0) (call-value 4 5 1)
+                                    (move 6 4) (const 7 1) (call-value 2 5 1) (label 1)
+                                    (tail-call-sealed 0 shen.lazyderef 2)) ())"])))
 
 \\ A defun's code ends with its inline body; the units compare the rest.
 (define shen-jit.check.without-inline

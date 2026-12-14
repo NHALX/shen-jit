@@ -172,6 +172,14 @@
 (define inlines
   C T Xs -> (cat (map (render-inline C T) Xs)))
 
+\\ The slash in the name takes the logo's colour in a title's text, as site/guide.lua gives it,
+\\ but not in its code or a link's address.
+(define title
+  C Xs -> (cat (map (/. X (if (string? X)
+                              (md.replace (esc X) "Shen/JIT" "Shen<i>/</i>JIT")
+                              (render-inline C false X)))
+                    Xs)))
+
 (define render-inline
   _ T [code S] -> (tag "code" (if T (md.replace (esc S) "--&gt;" (span "arrow" "-->")) (esc S)))
   C T [link Xs Url] -> (render-link C T Xs Url)
@@ -293,7 +301,7 @@
          _ (shen.dict-> Vars "" "$")
          _ (shen.dict-> Vars "doc" (not (= Base "guide")))
          _ (shen.dict-> Vars "pagetitle" (esc (md.plain Title)))
-         _ (shen.dict-> Vars "title" (md.replace (inlines C false Title) "Shen/JIT" "Shen<i>/</i>JIT"))
+         _ (shen.dict-> Vars "title" (title C Title))
          _ (shen.dict-> Vars "table-of-contents" (if (= Toc "") "" (tag "ul" Toc)))
          _ (shen.dict-> Vars "navigation" (md.join "c#10;" (map (group Current) Groups)))
          _ (shen.dict-> Vars "body" (md.join "c#10;" (body C [] Bs)))

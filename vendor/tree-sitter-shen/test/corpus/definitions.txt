@@ -1,0 +1,149 @@
+================
+Function with type signature and rules
+================
+
+(define factorial
+  { number --> number }
+  0 -> 1
+  N -> (* N (factorial (- N 1))))
+
+---
+
+(source_file
+  (function_definition
+    (symbol)
+    (type_signature
+      (symbol)
+      (type_arrow)
+      (symbol))
+    (rule
+      (number)
+      (number))
+    (rule
+      (symbol)
+      (list
+        (symbol)
+        (symbol)
+        (list
+          (symbol)
+          (list
+            (symbol)
+            (symbol)
+            (number)))))))
+
+================
+Pattern matching, guards, and backtracking
+================
+
+(define member
+  _ [] -> false
+  X [X | _] -> true
+  X [_ | R] <- (member X R) where (cons? R))
+
+---
+
+(source_file
+  (function_definition
+    (symbol)
+    (rule
+      (symbol)
+      (bracket_list)
+      (boolean))
+    (rule
+      (symbol)
+      (bracket_list
+        (symbol)
+        (cons_bar)
+        (symbol))
+      (boolean))
+    (rule
+      (symbol)
+      (bracket_list
+        (symbol)
+        (cons_bar)
+        (symbol))
+      (list
+        (symbol)
+        (symbol)
+        (symbol))
+      (list
+        (symbol)
+        (symbol)))))
+
+================
+Macro definition
+================
+
+(defmacro double-macro
+  [double X] -> [* 2 X])
+
+---
+
+(source_file
+  (macro_definition
+    (symbol)
+    (rule
+      (bracket_list
+        (symbol)
+        (symbol))
+      (bracket_list
+        (symbol)
+        (number)
+        (symbol)))))
+
+================
+Comments between rules keep all following patterns
+================
+
+(define choose
+  0 _ -> 0 \\ inline
+  1 X <- X where (ok X)
+  \* default *\
+  _ Y -> Y)
+
+---
+
+(source_file
+  (function_definition
+    (symbol)
+    (rule
+      (number)
+      (symbol)
+      (number))
+    (line_comment)
+    (rule
+      (number)
+      (symbol)
+      (symbol)
+      (list
+        (symbol)
+        (symbol)))
+    (block_comment)
+    (rule
+      (symbol)
+      (symbol)
+      (symbol))))
+
+================
+Macro clause following a comment
+================
+
+(defmacro m
+  [m] -> [] \\ zero
+  [m X] -> X)
+
+---
+
+(source_file
+  (macro_definition
+    (symbol)
+    (rule
+      (bracket_list
+        (symbol))
+      (bracket_list))
+    (line_comment)
+    (rule
+      (bracket_list
+        (symbol)
+        (symbol))
+      (symbol))))

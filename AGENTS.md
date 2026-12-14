@@ -25,7 +25,7 @@ checkout's own workflow, and git ignores it.
 | `assets/` | The logos and icons |
 | `tests/` | Unit tests, `eval-kl` cases, CLI tests and benchmark drivers |
 | `contract/` | The contract examples, and Shen/Scheme's results for them |
-| `vendor/` | SLJIT and xxHash, each with its license and an `UPSTREAM.md` naming the imported revision |
+| `vendor/` | SLJIT, xxHash and the optional Shen Tree-sitter grammar, each with its license and an `UPSTREAM.md` naming the imported revision |
 
 `lib/curl.shen` is another optional library, with `lib/curl.c` as its callback adapter over the public
 C API. `make curl` builds it; `lib/build-curl.sh` also builds it from a binary release's sources.

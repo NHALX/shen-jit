@@ -35,3 +35,4 @@ release changed.
 Shen/JIT is under the BSD 3-clause license: see [LICENSE](LICENSE). The port and some tests hold definitions from the
 Shen kernel, whose licence is in [LICENSE-shen-kernel.txt](LICENSE-shen-kernel.txt), and so does the executable, with
 SLJIT and xxHash, each in `vendor/` with its license and an `UPSTREAM.md` naming the imported revision.
+The optional [Shen grammar for Tree-sitter](vendor/tree-sitter-shen/UPSTREAM.md) is MIT-licensed.

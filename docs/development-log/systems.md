@@ -310,3 +310,21 @@
   where `tree/loop` visits the link alone. The walk now drops the root's trailing separators, as
   `fs.name` does; a root such as `/` keeps its own. A check in `tests/fs.shen` failed before.
   `fs.lstat` of `link/` still reports the directory, which is what POSIX means by the slash.
+
+## A Shen grammar for Tree-sitter (2026-12-14)
+
+Compared the upstream revision in UPSTREAM.md with the grammar in
+`vendor/tree-sitter-shen` on macOS arm64. Used kernel 43.7 sources and
+stlib plus the Shen files in lib, tools, example-apps and src
+before adding the index. The kernel reader supplied the unexpanded forms. Reading the
+extracted definition slices back checked their order, names and contents.
+
+Of 8,887 explicit definitions across 239 files, upstream recognised
+1,472 directly. Most were inside `shen.x.namespace` lists. Even after
+extracting all definitions and parsing them separately, 167 of 16,090
+function and macro rules lost patterns, often after a comment. Comparing
+the rule counts alone missed this. Allowing unfinished patterns only
+after complete rules removed the ambiguity. The new grammar recognised
+every definition and matched the reader's rule contents directly.
+Allowing literal bars in the first element and tail slots also fixed
+the one syntax error, in stlib's `Strings/regex.shen`.

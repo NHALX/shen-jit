@@ -477,12 +477,41 @@ fingerprints. Comparing symbolic instructions, nested code and literal
 bits also needed separate occurrence tests. Identical code could still
 point at the wrong call.
 
-We tried a single lowerer with a global test at each hook. With the
-switch off, lowering took 20–31% of six whole workloads. Across 41
-rounds the median whole-load cost was +0.96% for Datalog, +1.72% for
-typed loops and +2.09% for the contract examples (+2.95% in a repeat).
-The kernel suite, extensions and StLib install ranged from +0.08% to
-+1.17%, with intervals spanning zero.
+### Lowering costs across whole loads
+
+We tried a single lowerer with a global switch in 18 functions. With
+the switch off, ten passes over already parsed input after two warmups
+cost an extra 1.32% of CPU time for the lowerer and 0.74% for the port
+over 41 alternating pairs. We then measured whole loads on arm64.
+
+We timed the outermost `shen-jit.lower.toplevel` on entry and exit,
+including exceptional exits, with a monotonic clock in a separate
+scratch runtime. The interval includes calls into the JIT and collector
+during lowering and a small timer cost. The timer returned to depth
+zero on each run. Divide its median across seven processes by the
+ordinary whole-process median. The kernel, extension, StLib without Tk
+and contract jobs use the independent benchmark drivers and checks.
+The two module jobs load the descriptor and evaluate 1.
+
+Each workload ran in 41 fresh-process rounds with varying order. The
+last two columns are median paired wall-time changes from the unmodified
+executable with 95% bootstrap intervals. None of the timed comparison
+binaries contains the timer.
+
+| Workload | Whole ms | Lower ms | Share | Global off | Erased at build time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Datalog | 70.21 | 21.83 | 31.1% | +0.96% [+0.19, +2.59] | −0.09% [−0.60, +0.73] |
+| Typed loops | 18.30 | 5.13 | 28.0% | +1.72% [+0.86, +2.46] | −0.29% [−0.90, +0.22] |
+| Kernel suite | 159.58 | 32.33 | 20.3% | +0.41% [−0.55, +1.22] | +0.08% [−0.61, +1.28] |
+| Extension tests | 27.47 | 7.74 | 28.2% | +1.17% [−0.05, +1.89] | −0.06% [−0.75, +0.42] |
+| StLib install | 51.52 | 11.28 | 21.9% | +0.08% [−0.46, +0.80] | +0.13% [−0.93, +0.86] |
+| Contract examples | 15.08 | 4.55 | 30.1% | +2.09% [+1.04, +3.31] | −0.46% [−1.19, +0.88] |
+
+Scaling the warm 0.74–1.32% lowering changes by those shares predicts
+roughly 0.15–0.41% of a load. Several cold loads cost more. The warm
+tests skip first compilation of the hooked functions and use different
+inputs. The measurements do not isolate the reason. A second contract
+sample also found a slowdown (+2.95%, interval +1.48% to +3.34%).
 
 In a second trial the ordinary build removed the hooks and their temporary
 bindings before stage 0. All 405 parsed definitions matched. The lowerer
@@ -664,68 +693,13 @@ the original form to the evaluator for the same purpose. A regression
 test checks that a successfully loaded typed function still reports its
 file on a later runtime failure.
 
-The ordinary image now takes 1,388,208 bytes and the separate study image
-1,448,408 bytes (+60,200 or 4.34% on macOS arm64). The study file is
-a complete second image. Building and testing it leaves the ordinary
+With runtime tracking the ordinary image takes 1,389,880 bytes and the
+separate study image 1,450,096 bytes (+60,216 or 4.33% on macOS arm64).
+The study file is a complete second image. Building and testing it leaves the ordinary
 image and executable byte-identical. The checkout target runs in the
 dynamic Linux x86-64 Shen/Scheme bootstrap job using its external kernel.
 Keep the experiment paired with the matching checkout until a release
 format is chosen.
 
-### Disabled hooks in the lowerer
-
-In a separate scratch build, put a global test in the generated KLambda
-of 18 lowerer functions before stage 0. Use the existing false spy
-global as a stand-in for the switch. Bind a result once, then test the
-global before dispatching a hook for normalization, rewrites, marks,
-emission or the final instruction. Save the pre-emission instruction
-count where the hook needs it. The experiment measures only the off path.
-
-Lower each already parsed file ten times after two warmups. Across 41
-alternating pairs the lowerer itself took 64.15 ms of CPU time without
-hooks and 64.90 ms with disabled hooks. For the port the medians were
-23.08 and 23.28 ms. Paired changes were +1.32% (95% bootstrap interval
-+0.94% to +2.05%) and +0.74% (+0.29% to +1.24%). A global guard at
-each site costs time. Keep expression tracking separate for now.
-A build-time choice that erases the checks in the ordinary lowerer
-would avoid that cost without maintaining a second lowerer.
-
-### What lowering costs in a whole load (2026-12-14, macOS arm64)
-
-Timed the outermost `shen-jit.lower.toplevel` on entry and exit,
-including exceptional exits, with a monotonic clock in a separate
-scratch runtime. The interval includes calls into the JIT and collector
-during lowering and a small timer cost. The timer returned to depth
-zero on each run. Divide its median across seven processes by the
-ordinary whole-process median. The kernel, extension, StLib without Tk
-and contract jobs use the independent benchmark drivers and checks.
-The two module jobs load the descriptor and evaluate 1.
-
-Each workload ran in 41 fresh-process rounds with varying order. The
-last two columns are median paired wall-time changes from the unmodified
-executable with 95% bootstrap intervals. None of the timed comparison
-binaries contains the timer.
-
-| Workload | Whole ms | Lower ms | Share | Global off | Erased at build time |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Datalog | 70.21 | 21.83 | 31.1% | +0.96% [+0.19, +2.59] | −0.09% [−0.60, +0.73] |
-| Typed loops | 18.30 | 5.13 | 28.0% | +1.72% [+0.86, +2.46] | −0.29% [−0.90, +0.22] |
-| Kernel suite | 159.58 | 32.33 | 20.3% | +0.41% [−0.55, +1.22] | +0.08% [−0.61, +1.28] |
-| Extension tests | 27.47 | 7.74 | 28.2% | +1.17% [−0.05, +1.89] | −0.06% [−0.75, +0.42] |
-| StLib install | 51.52 | 11.28 | 21.9% | +0.08% [−0.46, +0.80] | +0.13% [−0.93, +0.86] |
-| Contract examples | 15.08 | 4.55 | 30.1% | +2.09% [+1.04, +3.31] | −0.46% [−1.19, +0.88] |
-
-Scaling the warm 0.74–1.32% lowering changes by those shares predicts
-roughly 0.15–0.41% of a load. Several cold loads cost more. The warm
-tests skip first compilation of the hooked functions and use different
-inputs. The measurements do not isolate the reason. A second contract
-sample also found a slowdown (+2.95%, interval +1.48% to +3.34%).
-
-The build-time experiment used the same hooked KLambda input. Before
-stage 0, replace each guarded hook with the original result expression
-and remove the temporary instruction-count bindings. The result matched
-all 405 parsed definitions. The lowerer bytecode, full image and complete
-development executable compared byte for byte equal to ordinary. The
-last column thus measures timing noise. Prefer build-time removal in a
-single source if expression mapping resumes. No hooks or transformation
-pass were added to the ordinary build.
+For the cost of disabled lowerer hooks, see “Expression locations in a
+second compiler” above.

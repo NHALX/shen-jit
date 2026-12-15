@@ -9,7 +9,8 @@
 \\ dictionary, made the first time it is needed.
 (define fixed-names
   -> [[0 [shen-jit.quiet? shen-jit.mark-toplevel shen-jit.backtrace shen-jit.errno shen-jit.c-errno
-       shen-jit.pointers-dead shen-jit.collect shen-jit.trim-heap shen-jit.track-depth]]
+       shen-jit.pointers-dead shen-jit.collect shen-jit.trim-heap shen-jit.track-depth
+       shen-jit.trace-through]]
    [1 [number? hd tl cons? tlstr str string? n->string string->n
        intern absvector absvector? value simple-error error-to-string
        get-time close read-byte char-stream? read-unit-string
@@ -23,7 +24,7 @@
        shen-jit.pointer? shen-jit.pointer-kind shen-jit.pointer-address
        shen-jit.pointer->string shen-jit.pointer-kill shen-jit.pointer-owner
        shen-jit.pointer-read-only shen-jit.arity shen-jit.function shen-jit.float shen-jit.sqrt
-       shen-jit.truncate shen-jit.printer shen-jit.track-body]]
+       shen-jit.truncate shen-jit.printer shen-jit.track-body shen-jit.trace-restore]]
    [2 [+ - * / < > <= >= = cons cn pos <-address set open write-byte
        write-string shen-jit.hash shen-jit.filled-vector
        shen-jit.save-executable shen-jit.foreign

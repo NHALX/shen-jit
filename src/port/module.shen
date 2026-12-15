@@ -450,18 +450,25 @@
 (define repl-input
   -> (set *checking-input* (value shen.*it*)))
 
-\\ Where an uncaught error from a file's check is, if it is the failure kept last, from
-\\ lib/type-errors, loaded then. Nothing when the library is missing or cannot place it. The
-\\ message itself is the kernel's: a program that catches the error sees no difference.
+\\ Whether an uncaught error is the failure kept last: the checker raised it, not running code, so
+\\ its backtrace says nothing and is not shown (shen.toplevel-display-exception, main.c).
+(define type-failure?
+  Message -> (let Failure (value *type-failure*)
+               (and (cons? Failure) (= Message (failure-message (hd Failure))))))
+
+\\ Where an uncaught error from a check is, if it is the failure kept last, from lib/type-errors,
+\\ loaded then; and whether it is. Nothing is printed when the library is missing or cannot place
+\\ it. The message itself is the kernel's: a program that catches the error sees no difference.
 (define report-failure
-  Message Stream -> (let Failure (value *type-failure*)
+  Message Stream -> (let Typed (type-failure? Message)
+                         Failure (value *type-failure*)
                          _ (set *type-failure* [])
-                      (if (and (cons? Failure) (not (= (nth 5 Failure) ""))
-                               (= Message (failure-message (hd Failure))))
-                          (trap-error (do (module.use [type-errors])
-                                          (pr (type-errors.where Failure) Stream))
-                                      (/. E shen.skip))
-                          shen.skip)))
+                         _ (if (and Typed (not (= (nth 5 Failure) "")))
+                               (trap-error (do (module.use [type-errors])
+                                               (pr (type-errors.where Failure) Stream))
+                                           (/. E shen.skip))
+                               shen.skip)
+                      Typed))
 
 (define failure-message
   [shen.rule-failed F N] -> (make-string "type error in rule ~A of ~A~%" N F)

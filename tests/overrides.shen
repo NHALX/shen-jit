@@ -1330,7 +1330,7 @@ b" (n->string 0) (n->string 255)] (o.strings)))
       \\ vector, which holds none here: the two cannot agree.
       arity
       \\ They typecheck and evaluate, which tests/typed.shen, tests/smt.sh and the kernel's tests run.
-      load shen.work-through shen.input-h+])
+      load shen.check-eval-and-print shen.work-through shen.input-h+])
 
 (define o.tested
   -> (append (o.single-names) (append (o.dict-group) (append (o.prolog-group) [integer? map shen.map-h]))))

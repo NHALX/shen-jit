@@ -87,18 +87,19 @@ static bool set_string(VM *vm, const char *global, const char *text)
 }
 
 /* After an uncaught error from the launcher, the port says where a type error from a checked file is
-   (shen-jit.module.report-uncaught, docs/type-errors.md). Making the message may collect; nothing
-   allocates after it until the call, which copies its argument into its frame. */
-static void report_place(VM *vm)
+   (shen-jit.module.report-uncaught, docs/type-errors.md), or whether it is the type failure the port
+   kept (shen-jit.module.type-failure?), whose backtrace is not shown. Making the message may collect;
+   nothing allocates after it until the call, which copies its argument into its frame. */
+static V call_with_message(VM *vm, const char *name)
 {
-    static const char name[] = "shen-jit.module.report-uncaught";
     V e = vm->exception;
     if (!is_object(e) || obj_type(e) != T_EXCEPTION)
-        return;
+        return V_NIL;
     V m = exception_message(vm, e);
-    V f = symbol_find(vm, name, sizeof name - 1);
-    if (m != V_CLEARED && f != V_NIL)
-        jit_call(vm, *cell_function(vm, symbol_cell(f)), 1, &m);
+    V f = symbol_find(vm, name, strlen(name));
+    if (m == V_CLEARED || f == V_NIL)
+        return V_NIL;
+    return jit_call(vm, *cell_function(vm, symbol_cell(f)), 1, &m);
 }
 
 static bool call0(VM *vm, const char *name)
@@ -499,9 +500,11 @@ static int run(int argc, char **argv)
     }
     fflush(stdout);
     if (result == V_CLEARED) {
+        if (!program && call_with_message(vm, "shen-jit.module.type-failure?") == V_TRUE)
+            vm->trace = V_NIL;
         sj_report(vm, "uncaught error");
         if (!program)
-            report_place(vm);
+            call_with_message(vm, "shen-jit.module.report-uncaught");
         if (vm->program->isolates)
             program_exit(vm, 1);
         return 1;

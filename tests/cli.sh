@@ -181,6 +181,17 @@ contains type-error-repl "$dir/type-error-repl.out" "bad.shen:7:13 [98,104) Expe
     > "$dir/type-error-caught.out" 2>&1
 contains type-error-caught "$dir/type-error-caught.out" "caught type error in rule 1 of bad"
 absent type-error-caught-place "$dir/type-error-caught.out" "  @ "
+# A type error comes from the checker, not running code: no backtrace follows its place, from the
+# launcher or the REPL. An error that a checked file's form raises as it runs keeps its own, through
+# the handlers that clean up after the load (shen-jit.finally).
+"$SHEN" eval -e '(tc +)' -e "(load \"$dir/bad.shen\")" > "$dir/type-error-eval.out" 2>&1
+check type-error-eval-place "$dir/type-error-eval.out" "    Argument 2 of + requires number."
+absent type-error-eval-trace "$dir/type-error-eval.out" "  in "
+printf '(define g\n  {number --> number}\n  X -> (+ X (/ 1 0)))\n(g 1)\n' > "$dir/raises.shen"
+printf '(tc +)\n(load "%s")\n(load "%s")\n' "$dir/bad.shen" "$dir/raises.shen" | "$SHEN" > "$dir/load-trace.out" 2>&1
+followed type-error-repl-trace "$dir/load-trace.out" "    Argument 2 of + requires number." "  in"
+followed checked-load-trace "$dir/load-trace.out" "division by zero" "  in shen-jit"
+check checked-load-frame "$dir/load-trace.out" "  in g"
 # What the REPL read is placed too, by quoting the culprit. An atom written at the top level has no
 # place, so it gets the message alone: no partial function in the locator, whose prompt would read
 # the next input as its answer.

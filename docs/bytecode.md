@@ -180,6 +180,11 @@ plus:
   port's REPL marks its frame with the first; the second gives the last
   captured backtrace as lines to print after an error's message; the third
   returns the names of the frames on the stack now, innermost first.
+- `shen-jit.trace-through` (arity 0) and `shen-jit.trace-restore` (1): the first
+  gives how many handlers let a backtrace through, and if an error raised now would
+  record one, lets the next handler pushed pass it too; the second puts back what the
+  first gave. `shen-jit.finally` and `shen-jit.on-error` push their handler between
+  them.
 - `shen-jit.sealed?` (arity 1), `shen-jit.sealing` (1) and
   `shen-jit.inline-body` (1): whether calls to a name may be sealed, turning
   sealing of new definitions on or off, and a sealed definition's `Inline`

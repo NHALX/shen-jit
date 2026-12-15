@@ -435,7 +435,12 @@ raise jumps to it directly, popping the record.
 An uncaught error keeps a backtrace when no handler that might catch it is active. The launcher also needs the walk to
 reach `eval-kl`, so that an error of the reader or the checker prints none; a saved program's entry, which `main` calls
 directly, and an isolate need no such frame. The handler that `shen-jit.apply`'s nested call pushes always passes the
-error on, so it does not count as one that might catch it. The walk stops at C.
+error on, so it does not count as one that might catch it. Nor does `shen-jit.finally`'s or `shen-jit.on-error`'s,
+which `shen-jit.trace-through` marks as it is pushed: once it has cleaned up it raises the error again, which keeps the
+trace from where it was raised, as only the first one an evaluation records is kept. The port's
+`shen.check-eval-and-print` cleans up after a checked load through `shen-jit.on-error` for this. A type error that the
+port recorded ([type-errors.md](type-errors.md)) is shown without its trace: it is the checker's, not running code's.
+The walk stops at C.
 
 With `SHEN_JIT_TRACE_SOURCES=1`, the loader marks the name and file around
 evaluation of each top-level `define`. Installation copies the path into a

@@ -309,6 +309,7 @@ enum Prim {
     P_RESERVE_PVARS, P_GC_PVARS, /* contiguous Prolog variable offsets and their cleanup */
     P_TRIM_HEAP, /* shen-jit.trim-heap */
     P_TRACK, P_TRACK_BODY, P_TRACK_DEPTH, P_TRACK_EXIT,
+    P_TRACE_THROUGH, P_TRACE_RESTORE, /* shen-jit.finally's handler lets a backtrace through (prims.c) */
     P_COUNT
 };
 #define PRIM_RAISE_COND P_COUNT

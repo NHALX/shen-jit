@@ -18,6 +18,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- An error raised while a checked file loads, or inside `shen-jit.finally` or `shen-jit.on-error`, prints the
+  backtrace of where it was raised. It printed the frames of the cleanup that raised it again. A type error
+  that shows where it is prints no backtrace, as the checker raised it and not running code.
 - An uncaught error in an executable built from a module, open or closed, prints its backtrace. It printed only the error.
 
 ### Changed

@@ -150,6 +150,8 @@ const Primitive primitive_table[] = {
     {"shen-jit.track-body", 1, NULL},
     {"shen-jit.track-depth", 0, NULL},
     {"shen-jit.track-exit", 3, NULL},
+    {"shen-jit.trace-through", 0, NULL},
+    {"shen-jit.trace-restore", 1, NULL},
 };
 
 const size_t primitive_count = sizeof primitive_table / sizeof primitive_table[0];
@@ -1421,6 +1423,26 @@ bool sj_init_host(VM *vm)
     return true;
 }
 
+/* (shen-jit.trace-through) gives the handlers that let a backtrace through, and if an error
+   raised here would record one, lets the next handler pushed pass it too: shen-jit.finally's,
+   which raises the error again once it has cleaned up, so that the trace is where the error
+   was raised. (shen-jit.trace-restore N) puts back what trace-through gave, never more. */
+static V trace_through(VM *vm)
+{
+    size_t base = vm->trace_base;
+    if (!trace_caught(vm, vm->nhandlers))
+        vm->trace_base = vm->nhandlers + 1;
+    return fix((int64_t)base);
+}
+
+static V trace_restore(VM *vm, V n)
+{
+    if (!is_fix(n) || fixval(n) < 0 || (size_t)fixval(n) > vm->trace_base)
+        return sj_raise_value(vm, "shen-jit.trace-restore: ~S is not a depth trace-through gave", n);
+    vm->trace_base = (size_t)fixval(n);
+    return n;
+}
+
 /* (shen-jit.apply F Args): F's procedure, or F if it is one, called with the elements of a
    list, through a nested call. fn's templates use it for arities above those they spell out.
    It is the only primitive that runs guest code. */
@@ -2233,6 +2255,8 @@ V sj_primitive(VM *vm, size_t index)
                             : sj_raise_value(vm, "~S is not a symbol", a);
     }
     case P_APPLY: return apply_function(vm, a, b);
+    case P_TRACE_THROUGH: return trace_through(vm);
+    case P_TRACE_RESTORE: return trace_restore(vm, a);
     case P_COLLECT:
         vm_collect(vm, 0);
         return V_TRUE;

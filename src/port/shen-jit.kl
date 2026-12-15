@@ -86,7 +86,8 @@ that the program catches record nothing."
   (let Message (error-to-string E)
     (do (if (= Message "interrupted") (shen-jit.isolate 14 (value shen-jit.*input-mark*) ()) skip)
     (do (pr Message (stoutput))
-    (do (shen-jit.module.report-failure Message (stoutput))
+    (if (shen-jit.module.report-failure Message (stoutput))
+        skip
         (pr (shen-jit.trace-text Message) (stoutput)))))))
 
 (defun shen-jit.repl-read (Stream)
@@ -1123,14 +1124,21 @@ which the printer calls."
 and gives Body's value. (shen-jit.on-error Body Cleanup) thaws Cleanup only if
 Body raised, for something its caller owns once Body returns. Either way the
 error raised is Body's, after Cleanup: one Cleanup raises too is added to its
-message, so that it is neither lost nor put in its place."
+message, so that it is neither lost nor put in its place.
+
+Their handler lets the backtrace of an error that nothing outside catches be
+recorded where it was raised (shen-jit.trace-through), and shen-jit.failed raising
+it again keeps that trace."
 
 (defun shen-jit.finally (Body Cleanup)
-  (let Result (trap-error (thaw Body) (lambda E (shen-jit.failed E Cleanup)))
-    (do (thaw Cleanup) Result)))
+  (let Saved (shen-jit.trace-through)
+    (let Result (trap-error (thaw Body) (lambda E (do (shen-jit.trace-restore Saved) (shen-jit.failed E Cleanup))))
+      (do (shen-jit.trace-restore Saved) (do (thaw Cleanup) Result)))))
 
 (defun shen-jit.on-error (Body Cleanup)
-  (trap-error (thaw Body) (lambda E (shen-jit.failed E Cleanup))))
+  (let Saved (shen-jit.trace-through)
+    (let Result (trap-error (thaw Body) (lambda E (do (shen-jit.trace-restore Saved) (shen-jit.failed E Cleanup))))
+      (do (shen-jit.trace-restore Saved) Result))))
 
 (defun shen-jit.failed (E Cleanup)
   (let Message (error-to-string E)
@@ -1284,6 +1292,18 @@ that the typechecker gave its type forms: (type X T) written in untyped code cha
 
 "The kernel's shen.work-through names the definition it evaluates once it has typechecked
 it. Module sources evaluate without printing the inferred types."
+
+"The kernel's shen.check-eval-and-print, which a checked load runs its forms through, takes back
+the types it declared if one raises, through shen-jit.on-error rather than raising the error
+again itself, which would lose where the error was raised."
+
+(defun shen.check-eval-and-print (X)
+  (let Table (mapcan (lambda Y (shen.typetable Y)) X)
+    (let Assume (trap-error (shen.assumetypes Table) (lambda E (shen.unwind-types E Table)))
+      (shen-jit.on-error (freeze (shen.work-through X)) (freeze (shen-jit.destroy-types Table))))))
+
+(defun shen-jit.destroy-types (Table)
+  (if (cons? Table) (do (destroy (hd Table)) (shen-jit.destroy-types (tl (tl Table)))) ()))
 
 (defun shen.work-through (V)
   (shen-jit.work-through V (address-> (absvector 2) 0 V) (= () (shen-jit.module.loading-list))))

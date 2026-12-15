@@ -70,7 +70,7 @@ update mutable ones and match only the fields you need.
 `(shen-jit.on-error Body Cleanup)` thaws Cleanup only if Body raised, for something its caller keeps once Body
 returns, as a function that opens one does. Either way the error raised is Body's, after Cleanup, and one that
 Cleanup raises too is added to its message, as in `"body; cleanup: close"`, so that it is neither lost nor put in
-Body's place.
+Body's place. An uncaught error keeps the backtrace of where Body raised it.
 
 ```shen
 (define first-byte

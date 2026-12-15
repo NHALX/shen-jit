@@ -937,3 +937,19 @@ text, with the list around an atom when that is at most 60 bytes on one line, si
 column add little to one input. `evaluating` hides the input while a form evaluates, as it hides
 the file, so that a check the evaluation makes is not placed in it. It puts the input back when the
 evaluation returns, without a handler: `shen-jit.finally` raises an error again without its frames.
+
+### Backtraces through cleanup handlers (2026-12-15)
+
+An error raised by a form a checked file evaluates printed the frames of the handlers that cleaned
+up after it, `shen-jit.failed`, `shen-jit.finally` and `load`, and never the function that raised
+it: a handler that catches an error records no trace, and raising it again records the trace of
+the handler. The kernel's `shen.check-eval-and-print` did the same with its own `trap-error`, which
+takes back the types a load declared. Running `shen-jit.finally`'s handler through
+`shen-jit.apply`, whose nested call passes the error on, did not help: the frame walk stops where a
+nested call returns into C, short of `eval-kl`, so nothing was recorded at all. Two primitives now
+do what the tracing wrapper does for its own handler, in the same frame: `shen-jit.trace-through`
+lets the handler pushed next pass a trace through when nothing outside would catch the error, and
+`shen-jit.trace-restore` puts that back. The trace of the first raise is kept, as only the first one
+an evaluation records is. The port's `shen.check-eval-and-print` cleans up through
+`shen-jit.on-error`. A type error that the port recorded is the checker's, and shows no trace, from
+the REPL or the launcher (`shen-jit.module.type-failure?`).

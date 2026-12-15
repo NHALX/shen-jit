@@ -30,12 +30,12 @@
 (define type-errors.unexpected
   F -> (simple-error (make-string "~A: unexpected input" F)))
 
-\\ The forms of File, unexpanded, after recording where each list was, and
-\\ each atom by the list cell that holds it. The extension gives positions as
-\\ the input that remains; a walk in source order turns them into offsets.
+\\ The forms of the source's bytes, unexpanded, after recording where each list
+\\ was, and each atom by the list cell that holds it. The extension gives
+\\ positions as the input that remains; a walk in source order turns them into
+\\ offsets.
 (define type-errors.read
-  File -> (let Bytes (read-file-as-bytelist File)
-               Read (shen.x.source-positions.read-with-positions (type-errors.unscripted Bytes))
+  Bytes -> (let Read (shen.x.source-positions.read-with-positions (type-errors.unscripted Bytes))
                _ (set type-errors.table (shen.dict 1024))
                _ (set type-errors.tokens (shen.dict 1024))
                _ (set type-errors.cursor (@p Bytes 0))
@@ -500,16 +500,30 @@
                                     [[(hd G) L G]]))) Failing)
          Best (type-errors.best Placed [])
       (if (= Best [])
-          "no location"
+          false
           (let Node (nth 2 Best)
-               Hint (trap-error (type-errors.explain (nth 3 Best) Node Nodes) (/. E ""))
-            (cn (type-errors.label Text Node) (if (= Hint "") "" (cn " " Hint)))))))
+            [Node (trap-error (type-errors.explain (nth 3 Best) Node Nodes) (/. E ""))
+             (type-errors.container Node (mapcan (/. P P) Nodes))]))))
 
 \\ Whether a node has a place in the source: an atom written at the top level
 \\ has none, as the reader records an atom by the list cell that holds it.
 (define type-errors.sited?
   [c _ [_ _ _] _] -> true
   _ -> false)
+
+\\ The smallest written list around an atom, as [Start End], or [].
+(define type-errors.container
+  [c T [S E _] _] Nodes -> (type-errors.smallest S E Nodes []) where (not (cons? T))
+  _ _ -> [])
+
+(define type-errors.smallest
+  _ _ [] Best -> Best
+  S E [[c _ [A B written] _] | Nodes] Best ->
+    (type-errors.smallest S E Nodes [A B])
+      where (and (<= A S) (<= E B) (not (and (= A S) (= B E)))
+                 (or (= Best []) (< (- B A) (- (nth 2 Best) (hd Best)))))
+  S E [_ | Nodes] Best -> (type-errors.smallest S E Nodes Best)
+  _ _ _ _ -> (type-errors.unexpected type-errors.smallest))
 
 \\ Explanations: the expected type and what the culprit is instead, for
 \\ ground, familiar types only, in a guard, an action or a top-level form,
@@ -608,19 +622,55 @@
   [c _ _ [G _]] N -> (type-errors.callee G (+ N 1))
   _ _ -> false)
 
-\\ The failure the port kept, [Event Goals Signatures Datatypes File], as "  @ FILE:LINE:COLUMN
-\\ [START,END)" and an explanation where there is one, then a newline; "" where it cannot be placed.
+\\ The failure the port kept, [Event Goals Signatures Datatypes Source], as a
+\\ line to print under the checker's message and a newline, or "" where it
+\\ cannot be placed. In a file, the place is "  @ FILE:LINE:COLUMN [START,END)";
+\\ in what the REPL read, [input Text], "  at CULPRIT", the culprit's text. An
+\\ explanation follows where there is one.
 (define type-errors.where
-  [Event Goals Sigf Datatypes File] ->
+  [Event Goals Sigf Datatypes Source] ->
     (let _ (set type-errors.goals (type-errors.numbered Goals 1 []))
          _ (set type-errors.sigf Sigf)
          _ (set type-errors.datatypes Datatypes)
-         Place (trap-error (type-errors.analyse (read-file-as-string File) (type-errors.message Event)
-                                                (type-errors.read File))
-                           (/. E "no location"))
+         Text (type-errors.text Source)
+         Found (trap-error (type-errors.analyse Text (type-errors.message Event)
+                                                (type-errors.read (type-errors.bytes Text)))
+                           (/. E false))
          _ (set type-errors.goals [])
-      (if (= Place "no location") "" (make-string "  @ ~A:~A~%" File Place)))
+      (if (= Found false) "" (type-errors.line Source Text Found)))
   _ -> (type-errors.unexpected type-errors.where))
+
+(define type-errors.text
+  [input Text] -> Text
+  File -> (read-file-as-string File))
+
+(define type-errors.line
+  [input _] Text [[c _ [S E _] _] Hint Around] ->
+    (make-string "  at ~A~A~A~%" (type-errors.slice Text S E) (type-errors.around Text Around)
+                 (if (= Hint "") "" (cn ": " Hint)))
+  File Text [Node Hint _] ->
+    (make-string "  @ ~A:~A~A~%" File (type-errors.label Text Node) (if (= Hint "") "" (cn " " Hint)))
+  _ _ _ -> (type-errors.unexpected type-errors.line))
+
+\\ A list around the culprit, quoted where it is short and on one line.
+(define type-errors.around
+  Text [A B] -> (let Quoted (type-errors.slice Text A B)
+                  (if (and (<= (- B A) 60) (not (element? 10 (type-errors.bytes Quoted))))
+                      (cn " in " Quoted)
+                      ""))
+  _ _ -> "")
+
+(define type-errors.slice
+  Text S E -> (shen-jit.bytes->string (shen-jit.string->bytes Text) S (- E S)))
+
+\\ Text's bytes, as a list.
+(define type-errors.bytes
+  Text -> (let B (shen-jit.string->bytes Text)
+            (type-errors.bytes-h B (- (shen-jit.bytes-length B) 1) [])))
+
+(define type-errors.bytes-h
+  _ -1 Acc -> Acc
+  B I Acc -> (type-errors.bytes-h B (- I 1) [(shen-jit.u8 B I) | Acc]))
 
 \\ Numbered in the order they were tried, the latest first.
 (define type-errors.numbered

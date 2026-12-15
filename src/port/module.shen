@@ -19,13 +19,14 @@
   (use shen)
   (use shen-jit)
   (use type-errors)
-  (externals [type-errors version name requires requires-features sources extension shen-jit tc+ tc- *hush* *home-directory* *os*
+  (externals [type-errors input version name requires requires-features sources extension shen-jit tc+ tc- *hush* *home-directory* *os*
     read-from-string-unprocessed module use path set-path loaded main typed list symbol string -->])
 
 (define initialise
   -> (do (set *checking-file* "")
          (set *failure-goals* [])
          (set *type-failure* [])
+         (set *checking-input* "")
          (set *track-sources* false)
          (set *origin* [])
          (shen.x.namespaces.publish module
@@ -421,10 +422,11 @@
 
 \\ Type errors (docs/type-errors.md). As the checker checks a form that load or the REPL read, the
 \\ kernel's type failure hook keeps what it tries as it checks a failed definition or expression
-\\ again: the goals, then the failure, with the signatures and datatypes it had and the file, if
-\\ any: only a file's is placed. Only the last failure is kept. Checks that pass never call the hook, and a hook set by the program is
-\\ left alone. The hook is set for that check alone: what the form's evaluation or a library around
-\\ the check (refine) checks would be checked a second time for nothing.
+\\ again: the goals, then the failure, with the signatures and datatypes it had and where its source
+\\ is, the file, else the REPL's input as [input Text]. Only the last failure is kept. Checks that
+\\ pass never call the hook, and a hook set by the program is left alone. The hook is set for that
+\\ check alone: what the form's evaluation or a library around the check (refine) checks would be
+\\ checked a second time for nothing.
 (define watched
   X A -> (if (= (value shen.*type-failure-hook*) false)
              (shen-jit.finally (freeze (do (set shen.*type-failure-hook* (fn record-failure))
@@ -435,8 +437,18 @@
 (define record-failure
   [shen.goal X A Hyps K] -> (set *failure-goals* [[X A Hyps K] | (value *failure-goals*)])
   Event -> (do (set *type-failure* [Event (reverse (value *failure-goals*)) (value shen.*sigf*)
-                                    (value shen.*datatypes*) (value *checking-file*)])
+                                    (value shen.*datatypes*) (failure-source)])
                (set *failure-goals* [])))
+
+(define failure-source
+  -> (let File (value *checking-file*) Input (value *checking-input*)
+       (cond ((not (= File "")) File)
+             ((= Input "") "")
+             (true [input Input]))))
+
+\\ For each input the REPL reads, its text, which the kernel keeps in shen.*it*.
+(define repl-input
+  -> (set *checking-input* (value shen.*it*)))
 
 \\ Where an uncaught error from a file's check is, if it is the failure kept last, from
 \\ lib/type-errors, loaded then. Nothing when the library is missing or cannot place it. The
@@ -460,14 +472,20 @@
   Message -> (report-failure Message (sterror)))
 
 \\ A checked form evaluates outside its file's check: a check that its evaluation runs, as
-\\ shen.work-through on forms read from a string, names no file, unless a load in it names its own.
+\\ shen.work-through on forms read from a string, names no file, unless a load in it names its own,
+\\ nor the REPL's input. That is put back when the evaluation returns, without a handler, which would
+\\ raise the error again without its frames; after an error, the REPL reads the next input anyway.
 (define evaluating
   X F -> (let File (value *checking-file*)
-         (if (= File "")
-             (thaw F)
-             (shen-jit.finally (freeze (do (set *checking-file* "")
+              Input (value *checking-input*)
+         (cond ((and (= File "") (= Input "")) (thaw F))
+               ((= File "") (let _ (set *checking-input* "")
+                                 R (thaw F)
+                                 _ (set *checking-input* Input)
+                              R))
+               (true (shen-jit.finally (freeze (do (set *checking-file* "")
                                           (if (value *track-sources*) (with-origin File X F) (thaw F))))
-                               (freeze (set *checking-file* File))))))
+                               (freeze (set *checking-file* File)))))))
 
 \\ Only a failure of the checker gets this context. A checked form may itself
 \\ run a proof search at evaluation time, outside its definition's check.

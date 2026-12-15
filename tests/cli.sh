@@ -181,6 +181,14 @@ contains type-error-repl "$dir/type-error-repl.out" "bad.shen:7:13 [98,104) Expe
     > "$dir/type-error-caught.out" 2>&1
 contains type-error-caught "$dir/type-error-caught.out" "caught type error in rule 1 of bad"
 absent type-error-caught-place "$dir/type-error-caught.out" "  @ "
+# What the REPL read is placed too, by quoting the culprit. An atom written at the top level has no
+# place, so it gets the message alone: no partial function in the locator, whose prompt would read
+# the next input as its answer.
+printf '(tc +)\n(+ 1 "a")\n1 : string\n(+ 1 2)\n' | "$SHEN" > "$dir/type-error-input.out" 2>&1
+check type-error-input "$dir/type-error-input.out" '  at "a" in (+ 1 "a"): Expected number, found a string literal.'
+check type-error-input-top "$dir/type-error-input.out" "(2+) type error"
+absent type-error-input-partial "$dir/type-error-input.out" "partial function"
+contains type-error-input-next "$dir/type-error-input.out" "3 : number"
 "$SHEN" --seal eval -e '(define g X -> (+ (hd X) 1))' -e '(define f X -> (+ 1 (g X)))' -e '(f 5)' \
     > "$dir/sealed.out" 2>&1
 check sealed-chain "$dir/sealed.out" "  in g"

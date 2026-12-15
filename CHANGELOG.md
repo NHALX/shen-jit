@@ -8,7 +8,8 @@ All notable changes to this project are documented in this file. The format is b
 ### Added
 
 - Type errors in a checked file show where they are: the line, the column and an explanation where one is
-  plain, under the checker's message, from `load`, `eval -l`, `script` and a module's typed sources. The
+  plain, under the checker's message, from `load`, `eval -l`, `script` and a module's typed sources. At the
+  REPL, a type error in what you typed quotes the culprit, with the list around it, and the explanation. The
   message itself is unchanged, so code that catches it sees no difference, and code that typechecks costs
   nothing more. The image bundles the kernel's source positions extension, which reads source with where
   each list and atom was.

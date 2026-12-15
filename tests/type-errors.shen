@@ -162,4 +162,33 @@
        _ (write-to-file (value te.file) "")
     (type-errors.where (value shen-jit.module.*type-failure*))))
 
+\\ What the REPL read: its text in shen.*it*, as the kernel's reader leaves it, then its check. The
+\\ culprit is quoted, with a short list around an atom.
+(define te.input
+  Text -> (te.input-as Text (protect A)))
+
+(define te.input-as
+  Text Type -> (let _ (set shen-jit.module.*type-failure* [])
+                    _ (set shen.*it* Text)
+                    _ (shen-jit.module.repl-input)
+                    _ (trap-error (shen-jit.module.watched (hd (read-from-string Text)) Type) (/. E skip))
+                    Failure (value shen-jit.module.*type-failure*)
+                 (if (cons? Failure) (type-errors.where Failure) none)))
+
+(te.check "an expression read" (make-string "  at c#34;ac#34; in (+ 1 c#34;ac#34;): Expected number, found a string literal.~%    Argument 2 of + requires number.~%")
+  (te.input "(+ 1 c#34;ac#34;)"))
+(te.check "a definition read over lines" (make-string "  at X in (cn c#34;ac#34; X): Expected string, but X is bound to number.~%    Argument 2 of cn requires string.~%")
+  (te.input "(define f{number --> string}c#10;  X -> (cn c#34;ac#34; X))"))
+(te.check "a list not quoted when long" (make-string "  at X: Expected string, but X is bound to number.~%    Argument 2 of cn requires string.~%")
+  (te.input "(define f {number --> string} X -> (cn c#34;a string long enough that the list around X is not quotedc#34; X))"))
+(te.check "an atom written at the top level, which has no place" "" (te.input-as "1 : string" string))
+(te.check "no hook after the REPL's check" false (value shen.*type-failure-hook*))
+(te.check "a program's hook is left alone" [none kept]
+  (let Own (/. E skip)
+       _ (set shen.*type-failure-hook* Own)
+       Placed (te.input "(+ 1 c#34;ac#34;)")
+       Kept (if (= (value shen.*type-failure-hook*) Own) kept replaced)
+       _ (set shen.*type-failure-hook* false)
+    [Placed Kept]))
+
 (output "~A passed, ~A failed (type-errors)~%" (value te.passed) (value te.failed))

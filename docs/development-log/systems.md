@@ -928,3 +928,12 @@ step in CI's Shen/Scheme host job. It copied 31 functions of the kernel's checke
 of the port, which had to be reviewed by digest at each kernel move, as at 43.8, and built an image
 of its own; the locator needs neither. `tests/type-errors.shen` keeps its 27 failures, at the places
 it gave.
+
+### Type error locations at the REPL (2026-12-15)
+
+What the REPL reads is placed too: the port keeps the text of each input, which the kernel's reader
+leaves in `shen.*it*`, and the locator reads that instead of a file. The place is the culprit's
+text, with the list around an atom when that is at most 60 bytes on one line, since a line and a
+column add little to one input. `evaluating` hides the input while a form evaluates, as it hides
+the file, so that a check the evaluation makes is not placed in it. It puts the input back when the
+evaluation returns, without a handler: `shen-jit.finally` raises an error again without its frames.

@@ -69,7 +69,8 @@ in user code still raises the error."
   (let Package (value shen.*package*)
     (let Lineread (shen.package-user-input Package (shen-jit.repl-read (stinput)))
       (let History (shen.update-history)
-        (shen.evaluate-lineread Lineread History (value shen.*tc*))))))))
+        (do (shen-jit.module.repl-input)
+            (shen.evaluate-lineread Lineread History (value shen.*tc*)))))))))
 
 "Each input marks how many isolates had been spawned before it, and a Ctrl-C
 that stops it kills those it spawned (docs/guide.md, Isolates), so that none

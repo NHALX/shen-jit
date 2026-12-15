@@ -273,14 +273,16 @@ As `shen.work-through` checks a form that `load` or the REPL read, `shen-jit.mod
 `shen.*type-failure-hook*` to `record-failure` around the kernel's `shen.typecheck` alone, unless something else
 set it, and puts it back after. A library around the check (`shen-jit.*around-typecheck*`, as `refine`'s), the
 form's evaluation and `input+` check without it, so what they check is not checked twice. `load-forms` keeps
-the file's name, which `evaluating` hides while the form evaluates. The kernel calls the hook only as it
+the file's name, and the REPL's `shen.read-evaluate-print` the text of each input, which the kernel's reader
+leaves in `shen.*it*`; `evaluating` hides both while the form evaluates. The kernel calls the hook only as it
 checks a failed definition or expression a second time: with each goal it tries, then the failure. The port keeps
-the last failure, with `shen.*sigf*`, `shen.*datatypes*` and the file, if any, as they were then. The REPL's
+the last failure, with `shen.*sigf*`, `shen.*datatypes*` and the file, else `[input Text]`, as they were then. The REPL's
 `shen.toplevel-display-exception`, and `main.c` after it reports an uncaught error from the launcher, give the
 error's message to `report-failure`. If it is the kept failure's message, that loads `lib/type-errors.shen`, which
-checks each goal again on its own under what the checker had, places those that fail in the file, read again
-with the kernel's source-positions extension that the image bundles, and prints the smallest place
-([type-errors.md](type-errors.md)). The message is the kernel's either way.
+checks each goal again on its own under what the checker had, places those that fail in the source, read again
+with the kernel's source-positions extension that the image bundles, and prints the smallest place: a line and a
+column in a file, the culprit's text in what the REPL read ([type-errors.md](type-errors.md)). The message is the
+kernel's either way.
 
 ## Guest frames and calling convention
 

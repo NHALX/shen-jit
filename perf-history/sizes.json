@@ -198,6 +198,17 @@
     "macos-arm64": {"archive_bytes": 3170643, "shen_jit_bytes": 1806967, "stlib_bytes": 2817627},
     "windows-x86_64": {"archive_bytes": 3775736, "shen_jit_bytes": 1881990, "stlib_bytes": 2892690}
    }
+  },
+  "0.19": {
+   "date": "2026-12-15",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 3351927, "shen_jit_bytes": 1827125, "stlib_bytes": 2837785},
+    "linux-arm64-static": {"archive_bytes": 4036873, "shen_jit_bytes": 2524786, "stlib_bytes": 3535446},
+    "linux-x86_64": {"archive_bytes": 3379489, "shen_jit_bytes": 1870952, "stlib_bytes": 2881612},
+    "linux-x86_64-static": {"archive_bytes": 4223212, "shen_jit_bytes": 2778764, "stlib_bytes": 3789424},
+    "macos-arm64": {"archive_bytes": 3321869, "shen_jit_bytes": 1824478, "stlib_bytes": 2835138},
+    "windows-x86_64": {"archive_bytes": 3941729, "shen_jit_bytes": 1916119, "stlib_bytes": 2926819}
+   }
   }
  }
 }

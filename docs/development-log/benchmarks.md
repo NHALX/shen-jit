@@ -381,3 +381,22 @@ have no `git` library, and 0.9 to 0.11 cannot build the closed numeric program. 
 reports the peak heap and native code, so the page offers each count only for the
 releases that report it. The noise from repeating 0.18 was under 1.5% for every workload
 but startup: 5.7% on the Mac and 3.4% on the virtual machine, for a run of about 3 ms.
+
+0.19 was added on 2026-12-15, the first run to add a release to a series: on each machine
+it timed 0.19 beside 0.18 and 0.9, 7 rounds. They ran the tests of kernel 43.7 from
+`.deps/kernel-43.7`, as `make deps` now gives 43.8 and another kernel needs a full run.
+Both runs were first refused. The check took the peak heap for a count that every run gives
+exactly, and 0.18's was 1 KB off its record in three workloads, and 1.3% off in the closed
+numeric build on the Mac. Three runs of THORN schubert on 0.18 gave 32767 KB once and 32768
+twice. The numeric build gave 11676 KB each time, against 11823 on record: the program's
+paths are in the heap, and each run works in a new temporary folder. The peak heap left the
+exact counts, as native code's size had already. Collections and code objects agreed on
+both machines, and the times did: 0.9 was within 3% of its record after scaling, except
+startup's CPU time on the Mac, 6.7% for a run of about 2.5 ms, within twice its noise. The
+two runs were then kept from their measurements, without timing them again.
+
+0.19 is within about 2% of 0.18 in every workload, and no move repeats on the other machine.
+It compiles 7 more code objects in the kernel's tests and 10 more in the extension tests,
+and its peak resident set in the kernel's tests is about 1.1 MiB higher on both machines,
+with type error locations in the image. The macOS executable grew 1.0%, from 1.81 to
+1.82 MB.

@@ -76,8 +76,9 @@ TIMED = ("wall_ms", "cpu_ms", "peak_rss_mib")
 # The figures a run that adds releases is scaled by: times move with the machine's state.
 # Memory does not, and its noise only adds pages, so it is compared by its smallest sample.
 SCALED = ("wall_ms", "cpu_ms")
-# Counts a release gives the same in every run; native code's size moves a little with addresses.
-EXACT = ("collections", "code_objects", "peak_heap_kb")
+# Counts a release gives the same in every run. Native code's size and the peak heap move a little
+# with addresses and paths: 0.18's peak heap in one workload was 32767 KB in one run, 32768 in two.
+EXACT = ("collections", "code_objects")
 # How far a reference may move from its record, after scaling, unless the noise is larger.
 TOLERANCE = 0.05
 

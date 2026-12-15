@@ -185,7 +185,7 @@ measures only the releases the series lacks, such as a new one, beside its newes
 oldest on record. The page scales the new releases' timings by how that run measured the
 newest against its record. The run is kept only if the oldest then matches its record,
 within 5% or twice the noise, the smallest memory sample of each matches its record's as
-closely, as memory's noise only adds pages, and the exact counts of both agree. If not, the machine no
+closely, as memory's noise only adds pages, and both collect as often and compile as many code objects. If not, the machine no
 longer measures as it did, after an update of its system for example: the run is left in
 `build/history-cache`, and `make perf-history FULL=1` measures every release again,
 starting another series in a folder of its own, which the page shows instead. A change to the workloads, the

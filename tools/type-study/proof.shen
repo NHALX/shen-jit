@@ -1,5 +1,5 @@
 (set source-proof.reviewed
-  [[shen-jit.module.load-source | 1780035907]
+  [[shen-jit.module.load-source | 579389588]
    [shen-jit.read-source | 1545217494]
    [shen-jit.forms | 1798149571]
    [shen-jit.read-atoms | 648816094]
@@ -30,7 +30,7 @@
    [shen.t*-integrity | 1602724520]
    [shen-jit.typecheck | 417243532]
    [shen.work-through | 795608829]
-   [shen-jit.work-through | 1555566066]])
+   [shen-jit.work-through | 1214720297]])
 
 (set source-proof.functions
   [shen.typecheck shen.toplevel-forms shen.system-S shen.system-S-h shen.t* shen.t*-rules

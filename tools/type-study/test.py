@@ -4,8 +4,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
+kernel = Path(sys.argv[1]).resolve()
 binary = Path("build/shen-jit").resolve()
 image = Path("build/study.img").resolve()
 filename = "broken.shen"
@@ -136,6 +138,14 @@ with tempfile.TemporaryDirectory() as tmp:
                                     env={k: v for k, v in os.environ.items() if k != "SHEN_JIT_IMAGE"})
     assert "type error in rule 1 of bad" in plain and "broken.shen:" not in plain, plain
 
+    # The ordinary origin marker still scopes evaluation of checked
+    # definitions in the study loader.
+    source.write_text('(define study-fail {number --> number} X -> (simple-error "boom"))')
+    p = subprocess.run([binary, "eval", "-m", "broken.shenmod", "-e", "(study-fail 1)"],
+                       cwd=root, capture_output=True, text=True, timeout=30,
+                       env=dict(os.environ, SHEN_JIT_IMAGE=str(image), SHEN_JIT_TRACE_SOURCES="1"))
+    assert p.returncode == 1 and "  in study-fail @ " in p.stderr and "broken.shen" in p.stderr, p
+
     # Exercise the generator on disposable port inputs. A changed
     # signature must fail even if the hook pattern no longer matches.
     shutil.copytree("tools/type-study", root / "tools/type-study")
@@ -145,7 +155,7 @@ with tempfile.TemporaryDirectory() as tmp:
         start = f"(defun {name} ("
         (root / port).write_text(port.read_text().replace(start, start + "Extra ", 1))
         p = subprocess.run([binary, "script", "tools/type-study/build.shen",
-                            Path(".deps/kernel/klambda").resolve()], cwd=root,
+                            kernel], cwd=root,
                            capture_output=True, text=True, timeout=30)
         assert p.returncode == 1 and f"structure in {name} " in p.stderr, p
 

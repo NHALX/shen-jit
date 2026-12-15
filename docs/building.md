@@ -29,6 +29,32 @@ sh tools/ci-deps.sh shen-scheme .deps/shen-scheme
 make BOOTSTRAP=.deps/shen-scheme/bin/shen-scheme check-generated all
 ```
 
+### Experimental type-error locations
+
+From a checkout with the build tools above and Python 3, build and test
+a separate image. The first command fetches the pinned dependencies
+and can be skipped if they are already installed.
+
+```sh
+make deps
+make -j4 test-type-study
+SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -m example.shenmod
+```
+
+Use your module descriptor in place of `example.shenmod`. The image
+checks `tc+` sources with file names, line numbers, byte columns and
+ranges. Where the proof gives enough evidence, it also explains the
+type mismatch. For a single typed file, run
+
+```sh
+SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -e '(study.load "example.shen")'
+```
+
+Both commands evaluate the source. In this image, a trap that reads the
+error string sees the extra diagnostic too. Omit `SHEN_JIT_IMAGE` to use
+the ordinary checker. Keep the image paired with the executable from the
+same build and rerun the target after updating the checkout.
+
 ## Build variables
 
 These can be set on the command line, or in a file `local.mk`, which git ignores:
@@ -67,6 +93,7 @@ make test-core test-libs
 | `make test-isolates` | Isolates: what one starts with, spawning, channels, monitors, kill, sharing, what crosses, types and namespace clients, and the same with a collection at every allocation in `make test-isolates-stress` |
 | `make test-modules` | Modules: names, the path, requirements in order and loaded once, type checking per source, features, sources that raise, refused descriptors and typed modules; `-m` and `build` are in `tests/cli.sh`, which `make test-kernel` runs |
 | `make test-closed` | Closed executables: that they run as the sealed ones of the same modules, and with a collection at every allocation in `make test-kernel-stress`, and what is refused |
+| `make test-type-study` | Build and test [experimental type-error locations](#experimental-type-error-locations) from a checkout with Python 3 |
 | `make test-typed` | Typed programs: `numbers`, `floats`, `word` and `words`, and typed definitions compiled with their types, values in registers among them, generated ones compared with their untyped compilation |
 | `make test-bignum` | Bignums, also against Python's where there is Python 3, with typing, an image, isolates and a closed program; needs GMP's library, and skips what does without it |
 | `make test-smt` | `smt` and `refine`: formulas against every value of a box, proofs tried where they do not hold, generated functions whose conditions are tested as they run, refused programs, and typed and closed programs; `make test-smt-z3` compares formulas with Z3, if it is there |

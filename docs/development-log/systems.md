@@ -578,8 +578,7 @@ A direct study load can show cleanup frames.
 From a checkout with the kernel and bootstrap installed, run
 
 ```sh
-sh tools/type-study/build.sh
-python3 tools/type-study/test.py
+make -j4 test-type-study
 SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -m example.shenmod
 SHEN_JIT_IMAGE=build/study.img build/shen-jit eval -e '(study.load "example.shen")'
 ```
@@ -656,6 +655,22 @@ using the ordinary checker in the study image and 62.02 ms with proof
 tracking. Paired median changes were −0.43% (95% bootstrap interval
 −0.96% to +0.54%) and +4.35% (+3.59% to +5.09%). This isolates checking
 and excludes reading, indexing and reporting.
+
+### Checkout support after adding loader origins
+
+The guards caught both changed port definitions. The unchecked module
+route now records file origins when requested. The checked loop passes
+the original form to the evaluator for the same purpose. A regression
+test checks that a successfully loaded typed function still reports its
+file on a later runtime failure.
+
+The ordinary image now takes 1,388,208 bytes and the separate study image
+1,448,408 bytes (+60,200 or 4.34% on macOS arm64). The study file is
+a complete second image. Building and testing it leaves the ordinary
+image and executable byte-identical. The checkout target runs in the
+dynamic Linux x86-64 Shen/Scheme bootstrap job using its external kernel.
+Keep the experiment paired with the matching checkout until a release
+format is chosen.
 
 ### Disabled hooks in the lowerer
 

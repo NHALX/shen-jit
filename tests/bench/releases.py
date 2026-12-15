@@ -53,14 +53,21 @@ def summary(samples):
             for key, values in zip(METRICS, zip(*samples))}
 
 
-def compare(bins, kernel, rounds, work):
-    stlibs = independent.prepare_kernel(kernel, bins, work)
+def workloads(work):
+    """The workloads as (cwd, args, stdin, ok), in order, over the kernel's copies in work. The
+    caller adds 'run numeric', which runs what 'build numeric' writes."""
     jobs = independent.workloads(work, None, 0, work)
     jobs['startup'] = (work, ['eval', '-e', '1'], '', lambda s: s.strip() == '1')
     del jobs['contract examples']  # Older binaries may predate some contracts.
     for name in ('datalog', 'http', 'git'):
         jobs['load ' + name] = (work, ['eval', '-m', name, '-e', '(+ 1 2)'], '', lambda s: s.strip() == '3')
     jobs['build numeric'] = (work, ['build', str(NUMERIC), '--closed', '-o'], '', lambda s: True)
+    return jobs
+
+
+def compare(bins, kernel, rounds, work):
+    stlibs = independent.prepare_kernel(kernel, bins, work)
+    jobs = workloads(work)
     programs = [work / 'numeric-0', work / 'numeric-1']
     report = {'platform': platform.system(), 'machine': platform.machine(), 'rounds': rounds,
               'kernel': str(kernel), 'binaries': [], 'workloads': {}}

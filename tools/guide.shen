@@ -247,6 +247,8 @@
 
 (define block
   C Loose [para Xs] -> (let S (inlines C false Xs) (if Loose (tag "p" S) S))
+  \\ A block marked chart names an SVG file, made by tools/perf_history.py, to put in the page.
+  _ _ [pre "chart" [Path]] -> (read-text Path)
   _ _ [pre Lang Lines] -> (tag "pre" (tag "code" (md.join "c#10;" (map (line Lang) Lines))))
   C _ [table H As Rows] -> (render-table C H As Rows)
   C _ [Kind Loose Items] ->

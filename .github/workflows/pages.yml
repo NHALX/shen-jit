@@ -18,6 +18,8 @@ on:
       - tools/check-docs.py
       - tools/guide-index.py
       - tools/guide_headings.py
+      - tools/perf_history.py
+      - perf-history/**
       - .github/workflows/pages.yml
   workflow_dispatch:
 

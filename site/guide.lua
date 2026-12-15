@@ -132,7 +132,14 @@ local marks = {
   shen = comments('\\\\'),
 }
 
+-- A block marked chart names an SVG file, made by tools/perf_history.py, to put in the page.
 function CodeBlock(block)
+  if block.classes[1] == 'chart' then
+    local file = assert(io.open(block.text, 'r'))
+    local svg = file:read('a')
+    file:close()
+    return pandoc.RawBlock('html', svg)
+  end
   local mark = marks[block.classes[1]] or escape
   local lines = {}
   for line in (block.text .. '\n'):gmatch('(.-)\n') do

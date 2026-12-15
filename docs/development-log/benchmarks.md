@@ -290,3 +290,83 @@ by 15 MiB on the Ryzen VM. The tool reports that reference separately.
 It measured 9.82 MiB alongside 9.83 MiB at startup for both builds, so
 neither this run nor the earlier Linux startup row resolves the memory
 used by Shen/JIT alone.
+
+### A performance history across releases (2026-12-14)
+
+The guide gains a Performance history page, written by `tools/perf_history.py` from
+`perf-history/`, and `tests/bench/history.py`, which measures releases for it.
+
+Considered and rejected:
+
+- **Running the comparison in release CI and chaining the ratios.** Each pairwise ratio
+  carries the runner's noise, a few percent. Multiplying them across releases makes that
+  noise drift like a random walk, and a chart of it shows trends nobody caused. The
+  hardware of GitHub's runners also changes underneath, and the macOS runner throttles
+  processes.
+- **Fetching the data from release assets when the guide renders.** Release downloads
+  cannot be read cross-origin, and the offline guide could not show the page.
+- **Measuring every release again for each new one.** Every published number would move
+  with each refresh, and each refresh would take longer than the last. Nor would it be
+  more exact. The Mac measured 0.10 to 0.18 twice, an hour apart. Between the two runs,
+  medians moved by up to 6.5% (THORN set in 0.17). Each release's ratio to 0.17 moved by
+  up to 4.3% (THORN set in 0.12), and startup's by about 10%. Each run's own noise, from
+  repeating its newest release, was under 1% for those. A run's noise thus understates how
+  far another run differs. Native code's size moved by up to 4%; collections, code objects
+  and the peak heap were identical.
+
+What was kept:
+
+- **Runs that are never rewritten, a file per release.** A machine's first run measures
+  every release, each round running every release once, each round starting from a
+  different one. A later run measures only the releases the machine lacks, beside its
+  newest and oldest on record. The page scales the new releases' timings by how that run
+  measured the newest against its record, which takes out a uniform shift such as the
+  6.5% above. The run is kept only if the oldest then matches its record, within 5% or
+  twice the noise, and the exact counts agree. Otherwise the machine has changed, and
+  every release is measured again, as a new series. The two runs above pass the check:
+  taking the second run's 0.9 as added to the first, beside 0.18 and 0.10, 0.10 then
+  differed from its record by at most 3.3% (THORN ec's wall time), and the exact counts
+  agreed. Memory is not scaled, and is compared by its smallest sample, as a peak's noise
+  only adds pages: a trial run of 0.18 against the Mac's record, on a busy machine, moved
+  0.9's median peak in the kernel tests by 5.1%, but its smallest by 1.8%. Each release a
+  run adds is a file of its own, `perf-history/runs/MACHINE-PLATFORM/SERIES/VERSION.json`,
+  with one line per figure and times to the microsecond, so a refresh adds files and
+  changes none. Runs are made on the owner's machines, on request, from the published
+  archives as users install them.
+- **The newest release runs twice in each run, under two labels.** The difference between
+  its two medians is that run's noise, which the page states. For a run that adds
+  releases, the page takes how far the oldest reference moved as noise too.
+- **Exact data first.** Executable sizes come from the archives alone, for every platform.
+  Each workload also runs once with `SHEN_JIT_STATS=1`, for counts that do not depend on
+  the machine's speed. Before 0.18, releases report only collections and code objects
+  compiled; peak heap and native code start with 0.18.
+- **Charts, not tables.** A table with a column per release would soon be too wide.
+  Executable sizes are a grid of small panels, one per platform, with the releases along
+  the axis, each value relative to the newest release on a scale all the panels share.
+- **An interactive view of each machine's runs.** The view reads the raw runs. The reader
+  picks a measure (wall time, CPU time, memory or one of the runtime's counts) and two
+  releases. For every workload it shows the median change, the spread of the second
+  release's runs and the run's noise, and says "within noise" when the change is smaller
+  than that. Choosing a workload shows every run of it in each release, with a line
+  through the medians. Releases measured in different runs compare through the scaling,
+  with the check's error in the noise. The view is a small script with no libraries, in
+  `site/perf-history.js`. Without JavaScript, the page shows static panels of time and
+  memory instead.
+- **The page and its charts are generated and committed.** They are files in
+  `perf-history/charts/`: SVG for the sizes, and for each machine its static panels
+  with its runs as JSON. The script is in a file of its own. The page names each file
+  in a fenced block marked `chart`, and both pandoc's filter and `tools/guide.shen` put
+  the file inline. That way the charts use the guide's colour variables, follow its
+  light and dark themes, work offline, and need no image or raw HTML support in the
+  `markdown` library. `make check-docs` fails when the page or
+  a chart is not what the data gives. CI needs nothing new, and a commit of data alone
+  counts as documentation in `tools/ci-mode.sh`.
+- **Windows is measured too, through `GetProcessTimes` and `K32GetProcessMemoryInfo`.**
+  Its peak working set is not comparable with peak resident memory elsewhere. That path
+  is untested so far.
+
+A workload a release cannot run is recorded as unavailable, with its error, from the
+warm-up round. Paths are stripped from the error, as the data is public. Measuring
+0.1's executable, standing in for two releases, showed that this works. That run was
+only a check of the tool, and nothing was kept: `load datalog` and the closed build
+were unavailable there, and the stats gave collections and code objects only.

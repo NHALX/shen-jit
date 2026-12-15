@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- The guide's Performance history page charts releases' executable sizes. For releases measured together on one machine, it compares any two in time, memory or the runtime's counts, and shows every run of a workload. `make perf-history` and `make perf-history-sizes` record them.
 - `SHEN_JIT_TRACE_SOURCES=1` adds filenames to backtraces for loaded Shen definitions. The offline trace filter and optional external source maps add definition lines and excerpts.
 
 ### Fixed

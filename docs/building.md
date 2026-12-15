@@ -183,6 +183,63 @@ executable. If available, the report gives the peak for `/bin/true` as
 `launcher_rss_mib`. Treat similar peaks as upper bounds. Do not subtract
 this value from the measurements.
 
+## Measure the performance history
+
+The [Performance history](performance-history.md) page is written from the data in
+`perf-history/`, which only these commands change. They run only on request, and need
+Python 3.8 or later. They take each release's archive from GitHub, with `gh` if it is
+installed, as it can also read a draft, and check it against the release's `SHA256SUMS`.
+Archives are kept in `build/history-cache/vVERSION/`. One already there is not fetched
+again, so a draft's archives can be copied there by hand.
+
+```sh
+make perf-history-sizes
+make perf-history MACHINE="Apple M3 Max"
+```
+
+`make perf-history-sizes` records the size of each release's archives and executables on
+every platform, from the archives alone, in `perf-history/sizes.json`. It keeps the
+releases it does not name.
+
+`make perf-history` measures the releases on this machine, on macOS, Linux or Windows. It
+needs the kernel from `make deps` and writes a run as a file for each release it adds,
+`perf-history/runs/MACHINE-PLATFORM/SERIES/VERSION.json`, which is never rewritten. `MACHINE` names
+the machine on the page, which is public: give its model, not its host name.
+
+The machine's first run measures every release together and starts its series. A later run
+measures only the releases the series lacks, such as a new one, beside its newest and
+oldest on record. The page scales the new releases' timings by how that run measured the
+newest against its record. The run is kept only if the oldest then matches its record,
+within 5% or twice the noise, the smallest memory sample of each matches its record's as
+closely, as memory's noise only adds pages, and the exact counts of both agree. If not, the machine no
+longer measures as it did, after an update of its system for example: the run is left in
+`build/history-cache`, and `make perf-history FULL=1` measures every release again,
+starting another series in a folder of its own, which the page shows instead. A change to the workloads, the
+kernel whose tests they run or how `tests/bench/history.py` measures also needs `FULL=1`.
+
+The workloads are those of
+`tests/bench/releases.py`. Each round runs each release once, each round starting from
+another, after a checked warm-up round. The newest release runs again as if it were another
+release: how far its two medians differ is the run's noise, which the page gives. A
+workload that a release cannot run is recorded as unavailable. Each release also runs every
+workload once more with `SHEN_JIT_STATS=1`, for its collections, peak heap and native code,
+which do not depend on the machine's speed. On Windows, memory is the peak working set,
+which is not comparable with the other systems' peak resident set, and Defender's scans
+slow down new executables: exclude `build/history-cache` and the temporary directory from
+them.
+
+`HISTORY_VERSIONS` lists the releases to time, from 0.9, the first with modules on the kernel the
+workloads' tests come from. `HISTORY_SIZE_VERSIONS` lists those to size, from 0.1.
+`HISTORY_ROUNDS` is the timed runs, 7 by default. On a machine that is on record, only the
+releases it lacks are timed, so each release adds a run of three.
+Run on an idle machine. Both targets then rewrite the page and its charts in
+`perf-history/charts/` with `make perf-history-page`, and `make check-docs` fails if they
+are not what the data gives. Each machine's chart file holds its runs as JSON beside
+static charts, which `site/perf-history.js` replaces with a view to explore them. The page
+names each file in a fenced block marked `chart`, which both guide renderers put in the
+page as it is, so the page works offline and without loading anything. Commit the data, the page and the charts together.
+`perf-history/README.md` describes the data for anyone who wants to process it.
+
 ## Test a source tarball
 
 To run the test suites from a source tarball, point `KERNEL_DIR` at a directory with the kernel's `tests` and

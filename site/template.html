@@ -45,6 +45,36 @@ body {
   padding-right: max(16px, env(safe-area-inset-right, 0px));
 }
 img { max-width: 100%; height: auto; display: block; }
+/* The Performance history page: static charts, and site/perf-history.js's view of the runs. */
+.perf-chart, .perf-detail { display: block; margin: 0.5rem 0 1.5rem; overflow: visible; }
+.perf-caption { margin: 0.5rem 0; }
+.perf-controls { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; margin: 1rem 0 0.5rem; font-size: 0.9375rem; color: var(--muted); }
+.perf-controls select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: 4px; padding: 0.15rem 0.35rem; }
+.perf-row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr) 6.5rem; align-items: center; gap: 0.75rem; padding: 0.2rem 0.4rem; border-radius: 4px; font-size: 0.9375rem; cursor: pointer; }
+.perf-row:hover { background: var(--code); }
+.perf-row.perf-selected { background: var(--mark); }
+.perf-row:focus-visible { outline: 2px solid var(--slash); outline-offset: 1px; }
+.perf-track { position: relative; height: 1rem; }
+.perf-track svg { display: block; width: 100%; height: 100%; }
+.perf-value { text-align: right; font-variant-numeric: tabular-nums; }
+.perf-quiet { color: var(--muted); }
+.perf-noise { fill: var(--rule); fill-opacity: 0.6; }
+.perf-range { stroke: var(--link); stroke-opacity: 0.45; stroke-width: 4px; vector-effect: non-scaling-stroke; }
+.perf-zero { stroke: var(--muted); stroke-width: 1px; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.perf-dot { position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: var(--link); box-shadow: 0 0 0 2px var(--bg); }
+.perf-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-size: 0.875rem; color: var(--muted); margin: 0.5rem 0 1.5rem; }
+.perf-legend span { display: inline-block; margin-left: 0.6rem; }
+.perf-key-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--link); }
+.perf-key-range { width: 18px; height: 4px; background: var(--link); opacity: 0.45; }
+.perf-key-noise { width: 14px; height: 10px; background: var(--rule); }
+.perf-detail-title { font-weight: 600; }
+.perf-grid { stroke: var(--rule); stroke-width: 1px; }
+.perf-tick { fill: var(--muted); font: 11px var(--sans); }
+.perf-sample { fill: var(--muted); fill-opacity: 0.55; }
+.perf-line { fill: none; stroke: var(--link); stroke-width: 2px; stroke-linejoin: round; }
+.perf-median { fill: var(--link); stroke: var(--bg); stroke-width: 2px; }
+.perf-hit { fill: transparent; }
+@media (max-width: 40rem) { .perf-row { grid-template-columns: 7rem minmax(0, 1fr) 5.5rem; } }
 a { color: var(--link); text-underline-offset: 0.15em; }
 a:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--slash); outline-offset: 2px; border-radius: 2px; }
 

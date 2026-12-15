@@ -15,7 +15,8 @@ if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ]; th
             ':(exclude)README.md' ':(exclude)CHANGELOG.md' ':(exclude)AGENTS.md' \
             ':(exclude)site/*' ':(exclude)assets/*.png' ':(exclude)tools/check-docs.py' \
             ':(exclude)tools/guide-index.py' ':(exclude)tools/guide_headings.py' \
-            ':(exclude)tests/guide-layout.cjs' &&
+            ':(exclude)tests/guide-layout.cjs' ':(exclude)tools/perf_history.py' \
+            ':(exclude)perf-history/*' &&
             git diff --quiet --no-renames "$base" HEAD -- $examples; then
             echo docs
             exit

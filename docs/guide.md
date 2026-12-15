@@ -119,6 +119,7 @@ The result is `[2 3 4]`.
 - [Writing fast programs](performance.md) — Measure allocation and time before tuning loops.
   <a id="writing-fast-programs"></a>
   <a id="close-to-the-machine"></a>
+- [Performance history](performance-history.md) — Size, speed and memory of each release, measured together.
 - [Bytes and bits](byte-operations.md)
   <a id="bytes-and-bits"></a>
 - [Calling C](ffi.md)

@@ -7,6 +7,7 @@ import re
 import sys
 
 from guide_headings import slugify
+import perf_history
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_BLOB = "https://github.com/tizoc/shen-jit/blob/main/"
@@ -147,6 +148,10 @@ def main() -> int:
         mod_name = m.group(1)
         if mod_name not in all_docs_text:
             errors.append(f"docs/: module '{mod_name}' ({os.path.relpath(mod_path, ROOT)}) is not mentioned")
+
+    # The performance history page and its charts are written from perf-history/ by tools/perf_history.py.
+    for path in perf_history.stale(perf_history.render()):
+        errors.append(f"{path}: not what perf-history/ gives (make perf-history-page)")
 
     if errors:
         for err in errors:

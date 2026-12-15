@@ -19,8 +19,34 @@ directory. To measure the releases on your own machine, see
 
 ## Executable size
 
-No release has been recorded yet.
+The size of `shen-jit` in each release's archive, which does not depend on where it is measured. Across this chart, releases range from 55% to 103% of 0.18.
+
+```chart
+perf-history/charts/size.svg
+```
 
 ## Time and memory
 
-No machine has been measured yet.
+### Apple M3 Max, macOS arm64, 2026-12-14
+
+macOS 15.8.3. Releases 0.9 to 0.18 ran together on 2026-12-14, each workload 7 times after a checked warm-up, with the tests of kernel 43.7. The newest release of each run also ran a second time: how far its two medians differed is the run's noise. A change inside the noise means nothing. The workloads are starting the executable, the kernel's test suite and its extension tests, four problems for the kernel's THORN prover, loading the `datalog`, `http` and `git` libraries, and building a closed numeric program and running it. The counts are what `SHEN_JIT_STATS=1` reported on one more run, which does not depend on the machine's speed. [The data](https://github.com/tizoc/shen-jit/blob/main/perf-history/runs/apple-m3-max-macos-arm64) has every run.
+
+```chart
+perf-history/charts/apple-m3-max-macos-arm64.html
+```
+
+A workload a release cannot run has no mark for it: load git in 0.9 and 0.10; build numeric in 0.9, 0.10 and 0.11; run numeric in 0.9, 0.10 and 0.11.
+
+### Ryzen 5 5600X VM, Linux x86-64, 2026-12-14
+
+AMD Ryzen 5 5600X 6-Core Processor, Ubuntu 20.04.6 LTS, kernel 5.4.0-216-generic. Releases 0.9 to 0.18 ran together on 2026-12-14, each workload 7 times after a checked warm-up, with the tests of kernel 43.7. The newest release of each run also ran a second time: how far its two medians differed is the run's noise. A change inside the noise means nothing. The workloads are starting the executable, the kernel's test suite and its extension tests, four problems for the kernel's THORN prover, loading the `datalog`, `http` and `git` libraries, and building a closed numeric program and running it. The counts are what `SHEN_JIT_STATS=1` reported on one more run, which does not depend on the machine's speed. [The data](https://github.com/tizoc/shen-jit/blob/main/perf-history/runs/ryzen-5-5600x-vm-linux-x86_64) has every run.
+
+```chart
+perf-history/charts/ryzen-5-5600x-vm-linux-x86-64.html
+```
+
+A workload a release cannot run has no mark for it: load git in 0.9 and 0.10; build numeric in 0.9, 0.10 and 0.11; run numeric in 0.9, 0.10 and 0.11.
+
+```chart
+perf-history/charts/explore.html
+```

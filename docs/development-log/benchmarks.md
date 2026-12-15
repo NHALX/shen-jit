@@ -370,3 +370,14 @@ warm-up round. Paths are stripped from the error, as the data is public. Measuri
 0.1's executable, standing in for two releases, showed that this works. That run was
 only a check of the tool, and nothing was kept: `load datalog` and the closed build
 were unavailable there, and the stats gave collections and code objects only.
+
+The first recorded runs, on 2026-12-14, timed 0.9 to 0.18, 7 rounds, with the tests of
+kernel 43.7. One ran on an Apple M3 Max with macOS 15.8.3. The other ran on a Hyper-V
+virtual machine with 4 cores of a Ryzen 5 5600X, running Ubuntu 20.04. Timings start at
+0.9, the first release on kernel 43.7 with modules: earlier releases run an older
+kernel and load libraries with `-l`, so only startup and THORN would compare. Sizes need
+neither, and go back to 0.1. All ten timed releases ran the kernel's tests. 0.9 and 0.10
+have no `git` library, and 0.9 to 0.11 cannot build the closed numeric program. Only 0.18
+reports the peak heap and native code, so the page offers each count only for the
+releases that report it. The noise from repeating 0.18 was under 1.5% for every workload
+but startup: 5.7% on the Mac and 3.4% on the virtual machine, for a run of about 3 ms.

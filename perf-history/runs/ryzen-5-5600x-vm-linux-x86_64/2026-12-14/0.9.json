@@ -1,0 +1,75 @@
+{
+ "format": 2,
+ "version": "0.9",
+ "run": {
+  "id": "2026-12-14",
+  "date": "2026-12-14",
+  "kind": "full",
+  "series": "2026-12-14",
+  "references": [],
+  "machine": {"name": "Ryzen 5 5600X VM", "cpu": "AMD Ryzen 5 5600X 6-Core Processor", "os": "Ubuntu 20.04.6 LTS, kernel 5.4.0-216-generic", "platform": "linux-x86_64"},
+  "harness": {"sha256": "a89de893edd9ca802f944a3949cd9a476535d8fc5836c10fc006bf0ad3c8a166", "kernel": "43.7", "rounds": 7},
+  "memory": "peak resident set",
+  "launcher_rss_mib": 14.15234375
+ },
+ "release": {"kernel": "43.7", "bytes": 1704640, "sha256": "13280fb3c5d7cfe1461312bd22764e1366e8fa8e6363e11c61492e08955306ac", "closed_bytes": null, "numeric_checks": null},
+ "workloads": {
+  "startup": {
+   "wall_ms": {"median": 2.542, "samples": [2.591, 2.545, 2.512, 2.475, 2.542, 2.587, 2.521]},
+   "cpu_ms": {"median": 2.402, "samples": [2.44, 2.402, 2.369, 2.36, 2.408, 2.462, 2.371]},
+   "peak_rss_mib": {"median": 12.53515625, "samples": [12.53515625, 12.53515625, 12.53515625, 12.53515625, 12.53515625, 12.53515625, 12.53515625]},
+   "counters": {"collections": 0, "code_objects": 73}
+  },
+  "kernel test suite": {
+   "wall_ms": {"median": 239.148, "samples": [240.379, 237.753, 238.054, 238.9, 239.772, 240.191, 239.148]},
+   "cpu_ms": {"median": 238.774, "samples": [240.009, 237.246, 237.646, 238.527, 239.386, 239.779, 238.774]},
+   "peak_rss_mib": {"median": 50.79296875, "samples": [51.79296875, 50.79296875, 51.625, 48.84375, 50.74609375, 51.375, 50.62109375]},
+   "counters": {"collections": 12, "code_objects": 2514}
+  },
+  "extension tests": {
+   "wall_ms": {"median": 37.504, "samples": [37.504, 37.629, 37.404, 38.273, 37.634, 37.155, 37.406]},
+   "cpu_ms": {"median": 36.612, "samples": [36.612, 36.845, 36.604, 37.55, 36.816, 36.379, 36.562]},
+   "peak_rss_mib": {"median": 33.703125, "samples": [33.76953125, 33.7734375, 33.07421875, 33.36328125, 33.1328125, 33.765625, 33.703125]},
+   "counters": {"collections": 0, "code_objects": 1351}
+  },
+  "THORN set": {
+   "wall_ms": {"median": 318.195, "samples": [313.984, 318.686, 313.033, 318.195, 318.675, 313.451, 326.559]},
+   "cpu_ms": {"median": 316.956, "samples": [312.746, 317.503, 311.73, 316.956, 317.436, 312.164, 321.809]},
+   "peak_rss_mib": {"median": 194.00390625, "samples": [194.97265625, 193.9609375, 195.09765625, 193.70703125, 194.47265625, 194.00390625, 193.9609375]},
+   "counters": {"collections": 9, "code_objects": 1468}
+  },
+  "THORN L": {
+   "wall_ms": {"median": 258.755, "samples": [258.295, 260.598, 257.912, 257.832, 258.755, 260.677, 260.208]},
+   "cpu_ms": {"median": 257.839, "samples": [257.527, 259.819, 257.08, 256.899, 257.839, 259.753, 259.45]},
+   "peak_rss_mib": {"median": 50.84375, "samples": [51.5078125, 50.4296875, 51.42578125, 49.78125, 50.765625, 50.84375, 51.26171875]},
+   "counters": {"collections": 24, "code_objects": 874}
+  },
+  "THORN schubert": {
+   "wall_ms": {"median": 249.196, "samples": [249.196, 248.69, 249.024, 250.004, 249.038, 254.379, 250.194]},
+   "cpu_ms": {"median": 248.82, "samples": [248.82, 248.289, 248.641, 249.618, 248.634, 253.987, 249.784]},
+   "peak_rss_mib": {"median": 49.81640625, "samples": [49.26171875, 49.69140625, 49.81640625, 50.31640625, 50.13671875, 51.01953125, 49.33984375]},
+   "counters": {"collections": 17, "code_objects": 999}
+  },
+  "THORN ec": {
+   "wall_ms": {"median": 300.948, "samples": [299.762, 310.733, 300.561, 301.656, 298.537, 304.214, 300.948]},
+   "cpu_ms": {"median": 300.548, "samples": [299.325, 310.308, 300.176, 300.989, 298.136, 303.842, 300.548]},
+   "peak_rss_mib": {"median": 44.94921875, "samples": [42.7890625, 45.37109375, 46.609375, 44.875, 44.94921875, 43.7578125, 45.2734375]},
+   "counters": {"collections": 29, "code_objects": 818}
+  },
+  "load datalog": {
+   "wall_ms": {"median": 103.803, "samples": [103.803, 110.372, 103.224, 103.614, 103.921, 103.382, 103.871]},
+   "cpu_ms": {"median": 103.43, "samples": [103.43, 109.993, 102.822, 103.197, 103.53, 102.996, 103.491]},
+   "peak_rss_mib": {"median": 46.96875, "samples": [46.65625, 47.31640625, 45.3359375, 47.62109375, 47.71484375, 46.65234375, 46.96875]},
+   "counters": {"collections": 3, "code_objects": 739}
+  },
+  "load http": {
+   "wall_ms": {"median": 71.461, "samples": [71.806, 71.505, 71.229, 71.461, 71.651, 71.439, 70.931]},
+   "cpu_ms": {"median": 71.096, "samples": [71.394, 71.129, 70.857, 71.096, 71.274, 71.06, 70.563]},
+   "peak_rss_mib": {"median": 42.26171875, "samples": [42.203125, 42.26171875, 42.265625, 44.5625, 42.15625, 42.09765625, 42.29296875]},
+   "counters": {"collections": 2, "code_objects": 1862}
+  },
+  "load git": {"unavailable": "['.../shen-jit', 'eval', '-m', 'git', '-e', '(+ 1 2)'] exited 1\nshen-jit: uncaught error: module: no git.shenmod in [\".../lib\" \".../../lib\"]\n"},
+  "build numeric": {"unavailable": "['.../shen-jit', 'build', 'tests/bench/numeric-typed.shenmod', '--closed', '-o', '.../numeric-0'] exited 1\nshen-jit: uncaught error: build: --closed is not FILE.shenmod, -o OUTPUT or --open\n"},
+  "run numeric": {"unavailable": "no closed numeric program"}
+ }
+}

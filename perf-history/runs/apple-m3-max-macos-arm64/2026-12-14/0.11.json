@@ -1,0 +1,79 @@
+{
+ "format": 2,
+ "version": "0.11",
+ "run": {
+  "id": "2026-12-14",
+  "date": "2026-12-14",
+  "kind": "full",
+  "series": "2026-12-14",
+  "references": [],
+  "machine": {"name": "Apple M3 Max", "cpu": "Apple M3 Max", "os": "macOS 15.8.3", "platform": "macos-arm64"},
+  "harness": {"sha256": "a89de893edd9ca802f944a3949cd9a476535d8fc5836c10fc006bf0ad3c8a166", "kernel": "43.7", "rounds": 7},
+  "memory": "peak resident set"
+ },
+ "release": {"kernel": "43.7", "bytes": 1714480, "sha256": "c4e5da58cb7be7aa8b2ed6ba9765e1a424d57eece67589fca2caa5fc60cb3dae", "closed_bytes": null, "numeric_checks": null},
+ "workloads": {
+  "startup": {
+   "wall_ms": {"median": 3.504, "samples": [3.209, 3.136, 3.504, 3.745, 3.521, 3.894, 3.406]},
+   "cpu_ms": {"median": 2.633, "samples": [2.476, 2.431, 2.696, 2.969, 2.633, 2.866, 2.604]},
+   "peak_rss_mib": {"median": 3.9375, "samples": [3.9375, 3.9375, 3.9375, 3.9375, 3.9375, 3.9375, 3.9375]},
+   "counters": {"collections": 0, "code_objects": 72}
+  },
+  "kernel test suite": {
+   "wall_ms": {"median": 174.533, "samples": [173.893, 176.989, 173.711, 174.533, 174.374, 174.94, 174.577]},
+   "cpu_ms": {"median": 172.285, "samples": [171.582, 174.461, 171.567, 172.285, 172.193, 172.591, 172.315]},
+   "peak_rss_mib": {"median": 51.28125, "samples": [51.28125, 56.40625, 51.28125, 51.28125, 51.28125, 51.28125, 53.25]},
+   "counters": {"collections": 12, "code_objects": 2528}
+  },
+  "extension tests": {
+   "wall_ms": {"median": 30.164, "samples": [29.943, 30.114, 31.16, 30.44, 30.368, 30.084, 30.164]},
+   "cpu_ms": {"median": 28.77, "samples": [28.549, 28.654, 29.434, 28.973, 28.77, 28.663, 28.817]},
+   "peak_rss_mib": {"median": 30.875, "samples": [30.75, 30.609375, 30.96875, 31.15625, 30.609375, 30.875, 31.078125]},
+   "counters": {"collections": 0, "code_objects": 1365}
+  },
+  "THORN set": {
+   "wall_ms": {"median": 228.909, "samples": [225.45, 228.035, 228.909, 229.428, 238.728, 240.504, 225.699]},
+   "cpu_ms": {"median": 224.006, "samples": [220.982, 223.515, 224.006, 224.474, 236.231, 231.048, 221.175]},
+   "peak_rss_mib": {"median": 197.421875, "samples": [198.625, 197.40625, 197.40625, 197.421875, 201.53125, 201.859375, 197.40625]},
+   "counters": {"collections": 8, "code_objects": 1480}
+  },
+  "THORN L": {
+   "wall_ms": {"median": 179.042, "samples": [180.752, 178.562, 179.829, 179.042, 177.665, 177.896, 182.561]},
+   "cpu_ms": {"median": 176.514, "samples": [178.071, 175.935, 177.144, 176.514, 175.069, 175.31, 179.891]},
+   "peak_rss_mib": {"median": 46.8125, "samples": [46.8125, 46.8125, 46.8125, 46.8125, 46.8125, 46.8125, 48.78125]},
+   "counters": {"collections": 24, "code_objects": 886}
+  },
+  "THORN schubert": {
+   "wall_ms": {"median": 182.115, "samples": [182.115, 179.699, 180.847, 183.275, 189.223, 179.357, 188.836]},
+   "cpu_ms": {"median": 179.118, "samples": [179.118, 177.533, 178.63, 180.971, 186.431, 177.198, 186.62]},
+   "peak_rss_mib": {"median": 46.03125, "samples": [46.03125, 46.03125, 46.03125, 48.359375, 48.4375, 46.03125, 46.03125]},
+   "counters": {"collections": 17, "code_objects": 1011}
+  },
+  "THORN ec": {
+   "wall_ms": {"median": 223.422, "samples": [220.751, 221.112, 225.792, 225.028, 220.88, 223.422, 229.123]},
+   "cpu_ms": {"median": 220.72, "samples": [218.684, 218.857, 223.03, 222.387, 219.019, 220.72, 226.264]},
+   "peak_rss_mib": {"median": 43.578125, "samples": [43.28125, 43.28125, 45.96875, 43.5, 43.578125, 43.75, 46.671875]},
+   "counters": {"collections": 29, "code_objects": 830}
+  },
+  "load datalog": {
+   "wall_ms": {"median": 87.641, "samples": [87.641, 86.841, 86.176, 88.196, 87.816, 86.548, 91.547]},
+   "cpu_ms": {"median": 85.412, "samples": [85.412, 84.725, 84.076, 85.605, 85.647, 84.303, 88.569]},
+   "peak_rss_mib": {"median": 44.78125, "samples": [44.140625, 44.9375, 44.140625, 44.8125, 44.78125, 44.140625, 46.015625]},
+   "counters": {"collections": 3, "code_objects": 752}
+  },
+  "load http": {
+   "wall_ms": {"median": 54.61, "samples": [60.495, 55.047, 53.064, 54.61, 52.969, 54.833, 53.904]},
+   "cpu_ms": {"median": 52.403, "samples": [57.262, 52.685, 50.971, 52.646, 50.889, 52.403, 51.785]},
+   "peak_rss_mib": {"median": 40.703125, "samples": [45.265625, 40.703125, 40.703125, 40.703125, 40.703125, 40.703125, 40.703125]},
+   "counters": {"collections": 2, "code_objects": 1882}
+  },
+  "load git": {
+   "wall_ms": {"median": 148.338, "samples": [148.429, 150.276, 154.246, 144.816, 147.366, 147.223, 148.338]},
+   "cpu_ms": {"median": 146.04, "samples": [146.04, 147.868, 151.358, 142.66, 144.78, 145.002, 146.085]},
+   "peak_rss_mib": {"median": 44.15625, "samples": [44.09375, 45.515625, 48.21875, 43.25, 43.25, 44.15625, 44.15625]},
+   "counters": {"collections": 7, "code_objects": 3151}
+  },
+  "build numeric": {"unavailable": "['.../shen-jit', 'build', 'tests/bench/numeric-typed.shenmod', '--closed', '-o', '.../numeric-2'] exited 1\nshen-jit: uncaught error: build: --closed is not FILE.shenmod, -o OUTPUT or --open\n"},
+  "run numeric": {"unavailable": "no closed numeric program"}
+ }
+}

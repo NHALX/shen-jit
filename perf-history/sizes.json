@@ -1,0 +1,203 @@
+{
+ "format": 1,
+ "releases": {
+  "0.1": {
+   "date": "2026-11-05",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 872919, "shen_jit_bytes": 985336, "stlib_bytes": 1934224},
+    "linux-arm64-static": {"archive_bytes": 1477216, "shen_jit_bytes": 1631608, "stlib_bytes": 2580496},
+    "linux-x86_64": {"archive_bytes": 892793, "shen_jit_bytes": 1022232, "stlib_bytes": 1971120},
+    "linux-x86_64-static": {"archive_bytes": 1641939, "shen_jit_bytes": 1854000, "stlib_bytes": 2802888},
+    "macos-arm64": {"archive_bytes": 859067, "shen_jit_bytes": 1005408, "stlib_bytes": 1954296},
+    "windows-x86_64": {"archive_bytes": 935150, "shen_jit_bytes": 1067552, "stlib_bytes": 2016440}
+   }
+  },
+  "0.2": {
+   "date": "2026-11-05",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 872900, "shen_jit_bytes": 984232, "stlib_bytes": 1932992},
+    "linux-arm64-static": {"archive_bytes": 1476217, "shen_jit_bytes": 1630504, "stlib_bytes": 2579264},
+    "linux-x86_64": {"archive_bytes": 892181, "shen_jit_bytes": 1021128, "stlib_bytes": 1969888},
+    "linux-x86_64-static": {"archive_bytes": 1640896, "shen_jit_bytes": 1852896, "stlib_bytes": 2801656},
+    "macos-arm64": {"archive_bytes": 858503, "shen_jit_bytes": 1004304, "stlib_bytes": 1953064},
+    "windows-x86_64": {"archive_bytes": 934009, "shen_jit_bytes": 1066448, "stlib_bytes": 2015208}
+   }
+  },
+  "0.3": {
+   "date": "2026-11-06",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 952685, "shen_jit_bytes": 1020208, "stlib_bytes": 1967296},
+    "linux-arm64-static": {"archive_bytes": 1556818, "shen_jit_bytes": 1699248, "stlib_bytes": 2646336},
+    "linux-x86_64": {"archive_bytes": 974462, "shen_jit_bytes": 1061200, "stlib_bytes": 2008288},
+    "linux-x86_64-static": {"archive_bytes": 1725554, "shen_jit_bytes": 1884776, "stlib_bytes": 2831864},
+    "macos-arm64": {"archive_bytes": 935737, "shen_jit_bytes": 1040632, "stlib_bytes": 1987720},
+    "windows-x86_64": {"archive_bytes": 1025364, "shen_jit_bytes": 1103448, "stlib_bytes": 2050536}
+   }
+  },
+  "0.4": {
+   "date": "2026-11-06",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 969460, "shen_jit_bytes": 1021472, "stlib_bytes": 2126872},
+    "linux-arm64-static": {"archive_bytes": 1574717, "shen_jit_bytes": 1704600, "stlib_bytes": 2810000},
+    "linux-x86_64": {"archive_bytes": 991163, "shen_jit_bytes": 1062464, "stlib_bytes": 2167864},
+    "linux-x86_64-static": {"archive_bytes": 1741702, "shen_jit_bytes": 1890120, "stlib_bytes": 2995520},
+    "macos-arm64": {"archive_bytes": 961190, "shen_jit_bytes": 1046048, "stlib_bytes": 2151448},
+    "windows-x86_64": {"archive_bytes": 1043016, "shen_jit_bytes": 1108288, "stlib_bytes": 2213688}
+   }
+  },
+  "0.5": {
+   "date": "2026-11-07",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 1314078, "shen_jit_bytes": 1035344, "stlib_bytes": 2137688},
+    "linux-arm64-static": {"archive_bytes": 1919007, "shen_jit_bytes": 1714368, "stlib_bytes": 2816712},
+    "linux-x86_64": {"archive_bytes": 1340271, "shen_jit_bytes": 1072240, "stlib_bytes": 2174584},
+    "linux-x86_64-static": {"archive_bytes": 2086465, "shen_jit_bytes": 1903984, "stlib_bytes": 3006328},
+    "macos-arm64": {"archive_bytes": 1301695, "shen_jit_bytes": 1055848, "stlib_bytes": 2158192},
+    "windows-x86_64": {"archive_bytes": 1466727, "shen_jit_bytes": 1119592, "stlib_bytes": 2221936}
+   }
+  },
+  "0.6": {
+   "date": "2026-11-08",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 1561313, "shen_jit_bytes": 1035744, "stlib_bytes": 2138088},
+    "linux-arm64-static": {"archive_bytes": 2156924, "shen_jit_bytes": 1714768, "stlib_bytes": 2817112},
+    "linux-x86_64": {"archive_bytes": 1584920, "shen_jit_bytes": 1072640, "stlib_bytes": 2174984},
+    "linux-x86_64-static": {"archive_bytes": 2323938, "shen_jit_bytes": 1908480, "stlib_bytes": 3010824},
+    "macos-arm64": {"archive_bytes": 1557496, "shen_jit_bytes": 1056248, "stlib_bytes": 2158592},
+    "windows-x86_64": {"archive_bytes": 1779793, "shen_jit_bytes": 1121016, "stlib_bytes": 2223360}
+   }
+  },
+  "0.7": {
+   "date": "2026-11-10",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 1716297, "shen_jit_bytes": 1208632, "stlib_bytes": 2380848},
+    "linux-arm64-static": {"archive_bytes": 2310603, "shen_jit_bytes": 1871640, "stlib_bytes": 3043856},
+    "linux-x86_64": {"archive_bytes": 1741520, "shen_jit_bytes": 1245528, "stlib_bytes": 2417744},
+    "linux-x86_64-static": {"archive_bytes": 2478854, "shen_jit_bytes": 2081752, "stlib_bytes": 3253968},
+    "macos-arm64": {"archive_bytes": 1712181, "shen_jit_bytes": 1229936, "stlib_bytes": 2402152},
+    "windows-x86_64": {"archive_bytes": 1959997, "shen_jit_bytes": 1292816, "stlib_bytes": 2465032}
+   }
+  },
+  "0.8": {
+   "date": "2026-11-14",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 1847517, "shen_jit_bytes": 1476592, "stlib_bytes": 2652024},
+    "linux-arm64-static": {"archive_bytes": 2444441, "shen_jit_bytes": 2176288, "stlib_bytes": 3351720},
+    "linux-x86_64": {"archive_bytes": 1867146, "shen_jit_bytes": 1513488, "stlib_bytes": 2688920},
+    "linux-x86_64-static": {"archive_bytes": 2613454, "shen_jit_bytes": 2349528, "stlib_bytes": 3524960},
+    "macos-arm64": {"archive_bytes": 1837559, "shen_jit_bytes": 1486480, "stlib_bytes": 2661912},
+    "windows-x86_64": {"archive_bytes": 2082986, "shen_jit_bytes": 1558704, "stlib_bytes": 2734136}
+   }
+  },
+  "0.9": {
+   "date": "2026-11-19",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2069569, "shen_jit_bytes": 1663648, "stlib_bytes": 2854792},
+    "linux-arm64-static": {"archive_bytes": 2666320, "shen_jit_bytes": 2350960, "stlib_bytes": 3542104},
+    "linux-x86_64": {"archive_bytes": 2092659, "shen_jit_bytes": 1704640, "stlib_bytes": 2895784},
+    "linux-x86_64-static": {"archive_bytes": 2831079, "shen_jit_bytes": 2536488, "stlib_bytes": 3727632},
+    "macos-arm64": {"archive_bytes": 2051852, "shen_jit_bytes": 1677864, "stlib_bytes": 2869008},
+    "windows-x86_64": {"archive_bytes": 2399186, "shen_jit_bytes": 1745240, "stlib_bytes": 2936424}
+   }
+  },
+  "0.10": {
+   "date": "2026-11-19",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2083409, "shen_jit_bytes": 1671536, "stlib_bytes": 2885960},
+    "linux-arm64-static": {"archive_bytes": 2681215, "shen_jit_bytes": 2354752, "stlib_bytes": 3569176},
+    "linux-x86_64": {"archive_bytes": 2102960, "shen_jit_bytes": 1708432, "stlib_bytes": 2922856},
+    "linux-x86_64-static": {"archive_bytes": 2840602, "shen_jit_bytes": 2540280, "stlib_bytes": 3754704},
+    "macos-arm64": {"archive_bytes": 2065297, "shen_jit_bytes": 1681656, "stlib_bytes": 2896080},
+    "windows-x86_64": {"archive_bytes": 2416181, "shen_jit_bytes": 1749032, "stlib_bytes": 2963496}
+   }
+  },
+  "0.11": {
+   "date": "2026-11-22",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2453620, "shen_jit_bytes": 1716496, "stlib_bytes": 2929056},
+    "linux-arm64-static": {"archive_bytes": 3048176, "shen_jit_bytes": 2387416, "stlib_bytes": 3599976},
+    "linux-x86_64": {"archive_bytes": 2479824, "shen_jit_bytes": 1749296, "stlib_bytes": 2961856},
+    "linux-x86_64-static": {"archive_bytes": 3210277, "shen_jit_bytes": 2589328, "stlib_bytes": 3801888},
+    "macos-arm64": {"archive_bytes": 2438088, "shen_jit_bytes": 1714480, "stlib_bytes": 2927040},
+    "windows-x86_64": {"archive_bytes": 2859836, "shen_jit_bytes": 1795520, "stlib_bytes": 3008120}
+   }
+  },
+  "0.12": {
+   "date": "2026-11-23",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2530386, "shen_jit_bytes": 1730168, "stlib_bytes": 2838048},
+    "linux-arm64-static": {"archive_bytes": 3122805, "shen_jit_bytes": 2376536, "stlib_bytes": 3484416},
+    "linux-x86_64": {"archive_bytes": 2547976, "shen_jit_bytes": 1771104, "stlib_bytes": 2878984},
+    "linux-x86_64-static": {"archive_bytes": 3284585, "shen_jit_bytes": 2602960, "stlib_bytes": 3710840},
+    "macos-arm64": {"archive_bytes": 2512836, "shen_jit_bytes": 1736784, "stlib_bytes": 2844664},
+    "windows-x86_64": {"archive_bytes": 2942095, "shen_jit_bytes": 1811184, "stlib_bytes": 2919104}
+   }
+  },
+  "0.13": {
+   "date": "2026-11-25",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2654323, "shen_jit_bytes": 1732416, "stlib_bytes": 2840296},
+    "linux-arm64-static": {"archive_bytes": 3247271, "shen_jit_bytes": 2378784, "stlib_bytes": 3486664},
+    "linux-x86_64": {"archive_bytes": 2685269, "shen_jit_bytes": 1773352, "stlib_bytes": 2881232},
+    "linux-x86_64-static": {"archive_bytes": 3421181, "shen_jit_bytes": 2605208, "stlib_bytes": 3713088},
+    "macos-arm64": {"archive_bytes": 2640038, "shen_jit_bytes": 1739032, "stlib_bytes": 2846912},
+    "windows-x86_64": {"archive_bytes": 3084573, "shen_jit_bytes": 1813432, "stlib_bytes": 2921352}
+   }
+  },
+  "0.14": {
+   "date": "2026-12-03",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2744559, "shen_jit_bytes": 1829992, "stlib_bytes": 2937544},
+    "linux-arm64-static": {"archive_bytes": 3340157, "shen_jit_bytes": 2472264, "stlib_bytes": 3579816},
+    "linux-x86_64": {"archive_bytes": 2773208, "shen_jit_bytes": 1875016, "stlib_bytes": 2982568},
+    "linux-x86_64-static": {"archive_bytes": 3509513, "shen_jit_bytes": 2702784, "stlib_bytes": 3810336},
+    "macos-arm64": {"archive_bytes": 2731557, "shen_jit_bytes": 1832512, "stlib_bytes": 2940064},
+    "windows-x86_64": {"archive_bytes": 3181027, "shen_jit_bytes": 1909984, "stlib_bytes": 3017576}
+   }
+  },
+  "0.15": {
+   "date": "2026-12-04",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2794214, "shen_jit_bytes": 1829784, "stlib_bytes": 2937336},
+    "linux-arm64-static": {"archive_bytes": 3389175, "shen_jit_bytes": 2472056, "stlib_bytes": 3579608},
+    "linux-x86_64": {"archive_bytes": 2824401, "shen_jit_bytes": 1870712, "stlib_bytes": 2978264},
+    "linux-x86_64-static": {"archive_bytes": 3557643, "shen_jit_bytes": 2702576, "stlib_bytes": 3810128},
+    "macos-arm64": {"archive_bytes": 2779284, "shen_jit_bytes": 1832304, "stlib_bytes": 2939856},
+    "windows-x86_64": {"archive_bytes": 3241863, "shen_jit_bytes": 1909776, "stlib_bytes": 3017368}
+   }
+  },
+  "0.16": {
+   "date": "2026-12-09",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 2989333, "shen_jit_bytes": 1843960, "stlib_bytes": 2952392},
+    "linux-arm64-static": {"archive_bytes": 3581525, "shen_jit_bytes": 2486232, "stlib_bytes": 3594664},
+    "linux-x86_64": {"archive_bytes": 3010220, "shen_jit_bytes": 1888984, "stlib_bytes": 2997416},
+    "linux-x86_64-static": {"archive_bytes": 3752195, "shen_jit_bytes": 2716752, "stlib_bytes": 3825184},
+    "macos-arm64": {"archive_bytes": 2973419, "shen_jit_bytes": 1846528, "stlib_bytes": 2954960},
+    "windows-x86_64": {"archive_bytes": 3461942, "shen_jit_bytes": 1926512, "stlib_bytes": 3034984}
+   }
+  },
+  "0.17": {
+   "date": "2026-12-12",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 3070889, "shen_jit_bytes": 1846488, "stlib_bytes": 2954920},
+    "linux-arm64-static": {"archive_bytes": 3675054, "shen_jit_bytes": 2488760, "stlib_bytes": 3597192},
+    "linux-x86_64": {"archive_bytes": 3090110, "shen_jit_bytes": 1891512, "stlib_bytes": 2999944},
+    "linux-x86_64-static": {"archive_bytes": 3840728, "shen_jit_bytes": 2719280, "stlib_bytes": 3827712},
+    "macos-arm64": {"archive_bytes": 3043105, "shen_jit_bytes": 1849056, "stlib_bytes": 2957488},
+    "windows-x86_64": {"archive_bytes": 3644737, "shen_jit_bytes": 1929040, "stlib_bytes": 3037512}
+   }
+  },
+  "0.18": {
+   "date": "2026-12-14",
+   "platforms": {
+    "linux-arm64": {"archive_bytes": 3193149, "shen_jit_bytes": 1792593, "stlib_bytes": 2803253},
+    "linux-arm64-static": {"archive_bytes": 3880629, "shen_jit_bytes": 2499867, "stlib_bytes": 3510527},
+    "linux-x86_64": {"archive_bytes": 3216074, "shen_jit_bytes": 1841442, "stlib_bytes": 2852102},
+    "linux-x86_64-static": {"archive_bytes": 4057154, "shen_jit_bytes": 2740092, "stlib_bytes": 3750752},
+    "macos-arm64": {"archive_bytes": 3170643, "shen_jit_bytes": 1806967, "stlib_bytes": 2817627},
+    "windows-x86_64": {"archive_bytes": 3775736, "shen_jit_bytes": 1881990, "stlib_bytes": 2892690}
+   }
+  }
+ }
+}

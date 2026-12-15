@@ -86,6 +86,21 @@ static bool set_string(VM *vm, const char *global, const char *text)
     return true;
 }
 
+/* After an uncaught error from the launcher, the port says where a type error from a checked file is
+   (shen-jit.module.report-uncaught, docs/type-errors.md). Making the message may collect; nothing
+   allocates after it until the call, which copies its argument into its frame. */
+static void report_place(VM *vm)
+{
+    static const char name[] = "shen-jit.module.report-uncaught";
+    V e = vm->exception;
+    if (!is_object(e) || obj_type(e) != T_EXCEPTION)
+        return;
+    V m = exception_message(vm, e);
+    V f = symbol_find(vm, name, sizeof name - 1);
+    if (m != V_CLEARED && f != V_NIL)
+        jit_call(vm, *cell_function(vm, symbol_cell(f)), 1, &m);
+}
+
 static bool call0(VM *vm, const char *name)
 {
     if (jit_call(vm, function(vm, name), 0, NULL) == V_CLEARED) {
@@ -485,6 +500,8 @@ static int run(int argc, char **argv)
     fflush(stdout);
     if (result == V_CLEARED) {
         sj_report(vm, "uncaught error");
+        if (!program)
+            report_place(vm);
         if (vm->program->isolates)
             program_exit(vm, 1);
         return 1;

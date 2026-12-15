@@ -8,7 +8,8 @@ static const char *const stage0_files[] = {
     "toplevel", "core", "sys", "dict", "sequent", "yacc", "reader", "prolog", "track", "load",
     "writer", "macros", "declarations", "types", "t-star", "init", "shen-jit", "lower",
     "extension-features", "extension-launcher", "extension-programmable-pattern-matching",
-    "extension-namespaces", "extension-expand-dynamic", "extension-type-annotations"};
+    "extension-namespaces", "extension-expand-dynamic", "extension-type-annotations",
+    "extension-source-positions"};
 enum { STAGE0_FILES = sizeof stage0_files / sizeof stage0_files[0], SEALED_FILES = 18 };
 
 #endif

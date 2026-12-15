@@ -37,6 +37,7 @@ The result is `[2 3 4]`.
 
 - [Modules and typed programs](modules.md)
   <a id="modules"></a>
+- [Type error locations](type-errors.md) — See where in a file a definition fails to typecheck.
 - [Managed structs](structs.md)
   <a id="managed-structs"></a>
 - [Isolates and channels](isolates.md)

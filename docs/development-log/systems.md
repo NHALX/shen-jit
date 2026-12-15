@@ -703,3 +703,222 @@ format is chosen.
 
 For the cost of disabled lowerer hooks, see “Expression locations in a
 second compiler” above.
+
+### Places from the checker's goal hook, without copies (2026-12-14, M3 Max, macOS arm64)
+
+Asked whether an extension over a small kernel hook could replace the 31
+copies, as namespaces and programmable pattern matching hook in. With
+`*spy*` on, `shen.system-S` and `shen.system-S-h` already announce every
+goal to `shen.show`. Kernel functions are sealed here. Unsealing
+`shen.show` and redefining it was accepted, but the compiled checker kept
+calling the old one. So branch `type-hook` overrides `shen.show` in the
+port (11 lines, standing in for the kernel hook): with a function in
+`shen-jit.*goal-hook*`, it passes the goal, assumptions, bindings and
+continuation to it and goes on. Without one it prints as before.
+
+`tools/type-hook/locate.shen` (368 lines) records the goals during a
+load. When a definition fails, it checks each recorded goal again alone,
+with fresh Prolog variables, and places those that fail:
+
+- A pair is a subterm, by identity, of the largest recorded goal whose
+  shape matches one subterm of the failing rule. The source is shaped as
+  the checker sees it: the kernel's macros applied node by node, its
+  `shen.process-application`, and currying as `shen.curry` does, with
+  generated lambda variables compared by position. What a macro takes from
+  its call keeps its place. Parts are searched in checking order: patterns,
+  guard, action.
+- An atom has no identity. A goal that is the last premise of its parent
+  receives the parent's continuation, which places it as the parent's last
+  element. Otherwise it needs a unique shape in the rule.
+- The smallest place wins. A curried fragment reports its application.
+  Goals asking a function symbol alone against an arrow type are dropped:
+  the checker's second application rule asks this of every symbol with a
+  signature, and it fails in good code too.
+
+Positions came from the study's reader. The port's own reader recording
+them would do the same.
+
+All 27 study cases came out at the study's place, after three changes
+made while tuning on them: `shen.process-application`, part order for a
+guard written as the body, and dropping operator goals.
+`tools/type-hook/heldout.py` then compared 18 failures not used for tuning
+with the study's own output. Sixteen matched. The other two were more
+precise than the study. For `(map (/. X (+ X 1)) L)` against
+`(list string)`, the study gives the `/.` expansion and the hook gives
+`(+ X 1)`. For `(let A 1 B "two" (+ A B))`, the study gives the whole
+`let`, which a macro nests, and the hook gives the `B` in `(+ A B)`.
+
+Recording during a load that succeeds cost nothing measurable. Over 11
+alternating runs, the median for `buffer` with its requirements went from
+15.89 to 16.06 ms (+1.1%, 1,736 goals), and for the typed loops from 11.00
+to 10.95 ms (−0.5%, 1,456 goals). Analysis runs only after a failure.
+
+The explanations followed, as the study gives them, from the culprit's
+goal alone. The expected type is the goal's. A literal names its kind, a
+fresh term the type its assumption gives it, `type` its annotation, and an
+application or a partial one, as a lambda, its function's declared result.
+The argument line names a written call whose signature asks for exactly
+that type. As in the study, they appear only for ground, familiar types, in
+a guard, an action or a top-level form, and without user datatype rules.
+A failed load takes back the signatures it declared, so the locator keeps
+the signature list it saw while checking. With these, 43 of the 45 messages
+matched the study's exactly, place, explanation and argument line. The other
+two are the places above where the hook is more precise. There it adds
+"Expected string, but + is declared to return number." and "Expected number,
+but B is bound to string." with "Argument 2 of + requires number.", where
+the study gives no explanation. With the explanations the locator is 481
+lines.
+
+Namespaces and modules came next. Inside a namespace the checker sees
+qualified names: `who.bad` for `bad`, `who.g` for `g`, and nested
+namespaces qualify twice. The locator finds the definition by its written
+name inside any namespace form and reads the prefix off the checker's name.
+It compares shapes with each symbol cut to what follows its last dot, and
+qualifies a written call before `shen.process-application` when only the
+qualified name has an arity, as the kernel does. Explanations look up the
+one signature whose last part is the written name. A module needs only an
+entry point. The goal hook records whatever its loader checks, and the file
+is the one `shen-jit.module.*checking-file*` holds when the failing goal
+is recorded. Five namespaced failures were added: one definition, a call to
+a namespaced function, an argument to one, a function from another namespace
+through `use`, and nested namespaces. All 50 failures were then loaded as a
+file and as a typed module. 96 of the 100 messages matched the study's
+exactly. The other four are the two failures above, in both modes. (After
+the library fixes below, the `cases` failure joined them: 94.) What the
+locator cannot place, such as a failure under user datatype rules, now
+keeps the checker's own message rather than raising an error of its own.
+The locator now runs in the ordinary image. It loads the study's reader
+and position tables from `build/study-extra.kl`, without the checker
+copies. It is 581 lines: 100 for namespaces, modules and the fallback.
+
+Then library code. `tools/type-hook/plant.py` plants errors in the typed
+sources of 12 library modules: `json`, `frame`, `io`, `regex`, `smt`,
+`hyperloglog`, `http`, `cursor`, `buffer`, `deadline`, `clock` and
+`words`. It replaces one token after a definition's signature: a number
+with `"x"`, a string or a boolean with 0, or a variable's later occurrence
+with `"x"`. It loads the module in each image and takes the planted token as
+the answer. The first sample, 23 errors, showed four faults:
+
+- `set` in `words`, which shadows it, was taken for the special form. The
+  locator now asks the kernel's own namespace handler to expand the
+  namespace again. That rebuilds the forms, so the written and qualified
+  forms are walked side by side: positions from one, names from the other.
+  This replaced the cut at the last dot and the guesses about prefixes, and
+  is the kernel's rule exactly.
+- A failed module load takes its datatype rules out of scope, and any load
+  its signatures. So goals over a struct or a function of the same file
+  failed when checked again. They are checked again under the rules and
+  signatures the checker had.
+- An atom inside a macro's expansion, as in `(/. E 0)`, `(error "...")` or
+  the last form of a `do`, got the expansion's place. An atom that occurs
+  once among the call's parts and once in the expansion now keeps its own.
+  This also gives `"two"` in the `cases` failure above its own place.
+- One mutation replaced a variable where `let` binds it. Mutations now take
+  only a variable's later occurrences.
+
+With these, on the sample tuned on (seed 1, 61 errors), the hook placed 59
+exactly on the planted token. The study placed none exactly. Every one of
+its places contains the token but is a whole expression, mostly a macro's
+expansion, from 9 to 1,453 bytes. The other two are `(= "x" 65535)`, which
+the hook places at `65535`: `=` takes its type from its first argument, so
+that is where the checker fails. On a fresh sample (seed 2, 83 errors) the
+hook placed 82 exactly. The last was a literal inside a list literal,
+`[9 10 "x"]`, which it places at the list. Each load takes about 0.1 s in
+either image. The locator is now 589 lines: the namespace handler replaced the
+name cutting, and the rest added about 40.
+
+Explanations need ground, familiar types. The study also leaves them out
+whenever user datatype rules are in scope, and every library module has
+some: each struct brings its own. So no library failure was explained.
+The locator now explains under user rules too. The culprit's goal fails
+under them, so its expected type, the literal's kind, the variable's
+assumption and the declared result still hold. It now names in the
+argument line only a call written in the source, which keeps
+`shen.proc-nl` from an `error` expansion out. With these, 11 of the 61
+were explained, for example "Expected boolean, found a numeric literal.
+Argument 2 of frame.reader.busy-> requires boolean." The rest involve
+types such as `fixnum` or a struct, which the explanations leave out. The
+27 study cases, all placed again, and the 50 compared (94 of 100 messages
+as the study's, the other six more precise) show no change from this, as
+they have no user rules.
+
+Left as they are: the locator uses kernel internals by name
+(`shen.system-S-h`, `shen.insert-prolog-variables`,
+`shen.process-application`, `shen.lookupsig`, `shen.special?`,
+`shen.freshterm?`, `shen.deref`, `shen.*sigf*`, the namespace handler and
+`shen.x.namespaces.directive?`) and restates `shen.curry`'s six rules, but
+copies no definition. Expanding a namespace again repeats its publishing,
+with the same values. Spying also makes
+`shen.signal-def` print a line per definition. A kernel hook consulted
+beside `*spy*` but independent of it avoids that. That is a few lines in
+`t-star.shen`.
+
+### Places from the kernel's type failure hook and source positions (2026-12-15, M3 Max, macOS arm64)
+
+Two kernel changes, in [Shen-Language/shen-sources#121](https://github.com/Shen-Language/shen-sources/pull/121), replace what the
+locator took from the port and the study. `shen.*type-failure-hook*`, set
+to a function, gives it each goal `system-S-h` tries while a failed rule or
+expression is checked a second time, as `[shen.goal X A Hyps K]`, then the
+failure. The extension `shen.x.source-positions` reads source as the
+kernel's reader does, with a tree parallel to the forms that gives the input
+remaining at each list's and atom's start and end. The kernel's reader does
+not change.
+
+The locator now records the hook's events instead of overriding
+`shen.show` and spying, and reads positions through a copy of the
+extension, `tools/type-hook/source-positions.shen`. Kernel 43.8 released
+both; once Shen/JIT moved to it, the port's `shen.show` override and
+`shen-jit.*goal-hook*` were dropped, and the port is again as on `main`. One walk in source order turns positions into offsets, comparing
+list cells by identity, and fills the same tables as before. The study's
+reader, 37 KB in the image, and the dependency on the study's build are
+gone; setup takes 1.2 ms where it took about 10. Spying no longer slows the
+parts of a load that pass, or prints a line per definition. The study and
+the locator's test scripts both run on `build/shen-jit`.
+
+On a Shen/JIT build of that kernel the results are those of the spying
+locator, or better: `test.py` 27 of 27, `heldout.py --all` 92 of 100 messages
+as the study's, `plant.py` seed 1 59 exact and seed 2 (8 per file) 83 of 83
+exact. The two messages fewer than the 94 above are `[X "y" X]`, in a file
+and a module, which the locator now places at `"y"` rather than the list, as
+the extension positions atoms inside the `cons` forms of a list literal;
+that also places seed 2's `[9 10 "x"]`. A failing `smt` module loads in
+29.8 ms; located after the failure, which loads it again, in 52.9 ms, where
+spying took 86.7; with the locator loaded beforehand, in 42.6 ms. A module
+that passes takes 5.8 ms more with the locator loaded, its own load and
+setup. The locator is 622 lines.
+
+### Type error locations by default (2026-12-15, M3 Max, macOS arm64)
+
+The locator became `lib/type-errors.shen` (586 lines), and Shen/JIT places a type error from a
+checked file by default. The owner chose the default over a module loaded on request, and the
+kernel's source-positions extension goes in the image as the other kernel extensions do, from
+its KLambda, so the copy in `tools/type-hook/` is gone.
+
+- `shen.*type-failure-hook*` is set only around the kernel's `shen.typecheck` of a form that `load`
+  or the REPL read (`shen-jit.module.watched`, through a fourth argument of `shen-jit.typecheck`),
+  and only when nothing else set it. Set for the whole image, or for a whole load as a first
+  version had it, it would also double the cost of every failing `typecheck` that code asks only
+  to test a type, as `refine` around the check and `input+` do, and keep what such a check tried.
+- Every function of the locator covers every input: 34 of them end with a clause that raises a
+  plain error, which the handler around the locator turns into no place. Falling off a function's
+  clauses makes the kernel ask whether to track it, reading the answer from standard input. A node
+  with no place, an atom written at the top level, as in `1 : string`, which the reader records by
+  the list cell that holds it, is never picked: it was, and made `type-errors.explain` fall off.
+- The recorder keeps the last failure only, with the signatures, datatypes and file it had. The
+  message stays the kernel's. Placing happens where an uncaught error is shown, the REPL's
+  `shen.toplevel-display-exception` and, through `shen-jit.module.report-uncaught`, `main.c`, so a
+  program that catches the error sees what it saw before. Only the message the kept failure would
+  raise is placed, and only once.
+- The library loads after the failure, so nothing about it costs a load that passes, and the file
+  is never loaded a second time, which would run its top-level forms again; it is only read.
+
+Against `main` at edbd9001 (kernel 43.8), medians of 11 alternating runs, before the hook was
+narrowed to each check: a `smt` module with an
+error planted in `smt-proof.shen`'s `check-step` fails in 38.6 ms, where it took 31.2 ms without a
+place; `regex`, which passes, loads in 58.1 ms against 57.3. The executable grows from 1,834,568
+to 1,843,076 bytes, 5.4 KB of it the extension. `make test-type-errors` has the study's 27 failures
+at the study's places and 23 held-out ones as the locator placed them, in 30 ms.
+Run through the plain executable, the comparisons with the study (`heldout.py --all` and
+`plant.py`, above) give what they gave with the locator loaded by hand: 92 of 100 messages as the
+study's, seed 1 59 exact and 2 elsewhere, seed 2 83 of 83. The two scripts and `tools/type-hook/`
+then went: the test holds what they checked that does not need the study.

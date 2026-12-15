@@ -7,6 +7,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Type errors in a checked file show where they are: the line, the column and an explanation where one is
+  plain, under the checker's message, from `load`, `eval -l`, `script` and a module's typed sources. The
+  message itself is unchanged, so code that catches it sees no difference, and code that typechecks costs
+  nothing more. The image bundles the kernel's source positions extension, which reads source with where
+  each list and atom was.
 - The guide's Performance history page charts releases' executable sizes. For releases measured together on one machine, it compares any two in time, memory or the runtime's counts, and shows every run of a workload. `make perf-history` and `make perf-history-sizes` record them.
 - `SHEN_JIT_TRACE_SOURCES=1` adds filenames to backtraces for loaded Shen definitions. The offline trace filter and optional external source maps add definition lines and excerpts.
 

@@ -18,11 +18,14 @@
   (use module)
   (use shen)
   (use shen-jit)
-  (externals [version name requires requires-features sources extension shen-jit tc+ tc- *hush* *home-directory* *os*
+  (use type-errors)
+  (externals [type-errors version name requires requires-features sources extension shen-jit tc+ tc- *hush* *home-directory* *os*
     read-from-string-unprocessed module use path set-path loaded main typed list symbol string -->])
 
 (define initialise
   -> (do (set *checking-file* "")
+         (set *failure-goals* [])
+         (set *type-failure* [])
          (set *track-sources* false)
          (set *origin* [])
          (shen.x.namespaces.publish module
@@ -415,6 +418,46 @@
                        (shen-jit.finally
                          (freeze (do (set *checking-file* File) (shen.load-help true Forms)))
                          (freeze (set *checking-file* Outer)))))
+
+\\ Type errors (docs/type-errors.md). As the checker checks a form that load or the REPL read, the
+\\ kernel's type failure hook keeps what it tries as it checks a failed definition or expression
+\\ again: the goals, then the failure, with the signatures and datatypes it had and the file, if
+\\ any: only a file's is placed. Only the last failure is kept. Checks that pass never call the hook, and a hook set by the program is
+\\ left alone. The hook is set for that check alone: what the form's evaluation or a library around
+\\ the check (refine) checks would be checked a second time for nothing.
+(define watched
+  X A -> (if (= (value shen.*type-failure-hook*) false)
+             (shen-jit.finally (freeze (do (set shen.*type-failure-hook* (fn record-failure))
+                                           (shen.typecheck X A)))
+                               (freeze (set shen.*type-failure-hook* false)))
+             (shen.typecheck X A)))
+
+(define record-failure
+  [shen.goal X A Hyps K] -> (set *failure-goals* [[X A Hyps K] | (value *failure-goals*)])
+  Event -> (do (set *type-failure* [Event (reverse (value *failure-goals*)) (value shen.*sigf*)
+                                    (value shen.*datatypes*) (value *checking-file*)])
+               (set *failure-goals* [])))
+
+\\ Where an uncaught error from a file's check is, if it is the failure kept last, from
+\\ lib/type-errors, loaded then. Nothing when the library is missing or cannot place it. The
+\\ message itself is the kernel's: a program that catches the error sees no difference.
+(define report-failure
+  Message Stream -> (let Failure (value *type-failure*)
+                         _ (set *type-failure* [])
+                      (if (and (cons? Failure) (not (= (nth 5 Failure) ""))
+                               (= Message (failure-message (hd Failure))))
+                          (trap-error (do (module.use [type-errors])
+                                          (pr (type-errors.where Failure) Stream))
+                                      (/. E shen.skip))
+                          shen.skip)))
+
+(define failure-message
+  [shen.rule-failed F N] -> (make-string "type error in rule ~A of ~A~%" N F)
+  _ -> (make-string "type error~%"))
+
+\\ For main.c, after it reports an uncaught error from the launcher.
+(define report-uncaught
+  Message -> (report-failure Message (sterror)))
 
 \\ A checked form evaluates outside its file's check: a check that its evaluation runs, as
 \\ shen.work-through on forms read from a string, names no file, unless a load in it names its own.

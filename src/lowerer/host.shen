@@ -18,7 +18,8 @@
   -> ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
       "writer" "macros" "declarations" "types" "t-star" "init"
       "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
-      "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"])
+      "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"
+      "extension-source-positions"])
 
 \\ The kernel files, then the port: its handwritten KLambda and the lowerer
 \\ compiled to KLambda by src/lowerer/tokl.shen.

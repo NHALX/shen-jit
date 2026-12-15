@@ -164,6 +164,23 @@ check eval-message "$dir/eval.out" "shen-jit: uncaught error: hd: 5 is not a pai
 check eval-chain "$dir/eval.out" "  in g"
 check eval-chain-outer "$dir/eval.out" "  in f"
 check eval-status "$dir/eval.out" "status 1"
+
+# A type error in a checked file: where it is follows the kernel's message, on stderr from the
+# launcher (lib/type-errors.shen), and in the REPL. A program that catches it sees the message alone.
+printf '(define fine\n  {number --> number}\n  X -> (+ X 1))\n\n(define bad\n  {number --> number}\n  X -> (+ X "oops"))\n' \
+    > "$dir/bad.shen"
+"$SHEN" eval -e '(tc +)' -l "$dir/bad.shen" > "$dir/type-error.out" 2>&1
+echo "status $?" >> "$dir/type-error.out"
+check type-error-message "$dir/type-error.out" "shen-jit: uncaught error: type error in rule 1 of bad"
+contains type-error-place "$dir/type-error.out" "bad.shen:7:13 [98,104) Expected number, found a string literal."
+check type-error-argument "$dir/type-error.out" "    Argument 2 of + requires number."
+check type-error-status "$dir/type-error.out" "status 1"
+printf '(tc +)\n(load "%s")\n' "$dir/bad.shen" | "$SHEN" > "$dir/type-error-repl.out" 2>&1
+contains type-error-repl "$dir/type-error-repl.out" "bad.shen:7:13 [98,104) Expected number, found a string literal."
+"$SHEN" eval -e '(tc +)' -e "(trap-error (load \"$dir/bad.shen\") (/. E (output \"caught ~A\" (error-to-string E))))" \
+    > "$dir/type-error-caught.out" 2>&1
+contains type-error-caught "$dir/type-error-caught.out" "caught type error in rule 1 of bad"
+absent type-error-caught-place "$dir/type-error-caught.out" "  @ "
 "$SHEN" --seal eval -e '(define g X -> (+ (hd X) 1))' -e '(define f X -> (+ 1 (g X)))' -e '(f 5)' \
     > "$dir/sealed.out" 2>&1
 check sealed-chain "$dir/sealed.out" "  in g"

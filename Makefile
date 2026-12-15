@@ -611,17 +611,21 @@ test-kernel-stress: test-isolates-stress test-stage1-stress
 
 # What a change to the runtime, the JIT, the lowerer or the port must pass (about 20 s).
 test-core: test test-jit test-ops test-kl check-lowerer check-generated test-kernel test-stlib test-thorn \
-  test-native test-ffi test-overrides test-structs test-isolates test-modules test-closed test-typed
+  test-native test-ffi test-overrides test-structs test-isolates test-modules test-type-errors test-closed test-typed
 
 # Modules (src/port/module.shen), over the descriptors in tests/modules/.
 test-modules: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -l tests/modules.shen | $(FFI_RESULT)
 
+# Where a type error is in its file (src/port/module.shen, lib/type-errors.shen).
+test-type-errors: $(BUILD)/shen-jit
+	$(BUILD)/shen-jit eval -e '(set te.dir "$(BUILD)")' -l tests/type-errors.shen | $(FFI_RESULT)
+
 # Executables of what a program can reach alone (src/runtime/closed.c).
 test-closed: $(BUILD)/shen-jit $(FFI_TEST_LIB)
 	sh tests/closed.sh $(SHEN_JIT) $(abspath $(FFI_TEST_LIB))
 
-.PHONY: test-modules test-closed
+.PHONY: test-modules test-type-errors test-closed
 
 # Numbers by kind (lib/numbers.shen), a datatype rule concluding a difference, and typed definitions
 # compiled with their types (docs/modules.md, Typed programs), also generated ones, which must agree

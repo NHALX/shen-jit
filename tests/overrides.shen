@@ -47,7 +47,8 @@
            ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
             "writer" "macros" "declarations" "types" "t-star" "init"
             "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
-            "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"]))
+            "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"
+            "extension-source-positions"]))
 
 (define o.for-each
   _ [] -> done

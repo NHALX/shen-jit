@@ -1037,7 +1037,8 @@
               ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
                "writer" "macros" "declarations" "types" "t-star" "init" "shen-jit" "lower"
                "extension-features" "extension-launcher" "extension-programmable-pattern-matching"
-               "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"]))
+               "extension-namespaces" "extension-expand-dynamic" "extension-type-annotations"
+               "extension-source-positions"]))
 
 (define analyze-stage0
   Dir -> (analyze-sbc-files (stage0-paths Dir)))

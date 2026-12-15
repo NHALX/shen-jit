@@ -48,7 +48,7 @@ take part (shen-jit.typecheck)."
 (defun shen.input-h+ (Type Stream)
   (let Mono? (shen.monotype Type)
     (let Input (read Stream)
-      (let Check (shen-jit.typecheck Input Type (address-> (absvector 2) 0 (cons Input ())))
+      (let Check (shen-jit.typecheck Input Type (address-> (absvector 2) 0 (cons Input ())) false)
         (if (= false (hd Check))
             (simple-error (cn "type error: " (shen.app Input (cn " is not of type " (shen.app Type "
 " shen.r)) shen.r)))
@@ -85,7 +85,8 @@ that the program catches record nothing."
   (let Message (error-to-string E)
     (do (if (= Message "interrupted") (shen-jit.isolate 14 (value shen-jit.*input-mark*) ()) skip)
     (do (pr Message (stoutput))
-        (pr (shen-jit.trace-text Message) (stoutput))))))
+    (do (shen-jit.module.report-failure Message (stoutput))
+        (pr (shen-jit.trace-text Message) (stoutput)))))))
 
 (defun shen-jit.repl-read (Stream)
   (let Byte (shen.my-read-byte Stream)
@@ -1289,7 +1290,7 @@ it. Module sources evaluate without printing the inferred types."
 (defun shen-jit.work-through (V All Report)
   (cond ((= () V) ())
         ((and (cons? V) (and (cons? (tl V)) (and (cons? (tl (tl V))) (= (hd (tl V)) (intern ":")))))
-         (let Check (trap-error (shen-jit.typecheck (hd V) (hd (tl (tl V))) All)
+         (let Check (trap-error (shen-jit.typecheck (hd V) (hd (tl (tl V))) All true)
                                 (lambda E (shen-jit.module.check-error (hd V) E)))
            (if (= (hd Check) false)
                (shen.type-error)
@@ -1306,13 +1307,15 @@ it. Module sources evaluate without printing the inferred types."
 "What a form's check gives, the form to evaluate, and what to do once it was. A library may take part:
 shen-jit.*around-typecheck* is a list of a function that is given the form, a vector of all that is read with it
 and a place for what the library makes of that, and what checks a form, as lib/refine.shen's, which checks and
-evaluates what it makes of the form."
+evaluates what it makes of the form. Read is true for a form that load or the REPL read: the type failure hook
+is set while the checker checks it, and only then (shen-jit.module.watched)."
 
-(defun shen-jit.typecheck (X A All)
-  (let Around (value shen-jit.*around-typecheck*)
-    (if (cons? Around)
-        ((((hd Around) X) All) (lambda Y (shen.typecheck Y A)))
-        (cons (shen.typecheck X A) (cons X (freeze skip))))))
+(defun shen-jit.typecheck (X A All Read)
+  (let Check (if Read (lambda Y (shen-jit.module.watched Y A)) (lambda Y (shen.typecheck Y A)))
+    (let Around (value shen-jit.*around-typecheck*)
+      (if (cons? Around)
+          ((((hd Around) X) All) Check)
+          (cons (Check X) (cons X (freeze skip)))))))
 
 "Only a definition is marked, so that an expression raises as it does unchecked, with its
 backtrace."

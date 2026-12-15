@@ -87,6 +87,7 @@ adapter shipped beside it, or in its `lib/`.
 | `smt`, `refine`, `buffer/contracts` | Formulas over the integers, and conditions proved as typed code is checked, with those of buffers (experimental) | Yes | No | [Formulas](smt.md), [Conditions](refine.md) |
 | `prop`, `prop/smt` | Property-based testing with choice-stream shrinking, edge-value biasing and optional SMT seeding | Yes | No | [Property-based testing](prop.md) |
 | `egraph`, `egraph/smt` | E-graphs, bounded equality saturation, extraction and optional SMT rule verification | Yes | No | [E-graphs](egraph.md) |
+| `type-errors` | Where a type error is in its file, loaded by the REPL and the launcher after one | Yes | No | [Type error locations](type-errors.md) |
 | `option`, `result` | Optional values and typed error results (`let-ok`) | Yes | No | [Option](option.md), [Result](result.md) |
 | `buffer`, `cursor`, `bytes` | Checked byte views, cursors and SIMD byte scans/conversions | Yes | No | [Buffers](buffers.md), [Bytes](bytes.md) |
 | `layout`, `codec`, `grammar`, `regex`, `json` | Binary wire layouts, binary record codecs, compiled byte grammars, linear-time regular expressions and JSON | Yes | No | [Layout](layout.md), [Codecs](codec.md), [Grammar](grammar.md), [Regex](regex.md), [JSON](json.md) |

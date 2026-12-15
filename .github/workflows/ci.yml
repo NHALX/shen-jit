@@ -96,8 +96,6 @@ jobs:
           kernel=$(sh tools/ci-deps.sh kernel "$RUNNER_TEMP/kernel")
           host=$(sh tools/ci-deps.sh shen-scheme "$RUNNER_TEMP/host")
           make BOOTSTRAP="$host" KERNEL_KL="$kernel/klambda" check-lowerer check-generated
-          # Exercise the opt-in image once on dynamic Linux x86-64.
-          make -j2 BOOTSTRAP="$host" KERNEL_KL="$kernel/klambda" test-type-study
 
   build:
     needs: tarball

@@ -635,13 +635,7 @@ test-typed: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -l tests/typed.shen | $(FFI_RESULT)
 	$(BUILD)/shen-jit eval -m prop -m numbers -m buffer -m word -m floats -m words -l tests/lower_prop.shen < /dev/null | $(FFI_RESULT)
 
-.PHONY: test-typed test-type-study
-
-# Checkout-only experiment. Use the same pinned kernel as the ordinary
-# image, including when CI supplies it outside the checkout.
-test-type-study: $(BUILD)/shen-jit $(STAGE0_TOOLS)
-	sh tools/type-study/build.sh "$(abspath $(KERNEL_KL))"
-	python3 tools/type-study/test.py "$(abspath $(KERNEL_KL))"
+.PHONY: test-typed
 
 # Isolates (src/runtime/isolate.c), and the same with a collection at every allocation.
 test-isolates: $(BUILD)/shen-jit

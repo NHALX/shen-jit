@@ -85,7 +85,6 @@ Run what the change can break. CI selects checks as described below.
 | --- | --- |
 | The runtime, the JIT, the lowerer, the port, `vendor/` or the generated files | `make test-core` (about 20 s) |
 | `lib/type-errors.shen`, or how the port records a type failure or shows an uncaught error | `make test-type-errors` (in `test-core`) and `tests/cli.sh` |
-| The port's reader, checked loading, `shen-jit.typecheck`, the module loader or any of the 31 kernel and port functions copied by `tools/type-study` | Also `make test-type-study` (CI's Shen/Scheme host job). The study checks the copies by digest and removes `shen-jit.module.load-source` from its generated port. |
 | C in `src/runtime` that allocates, or holds a heap value or a new symbol across a call, or C over `include/shen.h` that holds a `shen_value` across one | Also `make check-roots` (seconds; needs `make deps-tree-sitter` once; `test-tree-sitter` runs it too): a new flag is a value read after a call that may collect without a root; root it, or list it with its reason in `tools/check-roots-known.txt` |
 | `src/runtime/closed.c`, or what it reads: the instructions, or a primitive that takes a name | `make test-closed` |
 | The C API (`include/shen.h`, `src/runtime/ffi.c`), images or isolates, which libraries and their adapters use too | `make test-core test-libs` |

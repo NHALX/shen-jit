@@ -1,6 +1,0 @@
-(set source-type.signatures (value shen.*sigf*))
-(set source-type.declarations (shen.dict 64))
-(set study.table (shen.dict 16))
-(set study.file "")
-(set study.lines [])
-(set study.namespace (tl (assoc shen.x.namespace (value shen.*source-form-handlers*))))

@@ -28,7 +28,7 @@
 
 (module.use [type-errors])
 
-\\ The type study's 27 failures, each at the place the study gives (tools/type-study/test.py).
+\\ 27 failures, each at the place that a type study, which instrumented copies of the checker, gave.
 (te.place "(define bad { number --> number } X -> (if (= X X) 1 (= X X)))"
   "1:54 [53,60) Expected number, but = is declared to return boolean.")
 (te.place "(define bad { number --> number } X -> (let Y (= X X) (if Y 1 (= X X))))"

@@ -922,3 +922,9 @@ Run through the plain executable, the comparisons with the study (`heldout.py --
 `plant.py`, above) give what they gave with the locator loaded by hand: 92 of 100 messages as the
 study's, seed 1 59 exact and 2 elsewhere, seed 2 83 of 83. The two scripts and `tools/type-hook/`
 then went: the test holds what they checked that does not need the study.
+
+The type study is gone too, never released: `tools/type-study/`, `make test-type-study` and its
+step in CI's Shen/Scheme host job. It copied 31 functions of the kernel's checker, reader and loader and
+of the port, which had to be reviewed by digest at each kernel move, as at 43.8, and built an image
+of its own; the locator needs neither. `tests/type-errors.shen` keeps its 27 failures, at the places
+it gave.

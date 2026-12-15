@@ -511,10 +511,10 @@
   [c _ [_ _ _] _] -> true
   _ -> false)
 
-\\ Explanations, as the type study gives them: the expected type and what
-\\ the culprit is instead, for ground, familiar types only, in a guard, an
-\\ action or a top-level form. Unlike the study's, also under user datatype
-\\ rules: the culprit's goal fails under them, so what it says still holds.
+\\ Explanations: the expected type and what the culprit is instead, for
+\\ ground, familiar types only, in a guard, an action or a top-level form,
+\\ also under user datatype rules: the culprit's goal fails under them, so
+\\ what it says still holds.
 (define type-errors.explain
   [_ _ [T _ A] Hyps _] [c S [Start End Kind] Kids] Nodes ->
     (let Role (type-errors.role [c S [Start End Kind] Kids] Nodes (value type-errors.roles))

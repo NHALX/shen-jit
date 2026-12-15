@@ -77,9 +77,9 @@ with tempfile.TemporaryDirectory() as tmp:
     numeric = "Expected boolean, found a numeric literal."
     first = "Argument 1 of + requires number."
     second = "Argument 2 of + requires number."
-    failure(prefix + "X -> (if (= X X) 1 «(= X X)»))", count=333, hint=equality)
-    failure(prefix + "X -> (let Y (= X X) (if Y 1 «(= X X)»)))", count=453, hint=equality)
-    failure(prefix + "X -> (+ X X) where «(+ X X)»)", count=93, hint="Expected boolean, but + is declared to return number.")
+    failure(prefix + "X -> (if (= X X) 1 «(= X X)»))", count=334, hint=equality)
+    failure(prefix + "X -> (let Y (= X X) (if Y 1 «(= X X)»)))", count=454, hint=equality)
+    failure(prefix + "X -> (+ X X) where «(+ X X)»)", count=94, hint="Expected boolean, but + is declared to return number.")
     failure(prefix + "X -> (let Y (+ X X) «(cn Y Y)»))", hint="Expected number, but cn is declared to return string.")
     failure(prefix + "X -> (+ (if true 2 3) (if «1» 2 3)))", hint=numeric, reason="Argument 1 of if requires boolean.")
     failure(prefix + 'X -> (+ X «"oops"»))', hint=string, reason=second)

@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- Moved to the Shen kernel 43.8, from 43.7. Its `shen.*type-failure-hook*` receives the goals the type checker tried when a definition or an expression fails to typecheck.
 - `track` and `untrack` preserve the original procedure and bytecode. Redefining a tracked function clears its trace. Caught errors and step aborts restore the previous tracing depth.
 
 ## [0.18] - 2026-12-14

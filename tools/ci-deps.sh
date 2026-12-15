@@ -13,8 +13,8 @@
 #
 # Each prints what to use: DIR, or the executable. make deps runs the first two.
 set -e
-KERNEL=43.7
-KERNEL_SHA256=55911dd95b719aa0eaeff8fbd926fcbbb9cfafab04dc01f6e283750b9461e487
+KERNEL=43.8
+KERNEL_SHA256=a5eded71af283896ed9ab7eccc39468a156185c22fc10c386829898225ffe912
 BOOTSTRAP=0.1
 BOOTSTRAP_URL=https://github.com/tizoc/shen-jit/releases/download/v$BOOTSTRAP/shen-jit-$BOOTSTRAP
 SCHEME=0.54

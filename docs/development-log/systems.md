@@ -439,6 +439,57 @@ closed binaries were 3,496,560 and 769,236 bytes respectively, again
 identical to the ordinary builds. Its 1,102 definition rows took 10,660
 bytes with the header and compression. No excerpts in these measurements.
 
+## Expression locations in a second compiler (2026-12-14, M3 Max, macOS)
+
+A prototype recorded byte ranges as it read users' Shen files. It carried
+them through macro expansion, translation to KLambda, type annotation
+and lowering, then matched instruction sites to native return addresses.
+An error could underline the failing expression in a source excerpt,
+distinguish identical calls in different branches and give locations for
+inlined callers after instruction compaction. Generated forms fell back
+to the macro call or an enclosing location. The kernel stayed unchanged.
+
+Prebuilding the instrumented functions cut the median empty launch from
+27.84 to 3.25 ms over 30 alternating runs. The separate arm64 development
+executable took 2,198,992 bytes against 1,830,472 ordinary. Later, the
+experimental `make source-release` packed two images with one runtime.
+Only a debug launch reconstructed the second image. Most differences were
+shifted pointers. Adjusting candidate heap and symbol references in a
+scratch copy before matching reduced one delta from 134,682 to 74,141
+bytes, including the predictor. The packer verified the reconstructed
+bytes. These were checkout experiments, never release targets on main.
+
+The last stripped launchers included type diagnostics, runtime tracking
+and the closed runner delta. The x86-64 binaries ran under Rosetta.
+
+| Target | Ordinary bytes | With debug compiler | Growth |
+| --- | ---: | ---: | ---: |
+| arm64 | 1,812,802 | 1,971,418 | 8.75% |
+| x86-64 | 1,813,927 | 1,968,283 | 8.51% |
+
+Maintenance ruled this out. The generator copied compiler functions
+from the kernel and port. Its fingerprint manifest covered 541 functions
+at the type-error stage and ended at 545, including 86 watched functions
+without hooks. All 405 lowerer definitions were covered. Even after the
+debug image replaced hooked definitions in place and kept an independent
+lowerer only for equivalence tests, each lowerer change meant reviewing
+fingerprints. Comparing symbolic instructions, nested code and literal
+bits also needed separate occurrence tests. Identical code could still
+point at the wrong call.
+
+We tried a single lowerer with a global test at each hook. With the
+switch off, lowering took 20–31% of six whole workloads. Across 41
+rounds the median whole-load cost was +0.96% for Datalog, +1.72% for
+typed loops and +2.09% for the contract examples (+2.95% in a repeat).
+The kernel suite, extensions and StLib install ranged from +0.08% to
++1.17%, with intervals spanning zero.
+
+In a second trial the ordinary build removed the hooks and their temporary
+bindings before stage 0. All 405 parsed definitions matched. The lowerer
+bytecode, image and development executable were byte-identical to the
+originals. If expression positions return, keep one lowerer source and
+erase its instrumentation at build time for ordinary builds.
+
 ## Definition locations without a debug compiler (2026-12-14)
 
 Use the same @ file suffix for live and offline frames. The index

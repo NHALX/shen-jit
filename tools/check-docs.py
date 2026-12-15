@@ -149,9 +149,12 @@ def main() -> int:
         if mod_name not in all_docs_text:
             errors.append(f"docs/: module '{mod_name}' ({os.path.relpath(mod_path, ROOT)}) is not mentioned")
 
-    # The performance history page and its charts are written from perf-history/ by tools/perf_history.py.
-    for path in perf_history.stale(perf_history.render()):
-        errors.append(f"{path}: not what perf-history/ gives (make perf-history-page)")
+    # The performance history page includes what tools/perf_history.py writes from perf-history/
+    # into build/ when the guide is made: the data must render, and the page name what it gives.
+    try:
+        errors += perf_history.check(perf_history.render())
+    except Exception as e:
+        errors.append(f"perf-history/: does not render: {e!r}")
 
     if errors:
         for err in errors:

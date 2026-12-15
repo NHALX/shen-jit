@@ -352,15 +352,23 @@ What was kept:
   with the check's error in the noise. The view is a small script with no libraries, in
   `site/perf-history.js`. Without JavaScript, the page shows static panels of time and
   memory instead.
-- **The page and its charts are generated and committed.** They are files in
-  `perf-history/charts/`: SVG for the sizes, and for each machine its static panels
-  with its runs as JSON. The script is in a file of its own. The page names each file
-  in a fenced block marked `chart`, and both pandoc's filter and `tools/guide.shen` put
-  the file inline. That way the charts use the guide's colour variables, follow its
-  light and dark themes, work offline, and need no image or raw HTML support in the
-  `markdown` library. `make check-docs` fails when the page or
-  a chart is not what the data gives. CI needs nothing new, and a commit of data alone
-  counts as documentation in `tools/ci-mode.sh`.
+- **The charts are made when the guide is, from the data, which alone is committed.** They
+  are files in `build/perf-history/`: SVG for the sizes, and for each machine its static
+  panels with its runs as JSON; the script is in a file of its own. They inline as fenced
+  blocks marked `chart`, which both pandoc's filter and `tools/guide.shen` put in the page as
+  they are. That way the charts use the guide's colour variables, follow its light and dark
+  themes, work offline, and need no image or raw HTML support in the `markdown` library.
+  The page is written by hand, and names the text made from the data, the size section and
+  each machine's, in fenced blocks marked `include`, which both renderers parse in place.
+  Its headings stay in the source, so the search index and the table of contents keep them;
+  the machines' headings are not in the index. `make guide` writes the files first, so the
+  Pages job, the native renderer and `make dist` need no step of their own, and
+  `make check-docs` checks that the data renders and that the page includes each section.
+  Until 2026-12-15 the page and charts were generated into `docs/` and
+  `perf-history/charts/` and committed, and `make check-docs` failed if they were not what
+  the data gave. That showed what a measurement did to the charts in its diff, but each run
+  rewrote a few thousand lines of HTML that no one reads, so only the data is committed
+  now. A commit of data alone still counts as documentation in `tools/ci-mode.sh`.
 - **Windows is measured too, through `GetProcessTimes` and `K32GetProcessMemoryInfo`.**
   Its peak working set is not comparable with peak resident memory elsewhere. That path
   is untested so far.

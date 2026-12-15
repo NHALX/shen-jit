@@ -364,17 +364,24 @@ class Page(unittest.TestCase):
                 '0.16': {'date': None, 'platforms': {'macos-arm64': {'shen_jit_bytes': 1849056}}},
                 '0.17': {'date': None, 'platforms': {'macos-arm64': {'shen_jit_bytes': 1806193},
                                                      'windows-x86_64': {'shen_jit_bytes': 2000000}}}}}))
-            (data / 'charts').mkdir()
-            (data / 'charts' / 'old.svg').write_text('<svg/>')
-            with patch.object(perf_history, 'DATA', str(data)), \
-                    patch.object(perf_history, 'PAGE', str(data / 'page.md')):
+            out = data / 'out'
+            out.mkdir()
+            (out / 'old.svg').write_text('<svg/>')
+            page_path = data / 'page.md'
+            with patch.object(perf_history, 'DATA', str(data)), patch.object(perf_history, 'OUT', str(out)), \
+                    patch.object(perf_history, 'PAGE', str(page_path)):
                 files = perf_history.render()
-                self.assertTrue(any(p.endswith('charts/old.svg') for p in perf_history.stale(files)))
                 perf_history.write(files)
-                self.assertEqual(perf_history.stale(files), [])
-                charts = sorted(p.name for p in (data / 'charts').iterdir())
-                page = files[perf_history.PAGE]
-        self.assertEqual(charts, ['explore.html', 'm3-macos-arm64.html', 'size.svg'])
+                charts = sorted(p.name for p in out.iterdir())
+                page = files[str(out / 'machines.md')]
+                sizes = files[str(out / 'size.md')]
+                page_path.write_text('# P\n\n' + perf_history.include_block('size.md'))
+                self.assertEqual(len(perf_history.check(files)), 1)  # machines.md is not named.
+                page_path.write_text(page_path.read_text() + perf_history.include_block('machines.md'))
+                self.assertEqual(perf_history.check(files), [])
+        self.assertEqual(charts, ['explore.html', 'm3-macos-arm64.html', 'machines.md', 'size.md', 'size.svg'])
+        self.assertIn('```chart\n', sizes)
+        self.assertNotIn('## ', sizes)
         self.assertIn('### M3, macOS arm64, 2026-12-14 to 2026-12-20', page)
         self.assertNotIn('2026-12-01', page)  # The later series replaces it.
         self.assertIn('Releases 0.16 and 0.17 ran together on 2026-12-14', page)
@@ -384,12 +391,12 @@ class Page(unittest.TestCase):
         self.assertIn('so is how far the release it was checked by moved.', page)
         self.assertIn('perf-history/runs/m3-macos-arm64)', page)
         self.assertIn('load git in 0.16', page)
-        size = files[str(data / 'charts' / 'size.svg')]
+        size = files[str(out / 'size.svg')]
         self.assertIn('>Windows x86-64</text>', size)
         self.assertIn('1.81 MB', size)
         self.assertIn('<title>0.16: 1.85 MB, +2.4% from 0.17</title>', size)
         self.assertIn('\u22122.3% since 0.16', size)
-        app = files[str(data / 'charts' / 'm3-macos-arm64.html')]
+        app = files[str(out / 'm3-macos-arm64.html')]
         self.assertIn('<div class="perf-static">', app)
         self.assertIn('>load git</text>', app)
         self.assertIn('3.00 ms', app)
@@ -404,11 +411,12 @@ class Page(unittest.TestCase):
         self.assertEqual(startup['runs']['collections'], {'0.16': [0]})
         self.assertEqual(startup['noise']['wall_ms'], 0.02)
         self.assertNotIn('0.16', runs['workloads'][1]['runs']['wall_ms'])  # load git is unavailable.
-        explore = files[str(data / 'charts' / 'explore.html')]
+        explore = files[str(out / 'explore.html')]
         self.assertTrue(explore.startswith('<script>\n') and 'perf-app' in explore)
 
-    def test_committed_page_is_current(self):
-        self.assertEqual(perf_history.stale(perf_history.render()), [])
+    def test_recorded_data_renders(self):
+        """The committed data renders, and the page includes each section it gives."""
+        self.assertEqual(perf_history.check(perf_history.render()), [])
 
 
 if __name__ == '__main__':

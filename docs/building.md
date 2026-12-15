@@ -229,12 +229,14 @@ them.
 workloads' tests come from. `HISTORY_SIZE_VERSIONS` lists those to size, from 0.1.
 `HISTORY_ROUNDS` is the timed runs, 7 by default. On a machine that is on record, only the
 releases it lacks are timed, so each release adds a run of three.
-Run on an idle machine. Both targets then rewrite the page and its charts in
-`perf-history/charts/` with `make perf-history-page`, and `make check-docs` fails if they
-are not what the data gives. Each machine's chart file holds its runs as JSON beside
-static charts, which `site/perf-history.js` replaces with a view to explore them. The page
-names each file in a fenced block marked `chart`, which both guide renderers put in the
-page as it is, so the page works offline and without loading anything. Commit the data, the page and the charts together.
+Run on an idle machine, and commit only the data. `make guide` first writes the sections and
+charts the page shows into `build/perf-history/`, as `make perf-history-page` does, and
+`make check-docs` fails if the data does not render. The page is written by hand, and names
+each section in a fenced block marked `include`, which both guide renderers read in its
+place; a section names its charts in fenced blocks marked `chart`, which they put in the
+page as they are, so the page works offline and without loading anything. Each machine's
+chart file holds its runs as JSON beside static charts, which `site/perf-history.js`
+replaces with a view to explore them.
 `perf-history/README.md` describes the data for anyone who wants to process it.
 
 ## Test a source tarball

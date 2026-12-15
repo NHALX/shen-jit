@@ -197,3 +197,20 @@ function Table(t)
   end
   return pandoc.Div({ t:walk({ Code = signature }) }, pandoc.Attr('', { 'wide' }))
 end
+
+-- A block marked include names Markdown that tools/perf_history.py writes into build/. It is
+-- read in its place in a pass of its own, so that the rest of this filter treats its headings,
+-- links, tables and charts as the page's own.
+local function include(block)
+  if block.classes[1] == 'include' then
+    local file = assert(io.open(block.text, 'r'))
+    local text = file:read('a')
+    file:close()
+    return pandoc.read(text, 'gfm').blocks
+  end
+end
+
+return {
+  { CodeBlock = include },
+  { Link = Link, Pandoc = Pandoc, CodeBlock = CodeBlock, Table = Table },
+}

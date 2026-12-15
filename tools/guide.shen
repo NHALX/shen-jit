@@ -68,15 +68,34 @@
           [heading N Xs (unique D Slug 0)]))
   _ Block -> Block)
 
+\\ A block marked include names Markdown that tools/perf_history.py writes into build/: its
+\\ blocks take its place, numbered with the page's. The search index, like the Python one,
+\\ reads the page's source, so it pairs that with the page's own blocks, which leave them out.
+(define number-part
+  Ids [pre "include" [Path]] -> [included (map (number-heading Ids) (md.parse (unix-lines (read-text Path))))]
+  Ids Block -> (number-heading Ids Block))
+
+(define part-blocks
+  [included Blocks] -> Blocks
+  Block -> [Block])
+
+(define own-blocks
+  [included _] -> []
+  Block -> [Block])
+
+(define unix-lines
+  S -> (md.replace S "c#13;c#10;" "c#10;"))
+
 (define page
   Pages Published Path ->
-    (let S (md.replace (read-text Path) "c#13;c#10;" "c#10;")
+    (let S (unix-lines (read-text Path))
          Ids (shen.dict 64)
-         Blocks (map (number-heading Ids) (md.parse S))
+         Parts (map (number-part Ids) (md.parse S))
+         Blocks (mapcan (function part-blocks) Parts)
          _ (anchors Ids Blocks)
          _ (if Published (hide-title Path Ids Blocks) true)
          _ (shen.dict-> Pages Path Ids)
-      [Path Blocks S]))
+      [Path Blocks S (mapcan (function own-blocks) Parts)]))
 
 \\ The title reserves its slug for duplicate numbering but is not a section.
 (define hide-title
@@ -84,10 +103,10 @@
   Path _ _ -> (error "guide: missing title in ~A" Path))
 
 (define blocks
-  [_ Blocks _] -> Blocks)
+  [_ Blocks _ _] -> Blocks)
 
 (define source
-  [_ _ S] -> S)
+  [_ _ S _] -> S)
 
 (define base
   Path -> (if (md.starts? Path "docs/") (md.part Path 5 (- (md.size Path) 3))
@@ -294,7 +313,7 @@
     (cn (if On (cn S (shen.<-dict Vars Key)) "") (template Rest Vars [On | Stack])))
 
 (define render
-  Template Groups Names Published [Path [[heading 1 Title _] | Bs] _] ->
+  Template Groups Names Published [Path [[heading 1 Title _] | Bs] _ _] ->
     (let Base (base Path)
          Current (if (md.starts? Path "example-apps/") "examples" Base)
          C [Path Names Published]
@@ -358,7 +377,7 @@
   Ss -> Ss)
 
 (define index
-  [Path [[heading 1 Xs _] | Bs] Text] ->
+  [Path _ Text [[heading 1 Xs _] | Bs]] ->
     (let Page (md.plain Xs)
          Base (base Path)
          File (page-file Base)
@@ -410,22 +429,22 @@
   S P -> (< (md.find S 0 P) (md.size S)))
 
 (define check-page
-  Names Pages [P Blocks S] ->
+  Names Pages [P Blocks S Own] ->
     (let Text (cat (unfenced (md.split S "```")))
       (cases (and (md.starts? P "docs/") (not (= P "docs/guide.md")) (= (lookup Names P) false))
                (error "guide: unlisted topic ~A" P)
              (or (contains? Text "development-log.md") (contains? Text "development-log/")
                  (contains? Text "overrides.md")) (error "guide: private document mentioned in ~A" P)
-             true (do (links P Pages Blocks) [P Blocks Text]))))
+             true (do (links P Pages Blocks) [P Blocks Text Own]))))
 
 (define check-extra
-  Index Pages [P Blocks _] ->
+  Index Pages [P Blocks _ _] ->
     (if (and (md.starts? P "docs/development-log/")
              (not (contains? Index (cat ["](" (md.drop P 5) ")"]))))
         (error "guide: log index missing ~A" P) (links P Pages Blocks)))
 
 (define coverage
-  [P _ S] -> (if (md.starts? P "docs/") S ""))
+  [P _ S _] -> (if (md.starts? P "docs/") S ""))
 
 (define check-module
   Text Info Depth ->

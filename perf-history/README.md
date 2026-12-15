@@ -1,9 +1,9 @@
 # Performance history data
 
 The data behind the guide's Performance history page, `docs/performance-history.md`.
-`make perf-history-page` writes the page and the charts in `charts/` from it, and
-`make check-docs` fails if they are not what it gives. The guide's building page says
-how to add to it.
+Only the data is committed: `make guide` writes the page's charts and the sections made from
+the data into `build/perf-history/`, which the page includes, and `make check-docs` fails
+if the data does not render. The guide's building page says how to add to it.
 
 - `sizes.json`: each release's archive sizes, from the archives alone. For each version
   under `releases`, `date` is the tag's and `platforms` gives, for each archive,

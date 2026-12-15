@@ -458,11 +458,13 @@ check-generated: generated
 check-docs:
 	python3 tools/check-docs.py
 
-# The performance history, docs/performance-history.md, from perf-history/. Measuring runs only
+# The performance history's data, in perf-history/, which only these change. Measuring runs only
 # when asked: make perf-history MACHINE=NAME times those of HISTORY_VERSIONS' archives this
 # machine has no run of, beside two it has, or every one with FULL=1;
 # make perf-history-sizes records every platform's sizes from the archives. Timings start at 0.9,
 # the first release on kernel 43.7 with modules, which the workloads load; sizes start at 0.1.
+# make perf-history-page writes what docs/performance-history.md includes from that data into
+# build/perf-history/, which make guide and guide-native do first.
 HISTORY_VERSIONS ?= 0.9 0.10 0.11 0.12 0.13 0.14 0.15 0.16 0.17 0.18 0.19
 HISTORY_SIZE_VERSIONS ?= 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 $(HISTORY_VERSIONS)
 HISTORY_ROUNDS ?= 7
@@ -471,11 +473,9 @@ perf-history:
 	@test -n "$(MACHINE)" || { echo "usage: make perf-history MACHINE=NAME (the machine's model, shown in public)" >&2; exit 1; }
 	python3 tests/bench/history.py measure --machine "$(MACHINE)" --rounds $(HISTORY_ROUNDS) \
 	  --kernel $(KERNEL_DIR) $(if $(FULL),--full) $(HISTORY_VERSIONS)
-	python3 tools/perf_history.py
 
 perf-history-sizes:
 	python3 tests/bench/history.py sizes $(HISTORY_SIZE_VERSIONS)
-	python3 tools/perf_history.py
 
 perf-history-page:
 	python3 tools/perf_history.py
@@ -486,7 +486,7 @@ GUIDE_APPS = $(wildcard example-apps/*/README.md)
 PANDOC ?= pandoc
 GUIDE_PANDOC := $(PANDOC) -f gfm -t html --standalone --toc --toc-depth=2 --section-divs --wrap=none \
   --template=site/template.html --lua-filter=site/guide.lua
-guide:
+guide: perf-history-page
 	rm -rf $(BUILD)/guide && mkdir -p $(BUILD)/guide/assets
 	$(GUIDE_PANDOC) -o $(BUILD)/guide/index.html docs/guide.md
 	for src in $(GUIDE_DOCS); do \
@@ -512,7 +512,7 @@ $(GUIDE_TOOL): $(BUILD)/shen-jit tools/guide.shen tools/guide.shenmod \
 guide-native test-guide-native: GUIDE_DOCS := $(sort $(GUIDE_DOCS))
 guide-native test-guide-native: GUIDE_APPS := $(sort $(GUIDE_APPS))
 guide-native: export SHEN_JIT_MAX_HEAP ?= 1G
-guide-native: $(GUIDE_TOOL) $(FS_ADAPTER)
+guide-native: $(GUIDE_TOOL) $(FS_ADAPTER) perf-history-page
 	rm -rf $(BUILD)/guide-native && mkdir -p $(BUILD)/guide-native/assets
 	$(GUIDE_TOOL) docs/guide.md $(GUIDE_DOCS) $(GUIDE_APPS) --check docs/development-log.md \
 	  docs/overrides.md $(wildcard docs/development-log/*.md) README.md AGENTS.md src/lowerer/README.md

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Write the guide's Performance history page from perf-history/: the releases' sizes, from
-sizes.json, and each machine's runs, which tests/bench/history.py makes. A run is never
-rewritten: the first measures every release, and a later one only the releases that are
-new, beside two on record, by which it is scaled and checked; series() merges them. Each
-release a run adds is a file of its own, runs/MACHINE-PLATFORM/SERIES/VERSION.json. The page is docs/performance-history.md. Its charts are files in
-perf-history/charts/, which the page names in fenced blocks marked chart: pandoc's filter and
-tools/guide.shen put each file in the page as it is. A machine's file holds its runs as JSON
-beside static charts, which site/perf-history.js, put in the page the same way, replaces with
-a view to explore them.
+"""Write what the guide's Performance history page shows from perf-history/: the releases' sizes,
+from sizes.json, and each machine's runs, which tests/bench/history.py makes. A run is never
+rewritten: the first measures every release, and a later one only the releases that are new,
+beside two on record, by which it is scaled and checked; series() merges them. Each release a
+run adds is a file of its own, runs/MACHINE-PLATFORM/SERIES/VERSION.json.
 
-    python3 tools/perf_history.py           rewrite the page and its charts
-    python3 tools/perf_history.py --check   fail if they are not what the data gives
+Only the data is committed. docs/performance-history.md is written by hand, and names in fenced
+blocks marked include the Markdown this writes into build/perf-history/: pandoc's filter and
+tools/guide.shen read each in its place. That Markdown names its charts, files beside it, in
+blocks marked chart, which they put in the page as they are. A machine's file holds its runs as
+JSON beside static charts, which site/perf-history.js, put in the page the same way, replaces
+with a view to explore them. make guide runs this first.
 
-check-docs runs the check, so the page cannot drift from its data."""
+    python3 tools/perf_history.py           write build/perf-history/
+    python3 tools/perf_history.py --check   fail if the data does not render, or the page does
+                                            not name what it gives
+
+check-docs runs the check."""
 
 from html import escape
 import glob
@@ -24,6 +28,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "docs", "performance-history.md")
 DATA = os.path.join(ROOT, "perf-history")
+OUT = os.path.join(ROOT, "build", "perf-history")
 SCRIPT = os.path.join(ROOT, "site", "perf-history.js")
 REPO_BLOB = "https://github.com/tizoc/shen-jit/blob/main/"
 PLATFORMS = (
@@ -36,27 +41,6 @@ PLATFORMS = (
 )
 PLATFORM_NAMES = dict(PLATFORMS)
 MINUS = "−"
-
-INTRO = """\
-# Performance history
-
-How the size, speed and memory of Shen/JIT's releases compare. Every number here comes
-from the published release archives, as users install them.
-
-For each machine, choose a measure and two releases: each workload shows how far the
-second is from the first, with the spread of its runs and the run's noise, and choosing
-a workload shows every run of it in each release. Hover over a mark for its values.
-Without JavaScript, the page shows a panel per workload instead, each release relative to
-the newest, on a scale every panel of the chart shares.
-
-Timings depend on the machine, so each machine's numbers come from runs on it alone. Its
-first run measures every release together, alternating between them. A later run measures
-only the new releases, beside two on record: it scales them by how it measured the first
-against its record, and is kept only if the second then matches its record. The data, with
-every sample, is in the repository's [perf-history](https://github.com/tizoc/shen-jit/blob/main/perf-history)
-directory. To measure the releases on your own machine, see
-[Measure the performance history](building.md#measure-the-performance-history).
-"""
 
 WORKLOADS = ("The workloads are starting the executable, the kernel's test suite and its extension "
              "tests, four problems for the kernel's THORN prover, loading the `datalog`, `http` and "
@@ -423,18 +407,28 @@ def mib_unit(m):
 
 # --- The page ----------------------------------------------------------------------------------
 
+def out_path(name):
+    """How the page and the Markdown here name a file this writes: from the checkout's root,
+    where the renderers run."""
+    return os.path.relpath(os.path.join(OUT, name), ROOT).replace(os.sep, "/")
+
+
 def chart_block(charts, name, svg):
     charts[name] = svg
-    path = os.path.relpath(os.path.join(DATA, "charts", name), ROOT).replace(os.sep, "/")
-    return ["```chart", path, "```", ""]
+    return ["```chart", out_path(name), "```", ""]
+
+
+def include_block(name):
+    """What the page has where the Markdown named name goes."""
+    return "```include\n" + out_path(name) + "\n```\n"
 
 
 def sizes_section(charts):
     path = os.path.join(DATA, "sizes.json")
     releases = load(path)["releases"] if os.path.exists(path) else {}
-    lines = ["## Executable size", ""]
+    lines = []
     if not releases:
-        return lines + ["No release has been recorded yet.", ""]
+        return ["No release has been recorded yet.", ""]
     versions = sorted(releases, key=version_key)
     panels = []
     for plat, label in PLATFORMS:
@@ -510,7 +504,10 @@ def series_section(snap, folder, charts):
                  f"its timings are scaled by how it measured {first} against its record, and it was kept "
                  f"because {second} then matched its record. ")
     elif snap["added"]:
-        text += ("Later runs added " + and_list([f"{and_list(vs)} on {run['date']}" for run, vs in snap["added"]])
+        by_date = {}
+        for run, vs in snap["added"]:
+            by_date.setdefault(run["date"], []).extend(vs)
+        text += ("Later runs added " + and_list([f"{and_list(vs)} on {d}" for d, vs in by_date.items()])
                  + ". Each ran beside two releases on record: its timings are scaled by how it measured the "
                  "newer against its record, and it was kept because the older then matched its record. ")
     text += ("The newest release of each run also ran a second time: how far its two medians differed is the "
@@ -551,9 +548,10 @@ def and_list(items):
 
 
 def render():
-    """The page and its charts, as {path: text}."""
+    """What the page includes and its charts, as {path: text}, all in OUT."""
     charts = {}
-    lines = [INTRO] + sizes_section(charts) + ["## Time and memory", ""]
+    sizes = sizes_section(charts)
+    lines = []
     snaps = machines()
     if not snaps:
         lines += ["No machine has been measured yet.", ""]
@@ -562,33 +560,26 @@ def render():
     if snaps:
         with open(SCRIPT, encoding="utf-8") as f:
             lines += chart_block(charts, "explore.html", "<script>\n" + f.read() + "</script>\n")
-    files = {PAGE: "\n".join(lines).rstrip("\n") + "\n"}
-    files.update({os.path.join(DATA, "charts", name): svg for name, svg in charts.items()})
-    return files
+    files = {"size.md": sizes, "machines.md": lines}
+    files = {name: "\n".join(body).rstrip("\n") + "\n" for name, body in files.items()}
+    files.update(charts)
+    return {os.path.join(OUT, name): text for name, text in files.items()}
 
 
-def drawn():
-    return glob.glob(os.path.join(DATA, "charts", "*.svg")) + glob.glob(os.path.join(DATA, "charts", "*.html"))
-
-
-def stale(files):
-    """What differs from the files on disk: changed or missing files, and charts no longer drawn."""
-    wrong = []
-    for path, text in files.items():
-        try:
-            with open(path, encoding="utf-8") as f:
-                if f.read() != text:
-                    wrong.append(path)
-        except OSError:
-            wrong.append(path)
-    wrong += [p for p in drawn() if p not in files]
-    return [os.path.relpath(p, ROOT) for p in sorted(wrong)]
+def check(files):
+    """What is wrong with the page: each Markdown file it includes, named once."""
+    with open(PAGE, encoding="utf-8") as f:
+        page = f.read()
+    names = [os.path.basename(p) for p in files if p.endswith(".md")]
+    return [f"{os.path.relpath(PAGE, ROOT)}: names {out_path(n)} {page.count(include_block(n))} times, not once"
+            for n in sorted(names) if page.count(include_block(n)) != 1]
 
 
 def write(files):
-    for path in drawn():
-        if path not in files:
-            os.remove(path)
+    if os.path.isdir(OUT):
+        for name in os.listdir(OUT):
+            if os.path.join(OUT, name) not in files:
+                os.remove(os.path.join(OUT, name))
     for path, text in files.items():
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -598,12 +589,9 @@ def write(files):
 def main():
     files = render()
     if sys.argv[1:] == ["--check"]:
-        wrong = stale(files)
-        if wrong:
-            print("perf_history: not what perf-history/ gives: " + ", ".join(wrong)
-                  + "; run make perf-history-page", file=sys.stderr)
-            return 1
-        return 0
+        for problem in check(files):
+            print("perf_history: " + problem, file=sys.stderr)
+        return 1 if check(files) else 0
     if sys.argv[1:]:
         print(__doc__, file=sys.stderr)
         return 2

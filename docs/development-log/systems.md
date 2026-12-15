@@ -501,3 +501,15 @@ x86-64 executables ran under Rosetta.
 | x86-64 | Open | 1,767,396 | 1,773,316 | +5,920 |
 | x86-64 | Sealed | 1,767,396 | 1,773,316 | +5,920 |
 | x86-64 | Closed | 312,880 | 312,864 | −16 |
+
+An alternative in `codex/track-port` restored the depth after a caught
+error and cleared stale tracking entries on redefinition. Its stripped
+arm64 launcher grew by 464 bytes (1,807,496 to 1,807,960 on the same
+pre-origin base). Rethrowing from the wrapper lost the failing callee's
+frame. Earlier references skipped tracing and every defun installed by
+eval-kl had to look up the tracking list and check membership.
+
+With file tracking enabled the private closure captures the installed
+procedure as the origin key. It survives collection and an in-flight
+untrack or replacement. The wrapper itself stays out of the trace.
+Record a new path only after installation succeeds.

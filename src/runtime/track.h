@@ -248,7 +248,10 @@ V jit_track(VM *vm, V name, V wrapper)
     vm_root(vm, &wrapper);
     V names = make_pair(vm, name, *list);
     vm_root(vm, &names);
-    V original = names == V_CLEARED ? V_CLEARED : make_closure(vm, code, 0, NULL);
+    /* Keep the installed procedure as the file key across a collection,
+       untrack or redefinition while this call is still on the stack. */
+    V original = names == V_CLEARED ? V_CLEARED :
+                 make_closure(vm, code, program->origins ? 1 : 0, &proc);
     vm_unroot(vm, 2);
     if (original == V_CLEARED)
         return sj_raise(vm, "out of memory");

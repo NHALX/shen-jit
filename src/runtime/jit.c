@@ -382,8 +382,19 @@ static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated, co
         }
         if (n < max) {
             names[n] = name;
-            if (files)
-                files[n] = (const char *)addr_map_get(vm->program->origins, (uintptr_t)ptr(proc));
+            if (files) {
+                /* A tracking bypass closes over the installed procedure
+                   with the same code. Never attribute a tail callee to
+                   the wrapper's target. */
+                V key = proc;
+                if (hdr_type(ptr(proc)[0]) == T_CLOSURE && hdr_size(ptr(proc)[0]) == 1) {
+                    V target = ptr(proc)[CLO_CAPS];
+                    if (is_proc(target) && hdr_type(ptr(target)[0]) == T_CLOSURE &&
+                        ptr(target)[CLO_CODE] == ptr(proc)[CLO_CODE])
+                        key = target;
+                }
+                files[n] = (const char *)addr_map_get(vm->program->origins, (uintptr_t)ptr(key));
+            }
         }
         n++;
         if (!site_get(vm->program->jit, (uintptr_t)fp[0], &window, &chain) || !window)

@@ -949,6 +949,24 @@ SHEN_JIT_SLOW_PRIMS=1 "$SHEN" eval -e '(define guard-probe X -> (+ X 1))
     (eval-kl [shen-jit.inlined? guard-probe [value old]])' > "$dir/guard"
 check guard-current "$dir/guard" 'before true'
 check guard-replaced "$dir/guard" false
+# The trace must contain exactly the user's frame, even while the
+# temporary tracking wrapper is active or an old definition is retired.
+echo '(define origin-probe X -> (hd X))' > "$dir/probe.shen"
+echo '(define origin-probe X -> (tl X))' > "$dir/replaced.shen"
+for state in tracked untracked replaced; do
+    file=probe
+    action='(shen-jit.collect)'
+    case $state in
+        untracked) action='(untrack origin-probe)' ;;
+        replaced) file=replaced; action="(load \"$dir/replaced.shen\")" ;;
+    esac
+    SHEN_JIT_TRACE_SOURCES=1 "$SHEN" eval -l "$dir/probe.shen" -e "(track origin-probe) $action (origin-probe 1)" \
+        > "$dir/calls" 2> "$dir/trace"
+    check "origin-$state" "$dir/trace" "  in origin-probe @ $dir/$file.shen"
+    grep -c '^  in ' "$dir/trace" > "$dir/count"
+    check "origin-$state-frames" "$dir/count" 1
+done
+contains origin-replaced-body "$dir/trace" 'tl: 1'
 show='(define show X -> (hd X))'
 caller='(define caller X -> (+ 1 (show X)))'
 for mode in fast slow; do

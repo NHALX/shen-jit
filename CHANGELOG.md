@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.20] - 2026-12-15
+
 ### Changed
 
 - Updated the Shen kernel from 43.8 to 43.9. `read` and `lineread` handle long lines faster
@@ -1122,7 +1124,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - Initial release
 
-[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.19...HEAD
+[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.20...HEAD
+[0.20]: https://github.com/tizoc/shen-jit/compare/v0.19...v0.20
 [0.19]: https://github.com/tizoc/shen-jit/compare/v0.18...v0.19
 [0.18]: https://github.com/tizoc/shen-jit/compare/v0.17...v0.18
 [0.17]: https://github.com/tizoc/shen-jit/compare/v0.16...v0.17

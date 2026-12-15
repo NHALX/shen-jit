@@ -25,19 +25,16 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# A deploy that has started finishes; GitHub keeps only the newest run waiting behind it.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  # Rendering runs the repository's code, so it holds no token that can publish.
+  build:
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - name: Check and render the guide
@@ -48,5 +45,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: build/guide
+
+  # A job of its own, so the artifact is complete when it starts, and re-running a failed deploy
+  # publishes the same artifact rather than uploading a second one.
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5

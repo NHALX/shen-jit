@@ -432,3 +432,16 @@ too.
 0.20 is within 1.4% of 0.19 in time on both machines. Its memory is within 2% of 0.19's
 except loading `http` on the virtual machine, 3.7% higher, beyond its noise of 0.3%; on the
 Mac it moved 0.1%. Its executables grew by 72 bytes.
+
+One of 0.20's seven startup runs on the Mac took 20.7 ms, against 2.80 ms for its median and
+2.6 to 3.8 ms for the other thirteen, its repeat's included, with 2.5 ms of CPU time, as
+usual: the process waited, as a run of 3 ms can on a desktop with other work, here at a load
+of about 2.7. The old series has one too, 14.6 ms for 0.16 with 3.3 ms of CPU. Startup's
+runs over the releases alone, in fresh processes, gave such a round once in three. The
+medians are unaffected, but the view sized its scale to every run, so comparing 0.20 with
+an older release ran the scale to ±690% and flattened every other workload, and startup's
+chart of every run was squashed the same way. The comparison's scale now fits the medians
+and the noise, and the runs within twice as far; a run beyond stops at the edge with an
+arrow. The chart of every run fits the medians and the runs within as far again as the
+medians spread, or a tenth of the largest, and draws one beyond as an arrow at the edge.
+Each mark's title still gives every run.

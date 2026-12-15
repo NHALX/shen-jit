@@ -105,16 +105,25 @@
         return { w: w, c: median(B) / base - 1, lo: Math.min.apply(null, ratios), hi: Math.max.apply(null, ratios),
                  noise: noise, value: median(B) };
       });
-      var ext = 0.02;
+      // The scale fits the medians and the noise, and the runs within twice as far. A run beyond
+      // that, as a stall of the machine can give, stops at the edge with an arrow, so that it does
+      // not squash every other workload; the row's title gives it.
+      var fit = 0.02;
       list.forEach(function (r) {
-        if (!r.missing && !r.zero) ext = Math.max(ext, Math.abs(r.lo), Math.abs(r.hi), r.noise);
+        if (!r.missing && !r.zero) fit = Math.max(fit, Math.abs(r.c), r.noise);
       });
+      var ext = fit;
+      list.forEach(function (r) {
+        if (!r.missing && !r.zero) [-r.lo, r.hi].forEach(function (f) { if (f <= 2 * fit) ext = Math.max(ext, f); });
+      });
+      var clipped = list.some(function (r) { return !r.missing && !r.zero && Math.max(-r.lo, r.hi) > ext; });
       ext *= 1.15;
-      function x(f) { return (f + ext) / (2 * ext) * 100; }
+      function x(f) { return (Math.max(-ext, Math.min(ext, f)) + ext) / (2 * ext) * 100; }
       caption.textContent = single
         ? 'Only ' + b + ' reports ' + label.toLowerCase() + ', so there is nothing to compare: each workload\u2019s value in it.'
         : label + ' in ' + b + ' against ' + a + ', by workload: left of the dashed line is lower. ' +
-          'The scale runs from ' + change(-ext) + ' to ' + change(ext) + '.';
+          'The scale runs from ' + change(-ext) + ' to ' + change(ext) + '.' +
+          (clipped ? ' A run beyond it stops at its edge, with an arrow.' : '');
       rows.textContent = '';
       list.forEach(function (r) {
         var row = node('div', { class: 'perf-row' + (r.w.name === state.workload ? ' perf-selected' : ''),
@@ -126,6 +135,8 @@
           if (r.noise) bar.appendChild(shape('rect', { x: x(-r.noise), width: x(r.noise) - x(-r.noise), y: 0, height: 16,
                                                        class: 'perf-noise' }));
           bar.appendChild(shape('line', { x1: x(r.lo), x2: x(r.hi), y1: 8, y2: 8, class: 'perf-range' }));
+          if (r.lo < -ext) bar.appendChild(shape('polygon', { points: '0,8 2.5,2 2.5,14', class: 'perf-beyond' }));
+          if (r.hi > ext) bar.appendChild(shape('polygon', { points: '100,8 97.5,2 97.5,14', class: 'perf-beyond' }));
         }
         if (!single) bar.appendChild(shape('line', { x1: 50, x2: 50, y1: 0, y2: 16, class: 'perf-zero' }));
         track.appendChild(bar);
@@ -173,9 +184,17 @@
       heading.textContent = w.name + ', ' + label.toLowerCase() + ': ' + amount(median(runs(w, last)), unit) + ' in ' + last +
         '. Every run of each release, with a line through the medians.';
       detail.setAttribute('aria-label', label + ' of ' + w.name + ' in every run of each release');
-      var all = [];
-      known.forEach(function (v) { all = all.concat(runs(w, v)); });
-      var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all);
+      // The scale fits the medians and runs near them: as far again as the medians spread, or a
+      // tenth of the largest. A run beyond that, as a stall of the machine can give, is an arrow
+      // at the edge, and the release's title gives it.
+      var meds = known.map(function (v) { return median(runs(w, v)); });
+      var mlo = Math.min.apply(null, meds), mhi = Math.max.apply(null, meds);
+      var reach = Math.max(mhi - mlo, Math.abs(mhi) * 0.1);
+      var near = [];
+      known.forEach(function (v) {
+        near = near.concat(runs(w, v).filter(function (s) { return s >= mlo - reach && s <= mhi + reach; }));
+      });
+      var lo = Math.min.apply(null, near.concat(meds)), hi = Math.max.apply(null, near.concat(meds));
       var pad = (hi - lo) * 0.15 || Math.abs(hi) * 0.05 || 1;
       lo -= pad; hi += pad;
       var left = 76, right = 704, top = 12, bottom = 204;
@@ -197,8 +216,14 @@
         if (!r) return;
         var spread = Math.min(12, (right - left) / V.length / 4);
         r.forEach(function (s, j) {
-          var dx = r.length > 1 ? -spread + 2 * spread * j / (r.length - 1) : 0;
-          detail.appendChild(shape('circle', { cx: xv(i) + dx, cy: y(s), r: 2.5, class: 'perf-sample' }));
+          var cx = xv(i) + (r.length > 1 ? -spread + 2 * spread * j / (r.length - 1) : 0);
+          if (s > hi) {
+            detail.appendChild(shape('polygon', { points: [cx, top, cx - 4, top + 7, cx + 4, top + 7].join(' '), class: 'perf-beyond' }));
+          } else if (s < lo) {
+            detail.appendChild(shape('polygon', { points: [cx, bottom, cx - 4, bottom - 7, cx + 4, bottom - 7].join(' '), class: 'perf-beyond' }));
+          } else {
+            detail.appendChild(shape('circle', { cx: cx, cy: y(s), r: 2.5, class: 'perf-sample' }));
+          }
         });
         points.push(xv(i) + ',' + y(median(r)));
       });

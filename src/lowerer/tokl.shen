@@ -8,6 +8,7 @@
 \\ The arities of the port primitives the lowerer calls, so calls to them compile
 \\ as direct calls whatever the host knows of them.
 (put shen-jit.track arity 2)
+(put shen-jit.install arity 1)
 (put shen-jit.symbol? arity 1)
 (put shen-jit.sealed? arity 1)
 (put shen-jit.inline-body arity 1)

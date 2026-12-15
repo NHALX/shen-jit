@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.19] - 2026-12-15
+
 ### Added
 
 - Type errors in a checked file show where they are: the line, the column and an explanation where one is
@@ -22,6 +24,7 @@ All notable changes to this project are documented in this file. The format is b
   backtrace of where it was raised. It printed the frames of the cleanup that raised it again. A type error
   that shows where it is prints no backtrace, as the checker raised it and not running code.
 - An uncaught error in an executable built from a module, open or closed, prints its backtrace. It printed only the error.
+- `prop` no longer shrinks a failure to a value on which the property raises `prop:discard`, reporting the discard as the error: shrinking passes over discarded candidates, as trials do.
 
 ### Changed
 
@@ -1112,7 +1115,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - Initial release
 
-[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.18...HEAD
+[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.19...HEAD
+[0.19]: https://github.com/tizoc/shen-jit/compare/v0.18...v0.19
 [0.18]: https://github.com/tizoc/shen-jit/compare/v0.17...v0.18
 [0.17]: https://github.com/tizoc/shen-jit/compare/v0.16...v0.17
 [0.16]: https://github.com/tizoc/shen-jit/compare/v0.15...v0.16

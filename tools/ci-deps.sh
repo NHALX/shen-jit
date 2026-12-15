@@ -14,11 +14,11 @@
 #
 # Each prints what to use: DIR, or the executable. make deps runs the first three.
 set -e
-KERNEL=43.8
-KERNEL_SHA256=a5eded71af283896ed9ab7eccc39468a156185c22fc10c386829898225ffe912
+KERNEL=43.9
+KERNEL_SHA256=c1f15da146c3b32e901925eacfba957dc7a2ba9908e1a4cc258a4d9e7374f63d
 BOOTSTRAP=0.1
 BOOTSTRAP_URL=https://github.com/tizoc/shen-jit/releases/download/v$BOOTSTRAP/shen-jit-$BOOTSTRAP
-COMPOSE=0.2.0
+COMPOSE=0.3.0
 COMPOSE_URL=https://github.com/tizoc/shen-compose/releases/download/v$COMPOSE/shen-compose-$COMPOSE
 SCHEME=0.54
 SCHEME_URL=https://github.com/tizoc/shen-scheme/releases/download/v$SCHEME/shen-scheme-v$SCHEME
@@ -83,13 +83,13 @@ shen-jit)
 shen-compose)
     case "$(uname -s)-$(uname -m)" in
     Linux-x86_64)
-        fetch "$COMPOSE_URL-linux-x86_64-static.tar.gz" 65167d7a3ba723cf5313428c0a5fc0eb56874f29dd0af04c89fee68898d249af "$2" ;;
+        fetch "$COMPOSE_URL-linux-x86_64-static.tar.gz" c355e07dacefbbdee1eba670fa9abeea48305639ec9ddb2239ffb2529b737e8e "$2" ;;
     Linux-aarch64)
-        fetch "$COMPOSE_URL-linux-arm64-static.tar.gz" cd92509f4e3f455f25c455683d3a3e5566091e783b8c48c14bf482715980830a "$2" ;;
+        fetch "$COMPOSE_URL-linux-arm64-static.tar.gz" 9c23553d0c926ba064371a6bfa27868a554f60605307034858147ef69d63cc7b "$2" ;;
     Darwin-arm64)
-        fetch "$COMPOSE_URL-macos-arm64.tar.gz" d4b65de614c8a1e25af2824c6c011a10f3a39536b420e4ad202ef5e43b71b377 "$2" ;;
+        fetch "$COMPOSE_URL-macos-arm64.tar.gz" a4ea8ab1780147b5b103f31134f57eacc0fb9291045dba1a7b70797f145bb5eb "$2" ;;
     MINGW*-x86_64 | MSYS*-x86_64)
-        fetch "$COMPOSE_URL-windows-x86_64.zip" 47bb7b75f2756a16248e314e439d1f101bd4037541cff9c9ef31bb66d8899a4c "$2"
+        fetch "$COMPOSE_URL-windows-x86_64.zip" 684ed51c69880c7cbe6c3c135bc89eab10489563b3098ecfbce863defd0c04ec "$2"
         echo "$2/shen-compose.exe"
         exit 0 ;;
     *)

@@ -175,6 +175,14 @@
   (do (prop-test.check "generator error: shrunk to 50" 50 (prop.shrunk R))
       (prop-test.check "generator error: no error text" "" (prop.error-text R))))
 
+\\ 8b. A candidate the property discards is not the failure either, as in a trial.
+(let R (prop.check "shrink past a discard" 200 (prop.fixnum-range 0 100000)
+         (/. X (cases (< X 20) true
+                      (<= X 40) (simple-error "prop:discard")
+                      true false)))
+  (do (prop-test.check "property discard: shrunk to 41" 41 (prop.shrunk R))
+      (prop-test.check "property discard: no error text" "" (prop.error-text R))))
+
 \\ 9. Floats are floats, -0.0 among them, though the reader gives the integer 2 for 2.0.
 (let Xs (prop.sample 5 2000 (prop.float))
   (do (prop-test.check "float: no fixnums" true (prop-test.all? (/. X (not (shen-jit.fixnum? X))) Xs))

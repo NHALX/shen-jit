@@ -445,6 +445,7 @@
 \\ A candidate choice vector reproduces failure if replaying Gen and Pred either returns false
 \\ or raises a non-internal error. A candidate on which Gen itself raises, discards or overruns is
 \\ invalid, not a reproduction: in a trial, a generator's error is its own, not the property's.
+\\ So is one Pred discards, as a trial passes over it.
 
 (define eval-candidate
   Gen Pred Vec Len ->
@@ -456,7 +457,8 @@
           (if (Pred Val)
               [pass Val "" Used]
               [fail Val "" Used])
-          (/. E [fail Val (error-to-string E) Used])))
+          (/. E (let Msg (error-to-string E)
+                  (if (= Msg "prop:discard") [skip none "" 0] [fail Val Msg Used])))))
       (/. E [skip none "" 0])))
 
 \\ Build a new absvector skipping range [Start, Start + Count).

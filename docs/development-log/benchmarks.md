@@ -408,3 +408,27 @@ It compiles 7 more code objects in the kernel's tests and 10 more in the extensi
 and its peak resident set in the kernel's tests is about 1.1 MiB higher on both machines,
 with type error locations in the image. The macOS executable grew 1.0%, from 1.81 to
 1.82 MB.
+
+0.20, on 2026-12-15, was timed on each machine beside 0.19 and 0.9. On the Mac the run was
+kept, but on the virtual machine it was refused twice, by startup's peak resident set alone: every release
+read 16.5 MiB, and then 14.8 MiB, in all seven samples, against 12.5 for 0.9 and 13.1 for
+0.19 on record. On Linux a child's peak starts from the size of the process that forks it,
+and the measuring Python process held more than shen-jit needs to start, more or less as it
+had loaded and allocated by then: with 40 MiB held in it, startup read about 4 to 6 MiB
+through the fix below. The startup memory recorded on Linux since 2026-12-14 was the
+launcher's; the other workloads' peaks are well above it, and were the releases' own.
+Leaving startup's memory out of the check and the page would have kept the series, but the
+figure was wrong, so each run is now started by `tests/bench/rusage.c`, a few lines of C
+that fork it, wait for it and write its wall time, CPU time and peak to a file. Python only
+starts the helper. `/bin/true` now reads 1.05 MiB, where it read 14 to 16.5. The helper is
+part of the harness, so both machines measured every release again, 0.9 to 0.20, in new
+series: startup's peak on the virtual machine is now 4.65 MiB for 0.9 and 4.17 for 0.20.
+On the Mac, where the peak never included the launcher, memory is as before, and startup's
+wall time fell from 3.14 to 2.80 ms for 0.20, as Python's fork is no longer timed; its noise
+fell from 5.7% to 0.6%. The Mac's earlier run of 0.20 was not kept, as its new series has
+0.20. The comparison of two builds, `tests/bench/releases.py`, measures through the helper
+too.
+
+0.20 is within 1.4% of 0.19 in time on both machines. Its memory is within 2% of 0.19's
+except loading `http` on the virtual machine, 3.7% higher, beyond its noise of 0.3%; on the
+Mac it moved 0.1%. Its executables grew by 72 bytes.

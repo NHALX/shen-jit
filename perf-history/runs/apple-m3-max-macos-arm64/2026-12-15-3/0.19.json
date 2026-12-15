@@ -1,0 +1,89 @@
+{
+ "format": 2,
+ "version": "0.19",
+ "run": {
+  "id": "2026-12-15-3",
+  "date": "2026-12-15",
+  "kind": "full",
+  "series": "2026-12-15-3",
+  "references": [],
+  "machine": {"name": "Apple M3 Max", "cpu": "Apple M3 Max", "os": "macOS 15.8.3", "platform": "macos-arm64"},
+  "harness": {"sha256": "9cf7283f24169a42e848dbbb389caaa36cad03e3c961779c6b206d401488ce52", "kernel": "43.7", "rounds": 7},
+  "memory": "peak resident set"
+ },
+ "release": {"kernel": "43.8", "bytes": 1824478, "sha256": "b59f5ce20f308848e78440e789ce44383a311ad495a80fd1fffe0e838735fa6e", "closed_bytes": 337080, "numeric_checks": ["554.0180569477045", "6095446", "1.6236470976759638", "3.537396924484787", "5.157985393153361e-77"]},
+ "workloads": {
+  "startup": {
+   "wall_ms": {"median": 2.773, "samples": [3.036, 2.699, 2.865, 2.696, 2.773, 2.708, 2.817]},
+   "cpu_ms": {"median": 2.295, "samples": [2.539, 2.246, 2.437, 2.295, 2.291, 2.232, 2.478]},
+   "peak_rss_mib": {"median": 3.375, "samples": [3.375, 3.375, 3.375, 3.375, 3.375, 3.375, 3.375]},
+   "counters": {"collections": 0, "peak_heap_kb": 281, "native_code_kb": 64, "code_objects": 45}
+  },
+  "kernel test suite": {
+   "wall_ms": {"median": 153.837, "samples": [162.923, 158.341, 153.337, 153.837, 153.345, 153.612, 153.944]},
+   "cpu_ms": {"median": 152.561, "samples": [161.15, 156.857, 151.965, 152.561, 151.812, 152.248, 152.659]},
+   "peak_rss_mib": {"median": 45.234375, "samples": [49.921875, 45.234375, 45.234375, 45.234375, 45.234375, 46.1875, 45.234375]},
+   "counters": {"collections": 8, "peak_heap_kb": 32768, "native_code_kb": 4125, "code_objects": 2452}
+  },
+  "extension tests": {
+   "wall_ms": {"median": 25.948, "samples": [25.399, 34.185, 26.315, 26.136, 25.444, 25.698, 25.948]},
+   "cpu_ms": {"median": 25.159, "samples": [24.728, 25.83, 25.555, 25.378, 24.771, 25.061, 25.159]},
+   "peak_rss_mib": {"median": 17.1875, "samples": [17.1875, 17.109375, 17.109375, 17.234375, 17.171875, 17.1875, 17.234375]},
+   "counters": {"collections": 0, "peak_heap_kb": 10926, "native_code_kb": 1726, "code_objects": 1403}
+  },
+  "THORN set": {
+   "wall_ms": {"median": 186.851, "samples": [185.451, 186.851, 189.613, 183.293, 185.81, 194.529, 187.62]},
+   "cpu_ms": {"median": 183.183, "samples": [181.724, 183.183, 186.069, 179.83, 181.952, 190.485, 183.606]},
+   "peak_rss_mib": {"median": 194.59375, "samples": [194.59375, 194.234375, 195.265625, 194.359375, 194.25, 195.859375, 195.484375]},
+   "counters": {"collections": 4, "peak_heap_kb": 155026, "native_code_kb": 3283, "code_objects": 1488}
+  },
+  "THORN L": {
+   "wall_ms": {"median": 163.029, "samples": [165.033, 161.727, 162.703, 162.924, 163.101, 163.15, 163.029]},
+   "cpu_ms": {"median": 161.158, "samples": [163.428, 160.008, 160.928, 161.158, 161.671, 161.566, 161.11]},
+   "peak_rss_mib": {"median": 45.28125, "samples": [46.859375, 45.28125, 45.28125, 45.28125, 45.28125, 45.28125, 45.28125]},
+   "counters": {"collections": 22, "peak_heap_kb": 32768, "native_code_kb": 1979, "code_objects": 894}
+  },
+  "THORN schubert": {
+   "wall_ms": {"median": 163.353, "samples": [163.353, 163.204, 163.343, 160.993, 164.418, 169.378, 164.446]},
+   "cpu_ms": {"median": 161.83, "samples": [161.659, 161.83, 161.787, 160.148, 163.023, 167.751, 162.906]},
+   "peak_rss_mib": {"median": 45.015625, "samples": [46.203125, 45.015625, 45.015625, 45.015625, 45.015625, 47.03125, 46.140625]},
+   "counters": {"collections": 14, "peak_heap_kb": 32768, "native_code_kb": 2282, "code_objects": 1019}
+  },
+  "THORN ec": {
+   "wall_ms": {"median": 206.197, "samples": [206.415, 206.197, 205.172, 204.245, 205.584, 206.618, 212.545]},
+   "cpu_ms": {"median": 204.906, "samples": [205.031, 204.906, 203.856, 202.941, 204.239, 205.169, 210.364]},
+   "peak_rss_mib": {"median": 41.578125, "samples": [41.578125, 41.578125, 41.578125, 41.578125, 41.578125, 41.578125, 42.953125]},
+   "counters": {"collections": 27, "peak_heap_kb": 32768, "native_code_kb": 1666, "code_objects": 837}
+  },
+  "load datalog": {
+   "wall_ms": {"median": 65.231, "samples": [64.905, 64.927, 65.231, 65.424, 65.338, 64.743, 65.358]},
+   "cpu_ms": {"median": 63.991, "samples": [63.762, 63.816, 63.991, 64.214, 64.083, 63.621, 64.105]},
+   "peak_rss_mib": {"median": 39.625, "samples": [39.625, 39.625, 39.625, 39.625, 39.625, 39.625, 39.625]},
+   "counters": {"collections": 1, "peak_heap_kb": 32768, "native_code_kb": 1398, "code_objects": 865}
+  },
+  "load http": {
+   "wall_ms": {"median": 59.261, "samples": [59.261, 60.532, 59.747, 58.971, 59.108, 61.778, 58.872]},
+   "cpu_ms": {"median": 58.021, "samples": [58.021, 60.114, 58.625, 57.804, 57.826, 60.557, 57.685]},
+   "peak_rss_mib": {"median": 39.859375, "samples": [39.859375, 39.859375, 39.859375, 39.859375, 39.859375, 39.859375, 39.859375]},
+   "counters": {"collections": 1, "peak_heap_kb": 32767, "native_code_kb": 2286, "code_objects": 2094}
+  },
+  "load git": {
+   "wall_ms": {"median": 121.232, "samples": [120.887, 120.722, 121.232, 122.341, 120.466, 121.387, 121.7]},
+   "cpu_ms": {"median": 120.136, "samples": [120.13, 120.128, 120.157, 120.916, 120.106, 120.136, 120.335]},
+   "peak_rss_mib": {"median": 42.484375, "samples": [42.484375, 42.484375, 42.484375, 43.546875, 42.484375, 42.484375, 42.484375]},
+   "counters": {"collections": 4, "peak_heap_kb": 32767, "native_code_kb": 2994, "code_objects": 3246}
+  },
+  "build numeric": {
+   "wall_ms": {"median": 29.266, "samples": [29.278, 29.948, 29.567, 29.229, 29.266, 29.064, 29.158]},
+   "cpu_ms": {"median": 28.6, "samples": [28.555, 29.212, 28.843, 28.6, 28.604, 28.393, 28.469]},
+   "peak_rss_mib": {"median": 18.90625, "samples": [18.90625, 18.90625, 18.90625, 18.90625, 18.90625, 18.90625, 18.90625]},
+   "counters": {"collections": 1, "peak_heap_kb": 11679, "native_code_kb": 2047, "code_objects": 1128}
+  },
+  "run numeric": {
+   "wall_ms": {"median": 124.456, "samples": [124.49, 125.169, 124.456, 124.331, 124.841, 124.44, 124.399]},
+   "cpu_ms": {"median": 123.8, "samples": [123.644, 124.431, 123.805, 123.636, 124.095, 123.721, 123.8]},
+   "peak_rss_mib": {"median": 14.8125, "samples": [14.8125, 14.8125, 14.8125, 14.8125, 14.8125, 14.8125, 14.8125]},
+   "counters": {"collections": 0, "peak_heap_kb": 7512, "native_code_kb": 57, "code_objects": 27}
+  }
+ }
+}

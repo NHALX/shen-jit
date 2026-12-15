@@ -55,9 +55,9 @@ REPO = independent.REPO
 SLUG = 'tizoc/shen-jit'
 PLATFORMS = ('linux-arm64', 'linux-arm64-static', 'linux-x86_64', 'linux-x86_64-static',
              'macos-arm64', 'windows-x86_64')
-# What the workloads are: a change to any of these needs another series. A change to how this
-# file measures needs one too, which --full starts.
-HARNESS = ('tests/bench/releases.py', 'tests/bench/independent.py',
+# What the workloads are and how they are measured: a change to any of these needs another
+# series. A change to how this file measures needs one too, which --full starts.
+HARNESS = ('tests/bench/releases.py', 'tests/bench/rusage.c', 'tests/bench/independent.py',
            'tests/bench/numeric-typed.shenmod', 'tests/bench/numeric-typed.shen',
            'tests/bench/numeric-typed-run.shen', 'tests/thorn-setup.shen', 'tests/thorn.expected')
 COUNTERS = (('collections', r'(\d+) collections'), ('peak_heap_kb', r'peak occupied heap (\d+) KB'),

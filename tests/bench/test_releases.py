@@ -24,6 +24,14 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exited 3'):
             releases.measure([sys.executable, '-c', 'raise SystemExit(3)'], None, '', lambda s: True)
 
+    @unittest.skipUnless(hasattr(releases.os, 'wait4'), 'requires wait4')
+    def test_peak_is_the_child_s(self):
+        """Linux starts a child's peak from the process that forks it: 64 MiB held here must not
+        show in what /bin/true reports."""
+        held = bytearray(b'\1') * (64 << 20)
+        rss = releases.measure(['true'], None, '', lambda s: True)[2]
+        self.assertLess(rss, 16, f'{rss:.1f} MiB while this process holds {len(held) >> 20} MiB')
+
     def test_numeric(self):
         self.assertEqual(releases.checks(NUMERIC), ['42'] * 5)
         for bad in ('', NUMERIC * 2, NUMERIC.replace('42', 'nan'), NUMERIC.replace('heat', 'other')):

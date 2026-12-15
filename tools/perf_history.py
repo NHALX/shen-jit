@@ -524,8 +524,9 @@ def series_section(snap, folder, charts):
         versions, panels = metric_panels(snap, metric)
         note = scale_note(versions, panels)
         if metric == "peak_rss_mib" and "launcher_rss_mib" in snap:
-            note += (f" Linux counts the launcher in the peak: /bin/true reported "
-                     f"{snap['launcher_rss_mib']:.1f} MiB, so a peak near that is an upper bound.")
+            note += (f" On Linux a peak starts from what the small program that starts each run holds: "
+                     f"/bin/true reported {snap['launcher_rss_mib']:.1f} MiB, so a peak near that is an "
+                     "upper bound.")
         static += [f'<p class="perf-caption"><strong>{heading}</strong>: {escape(what)} of each workload. '
                    f'{escape(note)}</p>', chart(f"{what} by workload, {title}", versions, panels, unit)]
     data = json.dumps(runs(snap), separators=(",", ":")).replace("</", "<\\/")

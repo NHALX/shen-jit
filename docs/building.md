@@ -150,8 +150,8 @@ make test-core test-libs
 
 ## Compare two release builds
 
-On macOS or Linux, run the following from a checkout with Python 3.8 or later and
-the kernel from `make deps`. Give the baseline first and keep each executable
+On macOS or Linux, run the following from a checkout with Python 3.8 or later, a C
+compiler and the kernel from `make deps`. Give the baseline first and keep each executable
 with its own installed libraries. For example, compare an unpacked release
 with the result of `make release` on the same machine.
 
@@ -175,17 +175,20 @@ executable for THORN. All builds go in a temporary directory.
 
 `--json` includes binary hashes, individual samples and medians. Each workload
 lists the baseline first. Wall and CPU times are in milliseconds and peak RSS
-is in MiB. Linux can include memory inherited before the child starts its
-executable. If available, the report gives the peak for `/bin/true` as
-`launcher_rss_mib`. Treat similar peaks as upper bounds. Do not subtract
-this value from the measurements.
+is in MiB. Each run is started and measured by `tests/bench/rusage.c`, which
+the tool builds with `cc`, or `$CC`, into `build/bench/` on first use: a child
+on Linux starts from the peak of the process that forks it, and Python's is
+larger than some of the peaks measured. On Linux the report gives the peak for
+`/bin/true` as `launcher_rss_mib`, where every peak starts. Treat similar peaks
+as upper bounds. Do not subtract this value from the measurements.
 
 ## Measure the performance history
 
 The [Performance history](performance-history.md) page is written from the data in
 `perf-history/`, which only these commands change. They run only on request, and need
-Python 3.8 or later. They take each release's archive from GitHub, with `gh` if it is
-installed, as it can also read a draft, and check it against the release's `SHA256SUMS`.
+Python 3.8 or later, and on macOS and Linux a C compiler, as the comparison above. They
+take each release's archive from GitHub, with `gh` if it is installed, as it can also
+read a draft, and check it against the release's `SHA256SUMS`.
 Archives are kept in `build/history-cache/vVERSION/`. One already there is not fetched
 again, so a draft's archives can be copied there by hand.
 

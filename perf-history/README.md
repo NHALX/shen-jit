@@ -25,7 +25,8 @@ A release's file has:
   platform; the `harness`, a hash of the workloads' sources, the kernel whose tests it ran,
   and the timed rounds; `memory`, what the memory figures are: the peak resident set, or on
   Windows the peak working set; and on Linux `launcher_rss_mib`, the peak reported for
-  `/bin/true`, which the peaks include.
+  `/bin/true`, where every peak starts: each run is started by `tests/bench/rusage.c`,
+  which is small, as a child on Linux starts from the peak of the process that forks it.
 - `release`: the kernel it reports, the executable's bytes and SHA-256, the size of the
   closed numeric program it built, and that program's results.
 - `workloads`: for each workload, either `unavailable`, with the error of the warm-up

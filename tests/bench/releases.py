@@ -1,5 +1,6 @@
 """Compare two Shen/JIT executables and their installed libraries on macOS or Linux."""
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -10,7 +11,6 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
 
 import independent
 
@@ -18,24 +18,41 @@ NUMERIC = independent.REPO / 'tests/bench/numeric-typed.shenmod'
 METRICS = ('wall_ms', 'cpu_ms', 'peak_rss_mib')
 
 
+RUSAGE = independent.REPO / 'tests/bench/rusage.c'
+
+
+@functools.lru_cache(maxsize=None)
+def helper():
+    """rusage.c, built once for its source into build/bench/ with $CC or cc."""
+    source = RUSAGE.read_bytes()
+    exe = independent.REPO / 'build/bench' / f'rusage-{hashlib.sha256(source).hexdigest()[:12]}'
+    if not exe.exists():
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        tmp = exe.with_name(exe.name + f'.{os.getpid()}')
+        subprocess.run([os.environ.get('CC', 'cc'), '-O2', '-o', str(tmp), str(RUSAGE)], check=True)
+        tmp.replace(exe)
+    return exe
+
+
 def measure(command, cwd, stdin, ok):
-    # A pipe can fill before wait4 returns. Keep setup and reading outside the timer.
-    with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as dst:
+    # rusage.c forks the command and times it, so that its peak is its own and not Python's. A
+    # pipe can fill before the command exits: its input and output are files.
+    with tempfile.TemporaryFile() as src, tempfile.TemporaryFile() as dst, \
+            tempfile.NamedTemporaryFile('r') as result:
         src.write(stdin.encode())
         src.seek(0)
-        start = time.perf_counter()
-        with subprocess.Popen(command, cwd=cwd, stdin=src, stdout=dst, stderr=subprocess.STDOUT) as child:
-            _, status, usage = os.wait4(child.pid, 0)
-            elapsed = time.perf_counter() - start
-            child.returncode = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+        p = subprocess.run([str(helper()), result.name] + [str(c) for c in command],
+                           cwd=cwd, stdin=src, stdout=dst, stderr=subprocess.STDOUT)
         dst.seek(0)
         output = dst.read().decode(errors='replace')
-    if child.returncode:
-        raise ValueError(f'{command} exited {child.returncode}\n{output[-2000:]}')
+        if p.returncode:
+            raise ValueError(f'{command}: rusage failed\n{output[-2000:]}')
+        code, wall_ns, cpu_us, rss = map(int, result.read().split())
+    if code:
+        raise ValueError(f'{command} exited {code}\n{output[-2000:]}')
     if not ok(output):
         raise ValueError(f'{command} failed its output check\n{output[-2000:]}')
-    return (elapsed * 1000, (usage.ru_utime + usage.ru_stime) * 1000,
-            usage.ru_maxrss / (1048576 if sys.platform == 'darwin' else 1024))
+    return wall_ns / 1e6, cpu_us / 1000, rss / (1048576 if sys.platform == 'darwin' else 1024)
 
 
 def checks(output):
@@ -75,8 +92,8 @@ def compare(bins, kernel, rounds, work):
         report['binaries'].append({'path': b, 'bytes': Path(b).stat().st_size,
                                    'sha256': hashlib.sha256(Path(b).read_bytes()).hexdigest()})
 
-    # Linux counts the child between fork and exec. A tiny program may only
-    # show the launcher's footprint. This is a reference, not an additive cost.
+    # A child's peak on Linux starts from what rusage.c holds when it forks: /bin/true shows how
+    # much that is. This is a reference, not an additive cost.
     if sys.platform == 'linux' and Path('/bin/true').exists():
         report['launcher_rss_mib'] = measure(['/bin/true'], work, '', lambda s: True)[2]
 

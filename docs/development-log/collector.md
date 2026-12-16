@@ -1577,3 +1577,37 @@ the stage 1 image unchanged.
   Both trials passed 35 injected failures each, including collection,
   image reload and retry, and the runtime and JIT tests with the changed
   files under address and undefined behaviour sanitizers.
+
+## Constant slot ownership (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after sharing isolate waits, the change saves
+five core lines. It removes a second account of which slots are free.
+A cleared slot can still be a root while the loader fills a range. Giving
+free slots their own tag lets the collector rebuild the lookup index in
+slot order, without sorting or merging. Image restoration uses the same
+walk once heap and program code have claimed their slots. If the index
+cannot grow, the next collection can recover the missing runs.
+
+- In 30,000 evaluations, 30,001 of 30,002 requests took at most four
+  slots. Stage 1 promoted 10,664 of 11,266 slots. Loading HTTP took
+  three collections, with at most 243 free runs and about 4 microseconds
+  spent sorting in total. Separate allocations per code object looked
+  expensive for the small requests and would complicate promotion.
+- Keeping the index sorted on release took 12 ms against 0.04 ms for
+  8,000 single slots released in descending order. Searching tags alone
+  took 126 ms against 4.5 ms for 2,000 two-slot requests among those
+  holes. Remembering the largest available run fixed repeated misses,
+  but retiring tracking wrappers still took 3.8% longer over 32 rounds.
+  With the index the difference was +0.2%.
+- Rebuilding costs more when holes persist. With every other slot free
+  among 16,000, 100 collections took 7.2 ms against 2.2 ms (five-run
+  medians). On the startup image 1,000 collections took 0.8% longer in
+  24 pairs and the same time in 32 more. The cost on the artificial
+  layout did not warrant a second path for unchanged runs.
+- Over 24 pairs, stage 1, evaluations, HTTP, typed tests, Datalog and
+  tracking were all within 0.4%. Replacements took 0.9% less time.
+  The standard library install was 4% slower in eight independent rounds
+  and even in 48 more. Across 20 pairs the lowering batches took 0.7%
+  longer and execution 0.05% longer, both intervals spanning zero.
+  Packed inputs and normalized native emission traces matched, including
+  with primitives sent through C.

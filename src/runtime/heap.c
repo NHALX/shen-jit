@@ -460,84 +460,84 @@ bool vm_guard(VM *vm, V pointer, V value)
    running function keeps its closure in its frame. Other slots are roots:
    sealed-call slots, which a load shares, and the ranges of code still being
    loaded. */
-static bool add_free_consts(VM *vm, size_t start, size_t len)
+
+/* Missing ownership metadata leaves slots rooted. Grow before a range
+   is used, so promotion never allocates while transferring ownership. */
+void vm_reserve_owners(Program *p, size_t end)
 {
-    void *ranges = grow_array(vm->program->free_consts, &vm->program->free_consts_cap,
-                              vm->program->nfree_consts, sizeof *vm->program->free_consts, 256);
-    if (!ranges)
-        return false; /* the slots are lost, nothing else */
-    vm->program->free_consts = ranges;
-    vm->program->free_consts[vm->program->nfree_consts].start = start;
-    vm->program->free_consts[vm->program->nfree_consts++].len = len;
-    return true;
+    size_t had = p->owned_cap;
+    unsigned char *owned = grow_to(p->owned, &p->owned_cap, end, 1, 4096);
+    if (owned) {
+        memset(owned + had, ROOT_SLOT, p->owned_cap - had);
+        p->owned = owned;
+    }
 }
 
-/* n cleared slots for a code object being loaded, from the first free range
-   that fits or else at the end; they are roots until vm_track_code. */
+/* Released runs are immediately reusable. The collector rebuilds the
+   index in slot order, so even adjacent releases need no sorting. */
+static void free_range(Program *p, size_t start, size_t len)
+{
+    memset(p->owned + start, FREE_SLOT, len);
+    void *ranges = grow_array(p->free_consts, &p->free_consts_cap,
+                              p->nfree_consts, sizeof *p->free_consts, 256);
+    if (!ranges)
+        return; /* still free, retry at the next collection */
+    p->free_consts = ranges;
+    p->free_consts[p->nfree_consts++] = (ConstRange){start, len};
+}
+
+static size_t tracked_slots(const Program *p)
+{
+    return p->owned_cap < p->consts.count ? p->owned_cap : p->consts.count;
+}
+
+/* The loader may collect before filling all n slots. Even the cleared
+   ones are roots until the range goes to its code or is released. */
 size_t vm_consts_alloc(VM *vm, size_t n, bool *ok)
 {
+    Program *p = vm->program;
     *ok = true;
-    for (size_t i = 0; n && i < vm->program->nfree_consts; i++) {
-        if (vm->program->free_consts[i].len < n)
+    for (size_t i = 0; n && i < p->nfree_consts; i++) {
+        ConstRange *r = &p->free_consts[i];
+        if (r->len < n)
             continue;
-        size_t start = vm->program->free_consts[i].start;
-        vm->program->free_consts[i].start += n;
-        vm->program->free_consts[i].len -= n;
-        if (!vm->program->free_consts[i].len)
-            vm->program->free_consts[i] = vm->program->free_consts[--vm->program->nfree_consts];
+        size_t start = r->start;
+        r->start += n;
+        r->len -= n;
+        if (!r->len)
+            *r = p->free_consts[--p->nfree_consts];
+        memset(p->owned + start, ROOT_SLOT, n);
         return start;
     }
-    size_t start = vm->program->consts.count, slot;
-    for (size_t i = 0; i < n && *ok; i++)
-        *ok = ra_push(&vm->program->consts, V_CLEARED, &slot);
+    size_t start = p->consts.count, slot;
+    if (n && start + n > p->owned_cap)
+        vm_reserve_owners(p, start + n);
+    for (size_t i = 0; i < n; i++)
+        if (!ra_push(&p->consts, V_CLEARED, &slot)) {
+            p->consts.count = start;
+            *ok = false;
+            break;
+        }
     return start;
 }
 
-/* Slots that code which could not be built took: cleared, so that what they held can go, and free. */
+/* An abandoned load or a pair of tracking roots. */
 void vm_consts_release(VM *vm, size_t start, size_t n)
 {
+    Program *p = vm->program;
     for (size_t i = 0; i < n; i++)
-        *ra_at(&vm->program->consts, start + i) = V_CLEARED;
-    if (n)
-        add_free_consts(vm, start, n);
+        *ra_at(&p->consts, start + i) = V_CLEARED;
+    if (n && start + n <= p->owned_cap)
+        free_range(p, start, n);
 }
 
-/* A loaded code object takes over its range. If this fails, the slots stay
-   roots, as before there was any of this. */
-bool vm_track_code(VM *vm, V code)
+/* Called at construction, promotion and image restoration. Never allocates. */
+void vm_track_code(Program *p, const V *code, enum ConstantOwner owner)
 {
-    uint64_t *o = ptr(code);
-    size_t base = o[CODE_CBASE], n = o[CODE_NCONST] + o[CODE_NCODE];
-    if (!n || base + n > vm->program->consts.count)
-        return n == 0;
-    size_t had = vm->program->owned_cap;
-    unsigned char *owned = grow_to(vm->program->owned, &vm->program->owned_cap, base + n, 1, 4096);
-    if (!owned)
-        return false;
-    memset(owned + had, 0, vm->program->owned_cap - had);
-    vm->program->owned = owned;
-    memset(vm->program->owned + base, OWNED, n);
-    return true;
-}
-
-static bool owned_slot(VM *vm, size_t i) { return i < vm->program->owned_cap && vm->program->owned[i]; }
-
-/* Owned by code in the heap, whose collection copies them. */
-static bool heap_slot(VM *vm, size_t i) { return owned_slot(vm, i) && vm->program->owned[i] != PROGRAM; }
-
-/* After an image loads, whose code objects vm_track_code has taken: the
-   runs of cleared slots that no code owns are the ranges freed before it was
-   written. Sealed-call slots always hold a symbol or a procedure. */
-void vm_find_free_consts(VM *vm)
-{
-    for (size_t i = 0; i < vm->program->consts.count;) {
-        size_t j = i;
-        while (j < vm->program->consts.count && !owned_slot(vm, j) && *ra_at(&vm->program->consts, j) == V_CLEARED)
-            j++;
-        if (j > i && !add_free_consts(vm, i, j - i))
-            return;
-        i = j > i ? j : i + 1;
-    }
+    size_t base = code[CODE_CBASE], n = code[CODE_NCONST] + code[CODE_NCODE];
+    size_t end = tracked_slots(p);
+    if (n && base < end && n <= end - base)
+        memset(p->owned + base, owner, n);
 }
 
 /* A run of permanent constants needs neither tracing nor sweeping.
@@ -554,51 +554,46 @@ static size_t skip_permanent(const Program *p, size_t i, size_t end)
     return i;
 }
 
-static int by_start(const void *a, const void *b)
+/* A cleared root means a hole only in an image, once all code has
+   claimed its slots. During a load it could be a construction root. */
+static bool free_slot(Program *p, size_t i, bool image)
 {
-    size_t x = *(const size_t *)a, y = *(const size_t *)b;
-    return (x > y) - (x < y);
+    if (image)
+        return p->owned[i] == ROOT_SLOT && *ra_at(&p->consts, i) == V_CLEARED;
+    return p->owned[i] == OWNED || p->owned[i] == FREE_SLOT;
 }
 
-/* The owned slots of code objects the collection did not reach: cleared,
-   then free, with neighbours merged. One pass in slot order, since a dead
-   code object's range is just owned slots left unreached. */
-static void sweep_code(VM *vm)
+/* After GC, unmarked code joins the holes already free. Keep the
+   chunks for reuse, but drop a free suffix from scans and images. */
+static void sweep_code(Program *p, bool image)
 {
-    size_t freed = 0, n = vm->program->owned_cap < vm->program->consts.count ? vm->program->owned_cap : vm->program->consts.count;
+    size_t n = tracked_slots(p);
+    p->nfree_consts = 0;
     for (size_t i = 0; i < n;) {
-        i = skip_permanent(vm->program, i, n);
+        i = skip_permanent(p, i, n);
         if (i == n)
             break;
-        if (vm->program->owned[i] != OWNED) {
-            if (vm->program->owned[i] == REACHED)
-                vm->program->owned[i] = OWNED;
+        if (!free_slot(p, i, image)) {
+            if (p->owned[i] == REACHED)
+                p->owned[i] = OWNED;
             i++;
             continue;
         }
-        size_t j = i;
-        for (; j < n && vm->program->owned[j] == OWNED; j++) {
-            vm->program->owned[j] = 0;
-            *ra_at(&vm->program->consts, j) = V_CLEARED;
-        }
-        freed += add_free_consts(vm, i, j - i);
-        i = j;
+        size_t start = i;
+        do {
+            if (p->owned[i] == OWNED)
+                *ra_at(&p->consts, i) = V_CLEARED;
+            i++;
+        } while (i < n && free_slot(p, i, image));
+        if (i == p->consts.count && !image) {
+            memset(p->owned + start, ROOT_SLOT, i - start);
+            p->consts.count = start;
+        } else
+            free_range(p, start, i - start);
     }
-    if (!freed)
-        return;
-    qsort(vm->program->free_consts, vm->program->nfree_consts, sizeof *vm->program->free_consts, by_start);
-    size_t m = 0;
-    for (size_t i = 0; i < vm->program->nfree_consts; i++) {
-        if (m && vm->program->free_consts[m - 1].start + vm->program->free_consts[m - 1].len == vm->program->free_consts[i].start)
-            vm->program->free_consts[m - 1].len += vm->program->free_consts[i].len;
-        else
-            vm->program->free_consts[m++] = vm->program->free_consts[i];
-    }
-    /* Keep the chunks for reuse, but stop scanning and saving a free tail. */
-    if (m && vm->program->free_consts[m - 1].start + vm->program->free_consts[m - 1].len == vm->program->consts.count)
-        vm->program->consts.count = vm->program->free_consts[--m].start;
-    vm->program->nfree_consts = m;
 }
+
+void vm_find_free_consts(Program *p) { sweep_code(p, true); }
 
 /* Whether an address is in the heap's used part or in a live large object. */
 bool vm_in_heap(const VM *vm, const void *at)
@@ -749,7 +744,8 @@ static void scan(Copy *c, uint64_t *s)
         if (is_header(w)) {
             scan_values(c, s, w);
             /* A code object's constant slots go with it, when it owns them. */
-            if (hdr_type(w) == T_CODE && heap_slot(c->vm, s[CODE_CBASE]))
+            if (hdr_type(w) == T_CODE && s[CODE_CBASE] < c->vm->program->owned_cap &&
+                c->vm->program->owned[s[CODE_CBASE]] == OWNED)
                 for (size_t i = 0; i < s[CODE_NCONST] + s[CODE_NCODE]; i++) {
                     V *slot = ra_at(&c->vm->program->consts, s[CODE_CBASE] + i);
                     c->vm->program->owned[s[CODE_CBASE] + i] = REACHED;
@@ -947,15 +943,13 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         copy_slot(&c, &vm->foreign_roots[i / FOREIGN_ROOT_CHUNK][i % FOREIGN_ROOT_CHUNK].value);
     /* A slot of shared code may be bound by an isolate meanwhile (jit.c, resolving a call), so it is
        written only if what it holds moved, which a value of the program space never does. */
-    size_t tracked = vm->program->owned_cap;
-    if (tracked > vm->program->consts.count)
-        tracked = vm->program->consts.count;
+    size_t tracked = tracked_slots(vm->program);
     for (size_t i = 0; owner && i < vm->program->consts.count; i++) {
         if (i < tracked)
             i = skip_permanent(vm->program, i, tracked);
         if (i == vm->program->consts.count)
             break;
-        if (!owned_slot(vm, i)) {
+        if (i >= tracked || vm->program->owned[i] == ROOT_SLOT) {
             V *slot = ra_at(&vm->program->consts, i);
             V v = __atomic_load_n(slot, __ATOMIC_RELAXED), moved_to = copy_value(&c, v);
             if (moved_to != v)
@@ -999,7 +993,7 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
     free(c.pending);
     LargeLive large = sweep_large(vm);
     if (owner)
-        sweep_code(vm);
+        sweep_code(vm->program, false);
 
     /* Sweep the file streams: keep those that were copied and are still
        open, and close those that nothing reached. */

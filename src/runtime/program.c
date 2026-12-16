@@ -355,8 +355,7 @@ static size_t materialize(Plan *p, V *base, V *dst, V v)
             V *slot = ra_at(&program->consts, start + i);
             *slot = relocate(p, base, *slot);
         }
-        if (n && start + n <= program->owned_cap)
-            memset(program->owned + start, PROGRAM, n);
+        vm_track_code(program, s, PROGRAM);
     }
     return words;
 }

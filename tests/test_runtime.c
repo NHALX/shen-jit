@@ -289,14 +289,16 @@ static void test_constant_tail(void)
     bool ok;
     CHECK(vm_consts_alloc(vm, 19, &ok) == 0 && ok);
     V code = make_code(vm, V_NIL, V_NIL, 0, 2, 0, 16, 0, V_NIL);
-    CHECK(vm_track_code(vm, code));
-    memset(vm->program->owned, PROGRAM, 16);
+    vm_track_code(vm->program, ptr(code), PROGRAM);
+    CHECK(vm->program->owned[15] == PROGRAM);
     V *root = ra_at(&vm->program->consts, 16);
     *root = make_pair(vm, fix(42), V_NIL);
     s[0] = make_code(vm, V_NIL, V_NIL, 0, 2, 17, 1, 0, V_NIL);
-    CHECK(vm_track_code(vm, s[0]));
+    vm_track_code(vm->program, ptr(s[0]), OWNED);
+    CHECK(vm->program->owned[17] == OWNED);
     code = make_code(vm, V_NIL, V_NIL, 0, 2, 18, 1, 0, V_NIL);
-    CHECK(vm_track_code(vm, code));
+    vm_track_code(vm->program, ptr(code), OWNED);
+    CHECK(vm->program->owned[18] == OWNED);
     CHECK(vm_collect(vm, 0));
     CHECK(vm->program->consts.count == 18);
     CHECK(vm_consts_alloc(vm, 2, &ok) == 18 && ok);
@@ -305,6 +307,34 @@ static void test_constant_tail(void)
     CHECK(vm_collect(vm, 0));
     CHECK(vm->program->consts.count == 17 && !vm->program->nfree_consts);
     CHECK(ra_at(&vm->program->consts, 16) == root && ptr(*root)[0] == fix(42));
+    /* Sealed calls append directly, including into a previously free tail. */
+    size_t slot;
+    CHECK(ra_push(&vm->program->consts, make_pair(vm, fix(7), V_NIL), &slot) && slot == 17);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->program->consts.count == 18 && ptr(*ra_at(&vm->program->consts, slot))[0] == fix(7));
+    vm_destroy(vm);
+}
+
+/* Holes on either side of dead code form one run. Cleared slots still
+   being filled by the loader must survive a GC, including after reuse. */
+static void test_constant_holes(void)
+{
+    VM *vm = vm_create(1024, 64);
+    Program *p = vm->program;
+    bool ok;
+    CHECK(vm_consts_alloc(vm, 7, &ok) == 0 && ok);
+    V code = make_code(vm, V_NIL, V_NIL, 0, 2, 2, 1, 2, V_NIL);
+    vm_track_code(p, ptr(code), OWNED);
+    *ra_at(&p->consts, 3) = fix(42);
+    vm_consts_release(vm, 5, 1);
+    vm_consts_release(vm, 1, 1);
+    CHECK(vm_collect(vm, 0));
+    CHECK(p->consts.count == 7 && p->nfree_consts == 1);
+    CHECK(vm_consts_alloc(vm, 4, &ok) == 1 && ok);
+    CHECK(*ra_at(&p->consts, 3) == V_CLEARED);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm_consts_alloc(vm, 1, &ok) == 5 && ok);
+    CHECK(vm_consts_alloc(vm, 1, &ok) == 7 && ok);
     vm_destroy(vm);
 }
 
@@ -850,8 +880,12 @@ static void test_promotion(void)
     Reader r = {vm, text, text + strlen(text), NULL, false};
     V *s = slots(vm, 3);
     s[0] = s[1] = s[2] = V_NIL;
+    bool ok;
+    size_t gap = vm_consts_alloc(vm, 2, &ok);
+    CHECK(ok);
     s[0] = sj_install(vm, reader_read(&r));
     CHECK(is_proc(s[0]));
+    vm_consts_release(vm, gap, 2);
     s[1] = V_NIL;
     for (int i = 0; i < 2000; i++)
         s[1] = make_pair(vm, fix(i), s[1]);
@@ -890,6 +924,7 @@ static void test_promotion(void)
     CHECK(vm != NULL);
     if (!vm)
         return;
+    CHECK(vm_consts_alloc(vm, 2, &ok) == gap && ok);
     CHECK(vm_collect(vm, 0));
     p = vm->program;
     CHECK(p->owned[inner] == OWNED);
@@ -1018,6 +1053,7 @@ int main(void)
     test_isolate_reservation();
 #endif
     test_constant_tail();
+    test_constant_holes();
     test_long_list();
     test_large_growth();
     test_large_limit();

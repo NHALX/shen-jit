@@ -97,6 +97,8 @@ void jit_sweep_native(struct VM *vm);
 V jit_track(struct VM *vm, V name, V wrapper);
 bool jit_end_tracking(struct VM *vm);
 
+typedef struct { size_t start, len; } ConstRange;
+
 /* The program (docs/design.md, "The builder and isolates"): what every VM running it shares,
    which only the builder changes. A VM is a context of its own: heap, stack, global slots and
    the rest. The program's roots, its cells and constant slots, may point into the heap of one
@@ -120,12 +122,11 @@ typedef struct Program {
     size_t *free_globals;
     size_t nfree_globals, free_globals_cap;
     size_t published_global_top; /* one past the highest number of a published symbol */
-    /* Constant slots owned by code objects (heap.c): owned[i] marks a slot
-       that the collector copies with its code object rather than as a root;
-       free_consts holds the ranges of dead code, for reuse. */
+    /* The tags determine ownership. free_consts indexes reusable runs,
+       rebuilt in slot order by the owning collector. */
     unsigned char *owned;
     size_t owned_cap;
-    struct { size_t start, len; } *free_consts;
+    ConstRange *free_consts;
     size_t nfree_consts, free_consts_cap;
     /* Sealed-call constant slot for each target cell, or SIZE_MAX (loader.c). */
     size_t *sealed_slot;
@@ -414,12 +415,12 @@ bool vm_stack_grow(VM *vm, size_t need_words);
 bool vm_stack_reserve(VM *vm, size_t need_words);
 size_t vm_consts_alloc(VM *vm, size_t n, bool *ok);
 void vm_consts_release(VM *vm, size_t start, size_t n);
-bool vm_track_code(VM *vm, V code);
-/* vm->program->owned: 0 for a root or free slot, OWNED for one in the range of a code object in the
-   heap, REACHED while a collection has copied that code object, and PROGRAM for one of code
-   in the program space, which collections neither scan nor free. */
-enum { OWNED = 1, REACHED = 2, PROGRAM = 3 };
-void vm_find_free_consts(VM *vm);
+/* Untracked slots are roots too. A collection marks the slots of live
+   heap code REACHED, then frees those still OWNED. PROGRAM never moves. */
+enum ConstantOwner { ROOT_SLOT, OWNED, REACHED, PROGRAM, FREE_SLOT };
+void vm_reserve_owners(Program *p, size_t end);
+void vm_track_code(Program *p, const V *code, enum ConstantOwner owner);
+void vm_find_free_consts(Program *p);
 void vm_set_limit(VM *vm, V *mark);
 
 /* objects.c */

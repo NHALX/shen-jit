@@ -501,7 +501,7 @@ static V build_code(Loader *l, V form)
     result = make_code(vm, nth(form, 1), bytes, arity, frame, cbase, nconst, ncode,
                        n == 8 ? nth(form, 7) : V_NIL);
     if (result != V_CLEARED)
-        vm_track_code(vm, result); /* its slots go with it from now on */
+        vm_track_code(vm->program, ptr(result), OWNED); /* its slots go with it from now on */
     if (frame > vm->program->max_frame)
         vm->program->max_frame = frame;
     l->stats->codes++;

@@ -164,8 +164,7 @@ static void restore_raw(VM *vm, uint64_t *o, bool in_prog)
         if (o[CODE_FRAME] > vm->program->max_frame)
             vm->program->max_frame = o[CODE_FRAME];
         /* Code objects take their constant slots again (heap.c), those of the program for good. */
-        if (vm_track_code(vm, tagged(o, TAG_OBJECT)) && in_prog && o[CODE_NCONST] + o[CODE_NCODE])
-            memset(vm->program->owned + o[CODE_CBASE], PROGRAM, o[CODE_NCONST] + o[CODE_NCODE]);
+        vm_track_code(vm->program, o, in_prog ? PROGRAM : OWNED);
         break;
     case T_STREAM: {
         uint64_t kind = o[STREAM_FLAGS] & STREAM_KIND_MASK;
@@ -727,11 +726,12 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     vm_fresh_area(vm);
     vm->program->nglobals = h.global_entries;
 
+    vm_reserve_owners(vm->program, vm->program->consts.count);
     /* The heap first: a promoted copy shares its original's constant slots (program.c), and those
        of the program are its for good. */
     restore_objects(vm, vm->space, h.heap_words, false);
     restore_objects(vm, p->objects, h.program_words, true);
-    vm_find_free_consts(vm);
+    vm_find_free_consts(vm->program);
     fclose(f);
     return vm;
 

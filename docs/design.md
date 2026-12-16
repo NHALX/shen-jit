@@ -163,7 +163,7 @@ captures, inline marks and inline guards. The only guest call allowed is a named
 same function at its own arity. Such a loop also requires the same inline body and no explicit use
 of slot 1, since an old closure could otherwise observe the change of procedure on the next iteration.
 
-On a match the loader returns the temporary constant slots to the free list and shares the installed
+On a match the loader needs no temporary constant slots. It shares the installed
 range, bytecode and any compiled entry. A leaf with a different inline body gets a new code object
 so identity tests still see the new body. The loader always makes a fresh closure. When both closures
 point to the same code object, self jumps and inline guards stay valid. The next change of code still
@@ -590,6 +590,18 @@ that it gets once code names it as a global or it is set. The slots lie after th
 so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2). Function cells and constant slots
 live outside the heap, in root arrays that grow by adding chunks, so none ever moves, and emitted code embeds their addresses and never a
 heap address.
+
+Each constant slot has an ownership tag. A range starts as roots, even while
+the loader is still filling it. The finished code takes ownership. Promotion
+gives the same slots to the program for good. If the tags cannot grow, the
+untracked slots stay roots.
+
+The builder's collector marks the slots of heap code it reaches. It then
+walks the tags in slot order, clearing slots of dead code and indexing
+each run of free slots for reuse. A run at the end drops out of the scan
+and the saved image. A cleared value alone cannot identify a free slot
+during construction. Only when restoring an image, after all code has
+claimed its slots, can the loader treat unclaimed cleared slots as free.
 
 Each native body owns a block of backtrace sites, patches and inlining chains.
 Return addresses index the sites and function cells index the patches. Redefining

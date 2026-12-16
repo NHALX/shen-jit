@@ -254,7 +254,14 @@ computes nothing in them or runs out of them, it is lowered again as usual. A ca
 doubles is no call there. Such a definition's inline form, for callers that keep registers too, may be larger
 than usual, and inlines at any depth where it is sealed and calls only, in tail position, sealed functions made
 before it; one that calls more is inlined two levels deep, and so is one that is a loop, as a loop of the
-caller's. The builder records the next free float
+caller's. When emitting a loop, the lowerer collects recursive calls and names bound in its body.
+It uses both lists twice, first to find parameters passed unchanged and then to find those
+that may step past a fixnum. It reads signed comparisons as `<` or `<=` in the direction
+implied by the branch taken.
+The same rule serves upper and lower bounds and loop narrowing. A failed equality can supply
+a sufficient guard for narrowing but gives no lower bound inside the branch.
+
+The builder records the next free float
 and word registers and the loops' heads with each parameter's place, and the environment binds a variable to
 `[float R]`, `[word W]` or `[bits W]`, a fixnum or a 64-bit word, as well as to a slot or a label. A word leaves
 the registers as 8 new bytes, which is what `lib/word.shen` makes of one. Every read of a float from a slot is checked, so what the types say decides only what is kept in

@@ -10,6 +10,18 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Loop facts and signed comparisons** (2026-12-16, Apple M3 Max, macOS arm64).
+  Against the build with direct native sweeping, ordinary and inlined loops now share the
+  scans for unchanged and stepped parameters within each emission. An inlined loop no longer
+  carries a list of unchanged parameters from normalisation. One table orients signed tests
+  for both bounds and narrowing. One walk through aliases finds either kind of narrowing guard.
+  All 4,674 functions with unchanged KLambda in the change map kept their bytecode.
+  In 32 alternating pairs after warmup, lowering a small recursive fixnum loop 5,001 times
+  took 37.01 → 34.93 ms median including startup. Loading the typed suite took
+  62.97 → 62.02 ms and building the closed typed numeric program 30.22 → 29.20 ms.
+  Across six alternating pairs of the benchmark suite the geometric mean time ratio was
+  0.999 for the 65 rows of at least 2 ms. All 98 results agreed.
+
 - **Wide closure captures** (2026-11-19, macOS arm64). The loader accepts up to 4096 captures using the existing
   bytecode representation and encodes the operands of `closure` and `prim` in one pass. With the raised cap
   in both builds, the median of five alternating runs of 40 installs of a 4096-capture code object went from

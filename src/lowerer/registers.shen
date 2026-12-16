@@ -94,12 +94,14 @@
 
 (define unboxed-ahead
   F Params Body Sealed Kinds Invariants
-  -> (let B (builder F (length Params) Sealed)
+  -> (let N (length Params)
+          B (builder F N Sealed)
           Floats (address-> B 12 0)
           Layout (layout B Kinds 2)
-          Calls (self-calls F (length Params) Body)
-          Kept (kept F Params Body)
-          Env (append (stepped Params Layout Kept [] Calls (binders Body) 1)
+          Calls (self-calls F N Body)
+          Bound (binders Body)
+          Kept (kept-each Params 1 Calls Bound)
+          Env (append (stepped Params Layout Kept [] Calls Bound 1)
                       (layout-env Params Layout))
           Looping (and (cons? Calls) (or (element? F Sealed) (shen-jit.sealed? F) (sealing?)))
           Hoisted (if Looping (hoisted-check Env F Params Kept Body Invariants) [])
@@ -212,55 +214,49 @@
 \\ the same each round: [Lim I N Ls 0], else []. Lim, computed before the loop, is the least of N
 \\ and each L, unsigned, where N is above 0, else 0: where I is below it, none of those tests can
 \\ fail, and the round runs without them (narrowed). Where the test goes round wherever I is at or
-\\ above C, 0 or a constant above it (head-floor), and the branch tests I less C below some L:
+\\ above C, 0 or a constant above it, and the branch tests I less C below some L:
 \\ [Lim I G Ls C], G the greatest fixnum, which keeps Lim natural, so that the round runs without
 \\ those tests where I less C is below Lim, as unsigned words.
 (define narrowing
   Env C Truth Inv Branch
-  -> (let Pair (head-pair [] C Truth)
-          Head (if (cons? Pair) [(hd Pair) 0 (second Pair)] (head-floor [] C Truth))
+  -> (let Head (narrowing-head [] C Truth)
           Ls (if (and (cons? Head) (cons? (word-of Env (hd Head))) (inv-operand? Inv (nth 3 Head)))
                  (at-offset (second Head) (index-checks (hd Head) Inv [] Branch []))
                  [])
        (if (cons? Ls) [(shen-jit.lower.fresh limit) (hd Head) (nth 3 Head) Ls (second Head)] [])))
 
-\\ [I E] where C, through the lets of inlining, holds as Truth says where variable I is below E.
-(define head-pair
-  As [let inlining _ C] Truth -> (head-pair As C Truth)
-  As [let X [var Y] C] Truth -> (head-pair [[X | (alias-root Y As)] | As] C Truth)
-  As [prim Op [[var I] E]] Truth -> [(alias-root I As) (inv-operand As E)]
-      where (or (and Truth (= Op <)) (and (not Truth) (= Op >=)))
-  As [prim Op [E [var I]]] Truth -> [(alias-root I As) (inv-operand As E)]
-      where (or (and Truth (= Op >)) (and (not Truth) (= Op <=)))
-  _ _ _ -> [])
+\\ Orient signed comparisons for loop analysis only. A failed equality can give a
+\\ sufficient guard for narrowing, but proves no ordering for the branch itself.
+(define signed-relation
+  [prim < [A B]] true -> [< A B]
+  [prim > [A B]] true -> [< B A]
+  [prim <= [A B]] true -> [<= A B]
+  [prim >= [A B]] true -> [<= B A]
+  [prim < [A B]] false -> [<= B A]
+  [prim > [A B]] false -> [<= A B]
+  [prim <= [A B]] false -> [< B A]
+  [prim >= [A B]] false -> [< A B]
+  [prim = [A B]] false -> [different A B]
+  _ _ -> [])
 
-\\ [I K G] where C, through the lets of inlining, holds as Truth says wherever variable I is at or
-\\ above K, not negative, the least such: where I is at or above the constant E, or above it or not
-\\ equal to it, E + 1, or 0 where that is negative; none where I is above the greatest fixnum, G.
-(define head-floor
-  As [let inlining _ C] Truth -> (head-floor As C Truth)
-  As [let X [var Y] C] Truth -> (head-floor [[X | (alias-root Y As)] | As] C Truth)
-  As [prim Op [[var I] [const E]]] Truth -> (floor-at As I E (floor-past Op Truth))
-  As [prim Op [[const E] [var I]]] Truth -> (floor-at As I E (floor-past (mirrored Op) Truth))
-  _ _ _ -> [])
+\\ Through the lets of inlining, find [I K Limit] for narrowing. Either I is below
+\\ Limit, or every I at or above the nonnegative K takes this branch.
+(define narrowing-head
+  As [let inlining _ C] Truth -> (narrowing-head As C Truth)
+  As [let X [var Y] C] Truth -> (narrowing-head [[X | (alias-root Y As)] | As] C Truth)
+  As C Truth -> (narrowing-relation As (signed-relation C Truth)))
 
-\\ What I being Op of E as Truth says gives past E: 0 where it gives I at or above E, 1 where above or
-\\ not equal, else none.
-(define floor-past
-  Op Truth -> 0 where (or (and Truth (= Op >=)) (and (not Truth) (= Op <)))
-  Op Truth -> 1 where (or (and Truth (= Op >)) (and (not Truth) (= Op <=)) (and (not Truth) (= Op =)))
-  _ _ -> none)
-
-(define mirrored
-  < -> >
-  > -> <
-  <= -> >=
-  >= -> <=
-  Op -> Op)
+(define narrowing-relation
+  As [< [var I] E] -> [(alias-root I As) 0 (inv-operand As E)]
+  As [< [const E] [var I]] -> (floor-at As I E 1)
+  As [<= [const E] [var I]] -> (floor-at As I E 0)
+  As [different [var I] [const E]] -> (floor-at As I E 1)
+  As [different [const E] [var I]] -> (floor-at As I E 1)
+  _ _ -> [])
 
 (define floor-at
   As I E D -> [(alias-root I As) (if (> (+ E D) 0) (+ E D) 0) [const 2305843009213693951]]
-      where (and (number? D) (integer? E) (shen-jit.fixnum? E) (or (= D 0) (< E 2305843009213693951)))
+      where (and (integer? E) (shen-jit.fixnum? E) (or (= D 0) (< E 2305843009213693951)))
   _ _ _ _ -> [])
 
 \\ The Ls of Found, each [C L], whose C is Off.
@@ -1458,15 +1454,18 @@
 \\ already there; then comes the loop's head, and the body, whose calls of the loop's function
 \\ in tail position go back to it (again), and whose other tail positions go to Target.
 (define inlined-loop
-  B Env [F Kinds _ Params Kept] Body Target Top
+  B Env [F Kinds _ Params] Body Target Top
   -> (mark B F
-       (freeze (let Placed (place B Env Params Kinds Kept (goes-round-in? F (length Params) Body) Body Top [])
+       (freeze (let N (length Params)
+                    Calls (self-calls F N Body)
+                    Bound (binders Body)
+                    Kept (kept-each Params 1 Calls Bound)
+                    Placed (place B Env Params Kinds Kept (goes-round-in? F N Body) Body Top [])
                     Layout (hd Placed)
                     L (new-label B)
                     Head (emit B [loop L])
                     Starts (map (/. P (not (exact? Env [var P]))) Params)
-                    Stepped (stepped Params Layout Kept Starts (self-calls F (length Params) Body)
-                                     (binders Body) 1)
+                    Stepped (stepped Params Layout Kept Starts Calls Bound 1)
                     Within (append Stepped (layout-env Params Layout) Env)
                     Loops (<-address B 13)
                     In (address-> B 13 [[L Layout Params F (head-tested Within Body Layout)] | Loops])
@@ -1862,9 +1861,9 @@
 \\ A loop inlined: the arguments go to fresh variables and the parameters to those, as for any
 \\ body, and the body, normalised in its own scope with its calls of F left as calls, goes under
 \\ [let shen-jit.lower.loop [const Info] Body], which the emitter makes a loop of the caller's
-\\ (inlined-loop). Info is [F Kinds Result Params Kept]: where each parameter goes, as in F's own
-\\ code; what the loop gives, float, word or slot; and, for each parameter, whether F's calls of
-\\ itself pass it on as it is. A number argument stays an argument, as the loop changes it. A
+\\ (inlined-loop). Info is [F Kinds Result Params], giving the layout and result kind.
+\\ The emitter finds which parameters pass unchanged when it analyses the body for steps.
+\\ A number argument stays an argument, as the loop changes it. A
 \\ parameter that the loop passes on as it is, given true or false here, is that constant in the
 \\ body before it is normalised, so that a test of it goes, in this loop and in loops inlined into
 \\ it, rather than reading it each round.
@@ -1874,7 +1873,7 @@
           Normal (inlined-norm F Params (fix-kl F N (fixed-flags F N Params Args 1 Body) Body))
           Fresh (map (/. P (shen-jit.lower.fresh arg)) Params)
           Result (result-kind (exits F (kinds-env Params Kinds) Normal))
-          Info [F Kinds Result Params (kept F Params Normal)]
+          Info [F Kinds Result Params]
        (lets Fresh Args
                             (lets Params (map (/. X [var X]) Fresh)
                                                  [let shen-jit.lower.loop [const Info] Normal]))))
@@ -1950,10 +1949,6 @@
 
 \\ For each parameter, whether every call of F in X passes it on as it is: [var P] in its place,
 \\ with P bound nowhere in X.
-(define kept
-  F Params X -> (kept-each Params 1 (self-calls F (length Params) X)
-                                          (binders X)))
-
 (define kept-each
   [] _ _ _ -> []
   [P | Ps] N Calls Bound -> [(and (not (element? P Bound)) (passed? [var P] N Calls))
@@ -2011,14 +2006,6 @@
   Env C Truth -> (let T (tested Env C) (lowest-in (hd T) (tl T) Truth)))
 
 (define lowest-in
-  Env [prim Op [P E]] Truth -> (lowest-of Env P E 1)
-      where (or (and Truth (= Op >)) (and (not Truth) (= Op <=)))
-  Env [prim Op [E P]] Truth -> (lowest-of Env P E 1)
-      where (or (and Truth (= Op <)) (and (not Truth) (= Op >=)))
-  Env [prim Op [P E]] Truth -> (lowest-of Env P E 0)
-      where (or (and Truth (= Op >=)) (and (not Truth) (= Op <)))
-  Env [prim Op [E P]] Truth -> (lowest-of Env P E 0)
-      where (or (and Truth (= Op <=)) (and (not Truth) (= Op >)))
   \\ P less C below a natural E as unsigned words, as in a narrowed round, finds P at or above C.
   Env [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
                                           [prim shen-jit.word-op [[const wof] E [const _]]]]] true
@@ -2027,7 +2014,12 @@
                                                                              [prim shen-jit.word-op [[const wof] [const C] [const _]]]]]
                                           [prim shen-jit.word-op [[const wof] E [const _]]]]] true
   -> (lowest-of Env P [const C] 0) where (known? natural Env E)
-  _ _ _ -> [])
+  Env C Truth -> (lowest-relation Env (signed-relation C Truth)))
+
+(define lowest-relation
+  Env [< E P] -> (lowest-of Env P E 1)
+  Env [<= E P] -> (lowest-of Env P E 0)
+  _ _ -> [])
 
 (define lowest-of
   Env [var P] [const E] D -> (let Ws (word-of Env P)
@@ -2077,15 +2069,15 @@
   Env C -> [Env | C])
 
 (define below-in
-  Env [prim Op [P E]] Truth -> (below-of Env P E)
-      where (or (and Truth (= Op <)) (and (not Truth) (= Op >=)))
-  Env [prim Op [E P]] Truth -> (below-of Env P E)
-      where (or (and Truth (= Op >)) (and (not Truth) (= Op <=)))
   \\ Below as unsigned words, where E is not negative (natural), as a narrowed loop's limit is not.
   Env [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
                                           [prim shen-jit.word-op [[const wof] E [const _]]]]] true
   -> (below-of Env P E) where (known? natural Env E)
-  _ _ _ -> none)
+  Env C Truth -> (below-relation Env (signed-relation C Truth)))
+
+(define below-relation
+  Env [< P E] -> (below-of Env P E)
+  _ _ -> none)
 
 (define below-of
   Env [var P] E -> (let Ws (word-of Env P)

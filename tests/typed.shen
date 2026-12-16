@@ -11,6 +11,27 @@
                            (do (output "FAIL ~A: expected ~S, got ~S~%" Name Expected Got)
                                (set typed.failed (+ 1 (value typed.failed))))))
 
+\\ A guard sufficient for a narrowed round need not hold throughout the branch.
+(define typed.loop-case
+  Env [C Truth | Expected]
+  -> (let Got [(shen-jit.lower.below Env C Truth) (shen-jit.lower.lowest Env C Truth)
+               (shen-jit.lower.narrowing-head [] C Truth)]
+       (typed.check [loop C Truth] Expected Got)))
+
+(let Env [[i word 1]]
+     Max 2305843009213693951
+     I [var i]
+     K [const 3]
+  (map (/. Test (typed.loop-case Env Test))
+       [[[prim < [I K]] true 1 [] [i 0 K]]
+        [[prim <= [K I]] false 1 [] [i 0 K]]
+        [[prim > [I K]] true none [1 4] [i 4 [const Max]]]
+        [[prim < [I K]] false none [1 3] [i 3 [const Max]]]
+        [[prim = [K I]] false none [] [i 4 [const Max]]]
+        [[prim = [I [const Max]]] false none [] []]
+        [[prim >= [I [const -1]]] true none [1 -1] [i 0 [const Max]]]
+        [[let shen-jit.lower.inlining [const f] [let j I [prim > [K [var j]]]]] true 1 [] [i 0 K]]]))
+
 \\ Empty-context datatype search must pass through bindings, retries and cuts.
 (defprolog typed.first-choice [first] _ <--;)
 (defprolog typed.next-choice [second] _ <--;)

@@ -10,6 +10,22 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Rejected keeping a field plan for register exhaustion** (2026-12-16,
+  Apple M3 Max, macOS arm64, against the build that skips terminal call
+  scans). When hoisted arithmetic or
+  a narrowed bound leaves too few registers, the lowerer starts again with
+  both disabled. In the span-many pressure test, repeating the analysis and
+  field plan took 115 of the retry's 186 µs and allocated 48 of its 114 KiB.
+  Tried keeping the field-only body and parameter environment and emitting
+  them with a fresh builder and the same parameter layout. Over 32 alternating
+  pairs, lowering span-many took 26% less time and allocated 259 KiB instead
+  of 307 KiB. Bytecode agreed for 72 buffer and control cases and 72 generated
+  loops, including 16 that recovered a register loop and 28 that went on to
+  box. None of 1,512 typed library or 41 numeric and tracer definitions retried.
+  Keeping two bodies added about 80 bytes per successful lowering with optional
+  computations and six source lines. It also required the new layout to agree
+  with the saved environment. Keep rebuilding on the rare failure.
+
 - **Rejected combining guard removal and field substitution** (2026-12-16,
   Apple M3 Max, macOS arm64, against the build that skips the last operand's
   call scan). Tried both rewrites in one walk. A returning call in a removed

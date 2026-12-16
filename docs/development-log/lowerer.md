@@ -10,6 +10,31 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Stop scanning the last operand for calls** (2026-12-16, Apple M3 Max,
+  macOS arm64, against the build that collects bounds on the exact index).
+  The pre-call walk matches replacements directly. An unmatched operation
+  still visits its arguments, but the last has no sibling to protect. A call
+  there still stops the enclosing walk where something follows. Constants
+  and closures pass through unchanged. The lowerer lost 24 stage 0 instructions.
+  - In an instrumented load of 72 targeted definitions and their dependencies,
+    the old dispatch found 223 replacements in 11,116 attempts. The three
+    walks visited 14,474 expressions in both builds. Skipping terminal scans
+    cut visits inside `calls?`, including list tails, from 315,948 to 207,120.
+    Of 48 loop plans only the register pressure case `span-many` retried.
+    Lowering 1,512 typed library and 41 numeric and tracer definitions again
+    reached planning 82 times without a retry.
+  - Over 32 rounds in rotating order the ten targeted cases with a guard took
+    2.5–10.6% less time to lower and about 0.2–0.6% less heap per lowering
+    (peak heap after 301 versus one without collection). The seven buffer
+    execution timings moved by −0.35% to +0.44%. All 72 definitions kept their
+    bytecode. Across six alternating pairs, the 65 benchmark rows of at least
+    2 ms took 0.999 times as long.
+  - **Tried separately:** returning a call flag with each rewrite cut another
+    9% off lowering the ascending sum and 25% off the retry. The buffer
+    register suite took 2.9% less time over 30 pairs. Typed loading, closed
+    numeric builds and loading HTTP and IPv4 showed no consistent gain.
+    Kept the simpler walk. The flag cost 106 extra stage 0 instructions
+    and up to 17.5 KiB more per lowering, including one extra cons per result.
 - **Collect bounds for the loop head's index** (2026-12-16, Apple M3 Max, macOS
   arm64, against the build that finishes the loop body during planning). The
   lowerer used to collect offset and bound pairs, filter by offset, then discard

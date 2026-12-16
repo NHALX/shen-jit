@@ -11,6 +11,28 @@
                            (do (output "FAIL ~A: expected ~S, got ~S~%" Name Expected Got)
                                (set typed.failed (+ 1 (value typed.failed))))))
 
+\\ A failed match on the outer operation still visits its operands. A call in
+\\ the last operand blocks later substitutions in the enclosing expression.
+(define typed.replace-invariant
+  X -> (tl (shen-jit.lower.before-call shen-jit.lower.inv p [] [[z - [var a] [var b]]] X)))
+
+(let D [prim - [[var a] [var b]]]
+     Z [var z]
+     Call [call f []]
+     Last [prim + [[const 1] Call]]
+  (do (typed.check "opaque forms" [do [const D] [lambda x D]]
+        (typed.replace-invariant [do [const D] [lambda x D]]))
+      (typed.check "nested invariant" [prim + [[var x] Z]]
+        (typed.replace-invariant [prim + [[var x] D]]))
+      (typed.check "last operand calls" [do Last D]
+        (typed.replace-invariant [do Last D]))
+      (typed.check "one branch calls" [do [if [var c] Call Z] D]
+        (typed.replace-invariant [do [if [var c] Call D] D]))
+      (typed.check "condition calls" [if Call D D]
+        (typed.replace-invariant [if Call D D]))
+      (typed.check "call in an error message" [do [if [var c] [prim simple-error [Call]] Z] Z]
+        (typed.replace-invariant [do [if [var c] [prim simple-error [Call]] D] D]))))
+
 \\ A guard sufficient for a narrowed round need not hold throughout the branch.
 (define typed.loop-case
   Env [C Truth | Expected]

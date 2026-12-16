@@ -276,6 +276,14 @@ arithmetic by one. Narrowing can still use the known invariant names
 when the budget is exhausted. If emission runs out of registers, the lowerer tries
 again without invariant arithmetic or narrowing, keeping eligible guards and fields.
 
+The lowerer uses the same walk to remove a guard, replace field reads and
+substitute invariant arithmetic. If an operation has no replacement, its
+operands can still have one. A call can invalidate what the guard established,
+so the walk leaves later expressions alone. It checks an argument for calls
+only when another argument follows. The enclosing expression still checks the
+whole argument list if it has a continuation. Calls that construct the message
+of `simple-error` cannot reach that continuation.
+
 The entry plan reserves one slot for each hoisted field that has no word register.
 For narrowing, the head supplies the index to prove, either I or I minus a fixed C.
 The lowerer collects distinct invariant bounds on that exact index from checks whose

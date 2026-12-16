@@ -360,19 +360,12 @@
   _ _ _ -> false)
 
 \\ Walk X before any call (stopping at loops, closures, and anything after a call), tracking
-\\ alias roots of P in As and threading State through hoist-step:
+\\ alias roots of P in As. Return [State | Expression], applying these rules before descending:
 \\   check: replaces each check of P by G (the one hoisted before the loop) with its argument.
 \\   field: collects each [X Op I] field read of P once in State and replaces it with [var X].
 \\   inv: replaces each hoisted invariant word op in State with its variable.
 (define before-call
-  _ _ _ State [const K] -> [State | [const K]]
   _ _ _ State [let shen-jit.lower.loop Info Body] -> [State | [let shen-jit.lower.loop Info Body]]
-  _ _ _ State [lambda X Body] -> [State | [lambda X Body]]
-  Mode P As State X
-  -> (let Hit (hoist-step Mode P As State X)
-       (if (cons? Hit) Hit (before-call-step Mode P As State X))))
-
-(define hoist-step
   check P As G [let _ [var Y] [let inlining [const G] _]] -> [G | [var Y]]
       where (= (alias-root Y As) P)
   field P As Fields [prim Op [[var Y] [const I]]]
@@ -382,15 +375,12 @@
            (let X (shen-jit.lower.fresh field)
              [[[X Op I] | Fields] | [var X]])))
       where (and (element? Op [shen-jit.field shen-jit.field-word]) (= (alias-root Y As) P))
-  inv _ As Invs [prim Op [A B]]
+  inv P As Invs [prim Op [A B]]
   -> (let A1 (inv-operand As A)
           B1 (inv-operand As B)
           Found (if (and (cons? A1) (cons? B1)) (replacement Op A1 B1 Invs) [])
-       (if (cons? Found) [Invs | Found] []))
+       (if (cons? Found) [Invs | Found] (before-args inv P As Invs prim Op [A B])))
       where (inv-op? Op)
-  _ _ _ _ _ -> [])
-
-(define before-call-step
   Mode P As State [let X [var Y] Body]
   -> (let R (before-call Mode P [[X | (alias-root Y As)] | As] State Body)
        [(hd R) | [let X [var Y] (tl R)]])
@@ -415,16 +405,20 @@
        [(hd RP) | [Op | (tl RP)]])
       where (element? Op [do and or])
   Mode P As State [Op F Args]
-  -> (let RA (before-call-in Mode P As State Args)
-       [(hd RA) | [Op F (tl RA)]])
-      where (element? Op [prim call])
+  -> (before-args Mode P As State Op F Args) where (element? Op [prim call])
+  \\ Constants, variables, closures and all other opaque forms pass through.
   _ _ _ State X -> [State | X])
+
+(define before-args
+  Mode P As State Op F Args
+  -> (let RA (before-call-in Mode P As State Args)
+       [(hd RA) | [Op F (tl RA)]]))
 
 (define before-call-in
   _ _ _ State [] -> [State | []]
   Mode P As State [X | Xs]
   -> (let RX (before-call Mode P As State X)
-       (if (calls? X)
+       (if (or (empty? Xs) (calls? X))
            [(hd RX) | [(tl RX) | Xs]]
            (let RMore (before-call-in Mode P As (hd RX) Xs)
              [(hd RMore) | [(tl RX) | (tl RMore)]]))))

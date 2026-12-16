@@ -3831,7 +3831,6 @@ static void emit_fused(Emit *e, const uint32_t *p, uint32_t label)
 static bool reads_slot(const uint32_t *p, uint32_t s)
 {
     switch (p[0]) {
-    case OP_MOVE: return p[2] == s;
     case OP_CAPTURE: return s == 1;
     case OP_CLOSURE:
     case OP_PRIM:
@@ -3841,33 +3840,23 @@ static bool reads_slot(const uint32_t *p, uint32_t s)
             if (p[4 + i] == s)
                 return true;
         return false;
-    case OP_JUMP_IF_FALSE:
-    case OP_JUMP_UNLESS_ENTRY:
-    case OP_RETURN: return p[1] == s;
     case OP_CALL:
     case OP_CALL_SEALED: return s >= p[2] + 2 && s < p[2] + 2 + p[4];
     case OP_CALL_VALUE: return s >= p[2] + 1 && s < p[2] + 2 + p[3];
     case OP_TAIL_CALL:
     case OP_TAIL_CALL_SEALED: return s >= p[1] + 2 && s < p[1] + 2 + p[3];
     case OP_TAIL_CALL_VALUE: return s >= p[1] + 1 && s < p[1] + 2 + p[2];
-    default: {
-        const char *kinds = raw_kinds(p[0]);
-        for (size_t i = 0; kinds && kinds[i]; i++)
-            if (kinds[i] == 'o' && p[1 + i] == s)
-                return true;
-        return false;
     }
-    }
+    const char *roles = op_info[p[0]].roles;
+    for (size_t i = 0; roles[i]; i++)
+        if ((roles[i] == 's' || roles[i] == 'o') && p[1 + i] == s)
+            return true;
+    return false;
 }
 
 static bool writes_slot(const uint32_t *p, uint32_t s)
 {
-    switch (p[0]) {
-    case OP_MOVE: case OP_CONST: case OP_CAPTURE: case OP_CLOSURE: case OP_PRIM:
-    case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE: case OP_EXCEPTION: case OP_FLOAT_BOX: case OP_WORD_BOX:
-        return p[1] == s;
-    default: return false;
-    }
+    return op_info[p[0]].roles[0] == 'd' && p[1] == s;
 }
 
 /* Whether slot s is written before it is read on every path from the two
@@ -3895,22 +3884,11 @@ static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
         if (reads_slot(p, s))
             dead = false;
         else if (!writes_slot(p, s)) {
-            size_t next = i + insn_length(p);
-            switch (p[0]) {
-            case OP_RETURN: case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED: case OP_TAIL_CALL_VALUE:
-                break;
-            case OP_JUMP: case OP_AGAIN: todo[ntodo++] = label_pos[p[1]]; break;
-            case OP_JUMP_IF_FALSE: case OP_ENTRY:
-                todo[ntodo++] = next;
-                todo[ntodo++] = label_pos[p[2]];
-                break;
-            case OP_JUMP_UNLESS_ENTRY: todo[ntodo++] = next; todo[ntodo++] = label_pos[p[3]]; break;
-            case OP_PUSH_HANDLER: todo[ntodo++] = next; todo[ntodo++] = label_pos[p[1]]; break;
-            default:
-                todo[ntodo++] = next;
-                if (raw_kinds(p[0]) && strchr(raw_kinds(p[0]), 'l'))
-                    todo[ntodo++] = label_pos[p[3]];
-            }
+            const OpInfo *info = &op_info[p[0]];
+            if (info->flow & FLOW_NEXT)
+                todo[ntodo++] = i + insn_length(p);
+            if (info->flow & FLOW_JUMP)
+                todo[ntodo++] = label_pos[p[info->fixed]];
             if (ntodo > n)
                 dead = false; /* the stack is full, so assume the worst */
         }
@@ -4679,19 +4657,12 @@ static void *compile_code(VM *vm, V code)
                 e.pairs &= ~(UINT64_C(1) << p[1]);
                 e.lengths[p[1]] = 0;
             }
-        } else if (!keeps_cache(p)) { /* register code writes a slot only where it boxes */
-            if (p[1] < 64 && writes_slot(p, p[1])) {
-                e.pairs &= ~(UINT64_C(1) << p[1]);
-                e.lengths[p[1]] = 0;
-            }
-        } else if (p[0] != OP_JUMP_IF_FALSE && p[0] != OP_POP_HANDLER && p[0] != OP_ENTRY &&
-                   p[0] != OP_JUMP_UNLESS_ENTRY && p[0] != OP_INLINE && p[1] < 64 &&
-                   !(p[0] == OP_PRIM && i != (size_t)(p - words))) {
+        } else if (op_info[p[0]].roles[0] == 'd' && p[1] < 64 && p[0] != OP_PRIM) {
+            /* A fused primitive leaves its destination alone. */
             e.pairs &= ~(UINT64_C(1) << p[1]);
             e.lengths[p[1]] = 0;
         }
-        falls = !(p[0] == OP_RETURN || p[0] == OP_JUMP || p[0] == OP_AGAIN || p[0] == OP_TAIL_CALL ||
-                  p[0] == OP_TAIL_CALL_SEALED || p[0] == OP_TAIL_CALL_VALUE);
+        falls = op_info[p[0]].flow & FLOW_NEXT;
         /* A restart after a collection runs the instruction again from the
            state before it; going back after a slow path continues from the
            state after it. Other slow paths raise, or come before a call. */

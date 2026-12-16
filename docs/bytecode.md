@@ -11,8 +11,20 @@ C encodes each instruction as 32-bit words: the opcode, then its operands
 (`ops.h`). A code object keeps them packed (`bytecode_pack`): each word
 rotated left by one bit, so that the constant-operand flag (bit 31) becomes
 bit 0, then written as a variable-length integer, seven bits per byte. Nearly
-every word takes one byte. The JIT unpacks a function's words when it
-compiles it, which is the only time they are read.
+every word takes one byte. The JIT unpacks the words when it compiles a
+function. A closed build also reads them to find dependencies and renumber
+references to function cells and sealed-call slots.
+
+Each row of `SJ_OPCODES` in `src/runtime/ops.h` gives the name, fixed
+operand count, operand roles and local control flow. A frame destination
+comes first and a branch target comes last. The loader checks the operands
+and targets, the JIT uses the same roles and successors to check when a
+slot is dead, and the closed builder relocates the absolute references.
+Calls also read a window of slots, and `capture` reads the procedure in
+slot 1. The counted operands of `prim` and `closure` follow their fixed
+operands. For `float-load` and `float-store` the row describes just the
+register in the encoding, followed by the same layout as a primitive call
+so the error path can use it directly.
 
 ## Frames
 

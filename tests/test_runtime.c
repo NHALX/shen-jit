@@ -802,12 +802,22 @@ static void test_op_info(void)
         const OpInfo *info = &op_info[op];
         const char *roles = info->roles;
         CHECK(info->fixed < sizeof info->roles);
+        CHECK(roles[sizeof info->roles - 1] == 0);
+        if (info->fixed >= sizeof info->roles || roles[sizeof info->roles - 1])
+            continue;
         if (op == OP_FLOAT_LOAD || op == OP_FLOAT_STORE)
             CHECK(info->fixed == 3 && !strcmp(roles, "r"));
         else
             CHECK(strlen(roles) == info->fixed);
         CHECK(strspn(roles, "dsoakcipnfFuLlhbrwWvV") == strlen(roles));
-        CHECK(!strchr(roles, 'd') || strchr(roles, 'd') == roles);
+        CHECK(!strchr(roles, 'd') || strrchr(roles, 'd') == roles);
+        const char *target = strpbrk(roles, "lb");
+        CHECK(!!target == !!(info->flow & FLOW_JUMP));
+        if (target)
+            CHECK(target == roles + info->fixed - 1);
+        bool stops = op == OP_JUMP || op == OP_AGAIN || op == OP_RETURN ||
+                     op == OP_TAIL_CALL || op == OP_TAIL_CALL_SEALED || op == OP_TAIL_CALL_VALUE;
+        CHECK(!!(info->flow & FLOW_NEXT) == !stops);
     }
     /* Absolute references are renumbered when closing a program. */
     CHECK(!strcmp(op_info[OP_INLINE].roles, "fu"));
@@ -859,6 +869,11 @@ static void test_loader(void)
         "[defun f [code f 0 4 [] [[label 0] [label 0] [return 2]] []]]",
         "[defun f [code f 0 4 [] [[move 2 2]] []]]",
         "[defun f [code f 0 4 [] [[push-handler 9] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[word-unless< 0 1 9] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[jump-unless-entry 2 1 9] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[label 0] [again 0]] []]]",
+        "[defun f [code f 0 4 [] [[again 0] [loop 0] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[label 0] [jump-if-false 2 0]] []]]",
         "[defun f [code f 0 4 [] [[return [const 0]]] []]]",
         "[defun f [code f 0 4 [a] [[return [const 1]]] []]]",
     };

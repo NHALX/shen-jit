@@ -6,7 +6,7 @@
 
 #include "vm.h"
 
-/* X(opcode, name, fixed symbolic operand count, roles in encoded order).
+/* X(opcode, name, fixed symbolic operand count, roles in encoded order, flow).
    d destination slot (always first), s source slot, o slot or constant, a call window,
    k relative constant, c nested code, i capture, p primitive, n argument count, u inline span,
    f absolute function cell, F absolute sealed-call slot, L label definition, l label target,
@@ -14,126 +14,126 @@
    constant, V vector source. The register instructions start at OP_LOOP.
    For float-load/store only the register is described. Their remaining words use the
    primitive layout, with the same counted operand list as prim and closure. */
-#define SJ_OPCODES(X)                         \
-    X(OP_MOVE,                 "move",                 2, "ds")             \
-    X(OP_CONST,                "const",                2, "dk")             \
-    X(OP_CAPTURE,              "capture",              2, "di")             \
-    X(OP_CLOSURE,              "closure",              2, "dc")             \
-    X(OP_PRIM,                 "prim",                 2, "dp")             \
-    X(OP_LABEL,                "label",                1, "L")              \
-    X(OP_JUMP,                 "jump",                 1, "l")              \
-    X(OP_JUMP_IF_FALSE,        "jump-if-false",        2, "ol")             \
-    X(OP_CALL,                 "call",                 4, "dafn")           \
-    X(OP_CALL_SEALED,          "call-sealed",          4, "daFn")           \
-    X(OP_CALL_VALUE,           "call-value",           3, "dan")            \
-    X(OP_TAIL_CALL,            "tail-call",            3, "afn")            \
-    X(OP_TAIL_CALL_SEALED,     "tail-call-sealed",     3, "aFn")            \
-    X(OP_TAIL_CALL_VALUE,      "tail-call-value",      2, "an")             \
-    X(OP_RETURN,               "return",               1, "o")              \
-    X(OP_PUSH_HANDLER,         "push-handler",         1, "l")              \
-    X(OP_POP_HANDLER,          "pop-handler",          0, "")               \
-    X(OP_EXCEPTION,            "exception",            1, "d")              \
-    X(OP_ENTRY,                "entry",                2, "nl")             \
-    X(OP_JUMP_UNLESS_ENTRY,    "jump-unless-entry",    3, "snl")            \
-    X(OP_INLINE,               "inline",               2, "fu")             \
-    X(OP_LOOP,                 "loop",                 1, "h")              \
-    X(OP_AGAIN,                "again",                1, "b")              \
-    X(OP_FLOAT_NUMBER,         "float-number",         2, "ro")             \
-    X(OP_FLOAT_BOX,            "float-box",            2, "dr")             \
-    X(OP_FLOAT_MOVE,           "float-move",           2, "rr")             \
-    X(OP_FLOAT_NEG,            "float-neg",            2, "rr")             \
-    X(OP_FLOAT_ABS,            "float-abs",            2, "rr")             \
-    X(OP_FLOAT_SQRT,           "float-sqrt",           2, "rr")             \
-    X(OP_FLOAT_ADD,            "float+",               3, "rrr")            \
-    X(OP_FLOAT_SUB,            "float-",               3, "rrr")            \
-    X(OP_FLOAT_MUL,            "float*",               3, "rrr")            \
-    X(OP_FLOAT_DIV,            "float/",               3, "rrr")            \
-    X(OP_FLOAT_UNLESS_LT,      "float-unless<",        3, "rrl")            \
-    X(OP_FLOAT_UNLESS_GT,      "float-unless>",        3, "rrl")            \
-    X(OP_FLOAT_UNLESS_LE,      "float-unless<=",       3, "rrl")            \
-    X(OP_FLOAT_UNLESS_GE,      "float-unless>=",       3, "rrl")            \
-    X(OP_FLOAT_UNLESS_EQ,      "float-unless=",        3, "rrl")            \
-    X(OP_FLOAT_LOAD,           "float-load",           3, "r")              \
-    X(OP_FLOAT_STORE,          "float-store",          3, "r")              \
-    X(OP_FLOAT_LOAD_AT,        "float-load-at",        3, "roW")            \
-    X(OP_FLOAT_STORE_AT,       "float-store-at",       3, "oWr")            \
-    X(OP_FLOAT_FROM_WORD,      "float-from-word",      2, "rW")             \
-    X(OP_WORD_FROM_FLOAT,      "word-from-float",      2, "wr")             \
-    X(OP_WORD_NUMBER,          "word-number",          2, "wo")             \
-    X(OP_WORD_BOX,             "word-box",             2, "dW")             \
-    X(OP_WORD_MOVE,            "word-move",            2, "wW")             \
-    X(OP_WORD_ADD,             "word+",                3, "wWW")            \
-    X(OP_WORD_SUB,             "word-",                3, "wWW")            \
-    X(OP_WORD_MUL,             "word*",                3, "wWW")            \
-    X(OP_WORD_AND,             "word-and",             3, "wWW")            \
-    X(OP_WORD_OR,              "word-or",              3, "wWW")            \
-    X(OP_WORD_XOR,             "word-xor",             3, "wWW")            \
-    X(OP_WORD_SHL,             "word-shl",             3, "wWW")            \
-    X(OP_WORD_SHR,             "word-shr",             3, "wWW")            \
-    X(OP_WORD_SAR,             "word-sar",             3, "wWW")            \
-    X(OP_WORD_ROTL,            "word-rotl",            3, "wWW")            \
-    X(OP_WORD_ROTR,            "word-rotr",            3, "wWW")            \
-    X(OP_WORD_UNLESS_LT,       "word-unless<",         3, "WWl")            \
-    X(OP_WORD_UNLESS_GT,       "word-unless>",         3, "WWl")            \
-    X(OP_WORD_UNLESS_LE,       "word-unless<=",        3, "WWl")            \
-    X(OP_WORD_UNLESS_GE,       "word-unless>=",        3, "WWl")            \
-    X(OP_WORD_UNLESS_EQ,       "word-unless=",         3, "WWl")            \
-    X(OP_WORD_UNLESS_ULT,      "word-unless-u<",       3, "WWl")            \
-    X(OP_WORD_UNLESS_UGT,      "word-unless-u>",       3, "WWl")            \
-    X(OP_WORD_UNLESS_ULE,      "word-unless-u<=",      3, "WWl")            \
-    X(OP_WORD_UNLESS_UGE,      "word-unless-u>=",      3, "WWl")            \
-    X(OP_WORD_LOAD8,           "word-load8",           3, "woW")            \
-    X(OP_WORD_LOAD16,          "word-load16",          3, "woW")            \
-    X(OP_WORD_LOAD32,          "word-load32",          3, "woW")            \
-    X(OP_WORD_LOAD_S32,        "word-load-s32",        3, "woW")            \
-    X(OP_WORD_LOAD64,          "word-load64",          3, "woW")            \
-    X(OP_WORD_STORE8,          "word-store8",          3, "oWW")            \
-    X(OP_WORD_STORE16,         "word-store16",         3, "oWW")            \
-    X(OP_WORD_STORE32,         "word-store32",         3, "oWW")            \
-    X(OP_WORD_STORE64,         "word-store64",         3, "oWW")            \
-    X(OP_FIX_ADD,              "fix+",                 3, "wWW")            \
-    X(OP_FIX_SUB,              "fix-",                 3, "wWW")            \
-    X(OP_FIX_MUL,              "fix*",                 3, "wWW")            \
-    X(OP_FLOAT_CALL1,          "float-call1",          3, "rfr")            \
-    X(OP_FLOAT_CALL2,          "float-call2",          4, "rfrr")           \
-    X(OP_FLOAT_CALL3,          "float-call3",          5, "rfrrr")          \
-    X(OP_FLOAT_DIVIDE,         "float-divide",         3, "rrr")            \
-    X(OP_FLOAT_LOAD_INDEX,     "float-load-index",     3, "roW")            \
-    X(OP_FLOAT_STORE_INDEX,    "float-store-index",    3, "oWr")            \
-    X(OP_FIX_STORE8,           "fix-store8",           3, "oWW")            \
-    X(OP_FIX_STORE16,          "fix-store16",          3, "oWW")            \
-    X(OP_FIX_STORE32,          "fix-store32",          3, "oWW")            \
-    X(OP_FIX_STORE_S32,        "fix-store-s32",        3, "oWW")            \
-    X(OP_FIX_FROM_FLOAT,       "fix-from-float",       2, "wr")             \
-    X(OP_WORD_LOAD_INDEX,      "word-load-index",      3, "woW")            \
-    X(OP_WORD_STORE_INDEX,     "word-store-index",     3, "oWW")            \
-    X(OP_FIX_SHL,              "fix-shl",              3, "wWW")            \
-    X(OP_FIX_SAR,              "fix-sar",              3, "wWW")            \
-    X(OP_FIX_CLZ,              "fix-clz",              2, "wW")             \
-    X(OP_FIX_CTZ,              "fix-ctz",              2, "wW")             \
-    X(OP_FIX_POPCOUNT,         "fix-popcount",         2, "wW")             \
-    X(OP_VEC_LOAD,             "vec-load",             3, "voW")            \
-    X(OP_VEC_STORE,            "vec-store",            3, "oWV")            \
-    X(OP_VEC_SPLAT,            "vec-splat",            2, "vW")             \
-    X(OP_VEC_MOVE,             "vec-move",             2, "vV")             \
-    X(OP_VEC_EQ,               "vec=",                 3, "vVV")            \
-    X(OP_VEC_AND,              "vec-and",              3, "vVV")            \
-    X(OP_VEC_OR,               "vec-or",               3, "vVV")            \
-    X(OP_VEC_XOR,              "vec-xor",              3, "vVV")            \
-    X(OP_VEC_MASK,             "vec-mask",             2, "wV")             \
-    X(OP_WORD_CTZ,             "word-ctz",             2, "wW")             \
-    X(OP_WORD_CLZ,             "word-clz",             2, "wW")             \
-    X(OP_VEC_SHR,              "vec-shr",              3, "vVW")            \
-    X(OP_VEC_LOOKUP,           "vec-lookup",           3, "vVV")            \
-    X(OP_VEC_MAX,              "vec-max",              3, "vVV")            \
-    X(OP_VEC_MIN,              "vec-min",              3, "vVV")            \
-    X(OP_VEC_ADD,              "vec+",                 3, "vVV")            \
-    X(OP_VEC_SUB,              "vec-",                 3, "vVV")            \
-    X(OP_VEC_ANDNOT,           "vec-andnot",           3, "vVV")            \
-    X(OP_FIX_BSWAP32,          "fix-bswap32",          2, "wW")
+#define SJ_OPCODES(X)                                                                   \
+    X(OP_MOVE,                 "move",                 2, "ds", FLOW_NEXT)              \
+    X(OP_CONST,                "const",                2, "dk", FLOW_NEXT)              \
+    X(OP_CAPTURE,              "capture",              2, "di", FLOW_NEXT)              \
+    X(OP_CLOSURE,              "closure",              2, "dc", FLOW_NEXT)              \
+    X(OP_PRIM,                 "prim",                 2, "dp", FLOW_NEXT)              \
+    X(OP_LABEL,                "label",                1, "L", FLOW_NEXT)               \
+    X(OP_JUMP,                 "jump",                 1, "l", FLOW_JUMP)               \
+    X(OP_JUMP_IF_FALSE,        "jump-if-false",        2, "ol", FLOW_SPLIT)             \
+    X(OP_CALL,                 "call",                 4, "dafn", FLOW_NEXT)            \
+    X(OP_CALL_SEALED,          "call-sealed",          4, "daFn", FLOW_NEXT)            \
+    X(OP_CALL_VALUE,           "call-value",           3, "dan", FLOW_NEXT)             \
+    X(OP_TAIL_CALL,            "tail-call",            3, "afn", FLOW_STOP)             \
+    X(OP_TAIL_CALL_SEALED,     "tail-call-sealed",     3, "aFn", FLOW_STOP)             \
+    X(OP_TAIL_CALL_VALUE,      "tail-call-value",      2, "an", FLOW_STOP)              \
+    X(OP_RETURN,               "return",               1, "o", FLOW_STOP)               \
+    X(OP_PUSH_HANDLER,         "push-handler",         1, "l", FLOW_SPLIT)              \
+    X(OP_POP_HANDLER,          "pop-handler",          0, "", FLOW_NEXT)                \
+    X(OP_EXCEPTION,            "exception",            1, "d", FLOW_NEXT)               \
+    X(OP_ENTRY,                "entry",                2, "nl", FLOW_SPLIT)             \
+    X(OP_JUMP_UNLESS_ENTRY,    "jump-unless-entry",    3, "snl", FLOW_SPLIT)            \
+    X(OP_INLINE,               "inline",               2, "fu", FLOW_NEXT)              \
+    X(OP_LOOP,                 "loop",                 1, "h", FLOW_NEXT)               \
+    X(OP_AGAIN,                "again",                1, "b", FLOW_JUMP)               \
+    X(OP_FLOAT_NUMBER,         "float-number",         2, "ro", FLOW_NEXT)              \
+    X(OP_FLOAT_BOX,            "float-box",            2, "dr", FLOW_NEXT)              \
+    X(OP_FLOAT_MOVE,           "float-move",           2, "rr", FLOW_NEXT)              \
+    X(OP_FLOAT_NEG,            "float-neg",            2, "rr", FLOW_NEXT)              \
+    X(OP_FLOAT_ABS,            "float-abs",            2, "rr", FLOW_NEXT)              \
+    X(OP_FLOAT_SQRT,           "float-sqrt",           2, "rr", FLOW_NEXT)              \
+    X(OP_FLOAT_ADD,            "float+",               3, "rrr", FLOW_NEXT)             \
+    X(OP_FLOAT_SUB,            "float-",               3, "rrr", FLOW_NEXT)             \
+    X(OP_FLOAT_MUL,            "float*",               3, "rrr", FLOW_NEXT)             \
+    X(OP_FLOAT_DIV,            "float/",               3, "rrr", FLOW_NEXT)             \
+    X(OP_FLOAT_UNLESS_LT,      "float-unless<",        3, "rrl", FLOW_SPLIT)            \
+    X(OP_FLOAT_UNLESS_GT,      "float-unless>",        3, "rrl", FLOW_SPLIT)            \
+    X(OP_FLOAT_UNLESS_LE,      "float-unless<=",       3, "rrl", FLOW_SPLIT)            \
+    X(OP_FLOAT_UNLESS_GE,      "float-unless>=",       3, "rrl", FLOW_SPLIT)            \
+    X(OP_FLOAT_UNLESS_EQ,      "float-unless=",        3, "rrl", FLOW_SPLIT)            \
+    X(OP_FLOAT_LOAD,           "float-load",           3, "r", FLOW_NEXT)               \
+    X(OP_FLOAT_STORE,          "float-store",          3, "r", FLOW_NEXT)               \
+    X(OP_FLOAT_LOAD_AT,        "float-load-at",        3, "roW", FLOW_NEXT)             \
+    X(OP_FLOAT_STORE_AT,       "float-store-at",       3, "oWr", FLOW_NEXT)             \
+    X(OP_FLOAT_FROM_WORD,      "float-from-word",      2, "rW", FLOW_NEXT)              \
+    X(OP_WORD_FROM_FLOAT,      "word-from-float",      2, "wr", FLOW_NEXT)              \
+    X(OP_WORD_NUMBER,          "word-number",          2, "wo", FLOW_NEXT)              \
+    X(OP_WORD_BOX,             "word-box",             2, "dW", FLOW_NEXT)              \
+    X(OP_WORD_MOVE,            "word-move",            2, "wW", FLOW_NEXT)              \
+    X(OP_WORD_ADD,             "word+",                3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_SUB,             "word-",                3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_MUL,             "word*",                3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_AND,             "word-and",             3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_OR,              "word-or",              3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_XOR,             "word-xor",             3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_SHL,             "word-shl",             3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_SHR,             "word-shr",             3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_SAR,             "word-sar",             3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_ROTL,            "word-rotl",            3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_ROTR,            "word-rotr",            3, "wWW", FLOW_NEXT)             \
+    X(OP_WORD_UNLESS_LT,       "word-unless<",         3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_GT,       "word-unless>",         3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_LE,       "word-unless<=",        3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_GE,       "word-unless>=",        3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_EQ,       "word-unless=",         3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_ULT,      "word-unless-u<",       3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_UGT,      "word-unless-u>",       3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_ULE,      "word-unless-u<=",      3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_UNLESS_UGE,      "word-unless-u>=",      3, "WWl", FLOW_SPLIT)            \
+    X(OP_WORD_LOAD8,           "word-load8",           3, "woW", FLOW_NEXT)             \
+    X(OP_WORD_LOAD16,          "word-load16",          3, "woW", FLOW_NEXT)             \
+    X(OP_WORD_LOAD32,          "word-load32",          3, "woW", FLOW_NEXT)             \
+    X(OP_WORD_LOAD_S32,        "word-load-s32",        3, "woW", FLOW_NEXT)             \
+    X(OP_WORD_LOAD64,          "word-load64",          3, "woW", FLOW_NEXT)             \
+    X(OP_WORD_STORE8,          "word-store8",          3, "oWW", FLOW_NEXT)             \
+    X(OP_WORD_STORE16,         "word-store16",         3, "oWW", FLOW_NEXT)             \
+    X(OP_WORD_STORE32,         "word-store32",         3, "oWW", FLOW_NEXT)             \
+    X(OP_WORD_STORE64,         "word-store64",         3, "oWW", FLOW_NEXT)             \
+    X(OP_FIX_ADD,              "fix+",                 3, "wWW", FLOW_NEXT)             \
+    X(OP_FIX_SUB,              "fix-",                 3, "wWW", FLOW_NEXT)             \
+    X(OP_FIX_MUL,              "fix*",                 3, "wWW", FLOW_NEXT)             \
+    X(OP_FLOAT_CALL1,          "float-call1",          3, "rfr", FLOW_NEXT)             \
+    X(OP_FLOAT_CALL2,          "float-call2",          4, "rfrr", FLOW_NEXT)            \
+    X(OP_FLOAT_CALL3,          "float-call3",          5, "rfrrr", FLOW_NEXT)           \
+    X(OP_FLOAT_DIVIDE,         "float-divide",         3, "rrr", FLOW_NEXT)             \
+    X(OP_FLOAT_LOAD_INDEX,     "float-load-index",     3, "roW", FLOW_NEXT)             \
+    X(OP_FLOAT_STORE_INDEX,    "float-store-index",    3, "oWr", FLOW_NEXT)             \
+    X(OP_FIX_STORE8,           "fix-store8",           3, "oWW", FLOW_NEXT)             \
+    X(OP_FIX_STORE16,          "fix-store16",          3, "oWW", FLOW_NEXT)             \
+    X(OP_FIX_STORE32,          "fix-store32",          3, "oWW", FLOW_NEXT)             \
+    X(OP_FIX_STORE_S32,        "fix-store-s32",        3, "oWW", FLOW_NEXT)             \
+    X(OP_FIX_FROM_FLOAT,       "fix-from-float",       2, "wr", FLOW_NEXT)              \
+    X(OP_WORD_LOAD_INDEX,      "word-load-index",      3, "woW", FLOW_NEXT)             \
+    X(OP_WORD_STORE_INDEX,     "word-store-index",     3, "oWW", FLOW_NEXT)             \
+    X(OP_FIX_SHL,              "fix-shl",              3, "wWW", FLOW_NEXT)             \
+    X(OP_FIX_SAR,              "fix-sar",              3, "wWW", FLOW_NEXT)             \
+    X(OP_FIX_CLZ,              "fix-clz",              2, "wW", FLOW_NEXT)              \
+    X(OP_FIX_CTZ,              "fix-ctz",              2, "wW", FLOW_NEXT)              \
+    X(OP_FIX_POPCOUNT,         "fix-popcount",         2, "wW", FLOW_NEXT)              \
+    X(OP_VEC_LOAD,             "vec-load",             3, "voW", FLOW_NEXT)             \
+    X(OP_VEC_STORE,            "vec-store",            3, "oWV", FLOW_NEXT)             \
+    X(OP_VEC_SPLAT,            "vec-splat",            2, "vW", FLOW_NEXT)              \
+    X(OP_VEC_MOVE,             "vec-move",             2, "vV", FLOW_NEXT)              \
+    X(OP_VEC_EQ,               "vec=",                 3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_AND,              "vec-and",              3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_OR,               "vec-or",               3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_XOR,              "vec-xor",              3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_MASK,             "vec-mask",             2, "wV", FLOW_NEXT)              \
+    X(OP_WORD_CTZ,             "word-ctz",             2, "wW", FLOW_NEXT)              \
+    X(OP_WORD_CLZ,             "word-clz",             2, "wW", FLOW_NEXT)              \
+    X(OP_VEC_SHR,              "vec-shr",              3, "vVW", FLOW_NEXT)             \
+    X(OP_VEC_LOOKUP,           "vec-lookup",           3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_MAX,              "vec-max",              3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_MIN,              "vec-min",              3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_ADD,              "vec+",                 3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_SUB,              "vec-",                 3, "vVV", FLOW_NEXT)             \
+    X(OP_VEC_ANDNOT,           "vec-andnot",           3, "vVV", FLOW_NEXT)             \
+    X(OP_FIX_BSWAP32,          "fix-bswap32",          2, "wW", FLOW_NEXT)
 
 enum {
-#define SJ_OP_ENUM(op, name, n, roles) op,
+#define SJ_OP_ENUM(op, name, n, roles, flow) op,
     SJ_OPCODES(SJ_OP_ENUM)
 #undef SJ_OP_ENUM
     OP_COUNT
@@ -143,7 +143,7 @@ enum {
 static inline size_t insn_length(const uint32_t *p)
 {
     static const unsigned char fixed[] = {
-#define SJ_OP_FIXED(op, name, n, roles) n,
+#define SJ_OP_FIXED(op, name, n, roles, flow) n,
         SJ_OPCODES(SJ_OP_FIXED)
 #undef SJ_OP_FIXED
     };
@@ -157,8 +157,12 @@ static inline size_t insn_length(const uint32_t *p)
 #define WORD_REGISTERS 16
 #define VECTOR_REGISTERS 16
 
+/* Local successors for liveness. A target is always the last fixed operand.
+   Include the catch edge of push-handler as well as ordinary branches. */
+enum { FLOW_STOP = 0, FLOW_NEXT = 1, FLOW_JUMP = 2, FLOW_SPLIT = FLOW_NEXT | FLOW_JUMP };
+
 typedef struct {
-    uint8_t fixed;
+    uint8_t fixed, flow;
     char roles[6];
 } OpInfo;
 

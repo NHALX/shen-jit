@@ -428,6 +428,28 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+**One description per opcode** (2026-12-16, macOS arm64, against `af39109d`).
+The loader and JIT each listed operand kinds, and closed builds had to list the
+absolute references again for relocation. That last list once missed float
+calls. Put operand roles and local successors in `SJ_OPCODES`. Use them also
+for slot liveness and for forgetting pair and length facts after a write.
+Kept the compact length table derived from the same rows, the counted
+float memory encodings and the explicit call-window calculations.
+
+- 79 fewer lines of C excluding comments and blanks. The stripped runtime and
+  runner each grew by 16 bytes. The 1,401,844-byte image differed only in its
+  build ID. SLJIT traces for the contracts, typed tests and raw numeric
+  benchmark matched after mapping process addresses one to one.
+- Median wall times over 32 alternating pairs after warmup, in ms, were
+  37.66 to 37.33 for stage 1, 63.46 to 62.96 for the typed test file and
+  30.56 to 30.24 for building numeric-typed closed.
+- Six alternating pairs of the benchmark suite, best of three samples per
+  run, median time per row. All 98 results matched. The 65 rows taking
+  at least 2 ms on both builds gave a geometric mean ratio of 1.0002.
+  Nine rotating rounds of the independent suite gave 167 to 161 ms for
+  the kernel suite and ratios of 1.00 rounded to two decimals for all
+  four THORN problems.
+
 **Identical definitions and native code reuse** (2026-12-14).
 Tried three changes in disposable builds on an M3 Max running macOS
 and a Ryzen 5 5600X running Linux in Hyper-V, against the runtime with

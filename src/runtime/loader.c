@@ -24,12 +24,12 @@ typedef struct {
 } Loader;
 
 static const char *const op_names[] = {
-#define SJ_OP_NAME(op, name, n, roles) name,
+#define SJ_OP_NAME(op, name, n, roles, flow) name,
     SJ_OPCODES(SJ_OP_NAME)
 #undef SJ_OP_NAME
 };
 const OpInfo op_info[OP_COUNT] = {
-#define SJ_OP_INFO(op, name, n, roles) [op] = {n, roles},
+#define SJ_OP_INFO(op, name, n, roles, flow) [op] = {n, flow, roles},
     SJ_OPCODES(SJ_OP_INFO)
 #undef SJ_OP_INFO
 };
@@ -331,12 +331,11 @@ static bool check_control(Loader *l)
             ok = !defined[buf[i + 1]]++;
     }
     for (size_t i = 0; ok && i < len; i += insn_length(buf + i)) {
-        uint32_t target = buf[i] == OP_JUMP || buf[i] == OP_PUSH_HANDLER ? buf[i + 1]
-                        : buf[i] == OP_JUMP_IF_FALSE || buf[i] == OP_ENTRY ? buf[i + 2]
-                        : buf[i] == OP_JUMP_UNLESS_ENTRY || (raw_kinds(buf[i]) && strchr(raw_kinds(buf[i]), 'l'))
-                            ? buf[i + 3] : UINT32_MAX;
-        if (target != UINT32_MAX)
+        const OpInfo *info = &op_info[buf[i]];
+        if (info->flow & FLOW_JUMP) {
+            uint32_t target = buf[i + info->fixed];
             ok = target < nlabels && defined[target];
+        }
         if (buf[i] == OP_LOOP)
             head[buf[i + 1]] = 1;
         if (buf[i] == OP_AGAIN) /* back to a loop this code has passed, and nothing else */
@@ -344,11 +343,8 @@ static bool check_control(Loader *l)
         if (buf[i] == OP_ENTRY) /* first, for more arguments than the arity */
             ok = ok && i == 0;
     }
-    if (ok) {
-        uint32_t op = buf[last];
-        ok = op == OP_RETURN || op == OP_JUMP || op == OP_AGAIN || op == OP_TAIL_CALL ||
-             op == OP_TAIL_CALL_SEALED || op == OP_TAIL_CALL_VALUE;
-    }
+    if (ok)
+        ok = !(op_info[buf[last]].flow & FLOW_NEXT);
     if (defined != small)
         free(defined);
     return ok || fail(l, "bad control flow: labels or the final instruction");

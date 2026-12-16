@@ -655,7 +655,7 @@ static void read_registers(const uint32_t *op)
                     keep(cells + 2 * x);
             }
         }
-    live = op[0] != OP_AGAIN;
+    live = op_info[op[0]].flow & FLOW_NEXT;
 }
 
 static void read_instruction(const uint32_t *op)

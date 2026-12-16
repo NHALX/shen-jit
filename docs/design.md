@@ -133,6 +133,12 @@ run for effect still needs the jump, though its last store need never copy the b
 A conditional writing directly to a register has its own emitter so the second branch can reuse a
 register that held a value needed only by the first.
 
+When the caller specifies a result register, `into` saves the two register counts and restores
+them after emitting the expression. The operands are read before the destination is written.
+This lets `down` choose the first free register for a binding, use that register for temporaries
+while computing the value and reserve it only once the value is there. Fixnums and 64-bit words
+share the same register bank.
+
 A code object describes a frame and refers to bytecode, constants and compiled code. Closures and active
 frames hold their code independently of named bindings, so replacing a binding leaves old closures and
 running frames intact.

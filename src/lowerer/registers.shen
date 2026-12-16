@@ -456,7 +456,7 @@
 \\ time, so that it runs as before.
 (define limit-register
   _ [] -> none
-  B _ -> (let R (word-register B)
+  B _ -> (let R (result-register B word new)
            (do (emit B [word-move R [const (constant B 0)]]) R)))
 
 \\ Into R, where the test went round: N where N is above 0, then each L below it, as unsigned words,
@@ -783,11 +783,19 @@
   [_ | Is] -> (computes? Is))
 
 \\ Registers. Field 12 of the builder is the next float register, field 14 the next word register.
-(define register
-  B Field Count -> (let R (<-address B Field)
-                     (if (< R Count)
-                         (do (address-> B Field (+ R 1)) R)
-                         (no-register))))
+(define register-field
+  float -> 12
+  _ -> 14)
+
+\\ Look ahead without reserving the result. A let can still use it for a temporary.
+(define next-register
+  B Kind -> (let R (<-address B (register-field Kind))
+              (if (< R (if (= Kind float) 64 16)) R (no-register))))
+
+(define result-register
+  B Kind new -> (let R (next-register B Kind)
+                  (do (address-> B (register-field Kind) (+ R 1)) R))
+  _ _ R -> R)
 
 \\ Code with registers that runs out of them, or has a value no register can take, is made again
 \\ boxed: that is the one error that does it. Any other is the lowerer's own, and raises.
@@ -797,15 +805,9 @@
 (define out-of-registers
   E -> (if (= (error-to-string E) "shen-jit lowerer: no register left") [] (simple-error (error-to-string E))))
 
-(define float-register
-  B -> (register B 12 64))
-
-(define word-register
-  B -> (register B 14 16))
-
 \\ A new register of Kind holding From (a slot, constant, or register place), checked/converted.
 (define load-register
-  B Kind From -> (let R (new-register B Kind)
+  B Kind From -> (let R (result-register B Kind new)
                    (do (emit-to-register B Kind R From) R)))
 
 \\ Reads whose value register code takes into a register of its kind from the slot the read leaves
@@ -872,12 +874,9 @@
 \\ after: only M outlives X, so the lets of an inlined body, in a value, do not use up registers.
 \\ X's first let may take M too, as into reads what it writes into M first.
 (define down
-  B Kind Env X Top -> (let Field (if (= Kind float) 12 14)
-                           Count (if (= Kind float) 64 16)
-                           M (<-address B Field)
-                           Full (if (< M Count) skip (no-register))
-                           Done (released B (freeze (into B Env Kind X M Top)))
-                        (register B Field Count)))
+  B Kind Env X Top -> (let M (next-register B Kind)
+                           Done (into B Env Kind X M Top)
+                        (result-register B Kind new)))
 
 \\ What a let binds in the kinds below: [float 0], [word 0], or a slot.
 (define kind-of
@@ -959,8 +958,7 @@
 \\ A branch computed into R, or, one that raises, only run.
 (define branch-into
   B Kind Env X R Top -> (shen-jit.lower.effect B Env X Top) where (raises? X)
-  B Kind Env X R Top -> (let T (register-of B Kind Env X Top)
-                          (if (= T R) skip (emit B [(move-op Kind) R T]))))
+  B Kind Env X R Top -> (move-result B Kind (register-of B Kind Env X Top) R))
 
 \\ What a word operation (lib/word.shen) gives: a 64-bit word, bits, from words, a fixnum or bytes
 \\ as each takes them; a fixnum or a float from a word; or, for a comparison or anything else, slot.
@@ -1017,19 +1015,19 @@
   B Env [prim shen-jit.float [X]] Top -> (shen-jit.lower.float B Env X Top)
   B Env [call F Args] Top
   -> (let Rs (released B (freeze (floats B Env Args Top)))
-          R (float-register B)
+          R (result-register B float new)
        (do (emit B [(float-call (length Args)) R F | Rs]) R))
       where (foreign-float? F Args)
   B Env [prim shen-jit.sqrt [X]] Top
   -> (let RX (released B (freeze (shen-jit.lower.float B Env X Top)))
-          R (float-register B)
+          R (result-register B float new)
        (do (emit B [float-sqrt R RX]) R))
   B Env [prim shen-jit.f64 [M I]] Top
-  -> (indexed-load B Env M I true float-load-index float-load-at float Top)
+  -> (indexed-load B Env M I true float-load-index float-load-at float new Top)
       where (word-index? B Env I)
   B Env [prim shen-jit.f64 Args] Top
   -> (let Operands (operands B Env Args Top)
-          R (float-register B)
+          R (result-register B float new)
        (do (emit B [float-load R | Operands]) R))
   B Env [prim shen-jit.word-op [[const wfloat] X _]] Top
   -> (let W (released B (freeze (shen-jit.lower.word B Env X Top)))
@@ -1065,7 +1063,7 @@
                                         Top1 (if (= OX Top) (+ Top 1) Top)
                                         OY (float-operand B Env Y Top1)
                                      [(float-of B OX) | (float-of B OY)])))
-          R (if (= To new) (float-register B) To)
+          R (result-register B float To)
        (do (emit B [(float-op Op) R (hd Pair) (tl Pair)]) R)))
 
 \\ A float operand is [float R], already in register R, as is a fixnum, converted; any other
@@ -1092,13 +1090,13 @@
       where (and (element? Op [+ - * shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor])
                  (word-kind? Env X) (word-kind? Env Y))
   B Env [prim Op [M I]] Top
-  -> (indexed-load B Env M I false none (word-load Op) new Top)
+  -> (indexed-load B Env M I false none (word-load Op) word new Top)
       where (element? Op [shen-jit.u8 shen-jit.u16 shen-jit.u32 shen-jit.s32])
   \\ A shift right keeps the sign, as word-sar does. What a shift left moves past the 62 bits of a
   \\ fixnum is gone, so its result shifts 2 further, then back with the sign.
   B Env [prim Op [X [const K]]] Top
   -> (let OX (released B (freeze (shen-jit.lower.word B Env X Top)))
-          W (word-register B)
+          W (result-register B word new)
        (do (if (= Op shen-jit.shift-right)
                (emit B [word-sar W OX [const (constant B K)]])
                (do (emit B [word-shl W OX [const (constant B (+ K 2))]])
@@ -1111,7 +1109,7 @@
       where (and (element? Op [shen-jit.shift-left shen-jit.shift-right]) (word-kind? Env X) (word-kind? Env Y))
   B Env [prim Op [X]] Top
   -> (let OX (released B (freeze (shen-jit.lower.word B Env X Top)))
-          W (word-register B)
+          W (result-register B word new)
        (do (emit B [(bit-count Op) W OX]) W))
       where (and (bit-count? Op) (word-kind? Env X))
   B Env [prim shen-jit.word-op [[const Op] X Y]] Top -> (word-op-to B Env Op X Y Top new)
@@ -1119,7 +1117,7 @@
   \\ A float truncated, raising out of line for one outside the fixnums.
   B Env [prim shen-jit.truncate [X]] Top
   -> (let F (released B (freeze (shen-jit.lower.float B Env X Top)))
-          W (word-register B)
+          W (result-register B word new)
        (do (emit B [fix-from-float W F]) W))
       where (= float (kind Env X))
   B Env [prim Op Args] Top -> (load-register B word (read-slot B Env Op Args Top))
@@ -1129,13 +1127,13 @@
 \\ A word operation in word registers, its result into register To, or a new one when To is new:
 \\ a fixnum as a word is the same 64 bits, and a word as a fixnum is checked as fix+ checks a sum.
 (define word-op-to
-  B Env wof X _ Top To -> (word-into B (shen-jit.lower.word B Env X Top) To)
+  B Env wof X _ Top To -> (move-result B bits (shen-jit.lower.word B Env X Top) To)
   B Env wfixnum X _ Top To
   -> (let OX (released B (freeze (shen-jit.lower.word B Env X Top)))
-          W (word-to B To)
+          W (result-register B word To)
        (do (emit B [fix+ W OX [const (constant B 0)]]) W))
   B Env wget M I Top To
-  -> (indexed-load B Env M I true word-load-index word-load64 To Top)
+  -> (indexed-load B Env M I true word-load-index word-load64 bits To Top)
   B Env Op X Y Top To -> (word-instruction-to B Env (word-instruction Op) X Y Top To))
 
 \\ The operations of one fixnum that a word register's fixnum takes into another: the counts of bits,
@@ -1149,9 +1147,10 @@
   shen-jit.popcount -> fix-popcount
   shen-jit.bswap32 -> fix-bswap32)
 
-(define word-into
-  _ O new -> O
-  B O R -> (do (if (= O R) skip (emit B [word-move R O])) R))
+\\ Reuse the operand when no register was specified. It may be a constant.
+(define move-result
+  _ _ O new -> O
+  B Kind O R -> (do (if (= O R) skip (emit B [(move-op Kind) R O])) R))
 
 (define word-instruction
   w+ -> word+
@@ -1173,14 +1172,14 @@
   _ Kind Env [var X] _ -> (hd (tl (tl (assoc X Env)))) where (in-kind? Kind X Env)
   B Kind Env [let inlining [const F] Body] Top -> (mark B F (freeze (register-of B Kind Env Body Top)))
   B Kind Env [let shen-jit.lower.loop [const Info] Body] Top
-  -> (let R (new-register B Kind)
+  -> (let R (result-register B Kind new)
        (do (loop-value B Env Info Body Kind R Top) R))
       where (= (loop-result Info) Kind)
   B Kind Env [let shen-jit.lower.loop C Body] Top -> (converted B Kind Env [let shen-jit.lower.loop C Body] Top)
   B Kind Env [let G [freeze E] Body] Top -> (register-of B Kind Env (thaw-in G E Body) Top)
       where (inline-thaw? G E Body)
   B Kind Env [let G [freeze E] Body] Top
-  -> (let R (new-register B Kind)
+  -> (let R (result-register B Kind new)
           Done (frozen-value B Env G E Body Kind R Top)
        R)
       where (> (thaws G Body true) 0)
@@ -1192,7 +1191,7 @@
   -> (let Bound (let-bound B Env X V Top) (register-of B Kind (hd Bound) Body (tl Bound)))
   B Kind Env [do X Y] Top -> (do (shen-jit.lower.effect B Env X Top) (register-of B Kind Env Y Top))
   B Kind Env [if C X Y] Top
-  -> (let R (new-register B Kind)
+  -> (let R (result-register B Kind new)
        (do (into-if B Env Kind C X Y R Top none) R))
       where (and (branch-of? Env Kind X) (branch-of? Env Kind Y))
   B Kind Env X Top -> (converted B Kind Env X Top))
@@ -1207,10 +1206,6 @@
 (define register-of
   B float Env X Top -> (shen-jit.lower.float B Env X Top)
   B _ Env X Top -> (shen-jit.lower.word B Env X Top))
-
-(define new-register
-  B float -> (float-register B)
-  B _ -> (word-register B))
 
 (define move-op
   float -> float-move
@@ -1255,11 +1250,11 @@
                                [Scaled | (index-of B Env Scaled I Top)]))
 
 (define indexed-load
-  B Env M I AllowScaled ScaledOp ByteOp Dest Top
+  B Env M I AllowScaled ScaledOp ByteOp Kind To Top
   -> (let OM (operand B Env M Top)
           Top1 (if (= OM Top) (+ Top 1) Top)
           Idx (released B (freeze (memory-index B Env AllowScaled I Top1)))
-          R (cases (= Dest float) (float-register B) (= Dest new) (word-register B) true Dest)
+          R (result-register B Kind To)
        (do (emit B [(if (hd Idx) ScaledOp ByteOp) R OM (tl Idx)]) R)))
 
 (define word-arithmetic-to
@@ -1272,12 +1267,8 @@
   -> (let Pair (released B (freeze (let OX (shen-jit.lower.word B Env X Top)
                                         OY (shen-jit.lower.word B Env Y Top)
                                      [OX | OY])))
-          W (word-to B To)
+          W (result-register B word To)
        (do (emit B [Op W (hd Pair) (tl Pair)]) W)))
-
-(define word-to
-  B new -> (word-register B)
-  _ To -> To)
 
 \\ One more than a fixnum below another is a fixnum, so that sum needs no check.
 \\ A fixnum that a test has just found below another, plus a larger constant that is not negative,
@@ -1440,7 +1431,7 @@
               (do (reserve B Top)
                   (emit-to-slot B Top Now)
                   (place B Env Ps Ks More Round Body (+ Top 1) [Top | Layout])))
-             (true (let R (new-register B Kind)
+             (true (let R (result-register B Kind new)
                      (do (emit-to-register B Kind R Now)
                          (place B Env Ps Ks More Round Body Top [[Kind R] | Layout])))))))
 
@@ -1588,7 +1579,7 @@
   -> (let T (register-of B Kind (step-env Env Kind X R) X Top)
           Move (move-op Kind)
           Kept (if (and (element? [Kind T] Layout) (not (= T R)))
-                   (let C (new-register B Kind)
+                   (let C (result-register B Kind new)
                      (do (emit B [Move C T]) C))
                    T)
        (loop-args B Env Xs Ls Layout Top Moves
@@ -1669,18 +1660,22 @@
   _ _ _ -> false)
 
 \\ X computed into register R: its last instruction writes R, when it is arithmetic, or it is
-\\ moved there. Its operands are read before R is written.
+\\ moved there. Its operands are read before R is written. Neither register
+\\ bank grows across into, even when down lets R be the first free register.
 (define into
+  B Env Kind X R Top -> (released B (freeze (into-h B Env Kind X R Top))))
+
+(define into-h
   B Env float [prim Op [X Y]] R Top
-  -> (released B (freeze (float-arithmetic-to B Env Op X Y Top R)))
+  -> (float-arithmetic-to B Env Op X Y Top R)
       where (and (element? Op [+ - * /]) (float-kind? Env [prim Op [X Y]]))
   B Env word [prim Op [X Y]] R Top
-  -> (released B (freeze (word-arithmetic-to B Env Op X Y Top R)))
+  -> (word-arithmetic-to B Env Op X Y Top R)
       where (and (element? Op [+ - * shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor])
                  (word-kind? Env X) (word-kind? Env Y))
   B Env Kind [let inlining [const F] Body] R Top
-  -> (mark B F (freeze (into B Env Kind Body R Top)))
-  B Env Kind [let G [freeze E] Body] R Top -> (into B Env Kind (thaw-in G E Body) R Top)
+  -> (mark B F (freeze (into-h B Env Kind Body R Top)))
+  B Env Kind [let G [freeze E] Body] R Top -> (into-h B Env Kind (thaw-in G E Body) R Top)
       where (inline-thaw? G E Body)
   B Env Kind [let G [freeze E] Body] R Top -> (frozen-value B Env G E Body Kind R Top)
       where (> (thaws G Body true) 0)
@@ -1688,26 +1683,24 @@
   \\ took X's register. A register X shares, as a let of a variable or of an inlined call that gives
   \\ its argument binds it, still holds what that variable holds.
   B Env Kind [let X V [if C Then Else]] R Top
-  -> (released B (freeze (let Counts [(<-address B 12) (<-address B 14)]
-                              Within (bound-to B Env X V Top)
-                           (into-if B Within Kind C Then Else R Top (if (took? Counts Within X) X none)))))
+  -> (let Counts [(<-address B 12) (<-address B 14)]
+          Within (bound-to B Env X V Top)
+       (into-if B Within Kind C Then Else R Top (if (took? Counts Within X) X none)))
       where (and (unboxed? B Env V) (not (var-occurs? X Else))
                  (branch-of? Env Kind Then) (branch-of? Env Kind Else))
   B Env Kind [let X V Body] R Top
-  -> (released B (freeze (into B (bound-to B Env X V Top)
-                                                             Kind Body R Top)))
+  -> (into-h B (bound-to B Env X V Top) Kind Body R Top)
       where (unboxed? B Env V)
   B Env Kind [if C X Y] R Top -> (into-if B Env Kind C X Y R Top none)
       where (and (branch-of? Env Kind X) (branch-of? Env Kind Y))
   B Env Kind [let X [var Y] Body] R Top
-  -> (into B [[X | (shen-jit.lower.slot Y Env)] | Env] Kind Body R Top)
+  -> (into-h B [[X | (shen-jit.lower.slot Y Env)] | Env] Kind Body R Top)
       where (number? (shen-jit.lower.slot Y Env))
   B Env bits [prim shen-jit.word-op [[const Op] X Y]] R Top
-  -> (released B (freeze (word-op-to B Env Op X Y Top R)))
+  -> (word-op-to B Env Op X Y Top R)
       where (= bits (word-op-kind Env Op X Y))
   B Env Kind X R Top
-  -> (released B (freeze (let T (register-of B Kind Env X Top)
-                           (if (= T R) skip (emit B [(move-op Kind) R T]))))))
+  -> (move-result B Kind (register-of B Kind Env X Top) R))
 
 \\ An if into R: each branch's value to R, with the registers the test took and each branch takes
 \\ given back after it, so that the if holds none of its own. Dead, a let's variable that the if is the

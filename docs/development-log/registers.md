@@ -2,6 +2,23 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Temporary registers when the destination is known (2026-12-16, Apple M3 Max, macOS arm64)
+
+Against the build that shares emission for discarded expressions, measured both register counts before and
+after `into` on typed tests, buffer loops and library loads. All 11,034 normal returns restored both counts.
+Removing redundant releases in `down` and arithmetic reduced calls to `released` from 42,476 to 39,393.
+Keeping one scope around the whole expression instead reduced them to 34,570. This still releases operand
+and branch temporaries as soon as the next computation can use them. Lowering twelve functions once each
+allocated 1,782,351 bytes before, about 1,776,930 with individual removals and 1,767,431 with one scope.
+
+Kept the single scope, one rule for moving results and one allocator for new and fixed destinations.
+A binding can look up the next free register without taking it. The shared helpers cost 0.6% in a separate
+comparison with the scope change alone. Against the original, over 24 balanced rounds the paired median
+time for repeated lowering fell 0.56% and seven buffer loops moved +0.27% within noise. The lowerer lost
+nine source lines and 130 instructions. Of 4,672 functions with unchanged KLambda, only the lowerer's
+own `exit` changed code, inlining the new wrapper around `into-h`. The 72 additional buffer and register
+pressure cases gave byte-for-byte identical definitions.
+
 ## Numbers by operator, not by subtype (2026-11-14 and 16, Apple M3 Max)
 
 `numbers` provides separate `fixnum` and `float` types with `fx` and `fl` operators. Distinct operators give

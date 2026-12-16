@@ -580,7 +580,7 @@ bool program_install(VM *vm, V name, V proc)
 /* The function of the symbol with this cell is proc from now on, for the JIT and for sealed calls. */
 bool program_define(VM *vm, size_t cell, V proc)
 {
-    if (vm->program->redefine && !vm->program->redefine(vm, cell, proc))
+    if (vm->program->jit && !jit_redefine(vm, cell, proc))
         return false;
     *cell_function(vm, cell) = proc;
     program_clear_sealed_slot(vm->program, cell, true);

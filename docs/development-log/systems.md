@@ -631,6 +631,39 @@ guest SLJIT streams matched after address substitution on the closure
 and tracking probes, contract examples, typed tests and raw numeric code.
 Native sizes can vary with placement.
 
+### Direct redefinition (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the single compile stub above. The redefinition callback
+encoded whether a JIT was attached and whether any procedure was tracked.
+Both facts are already available. Calling `jit_redefine` directly removes
+the callback and the special cases for the first track and last untrack.
+This saves six lines of core code. The root checker now sees the path
+from `program_define` to a possible collection in `stop_tracking`. The
+incoming procedure has already been promoted into program space.
+
+An identical replacement must stop tracking before the code comparison
+but keep the caller's patch linked for a later change. The CLI test
+runs the same caller before tracking, under tracking, after an identical
+replacement and after a different one. The generated SLJIT streams
+matched after address substitution on this test, the closure probe,
+contract examples, typed tests and raw numeric code.
+
+Median elapsed times in ms for definitions installed through `eval-kl`,
+32 alternating pairs after warmup. The last column gives the median
+percentage change within pairs.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 6,000 distinct definitions | 6.52 | 6.60 | +0.85% |
+| 10,000 identical replacements | 8.89 | 8.89 | −0.50% |
+| 3,000 alternating replacements with calls | 7.79 | 7.86 | +0.52% |
+| 10,000 identical replacements while tracking another name | 8.70 | 8.74 | 0.00% |
+| 700 cycles of tracking and replacing a definition | 8.46 | 8.46 | −0.42% |
+
+With seven extra functions compiled first, the paired changes ranged
+from −0.16% to +1.15%. The 95% bootstrap intervals included zero for
+every row in both layouts.
+
 ## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
 
 Use the separate study image to opt into longer type errors. The file,

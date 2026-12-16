@@ -402,6 +402,12 @@ publishing a compiled body. Untracking reverses the exchanges and
 restores the procedure's native entry if available. The closed runner
 omits the tracking checks.
 
+Before publishing a definition, `program_define` calls `jit_redefine`
+if a JIT is attached. Replacing a tracked procedure ends tracking even
+when the new procedure shares the old code. In that case the JIT keeps
+the patches linked. A later change of code can still redirect existing
+callers to their fallback branches.
+
 The wrapper restores the previous nesting depth on failure. On entry
 it checks whether the surrounding handlers would allow backtrace capture.
 If so, it extends the prefix of transparent handlers to include its own cleanup until it returns or

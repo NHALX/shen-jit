@@ -90,6 +90,8 @@ typedef struct SymbolTable {
 
 struct VM;
 
+/* Called before publication, including identical code. False leaves the old definition installed. */
+bool jit_redefine(struct VM *vm, size_t cell, V proc);
 V jit_track(struct VM *vm, V name, V wrapper);
 bool jit_end_tracking(struct VM *vm);
 
@@ -128,8 +130,6 @@ typedef struct Program {
     size_t sealed_cap;
     /* Drop native bodies whose weak code objects were not forwarded. */
     void (*sweep_native)(struct VM *vm);
-    /* Called before publication, including identical code. False leaves the old definition installed. */
-    bool (*redefine)(struct VM *vm, size_t cell, V proc);
     /* Process-specific addresses restored when an image loads. */
     void *compile_stub;
     void *foreign_stub;

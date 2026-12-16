@@ -1062,6 +1062,14 @@ check track-partial "$dir/count" 3
 "$SHEN" eval -e "$show $caller (track show) (track caller) (set old (tracked))
     $show [(tracked) (value old)]" > "$dir/calls"
 check track-retire-same "$dir/calls" '[[caller] [caller show]]'
+# An identical replacement ends tracking but keeps the caller's patch
+# available for the next replacement, which changes the code.
+"$SHEN" eval -e "$show $caller (caller [1]) (track show) (caller [2])
+    $show (set same (caller [3])) (define show X -> (hd (tl X)))
+    [(tracked) (value same) (caller [4 5])]" > "$dir/calls"
+check track-retire-patch "$dir/calls" '[[] 4 6]'
+grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
+check track-retire-once "$dir/count" 1
 
 # A save can happen while the tracing wrapper is still on the stack.
 "$SHEN" eval -e "$show (track show)

@@ -68,8 +68,6 @@ static void untrack(VM *vm, size_t cell)
     vm_consts_release(vm, t->roots, 2);
     *link = t->next;
     free(t);
-    if (!jit->tracking)
-        vm->program->redefine = redefine;
 }
 
 static V *tracking_list(VM *vm)
@@ -103,11 +101,6 @@ static bool stop_tracking(VM *vm, size_t cell)
     *tracking_list(vm) = n ? tagged(pairs, TAG_PAIR) : V_NIL;
     untrack(vm, cell);
     return true;
-}
-
-static bool redefine_tracking(VM *vm, size_t cell, V proc)
-{
-    return stop_tracking(vm, cell) && redefine(vm, cell, proc);
 }
 
 V jit_track(VM *vm, V name, V wrapper)
@@ -165,8 +158,6 @@ V jit_track(VM *vm, V name, V wrapper)
     }
     *ra_at(&program->consts, roots) = wrapper;
     *ra_at(&program->consts, roots + 1) = original;
-    if (!jit->tracking)
-        program->redefine = redefine_tracking;
     *t = (Track){jit->tracking, cell, roots, proc};
     jit->tracking = t;
     *list = names;

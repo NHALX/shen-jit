@@ -309,8 +309,22 @@ static void patch_put(VM *vm, Patch *slot, size_t cell, sljit_uw at, sljit_uw ta
 #endif
 }
 
-static bool redefine(VM *vm, size_t cell, V proc)
+/* Even the largest guest stack is smaller than this. A wrapper's
+   return site enters the existing out-of-bounds case, leaving the
+   ordinary walk free of tracking state and name comparisons. */
+#define TRACK_WINDOW (UINT32_C(1) << 31)
+
+#if !SJ_RUNNER
+#include "track.h"
+#endif
+
+bool jit_redefine(VM *vm, size_t cell, V proc)
 {
+#if !SJ_RUNNER
+    /* Even an identical definition replaces the tracked procedure. */
+    if (vm->program->jit->tracking && !stop_tracking(vm, cell))
+        return false;
+#endif
     /* Identical code keeps both self jumps and inline guards valid.
        Leave their patches linked for the next change of code. */
     V old = *cell_function(vm, cell);
@@ -337,11 +351,6 @@ static bool redefine(VM *vm, size_t cell, V proc)
     }
     return true;
 }
-
-/* Even the largest guest stack is smaller than this. A wrapper's
-   return site enters the existing out-of-bounds case, leaving the
-   ordinary walk free of tracking state and name comparisons. */
-#define TRACK_WINDOW (UINT32_C(1) << 31)
 
 /* The names of the frames on the stack, innermost first: from vm->fp, each
    frame's slot 1 is its procedure and slot 0 its return address, which the
@@ -4266,10 +4275,6 @@ static size_t strip_marks(uint32_t *words, size_t *n, void **out)
     return count;
 }
 
-#if !SJ_RUNNER
-#include "track.h"
-#endif
-
 static void *compile_code(VM *vm, V code, bool wrapper)
 {
     Jit *jit = vm->program->jit;
@@ -4990,7 +4995,6 @@ void jit_attach(VM *vm, Jit *jit)
     vm->program->compile_stub = jit->compile;
     vm->program->foreign_stub = jit->foreign;
     vm->program->sweep_native = sweep_native;
-    vm->program->redefine = redefine;
 }
 
 bool jit_init(VM *vm)
@@ -5009,7 +5013,6 @@ void jit_destroy(VM *vm)
 #endif
     if (vm->program->jit) {
         vm->program->sweep_native = NULL;
-        vm->program->redefine = NULL;
         jit_dispose(vm->program->jit);
         vm->program->jit = NULL;
     }

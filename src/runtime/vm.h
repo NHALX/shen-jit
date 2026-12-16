@@ -481,6 +481,11 @@ static inline V global_value(VM *vm, V sym)
     return slot ? *slot : V_CLEARED;
 }
 V *global_slot_new(VM *vm, V sym);
+static inline V *named_global(VM *vm, const char *name)
+{
+    V sym = intern_cstr(vm, name);
+    return sym == V_CLEARED ? NULL : global_slot_new(vm, sym);
+}
 bool vm_globals_commit(VM *vm, size_t n);
 bool symbol_table_put(SymbolTable *t, V sym);
 uint64_t hash_bytes(const void *bytes, size_t len);

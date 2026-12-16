@@ -346,6 +346,37 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Allocation, lists, vectors and strings
 
+- **Primitive boundaries** (2026-12-16, Apple M3 Max, macOS arm64,
+  against the build after numbering nested code).
+  - Keep the speculative copy and bulk allocation fallback in
+    `shen-jit.append`. The C implementation takes 35 lines. Over ten
+    rounds with 4, 32 and 512 elements, four lines of recursive Shen
+    took 1.24, 1.68 and 2.02 times as long and used stack proportional
+    to the length. Five lines using two reversals took 1.49, 1.39 and
+    1.76 times as long and built another list. Neither replaces the
+    existing primitive number in saved code. Always counting before
+    copying in C cost 16–64%. Restarting one copy loop on allocation
+    saved code but cost 7–16% on four elements.
+  - Share the spelling of atoms between `str` and diagnostics. Keep
+    integer formatting for Prolog variable offsets. Using `snprintf`
+    for both paths made an error showing a variable 75% slower.
+    With `format_int`, printing a variable with `str` took 70% less
+    time over 18 pairs. Quoting a short string took 16% less time.
+    A small integer took 9.38 ns against 8.98 ns, with a smaller
+    slowdown in two other link orders. A separate digit buffer and
+    a branch hint did not consistently recover the difference.
+    Printing a symbol took 11–15% less time over 12 pairs. Symbols
+    accounted for 121,158 of 158,733 calls loading HTTP.
+  - Use one closure code lookup for save validation, inline bodies and
+    guards. Force it inline because an ordinary inline declaration
+    still left a call that cost 17% on short guard probes. Vector
+    reads share the bounds check before checking struct length.
+    Mixed comparisons use NaN directly for unordered values.
+    Over 20 pairs, twelve lowering batches took 0.06% longer and ten
+    runtime loops 0.23% less time, with matching allocation estimates
+    for lowering. The full benchmark suite gave the same answers and
+    geometric mean time ratios of 1.02 and 1.00 in opposite orders.
+
 - **Inline fast paths** (2026-11-01, M3 Max, against Shen/Scheme 0.52). Type tests, `<-address`, `*`, `absvector`,
   closures and handlers, with the `=` work and label lowering: overall 2.38 to 1.35 times Shen/Scheme.
 - **Allocation primitives** (M3 Max). `@p` as one allocation (2026-11-01): `tuple create` 51 to 20 ms. `absvector`

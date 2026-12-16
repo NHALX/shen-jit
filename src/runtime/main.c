@@ -69,21 +69,9 @@ static V function(VM *vm, const char *name)
     return *cell_function(vm, symbol_cell(intern_cstr(vm, name)));
 }
 
-/* As sj_init_host sets the streams: the value is rooted while interning may collect, and the symbol,
-   which a collection would free while it has no value, is given one before anything else allocates. */
 static bool set_string(VM *vm, const char *global, const char *text)
 {
-    V s = make_string(vm, text, strlen(text));
-    if (s == V_CLEARED)
-        return false;
-    vm_root(vm, &s);
-    V g = intern_cstr(vm, global);
-    vm_unroot(vm, 1);
-    V *slot = g == V_CLEARED ? NULL : global_slot_new(vm, g);
-    if (!slot)
-        return false;
-    *slot = s;
-    return true;
+    return sj_set_host_global(vm, global, make_string(vm, text, strlen(text)));
 }
 
 /* After an uncaught error from the launcher, the port says where a type error from a checked file is
@@ -298,17 +286,15 @@ static const char *path_setting(const char *name)
 #endif
 }
 
-/* Puts the root of len bytes before the list in slot. */
-static bool push_root(VM *vm, V *slot, const char *root, size_t len)
+/* slot is a rooted global or stack slot. Read its list after making
+   the string, since that allocation can move the list. */
+static bool push_string(VM *vm, V *slot, const char *text, size_t len)
 {
-    V s = make_string(vm, root, len);
+    V s = make_string(vm, text, len);
     if (s == V_CLEARED)
         return false;
-    V list = make_pair(vm, s, *slot);
-    if (list == V_CLEARED)
-        return false;
-    *slot = list;
-    return true;
+    *slot = make_pair(vm, s, *slot);
+    return *slot != V_CLEARED;
 }
 
 /* The directories modules are looked for under, in order (docs/modules.md): those SHEN_JIT_PATH
@@ -316,7 +302,7 @@ static bool push_root(VM *vm, V *slot, const char *root, size_t len)
    from build/ in a source tree. Set for each run, as the executable may have moved. */
 static bool set_module_roots(VM *vm, const char *self)
 {
-    V *slot = global_slot_new(vm, intern_cstr(vm, "shen-jit.*module-roots*"));
+    V *slot = named_global(vm, "shen-jit.*module-roots*");
     if (!slot)
         return false;
     *slot = V_NIL;
@@ -329,7 +315,7 @@ static bool set_module_roots(VM *vm, const char *self)
     const char *installed[] = {"/../lib", "/lib"};
     for (int i = 0; i < 2; i++) {
         int n = snprintf(root, sizeof root, "%.*s%s", dir_len, dir, installed[i]);
-        if (n < 0 || (size_t)n >= sizeof root || !push_root(vm, slot, root, (size_t)n))
+        if (n < 0 || (size_t)n >= sizeof root || !push_string(vm, slot, root, (size_t)n))
             return false;
     }
 #ifdef _WIN32
@@ -343,7 +329,7 @@ static bool set_module_roots(VM *vm, const char *self)
         const char *start = at;
         while (start > path && start[-1] != separator)
             start--;
-        if (at > start && !push_root(vm, slot, start, (size_t)(at - start)))
+        if (at > start && !push_string(vm, slot, start, (size_t)(at - start)))
             return false;
         at = start > path ? start - 1 : path;
     }
@@ -402,14 +388,17 @@ static int run(int argc, char **argv)
     /* The datatypes the image starts with, which every module's typechecked sources see besides
        their own and those of the modules they require (docs/modules.md). Lists are not changed in
        place, so this keeps them as they are now. */
-    V *startup = global_slot_new(vm, intern_cstr(vm, "shen-jit.*startup-datatypes*"));
+    V *startup = named_global(vm, "shen-jit.*startup-datatypes*");
     if (!startup)
         return 1;
     /* A value before the next name is interned, which may collect: a symbol with no value that
        nothing reaches goes then, and its slot is given to the next global numbered, as a closed
        program, which has neither name, showed under stress. */
     *startup = V_NIL;
-    V datatypes = global_value(vm, intern_cstr(vm, "shen.*datatypes*"));
+    V types = intern_cstr(vm, "shen.*datatypes*");
+    if (types == V_CLEARED)
+        return 1;
+    V datatypes = global_value(vm, types);
     if (datatypes != V_CLEARED)
         *startup = datatypes;
     vm->max_words = max_heap && max_heap < vm->space_words ? vm->space_words : max_heap;
@@ -469,8 +458,8 @@ static int run(int argc, char **argv)
     /* Symbols never move, and these have values, so nothing drops them or their slots. *argv* has
        none in a closed program that does not read it, so a program's gets one before the strings
        below allocate, which may collect; the list of them replaces it. */
-    V *hush = global_slot_new(vm, intern_cstr(vm, "*hush*"));
-    V *argv_slot = global_slot_new(vm, intern_cstr(vm, "*argv*"));
+    V *hush = named_global(vm, "*hush*");
+    V *argv_slot = named_global(vm, "*argv*");
     if (!hush || !argv_slot)
         return 1;
     size_t base = (size_t)(vm->top - vm->stack);
@@ -486,8 +475,7 @@ static int run(int argc, char **argv)
     for (int i = argc - 1; i >= 0; i--) {
         if (i > 0 && i < first)
             continue;
-        V s = make_string(vm, argv[i], strlen(argv[i]));
-        if (s == V_CLEARED || (args[2] = make_pair(vm, s, args[2])) == V_CLEARED)
+        if (!push_string(vm, &args[2], argv[i], strlen(argv[i])))
             return 1;
     }
     V list = args[2];

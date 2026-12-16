@@ -52,6 +52,11 @@ The lowerer checker reads `lib/native.shen` through a copy of the pinned namespa
 3. Call `shen.initialise`, which sets the kernel's globals, then the selected extensions' initialisers, then the port's `shen-jit.initialise`.
 4. Write the image, in which file streams are recorded as closed.
 
+Stage 1 and new isolates use `sj_set_host_global` to install host values. Interning a name
+can collect, so the value stays rooted until its slot is ready. The slot gets its value before
+another allocation can drop the new symbol. At startup, the runtime builds the module search
+path and argument list in rooted slots, reading the current list after allocating each string.
+
 The build appends the image to the runtime to make `build/shen-jit`, a single file. The standard library
 stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running image and writes a binary with
 `shen-jit.save-executable`.

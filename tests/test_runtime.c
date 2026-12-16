@@ -557,6 +557,24 @@ static void test_stack_growth(void)
     vm_destroy(vm);
 }
 
+/* Interning a fresh host name collects here. A second host initialisation
+   must preserve the home directory and replace the streams. */
+static void test_host_globals(void)
+{
+    VM *vm = vm_create(1024, 64);
+    vm->stress = 1;
+    CHECK(sj_set_host_global(vm, "*home-directory*", make_string(vm, "home/", 5)));
+    CHECK(sj_init_host(vm));
+    vm_collect(vm, 0);
+    CHECK(sj_init_host(vm));
+    CHECK(!sj_set_host_global(vm, "*home-directory*", V_CLEARED));
+    V home = global_value(vm, intern_cstr(vm, "*home-directory*"));
+    CHECK(is_type(home, T_STRING) && string_length(home) == 5 && !memcmp(string_bytes(home), "home/", 5));
+    CHECK(is_type(global_value(vm, intern_cstr(vm, "*stinput*")), T_STREAM));
+    CHECK(global_value(vm, intern_cstr(vm, "shen-jit.*isolate*")) == V_FALSE);
+    vm_destroy(vm);
+}
+
 static void test_symbols(void)
 {
     VM *vm = vm_create(1024, 64);
@@ -1110,6 +1128,7 @@ int main(void)
     test_stale_under_stress();
     test_clear_above_top();
     test_stack_growth();
+    test_host_globals();
     test_symbols();
     test_symbol_cells_trimmed();
     test_symbol_cell_while_collecting();

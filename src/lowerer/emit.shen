@@ -381,7 +381,7 @@
   -> (let Split (negated-last C)
           Else (new-label B)
           Then (new-label B)
-          End (end-label B Target)
+          End (branch-end B Target Y)
        (do (released B (freeze (do (test B Env (hd Split) Else Top)
                                    (test B Env (hd (tl Split)) Then Top)
                                    (emit B [label Else])
@@ -393,10 +393,10 @@
       where (and (not (= Target effect)) (cons? (negated-last C)))
   B Env C X Y Target Top
   -> (let Else (new-label B)
-          End (end-label B Target)
+          End (branch-end B Target X)
        (do (released B (freeze (do (test B Env C Else Top)
                                    (if-branch B Env C true X Target Top))))
-           (if (and (= Target effect) (raises? X)) skip (jump-to-end B End))
+           (jump-to-end B End)
            (emit B [label Else])
            (released B (freeze (if-branch B Env C false Y Target Top)))
            (place-end B End))))
@@ -457,9 +457,10 @@
   w< -> >=
   w<= -> >)
 
-\\ Code in tail position, or at an exit, never falls through, so it needs no join label.
-(define end-label
-  B Target -> (if (final? Target) none (new-label B)))
+\\ Only the first arm emitted can need a jump over the other. In the negated-last
+\\ case this is the else arm. A tail, an exit or a raise cannot fall through.
+(define branch-end
+  B Target First -> (if (or (final? Target) (raises? First)) none (new-label B)))
 
 (define jump-to-end
   _ none -> skip
@@ -537,7 +538,7 @@
 (define shen-jit.lower.trap
   B Env X E H Target Top
   -> (let Handler (new-label B)
-          End (end-label B Target)
+          End (if (final? Target) none (new-label B))
           S (if (= Target tail) Top Target)
        (do (emit B [push-handler Handler])
            (shen-jit.lower.value B Env X S (if (= Target tail) (+ Top 1) Top))

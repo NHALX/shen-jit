@@ -628,6 +628,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   as above: it jumps to X where P is false and falls through to Y where it is true. Y is neither copied
   nor jumped over. Where Y is a jump to a label, the `and` is tested as any other, its jumps going to
   that label.
+- When an `if` writes a slot or runs for effect, the first arm emitted normally ends with a jump
+  past the second. If the first arm always raises, the lowerer omits both that jump and its label.
+  In the reordered `and` case above it checks Y, the arm emitted first. An error in the second arm
+  still needs a jump over it when the first returns a value.
 - `(trap-error X H)`: push a handler, evaluate X (never in tail position), pop
   the handler and continue. At the handler label, `exception` loads the error,
   H is evaluated and applied to it. When H is a literal `(lambda E Body)`, the

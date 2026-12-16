@@ -130,6 +130,9 @@ The emitter passes a destination through bindings, sequences and conditionals. I
 position, write a frame slot, discard the result in register code, or leave an inlined loop or frozen
 expression. An exit names both where the value goes and the label to jump to. For example, a loop
 run for effect still needs the jump, though its last store need never copy the bytes it returns.
+For an ordinary conditional, `branch-end` decides whether the first branch emitted can fall through.
+Only then does the emitter need a jump over the second branch and a label for that jump.
+
 `into-if` restores both register counts after each branch. Within that scope, `branch-into` calls
 `expr` directly for effect if the branch raises. Returning branches use `into-h` to write the same
 result register directly when possible.

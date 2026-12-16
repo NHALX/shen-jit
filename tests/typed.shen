@@ -108,6 +108,27 @@
   Op [[Op | X] | Is] -> [[Op | X] | (typed.ops Op Is)]
   Op [_ | Is] -> (typed.ops Op Is))
 
+\\ The first arm emitted needs a jump over the second only if it can return.
+\\ With a final negated test the emitter puts the else arm first.
+(define typed.raise-first
+  X -> (cons (if X (simple-error "first") ok) []))
+
+(define typed.raise-last
+  X -> (cons (if X ok (simple-error "last")) []))
+
+(define typed.raise-reordered
+  X Y -> (cons (if (and X (not Y)) ok (simple-error "else")) []))
+
+(typed.check "only a returning first arm needs a join" [0 1 1 2 0 2]
+  [(typed.count jump typed.raise-first) (typed.count label typed.raise-first)
+   (typed.count jump typed.raise-last) (typed.count label typed.raise-last)
+   (typed.count jump typed.raise-reordered) (typed.count label typed.raise-reordered)])
+(typed.check "slot results and errors with either arm first" [[ok] [ok] [ok] caught "else" "else"]
+  [(typed.raise-first false) (typed.raise-last true) (typed.raise-reordered true false)
+   (trap-error (typed.raise-first true) (/. E caught))
+   (trap-error (typed.raise-reordered false false) (/. E (error-to-string E)))
+   (trap-error (typed.raise-reordered true true) (/. E (error-to-string E)))])
+
 \\ Whether X appears anywhere in a tree.
 (define typed.mentions?
   X X -> true

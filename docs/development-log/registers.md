@@ -2,6 +2,30 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Omit joins after raising branches (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the single release scope for raising branches below, the ordinary conditional emitter
+now decides once whether to allocate a join. If the first arm emitted raises, the second needs no
+jump over it. This also removes the unused label left when emitting for effect. A final negated
+test in an `and` can put the else arm first.
+
+Across 3,016 typed library and program definitions including their nested code, this removed 2,160
+jumps and 2,698 labels from 158,853 instructions. The remaining instructions matched after renumbering
+labels and adjusting inline spans. The register emitter gained only one more pair in this corpus
+when tried separately. Kept it unchanged. Testing the last instruction of a slot branch instead
+saved the additional expression walks but needed nine more lines, delayed label allocation and
+coupled the decision to the builder. It gave no clear timing advantage. In a separate probe over
+typed tests, pressure cases and module loads, the semantic test increased visits to `raises?`
+from 163,722 to 323,074.
+
+Over 24 balanced rounds, time to lower twelve inputs moved +0.13% and six focused inputs −0.41%,
+both within noise. Allocation fell by about 3 KB in 1.77 MB and 4.8 KB in 1.01 MB respectively.
+Installing 1,200 fresh copies of the code for `buffer.offset` took 5.6% less time. First calls less
+warm calls, an estimate of native compilation time, took 2.9% less. The JIT conservatively treats
+a primitive as falling through. In the arm64 code for `buffer.u16-be`, two jumps disappeared and
+one load appeared on the successful path. Its time moved −0.02% in 24 rounds with six different
+amounts of code compiled first. No general runtime speedup established.
+
 ## Release raising branches once (2026-12-16, Apple M3 Max, macOS arm64)
 
 Compared three changes to the direct branch emitter below. Each used the release scope already in

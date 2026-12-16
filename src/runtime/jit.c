@@ -309,6 +309,27 @@ static void patch_put(VM *vm, Patch *slot, size_t cell, sljit_uw at, sljit_uw ta
 #endif
 }
 
+/* Tracking exchanges the live and saved bytes so untracking can undo
+   the patch. Redefinition discards the live bytes and retires the site. */
+static inline void write_patch(Patch *p, bool reversible)
+{
+#if PATCH_SELF
+#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
+    pthread_jit_write_protect_np(0);
+#endif
+    uint8_t old[sizeof p->bytes] = {0};
+    if (reversible)
+        memcpy(old, p->at, p->size);
+    memcpy(p->at, p->bytes, p->size);
+    if (reversible)
+        memcpy(p->bytes, old, p->size);
+#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
+    pthread_jit_write_protect_np(1);
+#endif
+    __builtin___clear_cache((char *)p->at, (char *)p->at + p->size);
+#endif
+}
+
 /* Even the largest guest stack is smaller than this. A wrapper's
    return site enters the existing out-of-bounds case, leaving the
    ordinary walk free of tracking state and name comparisons. */
@@ -337,16 +358,7 @@ bool jit_redefine(VM *vm, size_t cell, V proc)
         Patch *p = (Patch *)l;
         if (p->cell != cell)
             continue;
-#if PATCH_SELF
-#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
-        pthread_jit_write_protect_np(0);
-#endif
-        memcpy(p->at, p->bytes, p->size);
-#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
-        pthread_jit_write_protect_np(1);
-#endif
-        __builtin___clear_cache((char *)p->at, (char *)p->at + p->size);
-#endif
+        write_patch(p, false);
         remove_link(l);
     }
     return true;

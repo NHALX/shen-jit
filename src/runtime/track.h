@@ -1,26 +1,8 @@
-/* Open inline guards and self loops already
-   have a fallback jump. Exchange that jump with the live bytes, keeping
-   the patch linked so untrack can undo it and redefinition can retire it. */
-static void swap_patch(Patch *p)
-{
-#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
-    pthread_jit_write_protect_np(0);
-#endif
-    uint8_t old[sizeof p->bytes] = {0};
-    memcpy(old, p->at, p->size);
-    memcpy(p->at, p->bytes, p->size);
-    memcpy(p->bytes, old, p->size);
-#if defined __APPLE__ && (defined SLJIT_CONFIG_ARM_64 && SLJIT_CONFIG_ARM_64)
-    pthread_jit_write_protect_np(1);
-#endif
-    __builtin___clear_cache((char *)p->at, (char *)p->at + p->size);
-}
-
 static void swap_calls(Jit *jit, size_t cell)
 {
     for (Link *l = jit->patches[cell % PATCH_BUCKETS]; l; l = l->next)
         if (((Patch *)l)->cell == cell)
-            swap_patch((Patch *)l);
+            write_patch((Patch *)l, true);
 }
 
 /* Two ordinary constant roots keep the moving closures alive. Nothing
@@ -51,7 +33,7 @@ static void track_compiled(Jit *jit, Native *body, bool wrapper)
     Patch *patch = (Patch *)(sites + body->nsites);
     for (size_t i = 0; i < body->npatches; i++)
         if (*tracking(jit, patch[i].cell))
-            swap_patch(&patch[i]);
+            write_patch(&patch[i], true);
 }
 
 static void untrack(VM *vm, size_t cell)

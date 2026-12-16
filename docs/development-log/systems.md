@@ -664,6 +664,61 @@ With seven extra functions compiled first, the paired changes ranged
 from −0.16% to +1.15%. The 95% bootstrap intervals included zero for
 every row in both layouts.
 
+### Sharing native patch writes (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared two changes to the direct redefinition build above. Both share
+the executable write, Apple Silicon write protection and cache flush.
+The first `write_patch` trial saved three core lines. Sharing `swap_patch`
+saved nine but copied the original instruction out and back into a
+record that redefinition immediately unlinks.
+
+A temporary harness compiled callers first, then timed `jit_redefine`
+on their actual patch sites. It checked the live and saved bytes across
+a tracking exchange, restoration and permanent invalidation. It restored
+and relinked the sites outside the timed interval. Median ns per call,
+including timer overhead, over 18 runs per build in rotating order after
+warmup. The x86-64 builds ran under Rosetta.
+
+| Target | Sites | Before | Shared write | Shared swap |
+| --- | ---: | ---: | ---: | ---: |
+| arm64 inline | 1 | 128 | 125 | 137 |
+| arm64 inline | 10 | 1,104 | 1,122 | 1,180 |
+| arm64 inline | 100 | 11,418 | 11,148 | 11,921 |
+| arm64 inline | 1,000 | 116,102 | 116,956 | 119,703 |
+| arm64 self loop | 1 | 128 | 127 | 134 |
+| x86-64 inline | 1 | 33 | 32 | 46 |
+| x86-64 inline | 10 | 74 | 73 | 189 |
+| x86-64 inline | 100 | 523 | 531 | 1,486 |
+| x86-64 inline | 1,000 | 5,364 | 5,306 | 14,487 |
+| x86-64 self loop | 1 | 32 | 32 | 44 |
+
+Rejected the shared swap. For one inline site on arm64 the paired median
+increase was 8.8% (95% bootstrap interval 7.2% to 13.4%). For one self
+loop it was 6.9% (4.8% to 9.4%). On Rosetta the cost was larger. For
+the shared write, the intervals for permanent invalidation included zero
+at all five inline counts including zero, and for the self loop, on both
+targets. Both versions emitted the same SLJIT streams as the baseline
+after address substitution on five workloads.
+
+The first shared write moved the two copies that save the live bytes
+outside the writable interval. With 1,000 compiled callers, tracking and
+untracking 200 times took 1.6% longer in a repeat over 60 rounds (paired
+median, 95% interval +0.3% to +3.1%). Kept the original order instead.
+The inline helper takes a constant `reversible` argument. Only tracking
+saves the old instruction. This saves five core lines. The arm64 runtime
+and closed runner and the x86-64 JIT object had identical machine code
+in their text sections to the baseline. The same 200 cycles took 50.99
+and 50.95 ms over 36 rounds (+0.17%, −1.69% to +0.95%). Each run also
+compiled a fresh caller while tracking and checked both an old and a
+new caller after replacement.
+
+Retiming permanent invalidation on arm64 with the final helper gave
+126 and 126 ns for one guard, 114.1 and 113.8 µs for 1,000. The shared
+swap again took longer, 133 ns and 116.8 µs respectively. Even identical
+probe text sections gave a small difference under Rosetta for one guard
+(32.37 and 32.75 ns). The five independent rounds on arm64 put the kernel
+suite at 155 ms for both builds.
+
 ## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
 
 Use the separate study image to opt into longer type errors. The file,

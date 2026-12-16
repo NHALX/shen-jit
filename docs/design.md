@@ -408,6 +408,12 @@ when the new procedure shares the old code. In that case the JIT keeps
 the patches linked. A later change of code can still redirect existing
 callers to their fallback branches.
 
+Both operations use `write_patch` to update native code, manage write
+protection on Apple Silicon and synchronize the instruction cache.
+Tracking requests a reversible write, saving the live bytes for the
+reverse exchange. Permanent invalidation skips both copies that save
+the old instruction.
+
 The wrapper restores the previous nesting depth on failure. On entry
 it checks whether the surrounding handlers would allow backtrace capture.
 If so, it extends the prefix of transparent handlers to include its own cleanup until it returns or

@@ -1468,3 +1468,40 @@ Repeated fault injection with each copying space active, including
 partial failures of each of the two releases. All fourteen cases
 reported failure and preserved the list through further allocation,
 collection and trimming.
+
+## Planning permanent definitions (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the two walks for validation and copying after the loop plan changes.
+The first walk now keeps offsets and a list of the objects it finds. Publishing
+symbols can allocate their names, so it precedes reserving one block for the
+definition. Copying and translating references in that block cannot fail. This
+removes the slot undo log and the list of code objects to disown on failure.
+The same walk handles the FFI's private description. The runtime lost 73 lines
+excluding blanks and comments.
+
+- Stage 1 installed 1,722 procedures in the same 118,642 permanent words.
+  The promotion routines requested 870 KB of temporary storage in 899 calls,
+  down from 2,394 KB in 4,069 calls. Peak temporary space fell from 216 to
+  208 KiB. On a sealed HTTP response load it rose from about 7 to 13 KiB,
+  though total requests fell from 1,799 to 700 KB. The Shen heap used the
+  same space in both builds on that load, typed tests and redefinitions.
+- The first attempt slowed installing 6,000 new additions by 15%. Recording
+  the unpublished name took a common leaf to nine entries, growing the small
+  address map on every installation. Letting its 16 slots hold 12 entries
+  before growing removed that regression. Larger tables still grow at half full.
+- Tried keeping just the map and traversing list tails in a loop, with recursion
+  for heads. That saved another 27 lines and 151 KB of stage 1 requests. Scanning
+  the hash table slowed reinstalling an identical identity function by 15.5%.
+  Keep the ordered list for sequential writes and bounded C stack use.
+- Copying a pair with memcpy before replacing both fields did redundant work.
+  Writing the two relocated fields directly cost three lines. Over 30 interleaved
+  rounds against the original runtime, installing an identical leaf was within
+  1%, nested code took 9% less time and a 2,048-element list constant 12% less.
+  Over 32 pairs, reloading additions with an unrelated definition tracked went
+  from 2.4% slower to within 1% of the original runtime.
+- In disposable builds, matched the promoted graphs and packed instructions
+  passed to the JIT during stage 1, typed tests, HTTP loading and redefinitions.
+  Failed each of 23 allocation or publication steps in turn with a shared cyclic
+  graph and nested code. Each time, the previous binding and heap slots survived,
+  including collection, image reload and a retry. Added a smaller reservation
+  failure and image regression test to the runtime suite.

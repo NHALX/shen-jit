@@ -830,6 +830,70 @@ static void test_op_info(void)
     CHECK(!strcmp(op_info[OP_FLOAT_CALL3].roles, "rfrrr"));
 }
 
+/* Refusing a graph or running out of permanent space after planning must leave
+   even the nested code's slots in the heap, including across an image. */
+static void test_promotion(void)
+{
+    static char stub;
+    VM *vm = vm_create(1024, 64);
+    vm->program->compile_stub = vm->program->foreign_stub = &stub;
+    const char text[] = "[code outer 0 3 [0 1] [[closure 2 0] [return 2]] "
+                        "[[code inner 0 2 [\"keep\"] [[return [const 0]]] []]]]";
+    Reader r = {vm, text, text + strlen(text), NULL, false};
+    V *s = slots(vm, 3);
+    s[0] = s[1] = s[2] = V_NIL;
+    s[0] = sj_install(vm, reader_read(&r));
+    CHECK(is_proc(s[0]));
+    s[1] = V_NIL;
+    for (int i = 0; i < 2000; i++)
+        s[1] = make_pair(vm, fix(i), s[1]);
+    s[2] = make_vector(vm, 1, V_NIL);
+    Program *p = vm->program;
+    V code = ptr(s[0])[CLO_CODE];
+    size_t start = ptr(code)[CODE_CBASE];
+    V nested = *ra_at(&p->consts, start + 2);
+    size_t inner = ptr(ptr(nested)[CLO_CODE])[CODE_CBASE];
+    *ra_at(&p->consts, start) = s[1];
+    *ra_at(&p->consts, start + 1) = s[2];
+    const char *why = NULL;
+    V *before = p->space.objects_next;
+    CHECK(program_promote(vm, s[0], &why) == V_CLEARED);
+    CHECK(!symbol_published(ptr(code)[CODE_NAME]) && p->space.objects_next == before);
+    /* A byte buffer is still invalid as a constant, even if also reached as bytecode. */
+    *ra_at(&p->consts, start + 1) = ptr(code)[CODE_BYTECODE];
+    CHECK(program_promote(vm, s[0], &why) == V_CLEARED);
+    *ra_at(&p->consts, start + 1) = ptr(s[1])[1];
+    CHECK(program_publish(vm, ptr(code)[CODE_NAME]));
+    CHECK(program_publish(vm, ptr(ptr(nested)[CLO_CODE])[CODE_NAME]));
+    before = p->space.objects_next;
+    V *end = p->space.end;
+    p->space.end = before + 100;
+    CHECK(program_promote(vm, s[0], &why) == V_CLEARED && !strcmp(why, "out of memory"));
+    p->space.end = end;
+    CHECK(p->space.objects_next == before && p->owned[inner] == OWNED);
+    CHECK(*ra_at(&p->consts, start) == s[1] && *ra_at(&p->consts, start + 2) == nested);
+    *global_slot_new(vm, ptr(code)[CODE_NAME]) = s[0];
+    vm->top = vm->stack;
+    CHECK(image_dump(vm, "test-promotion.img"));
+    vm_destroy(vm);
+
+    vm = image_load("test-promotion.img", 1024, 64, &stub, &stub);
+    remove("test-promotion.img");
+    CHECK(vm != NULL);
+    if (!vm)
+        return;
+    CHECK(vm_collect(vm, 0));
+    p = vm->program;
+    CHECK(p->owned[inner] == OWNED);
+    CHECK(!memcmp(string_bytes(*ra_at(&p->consts, inner)), "keep", 4));
+    V f = global_value(vm, intern_cstr(vm, "outer"));
+    CHECK(program_promote(vm, f, &why) != V_CLEARED);
+    CHECK(p->owned[inner] == PROGRAM && p->owned[start] == PROGRAM);
+    V list = *ra_at(&p->consts, start);
+    CHECK(in_program(vm, ptr(list)) && ptr(list)[1] == *ra_at(&p->consts, start + 1));
+    vm_destroy(vm);
+}
+
 static void test_loader(void)
 {
     VM *vm = vm_create(256, 64);
@@ -936,6 +1000,7 @@ int main(void)
     test_file_sweep();
     test_op_info();
     test_loader();
+    test_promotion();
     test_list_tails();
 #ifdef _WIN32
     test_heap_prefix();

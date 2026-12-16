@@ -7,6 +7,7 @@
 #define _DEFAULT_SOURCE /* MAP_ANON under -std=c11 with glibc */
 #include "vm.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
@@ -178,27 +179,8 @@ bool program_publish_all(VM *vm)
     return true;
 }
 
-/* Promotion: what a definition reaches is copied into the program space, each object once,
-   with a table from the old address to the copy, so that sharing is kept. Only what cannot
-   change is copied: pairs, strings, floats, code with its bytecode and constant slots, and the
-   definition's closure, which captures nothing. A definition that reaches anything else stays
-   in the heap, as before. Nothing here allocates in the heap, so nothing moves meanwhile. */
-typedef struct {
-    VM *vm;
-    AddrMap moved;
-    /* What each slot held before it got a copy, to put back if the promotion fails: a slot
-       left with a copy would be cleared once the original code, which owns it, is dead. */
-    struct Undo {
-        size_t slot;
-        V value;
-    } *undo;
-    size_t nundo, undo_cap;
-    uint64_t **codes; /* the code objects copied, whose slots are the program's, or none if it fails */
-    size_t ncodes, codes_cap;
-    bool failed;
-} Promote;
-
-/* From an object's old address to its copy (vm.h), here and in isolate.c's copier. */
+/* From an address to its copy or offset. Promotion uses tagged addresses
+   as keys to retain the source types. The hash ignores the tag bits. */
 static size_t addr_map_index(const AddrMap *m, uintptr_t key)
 {
     return (size_t)((key >> 3) * UINT64_C(0x9E3779B97F4A7C15) >> 20) & (m->cap - 1);
@@ -223,7 +205,9 @@ bool addr_map_put(AddrMap *m, uintptr_t key, V value)
         m->keys = m->small_keys;
         m->values = m->small_values;
         m->cap = ADDR_MAP_SMALL;
-    } else if (2 * (m->n + 1) > m->cap) {
+    } else if (m->n >= (m->cap == ADDR_MAP_SMALL ? 3 * m->cap / 4 : m->cap / 2)) {
+        /* A new leaf with an inline body and its unpublished name can take
+           nine entries. Let the small table fill further before allocating. */
         size_t cap = m->cap >= 32 ? 2 * m->cap : 64;
         uintptr_t *keys = calloc(cap, sizeof(uintptr_t));
         V *values = malloc(cap * sizeof(V));
@@ -273,258 +257,189 @@ void addr_map_free(AddrMap *m)
     m->cap = m->n = 0;
 }
 
-static V fail_promotion(Promote *pr)
+/* Plan the entire graph before publishing a symbol or changing a constant slot.
+   Nothing here allocates on the Shen heap, so every source address stays valid.
+   The map holds word offsets plus one (zero means absent). Symbols already have
+   addresses, but those still private must be published before taking the block. */
+typedef struct {
+    VM *vm;
+    AddrMap offsets;
+    size_t words, cap;
+    V *items;
+    V *small;
+    bool invalid;
+} Plan;
+
+static size_t object_words(V v)
 {
-    pr->failed = true;
-    return V_CLEARED;
+    return is_pair(v) ? 2 : obj_words(ptr(v)[0]);
 }
 
-static V promote(Promote *pr, V v);
-
-/* A list's spine is copied in a loop, so a long list takes no C stack. */
-static V promote_pair(Promote *pr, V v)
+static bool plan_object(Plan *p, V v)
 {
-    V first = V_CLEARED;
-    uint64_t *last = NULL;
-    while (is_pair(v) && !in_program(pr->vm, ptr(v))) {
-        V known = addr_map_get(&pr->moved, (uintptr_t)ptr(v));
-        if (known)
-            break;
-        uint64_t *q = program_alloc(pr->vm, 2);
-        if (!q || !addr_map_put(&pr->moved, (uintptr_t)ptr(v), tagged(q, TAG_PAIR)))
-            return fail_promotion(pr);
-        q[0] = q[1] = V_NIL;
-        if (last)
-            last[1] = tagged(q, TAG_PAIR);
-        else
-            first = tagged(q, TAG_PAIR);
-        last = q;
-        q[0] = promote(pr, ptr(v)[0]);
-        if (pr->failed)
-            return V_CLEARED;
-        v = ptr(v)[1];
+    if (addr_map_get(&p->offsets, v))
+        return true;
+    size_t i = p->offsets.n, words = is_symbol(v) ? 0 : object_words(v);
+    if (words > PROGRAM_BYTES / sizeof(V) - p->words || !addr_map_put(&p->offsets, v, p->words + 1))
+        return false;
+    if (i == p->cap) {
+        V *more = malloc(2 * i * sizeof(V));
+        if (!more)
+            return false;
+        memcpy(more, p->items, i * sizeof(V));
+        if (p->items != p->small)
+            free(p->items);
+        p->items = more;
+        p->cap *= 2;
     }
-    V tail = promote(pr, v);
-    if (!last)
-        return tail;
-    last[1] = tail;
-    return first;
+    p->items[i] = v;
+    p->words += words;
+    return true;
 }
 
-static uint64_t *copy_object(Promote *pr, V v)
+/* The loader's packed bytes are allowed only through CODE_BYTECODE.
+   Check the edge before looking up the object, even for a repeated reference. */
+static bool plan_value(Plan *p, V v)
 {
-    size_t words = obj_words(ptr(v)[0]);
-    uint64_t *q = program_alloc(pr->vm, words);
-    if (!q || !addr_map_put(&pr->moved, (uintptr_t)ptr(v), tagged(q, tag3(v)))) {
-        if (q)
-            program_unalloc(pr->vm, q, words);
-        pr->failed = true;
-        return NULL;
-    }
-    memcpy(q, ptr(v), words * sizeof(uint64_t));
-    return q;
+    if (!is_ptr(v))
+        return true;
+    if (in_program(p->vm, ptr(v)))
+        return !is_symbol(v) || symbol_published(v) || plan_object(p, v);
+    if (is_pair(v) || is_type(v, T_STRING) || is_type(v, T_FLOAT) ||
+        (is_proc(v) && hdr_type(ptr(v)[0]) == T_CLOSURE && !hdr_size(ptr(v)[0])) ||
+        (is_type(v, T_CODE) && !ptr(v)[CODE_NATIVE] && is_type(ptr(v)[CODE_BYTECODE], T_BYTES)))
+        return plan_object(p, v);
+    p->invalid = true;
+    return false;
 }
 
-static V promote_code(Promote *pr, V v)
+static bool fresh_code(VM *vm, V v)
 {
-    VM *vm = pr->vm;
-    uint64_t *p = ptr(v);
-    /* Native code belongs to the object it was compiled for, which a collection may free. */
-    if (p[CODE_NATIVE] || !is_object(p[CODE_BYTECODE]) || obj_type(p[CODE_BYTECODE]) != T_BYTES)
-        return fail_promotion(pr);
-    uint64_t *q = copy_object(pr, v);
-    if (!q)
-        return V_CLEARED;
-    /* A reinstalled leaf can share permanent bytecode and its slots.
-       Only the new inline body still needs promotion. */
-    if (in_program(vm, ptr(p[CODE_BYTECODE]))) {
-        q[CODE_INLINE] = promote(pr, p[CODE_INLINE]);
-        return tagged(q, TAG_OBJECT);
-    }
-    uint64_t **codes = grow_array(pr->codes, &pr->codes_cap, pr->ncodes, sizeof *codes, 16);
-    if (!codes) {
-        q[CODE_NCONST] = q[CODE_NCODE] = 0;
-        return fail_promotion(pr);
-    }
-    pr->codes = codes;
-    pr->codes[pr->ncodes++] = q;
-    uint64_t *bytecode = copy_object(pr, p[CODE_BYTECODE]);
-    if (!bytecode)
-        return V_CLEARED;
-    q[CODE_BYTECODE] = tagged(bytecode, TAG_OBJECT);
-    q[CODE_NAME] = promote(pr, p[CODE_NAME]);
-    q[CODE_INLINE] = promote(pr, p[CODE_INLINE]);
-    /* The constant slots are shared with the original, which goes once nothing reaches it:
-       they get the copies of their values, and once all is copied they belong to the program. */
-    size_t base = (size_t)q[CODE_CBASE], n = (size_t)(q[CODE_NCONST] + q[CODE_NCODE]);
-    for (size_t i = 0; i < n && !pr->failed; i++) {
-        V *slot = ra_at(&vm->program->consts, base + i);
-        V copy = promote(pr, *slot);
-        if (pr->failed || copy == *slot)
-            continue;
-        struct Undo *undo = grow_array(pr->undo, &pr->undo_cap, pr->nundo, sizeof *undo, 64);
-        if (!undo)
-            return fail_promotion(pr);
-        pr->undo = undo;
-        pr->undo[pr->nundo++] = (struct Undo){base + i, *slot};
-        *slot = copy;
-    }
-    return tagged(q, TAG_OBJECT);
+    /* A reinstalled leaf with permanent bytecode keeps its constant slots. */
+    return is_type(v, T_CODE) && !in_program(vm, ptr(ptr(v)[CODE_BYTECODE]));
 }
 
-static V promote(Promote *pr, V v)
+static bool plan_children(Plan *p, V v)
 {
-    if (pr->failed || !is_ptr(v))
-        return v;
-    if (in_program(pr->vm, ptr(v))) {
-        if (is_symbol(v) && !program_publish(pr->vm, v))
-            return fail_promotion(pr);
-        return v;
-    }
-    V known = addr_map_get(&pr->moved, (uintptr_t)ptr(v));
-    if (known)
-        return known;
+    V *s = ptr(v);
     if (is_pair(v))
-        return promote_pair(pr, v);
-    if (is_proc(v)) {
-        if (hdr_type(ptr(v)[0]) != T_CLOSURE || hdr_size(ptr(v)[0]) != 0)
-            return fail_promotion(pr);
-        uint64_t *q = copy_object(pr, v);
-        if (!q)
+        return plan_value(p, s[0]) && plan_value(p, s[1]);
+    if (is_symbol(v))
+        return true;
+    if (is_type(v, T_CODE)) {
+        if (!plan_value(p, s[CODE_NAME]) || !plan_value(p, s[CODE_INLINE]))
+            return false;
+        if (!fresh_code(p->vm, v))
+            return true;
+        if (!plan_object(p, s[CODE_BYTECODE]))
+            return false;
+        for (size_t i = 0; i < s[CODE_NCONST] + s[CODE_NCODE]; i++)
+            if (!plan_value(p, *ra_at(&p->vm->program->consts, s[CODE_CBASE] + i)))
+                return false;
+        return true;
+    }
+    if (is_proc(v) && hdr_type(*s) == T_FOREIGN)
+        return plan_object(p, s[FOREIGN_DESC]);
+    size_t first, count;
+    obj_values(*s, &first, &count);
+    for (size_t i = 0; i < count; i++)
+        if (!plan_value(p, s[first + i]))
+            return false;
+    return true;
+}
+
+static V relocate(Plan *p, V *base, V v)
+{
+    if (!is_ptr(v) || is_symbol(v))
+        return v;
+    size_t offset = addr_map_get(&p->offsets, v);
+    if (!offset) {
+        assert(in_program(p->vm, ptr(v)));
+        return v;
+    }
+    return tagged(base + (offset - 1), tag3(v));
+}
+
+/* Every reference now has a destination. No allocation or failure from here
+   through the transfer of constant slots to the program. */
+static size_t materialize(Plan *p, V *base, V *dst, V v)
+{
+    V *s = ptr(v);
+    if (is_pair(v)) {
+        dst[0] = relocate(p, base, s[0]);
+        dst[1] = relocate(p, base, s[1]);
+        return 2;
+    }
+    size_t first, count, words = obj_words(*s);
+    memcpy(dst, s, words * sizeof(V));
+    obj_values(*s, &first, &count);
+    for (size_t i = first; i < first + count; i++)
+        dst[i] = relocate(p, base, s[i]);
+    if (fresh_code(p->vm, v)) {
+        Program *program = p->vm->program;
+        size_t start = s[CODE_CBASE], n = s[CODE_NCONST] + s[CODE_NCODE];
+        for (size_t i = 0; i < n; i++) {
+            V *slot = ra_at(&program->consts, start + i);
+            *slot = relocate(p, base, *slot);
+        }
+        if (n && start + n <= program->owned_cap)
+            memset(program->owned + start, PROGRAM, n);
+    }
+    return words;
+}
+
+static V promote(Plan *p, V root, bool foreign)
+{
+    /* Only the FFI's own procedure and read-only descriptor vector get
+       this exception. Their contents follow the usual rules. */
+    if (!(foreign ? plan_object(p, root) : plan_value(p, root)))
+        return V_CLEARED;
+    for (size_t i = 0; i < p->offsets.n; i++)
+        if (!plan_children(p, p->items[i]))
             return V_CLEARED;
-        q[CLO_CODE] = promote(pr, q[CLO_CODE]);
-        return tagged(q, TAG_PROC);
+    for (size_t i = 0; i < p->offsets.n; i++)
+        if (is_symbol(p->items[i]) && !program_publish(p->vm, p->items[i]))
+            return V_CLEARED;
+    V *base = program_alloc(p->vm, p->words);
+    if (!base)
+        return V_CLEARED;
+    V *dst = base;
+    for (size_t i = 0; i < p->offsets.n; i++) {
+        V v = p->items[i];
+        if (!is_symbol(v))
+            dst += materialize(p, base, dst, v);
     }
-    if (!is_object(v))
-        return fail_promotion(pr);
-    switch (obj_type(v)) {
-    case T_STRING:
-    case T_FLOAT: {
-        uint64_t *q = copy_object(pr, v);
-        return q ? tagged(q, TAG_OBJECT) : V_CLEARED;
-    }
-    case T_CODE: return promote_code(pr, v);
-    default: return fail_promotion(pr);
-    }
+    assert(dst == base + p->words);
+    return relocate(p, base, root);
 }
 
-/* Whether all that v reaches may be copied, by the rules above, before anything is: a
-   definition that cannot go leaves nothing behind. `seen` holds what was checked. */
-static bool promotable(Promote *seen, V v)
+static V promote_root(VM *vm, V root, bool foreign, const char **why)
 {
-    VM *vm = seen->vm;
-    for (;;) {
-        if (!is_ptr(v) || in_program(vm, ptr(v)) || addr_map_get(&seen->moved, (uintptr_t)ptr(v)))
-            return true;
-        if (!addr_map_put(&seen->moved, (uintptr_t)ptr(v), v))
-            return false;
-        uint64_t *p = ptr(v);
-        if (is_pair(v)) {
-            if (!promotable(seen, p[0]))
-                return false;
-            v = p[1];
-            continue;
-        }
-        if (is_proc(v)) {
-            if (hdr_type(p[0]) != T_CLOSURE || hdr_size(p[0]) != 0)
-                return false;
-            v = p[CLO_CODE];
-            continue;
-        }
-        if (!is_object(v))
-            return false;
-        switch (obj_type(v)) {
-        case T_STRING:
-        case T_FLOAT: return true;
-        case T_CODE: {
-            if (p[CODE_NATIVE] || !is_object(p[CODE_BYTECODE]) || obj_type(p[CODE_BYTECODE]) != T_BYTES ||
-                !promotable(seen, p[CODE_NAME]) || !promotable(seen, p[CODE_INLINE]))
-                return false;
-            size_t n = (size_t)(p[CODE_NCONST] + p[CODE_NCODE]);
-            for (size_t i = 0; i < n; i++)
-                if (!promotable(seen, *ra_at(&vm->program->consts, (size_t)p[CODE_CBASE] + i)))
-                    return false;
-            return true;
-        }
-        default: return false;
-        }
+    V small[ADDR_MAP_SMALL];
+    Plan p = {.vm = vm, .cap = ADDR_MAP_SMALL, .items = small, .small = small};
+    V copy = promote(&p, root, foreign);
+    if (copy == V_CLEARED) {
+        if (!p.invalid)
+            *why = "out of memory";
+        else if (foreign)
+            *why = "~S: a foreign description may hold only symbols, numbers, strings and lists of them";
+        else
+            *why = "~S: code may hold only symbols, numbers, strings, booleans and lists of them";
     }
+    if (p.items != p.small)
+        free(p.items);
+    addr_map_free(&p.offsets);
+    return copy;
 }
 
-/* Whether a promotion succeeded, as it ends. If so, the constant slots of the code it copied are
-   the program's, those the owned table can mark (the others stay roots, which costs a scan and
-   nothing else); if not, each slot gets back what it held, and the copies name none. */
-static bool promote_finish(Promote *pr)
-{
-    VM *vm = pr->vm;
-    for (size_t i = pr->nundo; pr->failed && i-- > 0;)
-        *ra_at(&vm->program->consts, pr->undo[i].slot) = pr->undo[i].value;
-    for (size_t i = 0; i < pr->ncodes; i++) {
-        uint64_t *q = pr->codes[i];
-        size_t base = (size_t)q[CODE_CBASE], n = (size_t)(q[CODE_NCONST] + q[CODE_NCODE]);
-        if (pr->failed)
-            q[CODE_NCONST] = q[CODE_NCODE] = 0;
-        else if (n > 0 && base + n <= vm->program->owned_cap)
-            memset(vm->program->owned + base, PROGRAM, n);
-    }
-    free(pr->codes);
-    free(pr->undo);
-    addr_map_free(&pr->moved);
-    return !pr->failed;
-}
-
-/* A foreign function, copied into the program space when it is defined, so isolates share it.
-   Its description is a vector, which promotion refuses as anything may store into one; but only
-   the FFI library makes it, once, and nothing reaches it again but the runtime, which only reads
-   it. The address found at the first call is a raw field: two isolates finding it at once store
-   the same word. */
 V program_promote_foreign(VM *vm, V proc, const char **why)
 {
-    V desc = ptr(proc)[FOREIGN_DESC];
-    size_t n = (size_t)hdr_size(ptr(desc)[0]);
-    Promote check = {.vm = vm};
-    bool ok = true;
-    for (size_t i = 0; ok && i < n; i++)
-        ok = promotable(&check, ptr(desc)[1 + i]);
-    addr_map_free(&check.moved);
-    if (!ok) {
-        *why = "~S: a foreign description may hold only symbols, numbers, strings and lists of them";
-        return V_CLEARED;
-    }
-    Promote pr = {.vm = vm};
-    uint64_t *d = copy_object(&pr, desc);
-    for (size_t i = 0; d && i < n; i++)
-        d[1 + i] = promote(&pr, d[1 + i]);
-    uint64_t *f = d && !pr.failed ? copy_object(&pr, proc) : NULL;
-    if (f)
-        f[FOREIGN_DESC] = tagged(d, TAG_OBJECT);
-    if (!promote_finish(&pr) || !f) {
-        *why = "out of memory";
-        return V_CLEARED;
-    }
-    return tagged(f, TAG_PROC);
+    return promote_root(vm, proc, true, why);
 }
 
-/* The closure of a definition being installed, in the program space; or V_CLEARED, with the reason
-   in *why. Code holds only what the reader makes, symbols, numbers, strings, booleans and lists of
-   them, which all go there: an object with no syntax, which only gets into a form by building it,
-   is refused, so no definition stays in a heap for an isolate to call. */
 V program_promote(VM *vm, V closure, const char **why)
 {
-    Promote check = {.vm = vm};
-    bool ok = promotable(&check, closure);
-    addr_map_free(&check.moved);
-    if (!ok) {
-        *why = "~S: code may hold only symbols, numbers, strings, booleans and lists of them";
-        return V_CLEARED;
-    }
-    Promote pr = {.vm = vm};
-    V copy = promote(&pr, closure);
-    if (!promote_finish(&pr)) {
-        *why = "out of memory";
-        return V_CLEARED;
-    }
-    return copy;
+    return promote_root(vm, closure, false, why);
 }
 
 /* A definition gets a new permanent closure even when it reuses the

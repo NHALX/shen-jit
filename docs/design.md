@@ -622,6 +622,14 @@ symbol that it refers to is published: its name moves there too, and it is never
 symbols it reaches, which are the only things in the space it writes to, and frees the slots of those nothing needs,
 until isolates exist (below).
 
+To install a definition, the builder lists its objects in discovery order. As it checks each new reference it records
+the object's offset in the block it will take, so shared tails and cycles get one copy and even a deeply nested list
+needs no recursion. Constant slots are part of the walk, except when a reinstalled leaf reuses permanent bytecode and
+its slots. Once the graph passes, the builder publishes any new symbols first, since their names also take space.
+It then takes one block for the definition. From here nothing can fail or collect. It copies the objects, translates
+their references using the offsets and transfers the constant slots to the program. A failure to reserve the block
+leaves the original slots and their ownership intact. Symbols already published stay published.
+
 Floats are boxed, each a 16-byte object, and native code does their arithmetic and comparisons on its slow path, after the
 test for fixnums fails, loading each operand into a float register and allocating the result in line. Code written by hand can keep them unboxed
 in float registers, and 64-bit integers in word registers, which the collector never sees ([bytecode.md](bytecode.md), "Float and word registers").

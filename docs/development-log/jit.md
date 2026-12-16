@@ -188,6 +188,20 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Branch shapes and code placement
 
+- **One emitter for predicate values, branches and loop exits** (2026-12-16, M3 Max, macOS arm64,
+  against the build with shared indexed memory access descriptions). Checking whether a slot needs
+  a store often proved the next test's Boolean dead on both branches. Remembering that instruction
+  saved 6,759 of 30,438 liveness walks over 3,089 typed and 1,564 stage 0 bodies. No extra heap
+  allocation. Kept bounded register lookahead separate from this proof. Scanning all kept slots
+  together cost 2.3% on stage 0. Sharing only comparison selection cost 1.8% on typed code.
+  Reusing the last identical loop return saved only 24 returns. A 1.2% stage 0 gain disappeared
+  in a second comparison. Left those returns separate.
+  Across 32 interleaved rounds the complete change took 2.6% less JIT CPU on stage 0 and
+  0.5% less on typed code, the latter within noise. No clear change in lowering, patterns or THORN.
+  SLJIT traces in ordinary and forced-C mode differed only by 924 unreachable returns and six
+  jumps after raises. A separate exhausted `cond` also lost its unreachable C continuation.
+  The JIT shrank by 52 lines excluding comments and blanks.
+
 - **Comparisons fused with branches** (2026-11-01, M3 Max). With other changes, `fib` 30 6.0 to 5.2 ms. Fused only
   where the slot is written before read on both paths, as 2 of the kernel's 2,643 pairs reuse the result.
 - **Aligned loop heads** (2026-11-02, M3 Max). One instruction added on a cold path made `match list (single

@@ -426,12 +426,20 @@ byte length. The C primitives check accesses independently.
 - **A result read only from CACHE is not stored,** when nothing between it and its one reader could collect.
   Liveness walks share a work stack and an array of visited marks for one compilation, clearing the marks
   before each walk. If either buffer could not be allocated, the store is kept.
-- **`simple-error` has no normal successor.** At a label just after it, only branches into the label
-  contribute facts about cached slots, pairs and vector lengths. The liveness walk reads the message
-  operand and stops on that path. A local quiet handler still gets a direct jump. When the JIT calls
+  Looking a few instructions ahead helps choose a register. Only the walk over both
+  successors of a branch can prove the test result dead. The JIT sometimes proves this
+  while deciding whether to store the next test's input. It remembers the test instruction
+  and reuses the proof when it emits the test.
+- **Neither `simple-error` nor `raise-cond` returns.** The latter raises when a `cond`
+  runs out of clauses. The JIT skips a jump or return immediately after either raise.
+  At a label just after a raise, only branches into the label
+  contribute facts about cached slots, pairs and vector lengths. The liveness walk checks the operands
+  and stops on that path. A local quiet handler for `simple-error` still gets a direct jump. When the JIT calls
   C to raise, it jumps straight to the unwinder afterwards.
-- **Tests branch directly.** A Boolean primitive followed by a jump on its result branches on the comparison and stores
-  nothing, and after a `cons?` that falls through, `hd` and `tl` of that slot need no test, until a call, a jump, a
+- **Tests branch directly.** The same predicate emitter can store a Boolean or branch on
+  false when the jump is its last use. In a loop, equality with an identity or fixnum constant
+  can instead branch on true to an out-of-line return, leaving the loop body straight ahead.
+  After a `cons?` that falls through, `hd` and `tl` of that slot need no test, until a call, a jump, a
   loop's head or a write to the slot, register code between them included. So, after a struct's reader has found
   a slot's value a vector at least as long as the struct, do the struct's other reads of it. A run of conses, as a chain
   with constant heads lowers to, checks room once and passes each pair on in CACHE.

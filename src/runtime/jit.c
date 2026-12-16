@@ -680,6 +680,7 @@ typedef struct {
     bool loops; /* self tail call or explicit loop */
     const uint32_t *words; /* the bytecode, and the next instruction's offset */
     size_t nwords, next;
+    const uint32_t *proven_test; /* test whose result dead_store already proved dead */
     /* Slots below 64 known to hold a pair: set where a cons? test falls
        through, cleared when the slot is written, at labels and after calls,
        and kept through register code.
@@ -929,6 +930,18 @@ static bool fixnum_operand(const Emit *e, uint32_t x)
     return (x & OPERAND_CONST) && (tag3(*operand_cell(e, x)) & 3) == 0;
 }
 
+/* Indices in the two arguments of =, or NONE. Prefer the right operand
+   for identity and the left for a fixnum, as in the emitted comparisons. */
+static uint32_t identity_index(const Emit *e, const uint32_t *arg)
+{
+    return identity_operand(e, arg[1]) ? 1 : identity_operand(e, arg[0]) ? 0 : NONE;
+}
+
+static uint32_t fixnum_index(const Emit *e, const uint32_t *arg)
+{
+    return fixnum_operand(e, arg[0]) ? 0 : fixnum_operand(e, arg[1]) ? 1 : NONE;
+}
+
 /* The label of the innermost handler of this code, when it ignores the
    exception, or NONE. A primitive whose fast path fails only where C would
    raise can then pop that handler and jump to it, as the unwinder would,
@@ -1003,9 +1016,24 @@ static Slow *dispatch_primitive(Emit *e)
 
 static bool reads_slot(const uint32_t *p, uint32_t s);
 static bool writes_slot(const uint32_t *p, uint32_t s);
-/* SHEN_JIT_SLOW_PRIMS sends every primitive to C, so that make test-differential can compare
-   what the JIT inlines with sj_primitive. Only compilation reads this policy. */
-static bool fusable(const Emit *e, uint32_t prim);
+
+static bool type_test(uint32_t prim)
+{
+    return prim == P_FIXNUMP || prim == P_CONSP || prim == P_SYMBOLP || prim == P_ABSVECTORP || prim == P_STRINGP ||
+           prim == P_NUMBERP || prim == P_TAGGEDP || prim == P_PVARP || prim == P_SAMEP || prim == P_POINTERP;
+}
+
+static bool value_test(uint32_t prim)
+{
+    return (prim >= P_LT && prim <= P_GE) || prim == P_EQ || prim == P_VECTORP || type_test(prim);
+}
+
+/* SHEN_JIT_SLOW_PRIMS sends primitives to C for differential testing.
+   Inline guards must stay patchable even then. */
+static bool fusable(const Emit *e, uint32_t prim)
+{
+    return prim == P_INLINEDP || (!e->slow_prims && (prim == P_ARITYP || value_test(prim)));
+}
 
 /* A tail call to the running code reuses the frame as it is, so it can skip
    the entry checks: SEALED_SELF when sealed and bound, OPEN_SELF to the name
@@ -1033,6 +1061,15 @@ static int self_tail_call(const Emit *e, const uint32_t *p)
     return OTHER_CALLEE;
 }
 
+/* The shape alone. Omitting the Boolean also requires proof that it dies. */
+static const uint32_t *following_branch(const uint32_t *p, const uint32_t *end)
+{
+    if (p[0] != OP_PRIM)
+        return NULL;
+    const uint32_t *q = p + insn_length(p);
+    return q < end && q[0] == OP_JUMP_IF_FALSE && q[1] == p[1] ? q : NULL;
+}
+
 /* Whether slot s only ever holds the result of a test fused with the jump
    on it: every write to it is a fusable primitive that does not read it,
    followed by a jump-if-false on it, and nothing else reads it. Such a
@@ -1040,9 +1077,9 @@ static int self_tail_call(const Emit *e, const uint32_t *p)
 static bool fused_only(const Emit *e, const uint32_t *words, size_t nwords, uint32_t s)
 {
     for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
-        const uint32_t *p = words + i, *next = p + insn_length(p);
+        const uint32_t *p = words + i;
         if (p[0] == OP_PRIM && p[1] == s && fusable(e, p[2]) && !reads_slot(p, s) &&
-            i + insn_length(p) < nwords && next[0] == OP_JUMP_IF_FALSE && next[1] == s) {
+            following_branch(p, words + nwords)) {
             i += insn_length(p); /* the loop then steps over the jump */
             continue;
         }
@@ -1429,47 +1466,31 @@ static uint32_t first_argument(const Emit *e, const uint32_t *q)
     }
 }
 
-/* Whether an instruction soon reads slot s as an operand, before anything
-   that would drop CACHE or write s: only then is s worth keeping. With
-   past_branches, the look goes on along the fall-through of a branch; it
-   always goes past an inlined open callee's guard, taken only once the
-   callee is redefined. */
-static bool read_soon(const Emit *e, uint32_t s, bool past_branches)
+/* CACHE looks four instructions ahead, including the first argument passed
+   to a call. Only a result follows ordinary branches, but even at entry we
+   look past an inline guard. Kept registers survive more instructions. */
+typedef enum { CACHE_LOCAL, CACHE_RESULT, KEEP } Lookahead;
+
+static bool read_ahead(const Emit *e, uint32_t s, Lookahead mode)
 {
-    if (e->homes)
+    if (mode != KEEP && e->homes)
         return false;
     size_t j = e->next;
     uint32_t guard = NONE;
-    for (int k = 0; k < 4 && j < e->nwords; k++, j += insn_length(e->words + j)) {
-        const uint32_t *q = e->words + j;
-        bool operand = q[0] == OP_MOVE || q[0] == OP_PRIM || q[0] == OP_JUMP_IF_FALSE ||
-                       q[0] == OP_RETURN;
-        if ((operand && reads_slot(q, s)) || first_argument(e, q) == s)
-            return true;
-        bool guarded = q[0] == OP_JUMP_IF_FALSE && q[1] == guard;
-        guard = q[0] == OP_PRIM && q[2] == P_INLINEDP ? q[1] : NONE;
-        if (writes_slot(q, s) ||
-            !((q[0] == OP_JUMP_IF_FALSE && (past_branches || guarded)) || q[0] == OP_POP_HANDLER ||
-              q[0] == OP_MOVE || q[0] == OP_CONST || (q[0] == OP_PRIM && fusable(e, q[2]))))
-            return false;
-    }
-    return false;
-}
-
-/* Whether slot s is read as an operand a little further on, along the fall-through of branches,
-   before anything that would drop the kept registers or write s. */
-static bool read_later(const Emit *e, uint32_t s)
-{
-    size_t j = e->next;
-    for (int k = 0; k < 8 && j < e->nwords; k++) {
+    for (int k = 0; k < (mode == KEEP ? 8 : 4) && j < e->nwords; k++, j += insn_length(e->words + j)) {
         const uint32_t *q = e->words + j;
         bool operand = q[0] == OP_MOVE || q[0] == OP_PRIM || q[0] == OP_JUMP_IF_FALSE || q[0] == OP_RETURN;
-        if (operand && reads_slot(q, s))
+        if ((operand && reads_slot(q, s)) || (mode != KEEP && first_argument(e, q) == s))
             return true;
-        if (writes_slot(q, s) || !(q[0] == OP_MOVE || q[0] == OP_CONST || q[0] == OP_PRIM || q[0] == OP_JUMP_IF_FALSE ||
-                                   q[0] == OP_POP_HANDLER || q[0] == OP_INLINE))
+        if (writes_slot(q, s))
             return false;
-        j += insn_length(q);
+        bool pass = q[0] == OP_MOVE || q[0] == OP_CONST || q[0] == OP_POP_HANDLER ||
+                    (q[0] == OP_INLINE && mode == KEEP) ||
+                    (q[0] == OP_PRIM && (mode == KEEP || fusable(e, q[2]))) ||
+                    (q[0] == OP_JUMP_IF_FALSE && (mode != CACHE_LOCAL || q[1] == guard));
+        if (!pass)
+            return false;
+        guard = q[0] == OP_PRIM && q[2] == P_INLINEDP ? q[1] : NONE;
     }
     return false;
 }
@@ -1478,21 +1499,19 @@ static bool read_later(const Emit *e, uint32_t s)
    read again soon. */
 static int kept_for(const Emit *e, uint32_t s)
 {
-    if (!e->keeps || !read_later(e, s))
+    if (!e->keeps || !read_ahead(e, s, KEEP))
         return -1;
     int free = -1;
     for (int k = 0; k < KEPT; k++) {
         if (e->kept_post[k] == s)
             return k;
-        if (free < 0 && (e->kept_post[k] == NONE || !read_later(e, e->kept_post[k])))
+        if (free < 0 && (e->kept_post[k] == NONE || !read_ahead(e, e->kept_post[k], KEEP)))
             free = k;
     }
     return free;
 }
 
 static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s);
-static bool type_test(uint32_t prim);
-static bool identity_operand(const Emit *e, uint32_t x);
 static bool string_operand(const Emit *e, uint32_t x);
 
 /* = with this operand is a test without a slow path. */
@@ -1515,9 +1534,8 @@ static bool dead_store(Emit *e, uint32_t dst)
     size_t n = e->nwords, i = e->next;
     if (e->slow_prims || slot_kind(e, dst) != SLJIT_MEM1(FP) || i >= n)
         return false;
-    const uint32_t *test = w + i, *branch = test + insn_length(test);
-    if (test[0] != OP_PRIM || (size_t)(branch - w) >= n || branch[0] != OP_JUMP_IF_FALSE ||
-        branch[1] != test[1])
+    const uint32_t *test = w + i, *branch = following_branch(test, w + n);
+    if (!branch)
         return false;
     bool by_type = type_test(test[2]) && test[4] == dst && (test[3] == 1 || test[5] != dst);
     bool by_identity = test[2] == P_EQ && ((test[4] == dst && inline_eq_operand(e, test[5])) ||
@@ -1526,6 +1544,7 @@ static bool dead_store(Emit *e, uint32_t dst)
     if (!(by_type || by_identity) || after >= n ||
         !dead_after(e, after, branch[2], test[1]))
         return false;
+    e->proven_test = test;
     const uint32_t *take = w + after;
     if (test[2] == P_CONSP && take[0] == OP_PRIM && (take[2] == P_HD || take[2] == P_TL) && take[4] == dst)
         after += insn_length(take);
@@ -1559,7 +1578,7 @@ static bool to_home(const Emit *e, uint32_t dst)
    than one to another register and a move. */
 static void put_result(Emit *e, uint32_t dst, sljit_s32 k, sljit_sw w)
 {
-    if (!read_soon(e, dst, true)) {
+    if (!read_ahead(e, dst, CACHE_RESULT)) {
         int to = kept_for(e, dst);
         if (to < 0) {
             sljit_emit_op1(e->c, SLJIT_MOV, HOME(e, dst), k, w);
@@ -1772,28 +1791,30 @@ static void store_boolean_from_flags(Emit *e, sljit_s32 type, uint32_t dst)
     sljit_emit_op2(c, SLJIT_ADD, HOME(e, dst), R0, IMM(V_FALSE));
 }
 
-static void emit_boolean_result(Emit *e, uint32_t dst, struct sljit_jump *yes,
-                                struct sljit_jump **no, int nno, bool fallthrough_true)
+/* A test that falls through on success. Send failures to the branch
+   target, or materialize both answers when a Boolean value is needed. */
+static void finish_test(Emit *e, uint32_t dst, uint32_t label, struct sljit_jump *yes,
+                        struct sljit_jump **no, int n)
 {
     struct sljit_compiler *c = e->c;
-    if (fallthrough_true) {
+    if (label != NONE) {
+        for (int i = 0; i < n; i++)
+            if (no[i])
+                to_label(e, no[i], label);
         if (yes)
             sljit_set_label(yes, sljit_emit_label(c));
-        sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(V_TRUE));
-        struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
-        struct sljit_label *false_ = sljit_emit_label(c);
-        for (int i = 0; i < nno; i++)
-            if (no[i])
-                sljit_set_label(no[i], false_);
-        sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(V_FALSE));
-        sljit_set_label(done, sljit_emit_label(c));
-    } else {
-        sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(V_FALSE));
-        struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
-        sljit_set_label(yes, sljit_emit_label(c));
-        sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(V_TRUE));
-        sljit_set_label(done, sljit_emit_label(c));
+        return;
     }
+    if (yes)
+        sljit_set_label(yes, sljit_emit_label(c));
+    sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(V_TRUE));
+    struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
+    struct sljit_label *false_ = sljit_emit_label(c);
+    for (int i = 0; i < n; i++)
+        if (no[i])
+            sljit_set_label(no[i], false_);
+    sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(V_FALSE));
+    sljit_set_label(done, sljit_emit_label(c));
 }
 
 /* Raises unless R1 is a procedure; target is the cell of a named call. */
@@ -1965,29 +1986,6 @@ static struct sljit_jump *eq_needs_c(struct sljit_compiler *c, struct sljit_jump
     return sljit_emit_jump(c, SLJIT_NOT_ZERO);
 }
 
-/* = on two values: jumps through `same` when they are identical, and returns
-   the jump taken when C must compare them; falling through means they
-   differ, and so does a jump through *plain when plain is given (else it is
-   NULL). Against a fixnum constant only an object, which may be an equal
-   float, needs C. */
-static struct sljit_jump *emit_eq(Emit *e, const uint32_t *arg, struct sljit_jump **same,
-                                  struct sljit_jump **plain)
-{
-    struct sljit_compiler *c = e->c;
-    if (fixnum_operand(e, arg[0]) || fixnum_operand(e, arg[1])) {
-        uint32_t k = fixnum_operand(e, arg[0]) ? 0 : 1;
-        sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1 - k]));
-        *same = sljit_emit_cmp(c, SLJIT_EQUAL, R1, OPND(e, arg[k]));
-        if (plain)
-            *plain = NULL;
-        return tag_cmp(c, SLJIT_EQUAL, R2, R1, TAG_OBJECT);
-    }
-    sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, arg[0]));
-    sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
-    *same = sljit_emit_cmp(c, SLJIT_EQUAL, R0, R1);
-    return eq_needs_c(c, plain);
-}
-
 /* A constant string of at most STRING_EQ_WORDS words of bytes: = compares a
    value with it inline, as an object with the same header and words. */
 #define STRING_EQ_WORDS 4
@@ -2002,8 +2000,8 @@ static bool string_operand(const Emit *e, uint32_t x)
 
 /* = with a constant string, one of arg[0] and arg[1]: falls through when the
    other value equals it, and leaves the jumps taken when it does not in
-   differ, ended by NULL. An identical value passes the same tests. */
-static void emit_string_eq(Emit *e, const uint32_t *arg, struct sljit_jump **differ)
+   differ and returns their count. An identical value passes the same tests. */
+static int emit_string_eq(Emit *e, const uint32_t *arg, struct sljit_jump **differ)
 {
     struct sljit_compiler *c = e->c;
     uint32_t k = string_operand(e, arg[0]) ? 0 : 1;
@@ -2015,7 +2013,7 @@ static void emit_string_eq(Emit *e, const uint32_t *arg, struct sljit_jump **dif
         sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R0), (sljit_sw)(i * sizeof(V)) - TAG_OBJECT);
         differ[n++] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(s[i]));
     }
-    differ[n] = NULL;
+    return (int)n;
 }
 
 /* The operands of fixnum arithmetic: a in R0, and b in R1 or, for a fixnum
@@ -2096,12 +2094,6 @@ static void load_number(Emit *e, uint32_t x, sljit_s32 f, struct sljit_jump **ot
 typedef struct {
     struct sljit_jump *no[4], *yes;
 } Test;
-
-static bool type_test(uint32_t prim)
-{
-    return prim == P_FIXNUMP || prim == P_CONSP || prim == P_SYMBOLP || prim == P_ABSVECTORP || prim == P_STRINGP ||
-           prim == P_NUMBERP || prim == P_TAGGEDP || prim == P_PVARP || prim == P_SAMEP || prim == P_POINTERP;
-}
 
 static Test emit_type_test(Emit *e, uint32_t prim, const uint32_t *arg)
 {
@@ -2779,6 +2771,149 @@ static void emit_raw(Emit *e, const uint32_t *p)
     }
 }
 
+/* Signed comparisons in primitive order. SLJIT pairs each condition
+   with its inverse and sets flags for the even member of the pair. */
+static const sljit_s32 comparison[] = {
+    SLJIT_SIG_LESS, SLJIT_SIG_GREATER, SLJIT_SIG_LESS_EQUAL, SLJIT_SIG_GREATER_EQUAL
+};
+
+/* For a loop exit, true jumps to the return and false falls through.
+   Otherwise a fused test jumps on false, and a value goes to the slot. */
+static Slow *emit_equality(Emit *e, const uint32_t *p, uint32_t label, const uint32_t *ret)
+{
+    struct sljit_compiler *c = e->c;
+    const uint32_t *arg = p + 4;
+    uint32_t k = identity_index(e, arg);
+    if (k != NONE) {
+        if (ret)
+            slow_path(e, SLOW_RETURN, sljit_emit_cmp(c, SLJIT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])))->insn = ret;
+        else if (label != NONE)
+            to_label(e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])), label);
+        else {
+            sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET_Z, OPND(e, arg[1 - k]), OPND(e, arg[k]));
+            store_boolean_from_flags(e, SLJIT_ZERO, p[1]);
+        }
+        return NULL;
+    }
+    if (!ret && (string_operand(e, arg[0]) || string_operand(e, arg[1]))) {
+        struct sljit_jump *differ[STRING_EQ_WORDS + 2];
+        int n = emit_string_eq(e, arg, differ);
+        finish_test(e, p[1], label, NULL, differ, n);
+        return NULL;
+    }
+    struct sljit_jump *same, *other, *plain = NULL;
+    k = fixnum_index(e, arg);
+    if (k != NONE) {
+        /* Only an object, possibly an equal float, needs C. For a value
+           keep the usual fixnum case branchless after that check. */
+        sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1 - k]));
+        if (label == NONE) {
+            Slow *slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_EQUAL, R2, R1, TAG_OBJECT));
+            sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET_Z, R1, OPND(e, arg[k]));
+            store_boolean_from_flags(e, SLJIT_ZERO, p[1]);
+            return slow;
+        }
+        same = sljit_emit_cmp(c, SLJIT_EQUAL, R1, OPND(e, arg[k]));
+        other = tag_cmp(c, SLJIT_EQUAL, R2, R1, TAG_OBJECT);
+    } else {
+        sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, arg[0]));
+        sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
+        same = sljit_emit_cmp(c, SLJIT_EQUAL, R0, R1);
+        other = eq_needs_c(c, label == NONE ? NULL : &plain);
+    }
+    /* Emit the return before its slow comparison, which can jump to it. */
+    Slow *exit = ret ? slow_path(e, SLOW_RETURN, same) : NULL;
+    Slow *slow = slow_path(e, SLOW_PRIM, other);
+    if (ret) {
+        exit->insn = ret;
+        slow->exit = exit;
+    } else if (label != NONE) {
+        if (plain)
+            to_label(e, plain, label);
+        to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
+        slow->back = sljit_emit_label(c);
+        sljit_set_label(same, slow->back);
+    } else {
+        sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), IMM(V_FALSE));
+        struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
+        sljit_set_label(same, sljit_emit_label(c));
+        sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), IMM(V_TRUE));
+        sljit_set_label(done, sljit_emit_label(c));
+    }
+    return slow;
+}
+
+/* A value when label is NONE, otherwise a fused branch. */
+static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const uint32_t *ret)
+{
+    struct sljit_compiler *c = e->c;
+    uint32_t prim = p[2], dst = p[1];
+    const uint32_t *arg = p + 4;
+    if (prim == P_EQ)
+        return emit_equality(e, p, label, ret);
+    if (type_test(prim)) {
+        /* A slot read again right after the test, as hd and tl read the pair
+           cons? tested, stays in CACHE instead of being loaded each time. */
+        if (label != NONE && !(arg[0] & OPERAND_CONST) && arg[0] != e->cached && read_ahead(e, arg[0], CACHE_LOCAL)) {
+            sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(arg[0]));
+            e->cached = e->post = arg[0];
+        }
+        Test t = emit_type_test(e, prim, arg);
+        finish_test(e, dst, label, t.yes, t.no, 4);
+        return NULL;
+    }
+    if (prim == P_ARITYP && arity_operands(e, arg)) {
+        struct sljit_jump *no[3];
+        emit_arity_test(e, arg, no);
+        for (int i = 0; i < 3; i++)
+            to_label(e, no[i], label);
+        return NULL;
+    }
+    if (prim == P_INLINEDP && (arg[0] & OPERAND_CONST) && is_symbol(*operand_cell(e, arg[0])) &&
+        (arg[1] & OPERAND_CONST)) {
+        /* Still the definition whose body follows: on arm64 and x86-64 a nop
+           that its redefinition patches, elsewhere a test each time. */
+        size_t cell = symbol_cell(*operand_cell(e, arg[0]));
+        V f = *cell_function(e->vm, cell), body = *operand_cell(e, arg[1]);
+        bool now = is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(ptr(f)[CLO_CODE])[CODE_INLINE] == body;
+        if (!now) {
+            to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
+        } else if (PATCH_SELF) {
+            reach_label(e, label);
+            e->guards[e->nguards].at = sljit_emit_label(c);
+            emit_patch_nop(c);
+            Slow *stub = slow_path(e, SLOW_GUARD, NULL);
+            stub->branch = label;
+            e->guards[e->nguards].stub = stub;
+            e->guards[e->nguards++].cell = cell;
+        } else {
+            struct sljit_jump *no[3];
+            emit_inlined_test(e, cell, arg[1], no);
+            for (int i = 0; i < 3; i++)
+                to_label(e, no[i], label);
+        }
+        return NULL;
+    }
+    if (prim == P_ARITYP || prim == P_INLINEDP)
+        return dispatch_primitive(e);
+    if (prim == P_VECTORP) {
+        struct sljit_jump *no[3];
+        Slow *slow = slow_path(e, SLOW_PRIM, emit_vector_test(e, arg, no));
+        finish_test(e, dst, label, NULL, no, 3);
+        return slow;
+    }
+    sljit_s32 bk, cond = comparison[prim - P_LT];
+    sljit_sw bw;
+    Slow *slow = slow_path(e, SLOW_PRIM, fixnum_operands(e, arg[0], arg[1], &bk, &bw));
+    if (label != NONE)
+        to_label(e, sljit_emit_cmp(c, cond ^ 1, R0, bk, bw), label);
+    else {
+        sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET(cond & ~1), R0, bk, bw);
+        store_boolean_from_flags(e, cond, dst);
+    }
+    return slow;
+}
+
 /* Primitives with inline fast paths; everything else, and every slow path,
    goes through sj_primitive. */
 static void emit_prim(Emit *e, const uint32_t *p)
@@ -2815,53 +2950,6 @@ static void emit_prim(Emit *e, const uint32_t *p)
         store_result(e, dst);
         break;
     }
-    case P_LT:
-    case P_GT:
-    case P_LE:
-    case P_GE: {
-        static const sljit_s32 set[] = {SLJIT_SET_SIG_LESS, SLJIT_SET_SIG_GREATER,
-                                        SLJIT_SET_SIG_GREATER, SLJIT_SET_SIG_LESS};
-        static const sljit_s32 type[] = {SLJIT_SIG_LESS, SLJIT_SIG_GREATER,
-                                         SLJIT_SIG_LESS_EQUAL, SLJIT_SIG_GREATER_EQUAL};
-        sljit_s32 bk;
-        sljit_sw bw;
-        slow = slow_path(e, SLOW_PRIM, fixnum_operands(e, arg[0], arg[1], &bk, &bw));
-        sljit_emit_op2u(c, SLJIT_SUB | set[prim - P_LT], R0, bk, bw);
-        store_boolean_from_flags(e, type[prim - P_LT], dst);
-        break;
-    }
-    case P_EQ: {
-        if (identity_operand(e, arg[0]) || identity_operand(e, arg[1])) {
-            uint32_t k = identity_operand(e, arg[1]) ? 1 : 0;
-            sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET_Z, OPND(e, arg[1 - k]), OPND(e, arg[k]));
-            store_boolean_from_flags(e, SLJIT_ZERO, dst);
-            break;
-        }
-        if (string_operand(e, arg[0]) || string_operand(e, arg[1])) {
-            struct sljit_jump *differ[STRING_EQ_WORDS + 3];
-            emit_string_eq(e, arg, differ);
-            int n = 0;
-            while (differ[n])
-                n++;
-            emit_boolean_result(e, dst, NULL, differ, n, true);
-            break;
-        }
-        if (fixnum_operand(e, arg[0]) || fixnum_operand(e, arg[1])) {
-            /* Only an object, which may be an equal float, leaves; anything
-               else is equal only if identical, a Boolean from the flags
-               with no branch taken. */
-            uint32_t k = fixnum_operand(e, arg[0]) ? 0 : 1;
-            sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1 - k]));
-            slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_EQUAL, R2, R1, TAG_OBJECT));
-            sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET_Z, R1, OPND(e, arg[k]));
-            store_boolean_from_flags(e, SLJIT_ZERO, dst);
-            break;
-        }
-        struct sljit_jump *same;
-        slow = slow_path(e, SLOW_PRIM, emit_eq(e, arg, &same, NULL));
-        emit_boolean_result(e, dst, same, NULL, 0, false);
-        break;
-    }
     case P_HD:
     case P_TL: {
         sljit_s32 r = operand_reg(e, arg[0]);
@@ -2870,20 +2958,6 @@ static void emit_prim(Emit *e, const uint32_t *p)
             slow->catch_label = quiet_catch(e);
         }
         put_result(e, dst, SLJIT_MEM1(r), (sljit_sw)(prim == P_HD ? 0 : sizeof(V)) - TAG_PAIR);
-        break;
-    }
-    case P_CONSP:
-    case P_FIXNUMP:
-    case P_SYMBOLP:
-    case P_ABSVECTORP:
-    case P_STRINGP:
-    case P_NUMBERP:
-    case P_TAGGEDP:
-    case P_PVARP:
-    case P_SAMEP:
-    case P_POINTERP: {
-        Test t = emit_type_test(e, prim, arg);
-        emit_boolean_result(e, dst, t.yes, t.no, 4, true);
         break;
     }
     case P_CN: {
@@ -2939,7 +3013,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
                        (sljit_sw)offsetof(Handler, fp_offset) - (sljit_sw)sizeof(Handler));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R0, IMM(1));
         struct sljit_jump *no[] = {none, sljit_emit_jump(c, SLJIT_ZERO)};
-        emit_boolean_result(e, dst, NULL, no, 2, true);
+        finish_test(e, dst, NONE, NULL, no, 2);
         break;
     }
     case P_ABSVECTOR:
@@ -3576,12 +3650,6 @@ static void emit_prim(Emit *e, const uint32_t *p)
         store_result(e, dst);
         break;
     }
-    case P_VECTORP: {
-        struct sljit_jump *no[3];
-        slow = slow_path(e, SLOW_PRIM, emit_vector_test(e, arg, no));
-        emit_boolean_result(e, dst, NULL, no, 3, true);
-        break;
-    }
     case P_TLSTR: {
         /* A new string of all but the first of m+1 bytes, copied a word at a
            time (little-endian): the m >> 3 full words each take the rest of a
@@ -3637,149 +3705,13 @@ static void emit_prim(Emit *e, const uint32_t *p)
         break;
     }
     default:
-        slow = dispatch_primitive(e);
+        slow = value_test(prim) ? emit_predicate(e, p, NONE, NULL) : dispatch_primitive(e);
         break;
     }
     if (slow) {
         slow->insn = p;
         slow->back = sljit_emit_label(c);
     }
-}
-
-/* A Boolean primitive followed by a jump-if-false on its result, when the
-   result is dead afterwards: branch on the comparison instead of storing and
-   testing a Boolean. */
-static bool fusable(const Emit *e, uint32_t prim)
-{
-    /* Inline guards must stay patchable even in slow primitive tests. */
-    return prim == P_INLINEDP || (!e->slow_prims && (prim == P_LT || prim == P_GT || prim == P_LE || prim == P_GE ||
-           prim == P_EQ || prim == P_VECTORP || prim == P_ARITYP || type_test(prim)));
-}
-
-/* An exit test: = with a constant, fused with its branch, whose true branch
-   is only a return, as a loop's base case is. Taken the other way round,
-   true jumps to the return, out of line, and false falls into the code
-   after it (label), so that a loop takes one jump a turn instead of two.
-   Returns false, emitting nothing, for any other test. */
-static bool emit_exit_test(Emit *e, const uint32_t *p, const uint32_t *ret, uint32_t label)
-{
-    struct sljit_compiler *c = e->c;
-    const uint32_t *arg = p + 4;
-    if (p[2] != P_EQ)
-        return false;
-    if (identity_operand(e, arg[0]) || identity_operand(e, arg[1])) {
-        uint32_t k = identity_operand(e, arg[1]) ? 1 : 0;
-        slow_path(e, SLOW_RETURN, sljit_emit_cmp(c, SLJIT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])))->insn = ret;
-        return true;
-    }
-    if (!fixnum_operand(e, arg[0]) && !fixnum_operand(e, arg[1]))
-        return false;
-    /* As emit_eq: only an object, which may be an equal float, needs C. */
-    uint32_t k = fixnum_operand(e, arg[0]) ? 0 : 1;
-    sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1 - k]));
-    Slow *exit = slow_path(e, SLOW_RETURN, sljit_emit_cmp(c, SLJIT_EQUAL, R1, OPND(e, arg[k])));
-    exit->insn = ret;
-    Slow *slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_EQUAL, R2, R1, TAG_OBJECT));
-    slow->insn = p;
-    slow->branch = label;
-    slow->exit = exit;
-    return true;
-}
-
-static void emit_fused(Emit *e, const uint32_t *p, uint32_t label)
-{
-    static const sljit_s32 when_false[] = {SLJIT_SIG_GREATER_EQUAL, SLJIT_SIG_LESS_EQUAL,
-                                           SLJIT_SIG_GREATER, SLJIT_SIG_LESS};
-    struct sljit_compiler *c = e->c;
-    uint32_t prim = p[2];
-    const uint32_t *arg = p + 4;
-    Slow *slow = NULL;
-    if (prim == P_EQ && (identity_operand(e, arg[0]) || identity_operand(e, arg[1]))) {
-        /* The other value where it is, against the constant as an
-           immediate where it can be one. */
-        uint32_t k = identity_operand(e, arg[1]) ? 1 : 0;
-        to_label(e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])), label);
-        return;
-    }
-    if (prim == P_EQ && (string_operand(e, arg[0]) || string_operand(e, arg[1]))) {
-        struct sljit_jump *differ[STRING_EQ_WORDS + 3];
-        emit_string_eq(e, arg, differ);
-        for (int i = 0; differ[i]; i++)
-            to_label(e, differ[i], label);
-        return;
-    }
-    if (type_test(prim)) {
-        /* A slot read again right after the test, as hd and tl read the pair
-           cons? tested, stays in CACHE instead of being loaded each time. */
-        if (!(arg[0] & OPERAND_CONST) && arg[0] != e->cached && read_soon(e, arg[0], false)) {
-            sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(arg[0]));
-            e->cached = e->post = arg[0];
-        }
-        Test t = emit_type_test(e, prim, arg);
-        for (int i = 0; i < 4; i++)
-            if (t.no[i])
-                to_label(e, t.no[i], label);
-        if (t.yes)
-            sljit_set_label(t.yes, sljit_emit_label(c));
-        return;
-    }
-    struct sljit_jump *same = NULL;
-    if (prim == P_ARITYP && arity_operands(e, arg)) {
-        struct sljit_jump *no[3];
-        emit_arity_test(e, arg, no);
-        for (int i = 0; i < 3; i++)
-            to_label(e, no[i], label);
-        return;
-    }
-    if (prim == P_INLINEDP && (arg[0] & OPERAND_CONST) && is_symbol(*operand_cell(e, arg[0])) &&
-        (arg[1] & OPERAND_CONST)) {
-        /* Still the definition whose body follows: on arm64 and x86-64 a nop
-           that its redefinition patches, elsewhere a test each time. */
-        size_t cell = symbol_cell(*operand_cell(e, arg[0]));
-        V f = *cell_function(e->vm, cell), body = *operand_cell(e, arg[1]);
-        bool now = is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(ptr(f)[CLO_CODE])[CODE_INLINE] == body;
-        if (!now) {
-            to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
-        } else if (PATCH_SELF) {
-            reach_label(e, label);
-            e->guards[e->nguards].at = sljit_emit_label(c);
-            emit_patch_nop(c);
-            Slow *stub = slow_path(e, SLOW_GUARD, NULL);
-            stub->branch = label;
-            e->guards[e->nguards].stub = stub;
-            e->guards[e->nguards++].cell = cell;
-        } else {
-            struct sljit_jump *no[3];
-            emit_inlined_test(e, cell, arg[1], no);
-            for (int i = 0; i < 3; i++)
-                to_label(e, no[i], label);
-        }
-        return;
-    }
-    if (prim == P_ARITYP || prim == P_INLINEDP) {
-        slow = dispatch_primitive(e);
-    } else if (prim == P_VECTORP) {
-        struct sljit_jump *no[3];
-        slow = slow_path(e, SLOW_PRIM, emit_vector_test(e, arg, no));
-        for (int i = 0; i < 3; i++)
-            to_label(e, no[i], label);
-    } else if (prim == P_EQ) {
-        struct sljit_jump *plain;
-        slow = slow_path(e, SLOW_PRIM, emit_eq(e, arg, &same, &plain));
-        if (plain)
-            to_label(e, plain, label);
-        to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
-    } else {
-        sljit_s32 bk;
-        sljit_sw bw;
-        slow = slow_path(e, SLOW_PRIM, fixnum_operands(e, arg[0], arg[1], &bk, &bw));
-        to_label(e, sljit_emit_cmp(c, when_false[prim - P_LT], R0, bk, bw), label);
-    }
-    slow->insn = p;
-    slow->branch = label;
-    slow->back = sljit_emit_label(c);
-    if (same)
-        sljit_set_label(same, slow->back);
 }
 
 static bool reads_slot(const uint32_t *p, uint32_t s)
@@ -3813,10 +3745,12 @@ static bool writes_slot(const uint32_t *p, uint32_t s)
     return op_info[p[0]].roles[0] == 'd' && p[1] == s;
 }
 
-/* OP_PRIM normally continues, but simple-error always transfers to a handler or unwinds. */
+/* Both error primitives transfer to a handler or unwind. */
 static bool falls_through(const uint32_t *p)
 {
-    return p[0] == OP_PRIM ? p[2] != P_SIMPLE_ERROR : op_info[p[0]].flow & FLOW_NEXT;
+    if (p[0] == OP_PRIM)
+        return p[2] != P_SIMPLE_ERROR && p[2] != PRIM_RAISE_COND;
+    return op_info[p[0]].flow & FLOW_NEXT;
 }
 
 /* Whether slot s is written before it is read on every path from the two
@@ -3919,7 +3853,7 @@ static void emit_slow_paths(Emit *e)
                 break;
             }
             struct sljit_jump *differ[3] = {NULL, NULL, NULL}, *same[2] = {NULL, NULL};
-            bool compare = !e->slow_prims && (p[2] == P_LT || p[2] == P_GT || p[2] == P_LE || p[2] == P_GE);
+            bool compare = !e->slow_prims && (p[2] >= P_LT && p[2] <= P_GE);
             if (compare || (!e->slow_prims && (p[2] == P_ADD || p[2] == P_SUB || p[2] == P_MUL || p[2] == P_DIV))) {
                 /* With a float among the operands, the work is done here. What is left is for
                    the dispatcher: what is not a number, division by zero, no room for the
@@ -3960,10 +3894,10 @@ static void emit_slow_paths(Emit *e)
                 for (int j = 0; j < 9; j++)
                     sljit_set_label(other[j], dispatch);
             }
-            if (!e->slow_prims && p[2] == P_EQ && (fixnum_operand(e, p[4]) || fixnum_operand(e, p[5]))) {
+            uint32_t k = !e->slow_prims && p[2] == P_EQ ? fixnum_index(e, p + 4) : NONE;
+            if (k != NONE) {
                 /* Against a fixnum constant the value here is an object,
                    which can be equal only as a float. */
-                uint32_t k = fixnum_operand(e, p[4]) ? 0 : 1;
                 sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, p[5 - k]));
                 sljit_emit_op1(c, SLJIT_MOV_U8, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
                 if (s->branch == UINT32_MAX) { /* any other object is unequal: back at once */
@@ -4360,7 +4294,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     e.next = 0;
     /* Not past a branch: the first branch of a loop usually leads to its
        exit, and what that reads does not count. */
-    e.cached = e.entry = e.arity && !explicit_loop && read_soon(&e, 2, false) ? 2 : NONE;
+    e.cached = e.entry = e.arity && !explicit_loop && read_ahead(&e, 2, CACHE_LOCAL) ? 2 : NONE;
     bool falls = true;
     size_t mark = 0;
     for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
@@ -4437,11 +4371,10 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             break;
         }
         case OP_PRIM: {
-            const uint32_t *next = p + insn_length(p);
-            size_t after = i + insn_length(p);
-            if (fusable(&e, p[2]) && after < nwords && next[0] == OP_JUMP_IF_FALSE &&
-                next[1] == p[1] &&
-                dead_after(&e, after + insn_length(next), next[2], p[1])) {
+            const uint32_t *next = following_branch(p, words + nwords);
+            if (next && fusable(&e, p[2]) &&
+                (e.proven_test == p || dead_after(&e, e.next + insn_length(next), next[2], p[1]))) {
+                size_t after = e.next;
                 /* An exit test, in code that loops: the jump's fall-through
                    is only a return, followed by the label it jumps to.
                    Elsewhere the return is as likely as the rest, as in the
@@ -4449,17 +4382,22 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                 const uint32_t *ret = next + insn_length(next);
                 size_t ret_at = after + insn_length(next);
                 size_t label_at = ret_at < nwords ? ret_at + insn_length(ret) : nwords;
-                if (e.loops && ret_at < nwords && ret[0] == OP_RETURN && label_at < nwords &&
-                    words[label_at] == OP_LABEL && words[label_at + 1] == next[2]) {
-                    e.next = label_at;
-                    if (emit_exit_test(&e, p, ret, next[2])) {
-                        e.post = e.cached; /* the test leaves CACHE as it is */
-                        i = ret_at;        /* the loop then steps over the return */
-                        break;
-                    }
+                bool exit = e.loops && p[2] == P_EQ && ret_at < nwords && ret[0] == OP_RETURN &&
+                            label_at < nwords && words[label_at] == OP_LABEL && words[label_at + 1] == next[2] &&
+                            (identity_index(&e, p + 4) != NONE || fixnum_index(&e, p + 4) != NONE);
+                e.next = exit ? label_at : ret_at;
+                Slow *slow = emit_predicate(&e, p, next[2], exit ? ret : NULL);
+                if (slow) {
+                    slow->insn = p;
+                    slow->branch = next[2];
+                    if (!exit && !slow->back)
+                        slow->back = sljit_emit_label(c);
                 }
-                e.next = after + insn_length(next);
-                emit_fused(&e, p, next[2]);
+                if (exit) {
+                    e.post = e.cached;
+                    i = ret_at;
+                    break;
+                }
                 i = after; /* the loop then steps over the jump */
                 if (p[2] == P_CONSP && p[4] < 64)
                     e.pairs |= UINT64_C(1) << p[4];
@@ -4478,8 +4416,11 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             for (int k = 0; k < KEPT; k++)
                 e.kept_post[k] = e.at_label[p[1]].seen ? e.at_label[p[1]].kept[k] : NONE;
             break;
+        /* A jump or return after a raise has no other way in.
+           Branches enter at labels and loops. */
         case OP_JUMP:
-            to_label(&e, sljit_emit_jump(c, SLJIT_JUMP), p[1]);
+            if (falls)
+                to_label(&e, sljit_emit_jump(c, SLJIT_JUMP), p[1]);
             break;
         case OP_ENTRY: /* dispatched at entry */
             break;
@@ -4541,8 +4482,10 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             emit_tail_call(&e, p);
             break;
         case OP_RETURN:
-            sljit_emit_op1(c, SLJIT_MOV, R0, OPND(&e, p[1]));
-            sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_MEM1(FP), 0);
+            if (falls) {
+                sljit_emit_op1(c, SLJIT_MOV, R0, OPND(&e, p[1]));
+                sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_MEM1(FP), 0);
+            }
             break;
         case OP_PUSH_HANDLER: {
             /* Inline while the handler array has room; C grows it. A handler

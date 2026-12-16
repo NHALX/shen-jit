@@ -10,6 +10,31 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Branch entry** (2026-12-16, Apple M3 Max, macOS arm64, against the build with shared
+  loop facts and signed comparisons). One operation emits the overflow check and extends
+  the environment for ordinary and effect-only branches. The bound queries share the
+  test's resolved bindings, including at loop heads and when hoisting. After adding a
+  strict upper bound the lowerer resolves them again for the floor. For example, in
+  `(let T (fx+ I 1) (fx< I T))` the bound on I changes whether the analysis treats the
+  addition as checked. Both versions agreed on the environments and emitted checks for
+  13,086 inputs. Of 4,683 unchanged definitions only the lowerer's own `effect-h` changed
+  bytecode, inlining the shorter `effect-branch` twice.
+  - In 30 runs per build after warmup, rotating through all six orders of three builds,
+    lowering a loop with three aliases 5,001 times took 49.22 → 47.50 ms median including
+    startup. Peak occupied heap without a collection fell from 34,504 to 31,730 KB.
+    Nested tests took 54.16 → 53.45 ms and a simple loop 36.97 → 36.60 ms.
+  - **Rejected** passing one prepared test through all four arrangements of an `if` and
+    both branches. This took 47.58 ms and 31,261 KB for the aliases. None of the six
+    workloads, including typed loads and a closed numeric build, showed a reliable time
+    saving over preparing once per branch. The extra parameter and dispatch were hard
+    to justify for that small further reduction in allocation.
+  - Six alternating benchmark pairs gave a geometric mean time ratio of 1.003 over 65
+    rows of at least 2 ms. The multi-clause vector mismatch took 16.7% longer in the
+    suite. Its bytecode matched. In 32 isolated pairs of 100 million iterations it took
+    0.04% longer, 2.48% longer with three unrelated definitions compiled first and
+    0.01% longer with nine. The cost depended on code layout. Independent workloads
+    took 0.99–1.00 times as long apart from startup at 0.90.
+
 - **Loop facts and signed comparisons** (2026-12-16, Apple M3 Max, macOS arm64).
   Against the build with direct native sweeping, ordinary and inlined loops now share the
   scans for unchanged and stepped parameters within each emission. An inlined loop no longer

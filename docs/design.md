@@ -261,6 +261,13 @@ implied by the branch taken.
 The same rule serves upper and lower bounds and loop narrowing. A failed equality can supply
 a sufficient guard for narrowing but gives no lower bound inside the branch.
 
+For a branch that returns, writes a slot or runs for effect, `enter-branch` resolves the
+test's local bindings and checks for overflow if only the opposite branch bounds a
+possibly oversized step. It then records the bounds for this branch. Finding a register
+below a fixnum can turn a checked addition in the analysis of a local binding into an
+unchecked one. In that case the lowerer resolves the bindings again before deriving the
+lower bound. This repeats no computation in the emitted code.
+
 The builder records the next free float
 and word registers and the loops' heads with each parameter's place, and the environment binds a variable to
 `[float R]`, `[word W]` or `[bits W]`, a fixnum or a 64-bit word, as well as to a slot or a label. A word leaves

@@ -350,13 +350,14 @@
 
 \\ What the test and each branch took in registers goes back after it: the else and what follows
 \\ see only what was bound before. Each branch first checks a register that the test finds below a
-\\ fixnum only in the other, if it may be past the greatest one (past-checked).
+\\ fixnum only in the other, if it may be past the greatest one (enter-branch).
 (define shen-jit.lower.if
   \\ An else that jumps to a label: the test jumps there itself.
   B Env C X [apply [var G]] Target Top
   -> (do (test B Env C (goto-label G Env) Top)
          (if-branch B Env C true X Target Top))
-      where (and (final? Target) (in-kind? goto G Env) (= none (past-unbounded B Env C false)))
+      where (and (final? Target) (in-kind? goto G Env)
+                 (or (not (registers? B)) (= none (past-unbounded Env (tested Env C) false))))
   \\ In a loop, a test whose else goes round again and whose then leaves: the test is negated, so
   \\ that the round falls through and the way out is jumped to. Each round then takes one branch, the
   \\ loop's own, where it took two.
@@ -405,8 +406,7 @@
   _ -> none)
 
 (define if-branch
-  B Env C Truth X Target Top ->(do (past-checked B Env C Truth)
-                                    (expr B (bounded B Env C Truth) X Target Top)))
+  B Env C Truth X Target Top -> (expr B (enter-branch B Env C Truth) X Target Top))
 
 \\ Whether X, in tail position, may go round the loop again.
 (define goes-round?

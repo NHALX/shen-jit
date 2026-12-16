@@ -14,7 +14,8 @@
 \\ A guard sufficient for a narrowed round need not hold throughout the branch.
 (define typed.loop-case
   Env [C Truth | Expected]
-  -> (let Got [(shen-jit.lower.below Env C Truth) (shen-jit.lower.lowest Env C Truth)
+  -> (let T (shen-jit.lower.tested Env C)
+          Got [(shen-jit.lower.below T Truth) (shen-jit.lower.lowest T Truth)
                (shen-jit.lower.narrowing-head [] C Truth)]
        (typed.check [loop C Truth] Expected Got)))
 
@@ -31,6 +32,23 @@
         [[prim = [I [const Max]]] false none [] []]
         [[prim >= [I [const -1]]] true none [1 -1] [i 0 [const Max]]]
         [[let shen-jit.lower.inlining [const f] [let j I [prim > [K [var j]]]]] true 1 [] [i 0 K]]]))
+
+\\ Record the branch environment, instructions and constants in a fresh builder.
+(define typed.enter-branch
+  Env C Truth
+  -> (let B (shen-jit.lower.builder f 1 [f])
+          Init (address-> B 12 0)
+          Branch (shen-jit.lower.enter-branch B Env C Truth)
+       [Branch (<-address B 3) (<-address B 4)]))
+
+(typed.check "below makes the temporary's sum unchecked when finding a floor"
+  [[[[below 1] | true] [i word 1]] [] []]
+  (typed.enter-branch [[i word 1]]
+    [let t [prim + [[var i] [const 1]]] [prim < [[var i] [var t]]]] true))
+
+(typed.check "the opposite branch checks the step and records its floor"
+  [[[[floor 1] | 3] [[past 1] | true] [i word 1]] [[fix+ 1 1 [const 0]]] [0]]
+  (typed.enter-branch [[[past 1] | true] [i word 1]] [prim < [[var i] [const 3]]] false))
 
 \\ Empty-context datatype search must pass through bindings, retries and cuts.
 (defprolog typed.first-choice [first] _ <--;)

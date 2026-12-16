@@ -178,8 +178,9 @@
 
 (define hoisted-branch
   F Env Kept Invariants C Truth Branch Rebuild
-  -> (let W (shen-jit.lower.below Env C Truth)
-          Low (floored Env C Truth)
+  -> (let T (tested Env C)
+          W (shen-jit.lower.below T Truth)
+          Low (floored Env T Truth)
           Found (nth 3 (pure-prefix check F Low W [] [[] []] Branch))
           Check (second Found)
        (if (and (cons? Check) (element? (hd Check) Kept))
@@ -1323,7 +1324,7 @@
 \\ the loop's head finds below a fixnum (stepping, step-env): it is below the greatest fixnum, so the
 \\ sum passes it by less than the step, exactly, in 64 bits, and that test, which comes before
 \\ anything else reads the parameter, compares its exact value and checks it where it does not find
-\\ it below (past-checked), so that a step past the greatest fixnum raises "integer overflow" there.
+\\ it below (enter-branch), so that a step past the greatest fixnum raises "integer overflow" there.
 \\ Anywhere else such a sum could reach what checks only its own result, or nothing, as fix- and
 \\ float-from-word do, and is checked. The other fixnum, and what an indexed one is added to, must be
 \\ exact (exact?), not such a sum, or sums of sums could pass 64 bits. A fixnum less a constant that
@@ -1339,7 +1340,7 @@
 \\ Whether X is a variable in a word register of which Env has the fact [Key W]: indexed, that the
 \\ arguments of a loop's own call read or write bytes at it, as again finds, so that it is a fixnum
 \\ from 0 to the length, and it plus a fixnum is exact in 64 bits, the read raising the next time
-\\ round if that went past the greatest one; or below, that a test found it below a fixnum (bounded).
+\\ round if that went past the greatest one; or below, that a test found it below a fixnum (enter-branch).
 (define known?
   Key Env [var X] -> (let Ws (word-of Env X) (and (cons? Ws) (cons? (assoc [Key (hd Ws)] Env))))
   _ _ _ -> false)
@@ -1408,8 +1409,7 @@
   B Env X Top -> (shen-jit.lower.value B Env X Top (+ Top 1)))
 
 (define effect-branch
-  B Env C Truth X Top -> (do (past-checked B Env C Truth)
-                             (shen-jit.lower.effect B (bounded B Env C Truth) X Top)))
+  B Env C Truth X Top -> (shen-jit.lower.effect B (enter-branch B Env C Truth) X Top))
 
 \\ Whether a store into bytes keeps its value in a register: a float, at any index, or a fixnum, at a
 \\ fixnum index, either of them a constant or not.
@@ -1711,9 +1711,11 @@
 \\ which runs before anything else of it, finds below a fixnum, either way.
 (define head-tested
   Env [let inlining _ Body] Layout -> (head-tested Env Body Layout)
-  Env [if C _ _] Layout -> (mapcan (/. Truth (let W (shen-jit.lower.below Env C Truth)
-                                               (if (element? [word W] Layout) [W] [])))
-                                   [true false])
+  Env [if C _ _] Layout
+  -> (let T (tested Env C)
+       (mapcan (/. Truth (let W (shen-jit.lower.below T Truth)
+                           (if (element? [word W] Layout) [W] [])))
+               [true false]))
   _ _ _ -> [])
 
 \\ Whether X has some [var V] with V bound to register Kind R, among the variables vars-of
@@ -1983,15 +1985,21 @@
                                   (emit B [jump End]))
   B Env X Kind R End Top -> (do (into B Env Kind X R Top) (emit B [jump End])))
 
-\\ Env with what C being Truth tells of a fixnum in a register W, [[below W] | true] when it is
-\\ less than another fixnum, so that one more is a fixnum too: P in (< P E) and (> E P) when true,
-\\ and in (>= P E) and (<= E P) when false; and its floor. C is seen through the lets of inlined
-\\ calls, whose variables share their registers when bound to variables. Only code with registers
-\\ asks.
-(define bounded
-  B Env C Truth -> (let W (if (registers? B) (shen-jit.lower.below Env C Truth) none)
-                        Below (if (number? W) [[[below W] | true] | Env] Env)
-                     (if (registers? B) (floored Below C Truth) Below)))
+\\ Check a step past the greatest fixnum on the way into the branch that does not
+\\ bound it. Where the test finds W below a fixnum, W + 1 is a fixnum too. Test
+\\ again for the floor only then, since below can make a let's sum unchecked
+\\ (word-op-of), changing what tested knows to be exact.
+(define enter-branch
+  B Env C Truth -> Env where (not (registers? B))
+  B Env C Truth
+  -> (let T (tested Env C)
+          Past (past-unbounded Env T Truth)
+          Check (if (number? Past) (emit B [fix+ Past Past [const (constant B 0)]]) skip)
+          W (shen-jit.lower.below T Truth)
+       (if (number? W)
+           (let Below [[[below W] | true] | Env]
+             (floored Below (tested Below C) Truth))
+           (floored Env T Truth))))
 
 \\ Env with [[floor W] | Low] where C being Truth finds the fixnum in word register W at or above
 \\ some fixnum, so that W less a constant K that is not negative is a fixnum too where Low less K
@@ -1999,22 +2007,19 @@
 \\ when false, Low is E, and above it, in (> P E) and (< E P) when true and (<= P E) and (>= E P)
 \\ when false, E + 1; above another fixnum, exact (exact?), Low is above, for K of 0 or 1.
 (define floored
-  Env C Truth -> (let Found (lowest Env C Truth)
+  Env T Truth -> (let Found (lowest T Truth)
                    (if (cons? Found) [[[floor (hd Found)] | (second Found)] | Env] Env)))
 
 (define lowest
-  Env C Truth -> (let T (tested Env C) (lowest-in (hd T) (tl T) Truth)))
-
-(define lowest-in
   \\ P less C below a natural E as unsigned words, as in a narrowed round, finds P at or above C.
-  Env [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
+  [Env prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
                                           [prim shen-jit.word-op [[const wof] E [const _]]]]] true
   -> (lowest-of Env P [const 0] 0) where (known? natural Env E)
-  Env [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const w-] [prim shen-jit.word-op [[const wof] P [const _]]]
+  [Env prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const w-] [prim shen-jit.word-op [[const wof] P [const _]]]
                                                                              [prim shen-jit.word-op [[const wof] [const C] [const _]]]]]
                                           [prim shen-jit.word-op [[const wof] E [const _]]]]] true
   -> (lowest-of Env P [const C] 0) where (known? natural Env E)
-  Env C Truth -> (lowest-relation Env (signed-relation C Truth)))
+  [Env | C] Truth -> (lowest-relation Env (signed-relation C Truth)))
 
 (define lowest-relation
   Env [< E P] -> (lowest-of Env P E 1)
@@ -2045,18 +2050,11 @@
 
 \\ The word register that C being Truth leaves unknown and C being the other finds below a fixnum,
 \\ when it may be past the greatest one, as a parameter stepped unchecked may be (word-op-of); else
-\\ none. Where C is Truth it is checked (past-checked), as fix+ checks a sum, and raises "integer
+\\ none. Where C is Truth it is checked (enter-branch), as fix+ checks a sum, and raises "integer
 \\ overflow" if it is past.
 (define past-unbounded
-  B Env C Truth -> (let W (if (registers? B) (shen-jit.lower.below Env C (not Truth)) none)
-                     (if (and (number? W) (cons? (assoc [past W] Env))) W none)))
-
-(define past-checked
-  B Env C Truth -> (let W (past-unbounded B Env C Truth)
-                     (if (number? W) (emit B [fix+ W W [const (constant B 0)]]) skip)))
-
-(define shen-jit.lower.below
-  Env C Truth -> (let T (tested Env C) (below-in (hd T) (tl T) Truth)))
+  Env T Truth -> (let W (shen-jit.lower.below T (not Truth))
+                   (if (and (number? W) (cons? (assoc [past W] Env))) W none)))
 
 \\ C past the lets of inlined calls, [Env | C], Env with what each let's variable is: the register
 \\ of the variable it is bound to, or a kind of its own where it is exact (exact?).
@@ -2068,12 +2066,12 @@
                        (tested [[X | (if (and (cons? Kind) (exact? Env V)) [(hd Kind) none] none)] | Env] C))
   Env C -> [Env | C])
 
-(define below-in
+(define shen-jit.lower.below
   \\ Below as unsigned words, where E is not negative (natural), as a narrowed loop's limit is not.
-  Env [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
+  [Env prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
                                           [prim shen-jit.word-op [[const wof] E [const _]]]]] true
   -> (below-of Env P E) where (known? natural Env E)
-  Env C Truth -> (below-relation Env (signed-relation C Truth)))
+  [Env | C] Truth -> (below-relation Env (signed-relation C Truth)))
 
 (define below-relation
   Env [< P E] -> (below-of Env P E)

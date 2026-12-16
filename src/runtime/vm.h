@@ -173,7 +173,6 @@ typedef struct VM {
 #endif
     size_t reserved_words; /* the most it can grow to (heap.c) */
     size_t max_words;   /* SHEN_JIT_MAX_HEAP: semispaces grow no larger; 0 for no limit */
-    uint64_t *scan_hp;  /* to-space cursor during collection */
     size_t stress;      /* collect after this many words; 1: before every allocation */
     size_t collections;
     size_t peak_heap_words, large_at_peak; /* occupied just before collection, including spares */
@@ -290,7 +289,12 @@ V sj_raise_text(VM *vm, const char *text);
 V sj_cn_bytes(uint64_t *p, V a, V b);
 V sj_raise_text_value(VM *vm, const char *text, V value);
 
-/* vm.c */
+/* Whole address-space reservations, in bytes. Commit makes a range writable. */
+void *reserve_pages(size_t bytes);
+bool commit_pages(void *at, size_t bytes);
+void release_pages(void *base, size_t bytes);
+
+/* VM lifecycle (heap.c). */
 VM *vm_create(size_t semispace_words, size_t stack_words);
 void vm_fresh_area(VM *vm);
 size_t vm_semispace_for(size_t live_words);

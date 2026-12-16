@@ -4,44 +4,21 @@
    needs (heap.c). After them come the installed definitions: a definition is copied here when
    it is installed, with everything it reaches, and stays for good. So a collection stops
    copying the program, and none of it ever points into the heap. */
-#define _DEFAULT_SOURCE /* MAP_ANON under -std=c11 with glibc */
 #include "vm.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
-#include <sys/mman.h>
-#endif
 
 #define PROGRAM_BYTES ((size_t)8 << 30) /* reserved: an eighth for symbols, the rest for objects */
 #define LEAST_BYTES ((size_t)64 << 20)
 #define COMMIT_WORDS ((size_t)1 << 17) /* 1 MiB at a time */
 
-static void *reserve(size_t bytes)
-{
-#ifdef _WIN32
-    return win_reserve(bytes);
-#else
-    void *p = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    return p == MAP_FAILED ? NULL : p;
-#endif
-}
-
-static bool commit(uint64_t *at, size_t words)
-{
-#ifdef _WIN32
-    return win_commit(at, words * sizeof(uint64_t));
-#else
-    return mprotect(at, words * sizeof(uint64_t), PROT_READ | PROT_WRITE) == 0;
-#endif
-}
-
 bool program_init(Space *p)
 {
     memset(p, 0, sizeof *p);
     for (size_t bytes = PROGRAM_BYTES; bytes >= LEAST_BYTES; bytes /= 2)
-        if ((p->base = reserve(bytes))) {
+        if ((p->base = reserve_pages(bytes))) {
             p->bytes = bytes;
             p->objects = p->base + bytes / 8 / sizeof(uint64_t);
             p->end = p->base + bytes / sizeof(uint64_t);
@@ -56,11 +33,7 @@ void program_release(Space *p)
 {
     if (!p->base)
         return;
-#ifdef _WIN32
-    win_release(p->base);
-#else
-    munmap(p->base, p->bytes);
-#endif
+    release_pages(p->base, p->bytes);
     p->base = NULL;
     p->bytes = 0;
 }
@@ -76,7 +49,7 @@ static bool commit_to(uint64_t **committed, uint64_t *want, uint64_t *limit)
     words = (words + COMMIT_WORDS - 1) / COMMIT_WORDS * COMMIT_WORDS;
     if (words > (size_t)(limit - *committed))
         words = (size_t)(limit - *committed);
-    if (!commit(*committed, words))
+    if (!commit_pages(*committed, words * sizeof(V)))
         return false;
     *committed += words;
     return true;

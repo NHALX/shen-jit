@@ -668,11 +668,13 @@ static void test_runner_delta(void)
 
 static void test_image_round_trip(void)
 {
-    static char stub;
+    static char stub, compile, foreign;
     VM *vm = vm_create(1024, 64);
     vm->program->compile_stub = vm->program->foreign_stub = &stub;
     V *s = slots(vm, 8);
     build_world(vm, s);
+    ptr(ptr(s[0])[12])[POINTER_OWNER] = s[4];
+    ptr(ptr(s[0])[12])[POINTER_LENGTH] = 42;
     size_t k;
     CHECK(ra_push(&vm->program->consts, s[0], &k) && k == 0);
     *global_slot_new(vm, s[4]) = s[0];
@@ -683,9 +685,13 @@ static void test_image_round_trip(void)
     char *before = render(s[0]);
     vm->top = vm->stack; /* nothing on the stack at a dump */
     CHECK(image_dump(vm, "test.img"));
+    /* Only the saved copy loses its process-local state. */
+    V pointer = ptr(*ra_at(&vm->program->consts, k))[12];
+    CHECK(ptr(pointer)[POINTER_ADDRESS] == 0x1234 && ptr(pointer)[POINTER_LENGTH] == 42);
+    CHECK(ptr(pointer)[POINTER_OWNER] == ptr(pointer)[POINTER_KIND]);
     vm_destroy(vm);
 
-    VM *loaded = image_load("test.img", 1024, 64, &stub, &stub);
+    VM *loaded = image_load("test.img", 1024, 64, &compile, &foreign);
     CHECK(loaded != NULL);
     if (!loaded)
         return;
@@ -696,11 +702,13 @@ static void test_image_round_trip(void)
     CHECK(sym == ptr(world)[4]);
     CHECK(global_value(loaded, sym) == world);
     CHECK(*cell_arity(loaded, symbol_cell(sym)) == fix(2));
-    CHECK(ptr(ptr(world)[6])[PROC_ENTRY] == (uint64_t)(uintptr_t)&stub);
+    CHECK(ptr(ptr(world)[6])[PROC_ENTRY] == (uint64_t)(uintptr_t)&compile);
     CHECK(ptr(ptr(world)[5])[CODE_NATIVE] == 0);
-    CHECK(ptr(ptr(world)[7])[PROC_ENTRY] == (uint64_t)(uintptr_t)&stub);
+    CHECK(ptr(ptr(world)[7])[PROC_ENTRY] == (uint64_t)(uintptr_t)&foreign);
     CHECK(ptr(ptr(world)[7])[FOREIGN_ADDRESS] == 0);
     CHECK(ptr(ptr(world)[12])[POINTER_ADDRESS] == 0); /* it loads dead */
+    CHECK(ptr(ptr(world)[12])[POINTER_LENGTH] == 0);
+    CHECK(ptr(ptr(world)[12])[POINTER_OWNER] == V_NIL);
     CHECK(ptr(ptr(world)[12])[POINTER_KIND] == sym);
     CHECK(ptr(ptr(world)[9])[STREAM_HANDLE] == (uint64_t)(uintptr_t)stdout);
     CHECK(ptr(ptr(world)[9])[STREAM_FLAGS] & STREAM_OPEN);

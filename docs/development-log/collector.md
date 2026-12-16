@@ -645,6 +645,26 @@ Each chunk holds 4,096 eight-byte words. These savings cover the two arrays at l
 The owning collector also visits fewer constant slots, for example 5,140 instead of 26,389
 in depends. The closed executable test compares root counts with the full retention report.
 
+## Sharing the image walk and page operations (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the version just after simplifying closed program reachability. The writer and loader
+must agree on which words are values. Treating pairs as ordinary ranges of two values in one walk
+cost 14% on load and 22% on save for an 11 MB image with a vector of 400,000 shared list tails.
+Even with an explicit pair case, choosing the direction inside the loop cost 6% and 9%.
+Inlining into all four call sites grew the code and slowed loading.
+
+Keep a single source loop with a pair case and force it inline into two small functions, one for each
+direction. With the original VM layout, clang produced identical machine instructions for the whole
+image file. Saving clears raw fields on copies. Loading alone restores process state and code ownership.
+The heap, VM and program now share page reservation, commitment and whole mapping release.
+Growth and partial release still follow each region's rules. Removing the unused scan pointer
+also saved one word per VM and moved the offsets of later fields in generated code.
+
+Over 24 rotating rounds, median paired CPU time on the large image changed by +0.1% loading,
+−0.5% saving and −3.0% trimming. On the default image the changes were +2.7%, +1.3% and +1.7%,
+all within noise. Over 120 rounds startup took 3.55 ms before and 3.54 ms after.
+Both images saved identically with a common build identifier. The changes save 36 core lines.
+
 ## Reading closed programs (2026-12-16, M3 Max, macOS arm64)
 
 Compared with the build after sharing JIT predicate emission. Closed builds of depends,

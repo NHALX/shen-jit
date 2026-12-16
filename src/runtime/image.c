@@ -181,44 +181,42 @@ static void restore_raw(VM *vm, uint64_t *o, bool in_prog)
     }
 }
 
-static void rebase_save_objects(const VM *vm, uint64_t *at, size_t words)
+typedef enum { SAVE_IMAGE, LOAD_HEAP, LOAD_PROGRAM } ImagePass;
+
+/* Specialize the walk once in each direction. Pairs have no header
+   and both words are values. Only the loader restores code ownership. */
+static inline __attribute__((always_inline)) void rebase_objects(VM *vm, V *at, size_t words, ImagePass pass)
 {
-    uint64_t *s = at;
+    V (*convert)(const VM *, V) = pass == SAVE_IMAGE ? to_image : from_image;
+    V *s = at;
     while (s < at + words) {
         uint64_t w = *s;
         if (is_header(w)) {
             size_t first, count;
             obj_values(w, &first, &count);
             for (size_t i = 0; i < count; i++)
-                s[first + i] = to_image(vm, s[first + i]);
-            image_clear_raw(s);
+                s[first + i] = convert(vm, s[first + i]);
+            if (pass == SAVE_IMAGE)
+                image_clear_raw(s);
+            else
+                restore_raw(vm, s, pass == LOAD_PROGRAM);
             s += obj_words(w);
         } else {
-            s[0] = to_image(vm, s[0]);
-            s[1] = to_image(vm, s[1]);
+            s[0] = convert(vm, s[0]);
+            s[1] = convert(vm, s[1]);
             s += 2;
         }
     }
 }
 
-static void restore_objects(VM *vm, uint64_t *at, size_t words, bool in_prog)
+static void rebase_save_objects(VM *vm, V *at, size_t words)
 {
-    uint64_t *s = at;
-    while (s < at + words) {
-        uint64_t w = *s;
-        if (is_header(w)) {
-            size_t first, count;
-            obj_values(w, &first, &count);
-            for (size_t i = 0; i < count; i++)
-                s[first + i] = from_image(vm, s[first + i]);
-            restore_raw(vm, s, in_prog);
-            s += obj_words(w);
-        } else {
-            s[0] = from_image(vm, s[0]);
-            s[1] = from_image(vm, s[1]);
-            s += 2;
-        }
-    }
+    rebase_objects(vm, at, words, SAVE_IMAGE);
+}
+
+static void restore_objects(VM *vm, V *at, size_t words, bool in_prog)
+{
+    rebase_objects(vm, at, words, in_prog ? LOAD_PROGRAM : LOAD_HEAP);
 }
 
 /* Symbol slots: a free one holds 0 first. */

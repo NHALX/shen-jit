@@ -69,7 +69,10 @@ A saved builder such as `shen-jit-stlib` keeps the delta. A regular application 
 full native runtime. Without a footer the writer uses the full runtime for all three cases.
 
 **Startup** reads the image from the end of the executable's file: the program space's symbols and objects, then the heap
-(see "Collection"). It relocates their pointers and applies these rules:
+(see "Collection"). Saving and loading use the same walk over pairs and the value fields of headered objects.
+Saving works on copies so that clearing process addresses leaves live objects intact. Loading relocates heap objects
+before program objects. When a promoted copy shares constant slots with its original, the program gets permanent
+ownership of those slots. Loading also applies these rules:
 
 - **Procedures:** a closure's native entry is a cache, set on load to the compile-on-first-call stub. A foreign
   function's is set to its stub, and its address is cleared, so it is found again at its first call.
@@ -78,7 +81,7 @@ full native runtime. Without a footer the writer uses the full runtime for all t
   rebinding. Only emitted code holds their addresses or offsets.
 - **Streams:** the standard stream objects are kept and rebound to the process's handles, so every reference stays
   good. File streams load closed.
-- **Pointers from C** load with address 0, which is dead.
+- **Pointers from C** keep their kind and load dead, with no owner and zero address and length.
 
 An image is tied to the exact build that wrote it, by an identifier and a checksum of the primitive names.
 
@@ -615,6 +618,11 @@ would be twice as much. Each collection copies all live objects in these regions
 kept data leaves of a semispace's size, so collections come as often as with two semispaces, and at worst as much memory is
 touched. The three lie in one reserved block of address space, with the area between the spaces, so that one range holds what a
 collection may move and not where it copies to. The three regions grow in place.
+
+The heap, the VM block and program space use the same operations in `heap.c` to reserve address space,
+commit a range and release a whole mapping. All three operations take sizes in bytes. Each caller chooses
+how much to reserve and when to grow. Trimming part of a mapping and rolling back a failed heap expansion
+depend on the platform and the layout of the regions.
 
 After a collection, the target size of each region is normally five times the live data plus
 any pending allocation, counting both at the same rate. Large strings and byte buffers

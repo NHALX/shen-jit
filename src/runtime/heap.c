@@ -29,6 +29,36 @@ static void fill_cleared(V *from, V *to)
         *p = V_CLEARED;
 }
 
+/* Reserve and release whole mappings. Trimming part of a mapping has
+   separate rules on each platform. */
+void *reserve_pages(size_t bytes)
+{
+#ifdef _WIN32
+    return win_reserve(bytes);
+#else
+    void *p = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
+bool commit_pages(void *at, size_t bytes)
+{
+#ifdef _WIN32
+    return win_commit(at, bytes);
+#else
+    return mprotect(at, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+
+void release_pages(void *base, size_t bytes)
+{
+#ifdef _WIN32
+    win_release(base);
+#else
+    munmap(base, bytes);
+#endif
+}
+
 /* The heap is three regions in one block of reserved address space, which takes
    no memory until it is committed and used. So growing commits more of each, and
    nothing moves. A process limited in address space reserves less, and one that
@@ -53,13 +83,8 @@ static void fill_cleared(V *from, V *to)
 static uint64_t *reserve_heap(size_t min_words, size_t most_words, size_t *words)
 {
     for (*words = min_words > most_words ? min_words : most_words; *words >= min_words; *words /= 2) {
-#ifdef _WIN32
-        void *p = win_reserve(HEAP_BYTES(*words));
-        if (p)
-            return p;
-#else
-        void *p = mmap(NULL, HEAP_BYTES(*words), PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (p != MAP_FAILED) {
+        void *p = reserve_pages(HEAP_BYTES(*words));
+        if (p) {
 #ifdef MADV_HUGEPAGE
             /* Touching fresh small pages costs about as much as allocating
                on them. Without this, Linux may not give huge pages at all. */
@@ -67,23 +92,14 @@ static uint64_t *reserve_heap(size_t min_words, size_t most_words, size_t *words
 #endif
             return p;
         }
-#endif
     }
     return NULL;
 }
 
-static bool commit_space(uint64_t *space, size_t words)
-{
-#ifdef _WIN32
-    return win_commit(space, words * sizeof(uint64_t));
-#else
-    return mprotect(space, words * sizeof(uint64_t), PROT_READ | PROT_WRITE) == 0;
-#endif
-}
-
 static bool commit_regions(uint64_t *space, uint64_t *area, uint64_t *other, size_t words)
 {
-    return commit_space(space, words) && commit_space(area, words) && commit_space(other, words);
+    size_t bytes = words * sizeof(V);
+    return commit_pages(space, bytes) && commit_pages(area, bytes) && commit_pages(other, bytes);
 }
 
 #ifdef _WIN32
@@ -174,7 +190,7 @@ bool vm_globals_commit(VM *vm, size_t n)
         want = MAX_GLOBALS;
     size_t from = page_round(offsetof(VM, globals) + vm->globals_committed * sizeof(V));
     size_t to = page_round(offsetof(VM, globals) + want * sizeof(V));
-    if (to > from && !commit_space((uint64_t *)((char *)vm + from), (to - from) / sizeof(uint64_t)))
+    if (to > from && !commit_pages((char *)vm + from, to - from))
         return false;
     fill_cleared(vm->globals + vm->globals_committed, vm->globals + want);
     vm->globals_committed = want;
@@ -185,21 +201,11 @@ static VM *vm_block(void)
 {
     size_t offset = page_round(offsetof(VM, globals) + MAX_GLOBALS * sizeof(V));
     size_t bytes = offset + MAX_STACK_WORDS * sizeof(V);
-#ifdef _WIN32
-    VM *vm = win_reserve(bytes);
-#else
-    VM *vm = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (vm == MAP_FAILED)
-        vm = NULL;
-#endif
+    VM *vm = reserve_pages(bytes);
     if (!vm)
         return NULL;
-    if (!commit_space((uint64_t *)vm, page_round(offsetof(VM, globals)) / sizeof(uint64_t))) {
-#ifdef _WIN32
-        win_release(vm);
-#else
-        munmap(vm, bytes);
-#endif
+    if (!commit_pages(vm, page_round(offsetof(VM, globals)))) {
+        release_pages(vm, bytes);
         return NULL;
     }
     memset(vm, 0, offsetof(VM, globals)); /* fresh pages are zero; this says so */
@@ -220,9 +226,9 @@ bool vm_stack_grow(VM *vm, size_t need_words)
         want *= 2;
     if (want > vm->stack_max_words)
         want = vm->stack_max_words;
-    size_t from = page_round(vm->stack_words * sizeof(V)) / sizeof(V);
-    size_t to = page_round(want * sizeof(V)) / sizeof(V);
-    if (to > from && !commit_space(vm->stack + from, to - from))
+    size_t from = page_round(vm->stack_words * sizeof(V));
+    size_t to = page_round(want * sizeof(V));
+    if (to > from && !commit_pages((char *)vm->stack + from, to - from))
         return false;
     vm->stack_words = want;
     return true;
@@ -249,7 +255,7 @@ static void release_spare_heap(Program *p)
 {
     uint64_t *base = __atomic_exchange_n(&p->spare_heap, NULL, __ATOMIC_ACQUIRE);
     if (base)
-        munmap(base, HEAP_BYTES(ISOLATE_RESERVED_WORDS));
+        release_pages(base, HEAP_BYTES(ISOLATE_RESERVED_WORDS));
 }
 #endif
 
@@ -342,13 +348,8 @@ void vm_destroy(VM *vm)
     if (vm->space && keep_isolate_heap(vm))
         vm->space = NULL;
 #endif
-    if (vm->space) {
-#ifdef _WIN32
-        win_release(vm->space < vm->other ? vm->space : vm->other);
-#else
-        munmap(vm->space < vm->other ? vm->space : vm->other, HEAP_BYTES(vm->reserved_words));
-#endif
-    }
+    if (vm->space)
+        release_pages(vm->space < vm->other ? vm->space : vm->other, HEAP_BYTES(vm->reserved_words));
     free(vm->own.slots);
     for (size_t i = 0; i < vm->nlarge; i++)
         free(vm->large[i].object);
@@ -388,11 +389,7 @@ void vm_destroy(VM *vm)
         free(p->sealed_slot);
         free(p);
     }
-#ifdef _WIN32
-    win_release(vm);
-#else
-    munmap(vm, vm->block_bytes);
-#endif
+    release_pages(vm, vm->block_bytes);
 }
 
 V *ra_at(RootArray *ra, size_t i)
@@ -1184,7 +1181,7 @@ bool vm_trim_heap(VM *vm)
         uint64_t *area = fresh + reserved + STAGGER_WORDS;
         uint64_t *other = area + reserved + STAGGER_WORDS;
         if (!commit_regions(fresh, area, other, vm->space_words)) {
-            munmap(fresh, HEAP_BYTES(reserved));
+            release_pages(fresh, HEAP_BYTES(reserved));
             fresh = NULL;
         } else if (page_round(bytes) == bytes && munmap(vm->other, bytes) == 0) {
             /* The unused copying space lies at one end of the old mapping.

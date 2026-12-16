@@ -1,24 +1,26 @@
-\\ Builders. A builder accumulates one code object in an absvector:
-\\ 0 name, 1 arity, 2 sealed names, 3 instructions (reversed), 4 constants
-\\ (reversed), 5 nested codes, 6 labels used, 7 frame size, 8 captured variables,
-\\ 9 how many constants, 10 the constants' index, 11 how many instructions, kept so
-\\ that mark need not take the length of a list that grows with the code, which made
-\\ a definition with many inlined calls quadratic to lower. Code with registers
-\\ (registers.shen) adds 12 the next float register, false for code without them, 13 its
-\\ loops, innermost first, each [Label Layout Params F], and 14 the next word register.
+\\ One builder per code object and emission attempt. Fields 0..2 hold
+\\ name, arity and sealed names. Each reversed list has its count beside it:
+\\ 3 instructions, 5 constants, 8 capture operands, 10 nested code. Counting
+\\ instructions keeps mark from walking all the preceding code at every inline.
+\\ 7 is the frame size, 15 the next label and 16 the optional constant index.
+\\ Register emission uses 12 and 14 for the next float and word registers
+\\ (a non-number in 12 disables registers) and 13 for the enclosing loops.
 
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
-  (externals [code l n skip])
+  (externals [code l n var])
 
 (define builder
   Name Arity Sealed
-  -> (let B (absvector 15)
+  -> (let B (absvector 17)
        (do (address-> B 0 Name) (address-> B 1 Arity) (address-> B 2 Sealed)
-           (address-> B 3 []) (address-> B 4 []) (address-> B 5 [])
-           (address-> B 6 0) (address-> B 7 (+ Arity 2)) (address-> B 8 []) (address-> B 9 0)
-           (address-> B 10 (shen.dict 8)) (address-> B 11 0) (address-> B 12 false) (address-> B 13 [])
-           (address-> B 14 0))))
+           (address-> B 3 []) (address-> B 4 0)
+           (address-> B 5 []) (address-> B 6 0)
+           (address-> B 7 (+ Arity 2))
+           (address-> B 8 []) (address-> B 9 0)
+           (address-> B 10 []) (address-> B 11 0)
+           (address-> B 12 false) (address-> B 13 []) (address-> B 14 0)
+           (address-> B 15 0) (address-> B 16 []))))
 
 \\ Lower Body with Params in slots 2.. and return the finished code object.
 (define shen-jit.lower.code
@@ -27,20 +29,28 @@
 
 (define finish
   B Params Body
-  -> (do (expr B (shen-jit.lower.bind Params 2) Body tail
-                                (+ 2 (length Params)))
+  -> (do (expr B (shen-jit.lower.bind Params 2) Body tail (<-address B 7))
          (code-form B)))
 
 (define code-form
-  B -> [code (<-address B 0) (<-address B 1) (<-address B 7) (reverse (<-address B 4))
-             (reverse (<-address B 3)) (<-address B 5)])
+  B -> [code (<-address B 0) (<-address B 1) (<-address B 7) (reverse (<-address B 5))
+             (reverse (<-address B 3)) (reverse (<-address B 10))])
 
 (define shen-jit.lower.bind
   [] _ -> []
   [X | Xs] S -> [[X | S] | (shen-jit.lower.bind Xs (+ S 1))])
 
+\\ Number in encounter order, then reverse once when closing the builder.
+(define add-numbered
+  B Items X -> (let Count (+ Items 1)
+                    I (<-address B Count)
+                 (do (address-> B Items [X | (<-address B Items)])
+                     (address-> B Count (+ I 1))
+                     I)))
+
+\\ Keep the instruction push direct so the lowerer can inline it.
 (define emit
-  B Instruction -> (do (address-> B 11 (+ (<-address B 11) 1))
+  B Instruction -> (do (address-> B 4 (+ (<-address B 4) 1))
                        (address-> B 3 [Instruction | (<-address B 3)])))
 
 \\ The code an inlined body of F lowers to, marked as F's for backtraces:
@@ -51,18 +61,20 @@
   B F Lower -> (if (cons? (<-address B 2))
                    (thaw Lower)
                    (let Saved (<-address B 3)
-                        Before (<-address B 11)
+                        Before (<-address B 4)
                         Clear (address-> B 3 [])
                         Done (thaw Lower)
-                        N (- (<-address B 11) Before)
-                     (if (> N 0)
-                         (do (address-> B 11 (+ (<-address B 11) 1))
-                             (address-> B 3 (append (<-address B 3) [[inline F N] | Saved]))
-                             Done)
-                         (do (address-> B 3 Saved) Done)))))
+                        N (- (<-address B 4) Before)
+                        Body (<-address B 3)
+                        Restore (address-> B 3 Saved)
+                     (do (if (> N 0)
+                             (do (emit B [inline F N])
+                                 (address-> B 3 (append Body (<-address B 3))))
+                             B)
+                         Done))))
 
 (define new-label
-  B -> (let L (<-address B 6) (do (address-> B 6 (+ L 1)) L)))
+  B -> (let L (<-address B 15) (do (address-> B 15 (+ L 1)) L)))
 
 (define reserve
   B S -> (if (> (+ S 1) (<-address B 7)) (address-> B 7 (+ S 1)) B))
@@ -73,15 +85,18 @@
 \\ constants that are shared. A value with no literal syntax has no key.
 (define constant
   B X -> (let Key (constant-key X)
-              Index (<-address B 10)
-              Found (if (cons? Key) (trap-error (shen.<-dict Index (hd Key)) (/. E -1)) -1)
-           (if (>= Found 0)
-               Found
-               (let Count (<-address B 9)
-                 (do (address-> B 4 [X | (<-address B 4)])
-                     (address-> B 9 (+ Count 1))
-                     (if (cons? Key) (shen.dict-> Index (hd Key) Count) skip)
-                     Count)))))
+           (if (cons? Key)
+               (indexed-constant B X (hd Key) (<-address B 16))
+               (add-numbered B 5 X))))
+
+(define indexed-constant
+  B X K [] -> (let D (shen.dict 8)
+                (do (address-> B 16 D) (index-new B X K D)))
+  B X K D -> (trap-error (shen.<-dict D K) (/. E (index-new B X K D))))
+
+(define index-new
+  B X K D -> (let I (add-numbered B 5 X)
+               (do (shen.dict-> D K I) I)))
 
 \\ [K] for X's key K, or [] when X is never shared.
 (define constant-key
@@ -97,16 +112,12 @@
               (if (cons? K) [[l (hd K) | Keys]] [])))
 
 (define add-code
-  B Code -> (let Codes (<-address B 5)
-              (do (address-> B 5 (append Codes [Code])) (length Codes))))
+  B Code -> (add-numbered B 10 Code))
 
 (define capture-index
-  B X -> (let Captures (<-address B 8)
-              I (shen-jit.lower.index X Captures 0)
-           (do (if (= I (length Captures)) (address-> B 8 (append Captures [X])) B)
-               I)))
+  B X -> (find-capture B X (<-address B 8) (<-address B 9)))
 
-(define shen-jit.lower.index
-  _ [] I -> I
-  X [X | _] I -> I
-  X [_ | Ys] I -> (shen-jit.lower.index X Ys (+ I 1))))
+(define find-capture
+  B X [] _ -> (add-numbered B 8 [var X])
+  _ X [[var X] | _] N -> (- N 1)
+  B X [_ | Rest] N -> (find-capture B X Rest (- N 1))))

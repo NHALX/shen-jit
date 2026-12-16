@@ -33,8 +33,7 @@ so its rules are about symbols:
 - A lowerer name that is also data, or a system symbol of either host, keeps its full name:
   `shen-jit.lower.float`, beside the data `float`, and `shen-jit.lower.value`, as `value` is the
   kernel's. Shen/Scheme has more system symbols than Shen/JIT, as it carries the standard
-  library: `index` and `insert` are among them, so `shen-jit.lower.index` keeps its name too, or
-  the two hosts would make different files.
+  library. Qualifying names that either host reserves keeps their generated files identical.
 - `(use shen-jit)` keeps the primitives, such as `shen-jit.float`, as they are.
 
 Entry points, with `Sealed` the list of names defined in the stage 0 input:

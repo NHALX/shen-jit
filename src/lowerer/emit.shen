@@ -68,7 +68,7 @@
 
 \\ ((F A1) ... An), n >= 2, with every Ai a variable or a constant, so that
 \\ evaluating them before applying F changes nothing: a closure that takes
-\\ the n arguments at once (finish-entry) gets one call with all of them,
+\\ the n arguments at once (finish-closure) gets one call with all of them,
 \\ and anything else is applied one argument at a time, as before, reading
 \\ the same slots again.
 (define apply-all?
@@ -132,9 +132,7 @@
 \\ as at an exit of an inlined loop, and go on past both.
 (define frozen-value
   B Env G E Body Kind Dest Top
-  -> (let End (new-label B)
-       (do (released B (freeze (alone B (freeze (shen-jit.lower.goto B Env G E Body [exit Kind Dest End] Top)))))
-           (emit B [label End]))))
+  -> (local-exit B Kind Dest (/. Target (shen-jit.lower.goto B Env G E Body Target Top))))
 
 \\ For effect the enclosing expression releases the registers. For a slot, release
 \\ the store's temporaries here and give back the bytes.
@@ -281,8 +279,8 @@
       where (>= D (+ 2 (<-address B 1)))
   B Env [prim Op Args] D Top
   -> (emit B [prim D Op | (operands B Env Args Top)])
-  B Env [lambda X Body] D Top -> (shen-jit.lower.closure B Env lambda [X] Body D Top)
-  B Env [freeze Body] D Top -> (shen-jit.lower.closure B Env freeze [] Body D Top)
+  B Env [lambda X Body] D Top -> (shen-jit.lower.closure B Env [X] Body D Top true)
+  B Env [freeze Body] D Top -> (shen-jit.lower.closure B Env [] Body D Top false)
   B Env [and X Y] D Top
   -> (shen-jit.lower.if B Env [and X Y] [const true] [const false] D Top)
   B Env [or X Y] D Top
@@ -557,16 +555,11 @@
 \\ Lower a lambda or freeze body as nested code, then capture the variables
 \\ it uses from enclosing scopes, in the order the nested code numbered them.
 (define shen-jit.lower.closure
-  B Env Kind Params Body D Top
-  -> (closure-with B Env (builder Kind (length Params) (<-address B 2))
-                                    (if (= Kind lambda) (finish-lambda Params Body)
-                                        (/. Nested (finish Nested Params Body)))
-                                    D Top))
-
-(define closure-with
-  B Env Nested Finish D Top
-  -> (let C (add-code B (Finish Nested))
-          Slots (operands B Env (vars (<-address Nested 8)) Top)
+  B Env Params Body D Top Entry
+  -> (let Kind (if (empty? Params) freeze lambda)
+          Nested (builder Kind (length Params) (<-address B 2))
+          C (add-code B (finish-closure Nested Params Body Entry))
+          Slots (operands B Env (reverse (<-address Nested 8)) Top)
        (emit B [closure D C | Slots])))
 
 \\ A lambda that returns lambdas, as (/. A B C Body) and lambda forms are,
@@ -579,49 +572,30 @@
 \\ not []) has none: the kernel does not apply its own chains to several
 \\ arguments, and its 183 lambda forms would grow the image by 5%; those
 \\ fn makes later have them.
-(define finish-lambda
-  Params [lambda X Body]
-  -> (/. B (if (empty? (<-address B 2))
-               (finish-entry B Params [lambda X Body])
-               (finish-plain B Params [lambda X Body])))
-      where (and (<= (size (lambda-body Body)) 400)
-                 \\ The entry binds every name at once, so each must be bound once.
-                 (distinct? (append Params (lambda-params [lambda X Body]))))
-  Params Body -> (/. B (finish-plain B Params Body)))
-
-(define distinct?
-  [] -> true
-  [X | Xs] -> (and (not (element? X Xs)) (distinct? Xs)))
-
-(define finish-entry
-  B Params Inner
-  -> (let All (append Params (lambda-params Inner))
-          L (new-label B)
-       (do (emit B [entry (length All) L])
-           (plain-return B Params Inner)
-           (emit B [label L])
-           (reserve B (+ 1 (length All)))
-           (expr B (shen-jit.lower.bind All 2) (lambda-body Inner)
-                                  tail (+ 2 (length All)))
-           (code-form B))))
-
-\\ The one-argument bodies of a chain: its inner lambdas take one argument
-\\ each, and have no entry.
-(define finish-plain
-  B Params [lambda X Body] -> (do (plain-return B Params [lambda X Body])
-                                  (code-form B))
-  B Params Body -> (finish B Params Body))
+(define finish-closure
+  B [P] [lambda X Body] true
+  -> (let All [P X | (lambda-params Body)]
+       (do (if (distinct? All)
+               (let N (length All)
+                    L (new-label B)
+                 (do (emit B [entry N L])
+                     (plain-return B P X Body)
+                     (emit B [label L])
+                     (reserve B (+ 1 N))
+                     (expr B (shen-jit.lower.bind All 2) (lambda-body Body) tail (+ 2 N))))
+               (plain-return B P X Body))
+           (code-form B)))
+      where (and (empty? (<-address B 2)) (<= (size (lambda-body Body)) 400))
+  B [P] [lambda X Body] _ -> (do (plain-return B P X Body) (code-form B))
+  B Params Body _ -> (finish B Params Body))
 
 (define plain-return
-  B Params [lambda X Body]
-  -> (let Top (+ 2 (length Params))
-       (do (reserve B Top)
-           (closure-with B (shen-jit.lower.bind Params 2)
-                                          (builder lambda 1 (<-address B 2))
-                                          (/. Nested (finish-plain Nested [X] Body))
-                                          Top (+ Top 1))
-           (emit B [return Top]))))
+  B P X Body -> (let Top (<-address B 7)
+                  (do (reserve B Top)
+                      (shen-jit.lower.closure B [[P | 2]] [X] Body Top (+ Top 1) false)
+                      (emit B [return Top]))))
 
-(define vars
-  [] -> []
-  [X | Xs] -> [[var X] | (vars Xs)]))
+\\ The entry binds every name at once, so each must be bound once.
+(define distinct?
+  [] -> true
+  [X | Xs] -> (and (not (element? X Xs)) (distinct? Xs))))

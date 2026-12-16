@@ -10,6 +10,40 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Builder state and temporary lifetimes** (2026-12-16, Apple M3 Max,
+  macOS arm64, against the build after ordered promotion). Number each
+  instruction, constant, capture and nested function on insertion. Keep
+  each list reversed until the code is finished. Adding each nested
+  function used to copy and count all its siblings. The two extra counts
+  cost 16 bytes per builder. Create the constant dictionary only when
+  there is a shareable constant.
+  - In a stress case lowering 128 sibling freezes, removing callbacks
+    from closure construction took estimated allocation from 235,213 to
+    230,093 bytes. Numbering the lists brought it to 104,141 and making
+    the dictionary optional to 90,726. The final version took 11.8% less
+    time over 10 pairs. A curried lambda went from 3,693 to 3,338 bytes
+    and took 4% less time. With no GC, peak heap dropped 449 KiB
+    loading HTTP and 233 KiB running the typed tests, and grew 474 KiB
+    in the definition and tracking workload.
+  - The two register counts before a let and the actual result of
+    unboxing tell whether its register is new and still on top. This
+    saves building a pair and looking up the binding twice. Loops and
+    frozen expressions now share the scope for a local exit. Keep a
+    fresh builder for a register retry so there is no state to undo.
+  - Sharing the numbered insertion helper with `emit` put a call on
+    every instruction. Keep the two writes in `emit` so it can inline.
+    Across 24 interleaved rounds, lowering 12 batches took 0.84% longer
+    than the baseline with the call and 0.71% longer without it. The
+    direct version saved 1,352 executable bytes over the shared one.
+  - In 20 more pairs the retained version took 0.68% longer to lower
+    the batches and 0.31% less time running ten loops. Both intervals
+    included zero. Allow for a small lowering cost. Estimated allocation
+    across the twelve definitions grew 225 bytes out of 1.76 MB. Over
+    16 pairs HTTP, the typed tests and Datalog were within 1% and the
+    tracking workload took 3.2% less time. The two lowerers produced
+    identical stage 0 code given the same final sources. Normalised
+    native traces matched for 4,282 bodies in both primitive modes.
+
 - **Primitive descriptions and lookup** (2026-12-16, Apple M3 Max, macOS
   arm64, against the build after constant slot ownership). The two final
   primitive numbers, `raise-cond` and `shen-jit.field`, now have ordinary

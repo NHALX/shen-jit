@@ -61,7 +61,10 @@
   -> (let B (shen-jit.lower.builder f 1 [f])
           Init (address-> B 12 0)
           Branch (shen-jit.lower.enter-branch B Env C Truth)
-       [Branch (<-address B 3) (<-address B 4)]))
+       (typed.branch-code Branch (shen-jit.lower.code-form B))))
+
+(define typed.branch-code
+  Branch [code _ _ _ Constants Instructions _] -> [Branch Instructions Constants])
 
 (typed.check "below makes the temporary's sum unchecked when finding a floor"
   [[[[below 1] | true] [i word 1]] [] []]

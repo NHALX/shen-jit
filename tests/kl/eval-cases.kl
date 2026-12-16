@@ -1468,6 +1468,13 @@ vectors/pairs; non-pair tails and byte payloads still use their own rules."
 (value lin-n (defun lin-n (X) (cons (lambda Y (cons (lambda Z (+ Y 0)) (cons (lambda Z (+ Y 1)) (cons (lambda Z (+ Y 2)) (cons (lambda Z (+ Y 3)) ()))))) (cons (lambda Y (cons (lambda Z (+ Y 10)) (cons (lambda Z (+ Y 11)) (cons (lambda Z (+ Y 12)) (cons (lambda Z (+ Y 13)) ()))))) (cons (lambda Y (cons (lambda Z (+ Y 20)) (cons (lambda Z (+ Y 21)) (cons (lambda Z (+ Y 22)) (cons (lambda Z (+ Y 23)) ()))))) (cons (lambda Y (cons (lambda Z (+ Y 30)) (cons (lambda Z (+ Y 31)) (cons (lambda Z (+ Y 32)) (cons (lambda Z (+ Y 33)) ()))))) (cons (lambda Y (cons (lambda Z (+ Y 40)) (cons (lambda Z (+ Y 41)) (cons (lambda Z (+ Y 42)) (cons (lambda Z (+ Y 43)) ()))))) (cons (lambda Y (cons (lambda Z (+ Y 50)) (cons (lambda Z (+ Y 51)) (cons (lambda Z (+ Y 52)) (cons (lambda Z (+ Y 53)) ()))))) ()))))))))
 (value lin-ap2 (defun lin-ap2 (Fs) (if (cons? Fs) (cons (lin-ap ((hd Fs) 0)) (lin-ap2 (tl Fs))) ())))
 (value ((0 1 2 3) (10 11 12 13) (20 21 22 23) (30 31 32 33) (40 41 42 43) (50 51 52 53)) (lin-ap2 (lin-n 0)))
+"A freeze returning a curried function. The ordinary and multi-argument entries share the
+same captures, including the repeated read of B. A shadowed parameter needs ordinary entries."
+(value lin-captures (defun lin-captures (A B) (freeze (lambda X (lambda Y (cons B (cons X (cons A (cons B (cons Y ()))))))))))
+(value (2 3 1 2 4) (let F (thaw (lin-captures 1 2)) (F 3 4)))
+(value (2 3 1 2 4) (let F (thaw (lin-captures 1 2)) (let G (F 3) (G 4))))
+(value lin-shadow (defun lin-shadow (A) (lambda X (lambda X (cons X (cons A ()))))))
+(value (4 1) (let F (lin-shadow 1) (F 3 4)))
 "Fixed names, which the lowerer looks up in a dictionary."
 (value 2 (shen-jit.lower.prim-arity cons))
 (value 5 (shen-jit.lower.prim-arity shen-jit.copy-bytes))

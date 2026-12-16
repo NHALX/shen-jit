@@ -135,6 +135,11 @@ emission, and works on plain Shen lists. At runtime `eval-kl` is ordinary guest 
 executable has no KLambda reader or lowerer in C, and the installer and the JIT translate instructions
 mechanically.
 
+Each emission attempt has its own builder. A register retry starts with an empty builder, as
+does each nested function. Instructions, constants, captures and nested code are numbered
+as they arrive and accumulated in reverse order. Finishing the function reverses each list once.
+The first shareable constant creates the index for that function.
+
 The emitter passes a destination through bindings, sequences and conditionals. It can return in tail
 position, write a frame slot, discard the result in register code, or leave an inlined loop or frozen
 expression. An exit names both where the value goes and the label to jump to. For example, a loop
@@ -145,7 +150,9 @@ Only then does the emitter need a jump over the second branch and a label for th
 `into-if` restores both register counts after each branch. Within that scope, `branch-into` calls
 `expr` directly for effect if the branch raises. Returning branches use `into-h` to write the same
 result register directly when possible.
-The second branch can reuse a register that held a value needed only by the first.
+The second branch can reuse a dead binding’s register only if the binding took it and it is
+still the last register of its kind. An alias leaves the older register live. Before reusing
+a word register the emitter drops the bounds it knew about its previous value.
 
 When the caller specifies a result register, `into` saves the two register counts and restores
 them after emitting the expression. The operands are read before the destination is written.

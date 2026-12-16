@@ -1193,7 +1193,7 @@
   B Kind Env [do X Y] Top -> (do (shen-jit.lower.effect B Env X Top) (register-of B Kind Env Y Top))
   B Kind Env [if C X Y] Top
   -> (let R (result-register B Kind new)
-       (do (into-if B Env Kind C X Y R Top none) R))
+       (do (into-if B Env Kind C X Y R Top []) R))
       where (and (branch-of? Env Kind X) (branch-of? Env Kind Y))
   B Kind Env X Top -> (converted B Kind Env X Top))
 
@@ -1374,9 +1374,7 @@
 \\ releasing the loop's temporaries, and hide outer loops until the join.
 (define loop-value
   B Env Info Body Kind Dest Top
-  -> (let End (new-label B)
-       (do (released B (freeze (alone B (freeze (inlined-loop B Env Info Body [exit Kind Dest End] Top)))))
-           (emit B [label End]))))
+  -> (local-exit B Kind Dest (/. Target (inlined-loop B Env Info Body Target Top))))
 
 \\ An inlined loop (inline-loop), its parameters bound in Env. Each goes where the loop keeps it,
 \\ a register of its kind or a slot, of its own unless the loop passes it on as it is and it is
@@ -1401,14 +1399,16 @@
                     Done (expr B Within Body Target (hd (tl Placed)))
                  (address-> B 13 Loops)))))
 
-\\ Lower, with no loop around to go back to: a loop that makes its own exit is in no tail position of
-\\ the loops around it, so a call of their functions in its body is a call, not again.
-(define alone
-  B Lower -> (let Loops (<-address B 13)
-                  Off (address-> B 13 [])
-                  Done (thaw Lower)
-                  On (address-> B 13 Loops)
-               Done))
+\\ A local exit is outside the tail position of every enclosing loop. Hide
+\\ those loops and release the body's temporaries before continuing at End.
+(define local-exit
+  B Kind Dest Lower
+  -> (let End (new-label B)
+          Loops (<-address B 13)
+       (do (address-> B 13 [])
+           (released B (freeze (Lower [exit Kind Dest End])))
+           (address-> B 13 Loops)
+           (emit B [label End]))))
 
 \\ Where an inlined loop keeps each parameter, moved there if need be, and the first slot above. One
 \\ that a loop going round passes on as it is and reads or writes bytes in goes to a slot that
@@ -1684,15 +1684,17 @@
   \\ took X's register. A register X shares, as a let of a variable or of an inlined call that gives
   \\ its argument binds it, still holds what that variable holds.
   B Env Kind [let X V [if C Then Else]] R Top
-  -> (let Counts [(<-address B 12) (<-address B 14)]
-          Within (bound-to B Env X V Top)
-       (into-if B Within Kind C Then Else R Top (if (took? Counts Within X) X none)))
+  -> (let Floats (<-address B 12)
+          Words (<-address B 14)
+          Value (unbox B Env V Top)
+          Within (bind-register Env X V Value)
+       (into-if B Within Kind C Then Else R Top (reusable B Value Floats Words)))
       where (and (unboxed? B Env V) (not (var-occurs? X Else))
                  (branch-of? Env Kind Then) (branch-of? Env Kind Else))
   B Env Kind [let X V Body] R Top
   -> (into-h B (bound-to B Env X V Top) Kind Body R Top)
       where (unboxed? B Env V)
-  B Env Kind [if C X Y] R Top -> (into-if B Env Kind C X Y R Top none)
+  B Env Kind [if C X Y] R Top -> (into-if B Env Kind C X Y R Top [])
       where (and (branch-of? Env Kind X) (branch-of? Env Kind Y))
   B Env Kind [let X [var Y] Body] R Top
   -> (into-h B [[X | (shen-jit.lower.slot Y Env)] | Env] Kind Body R Top)
@@ -1704,41 +1706,31 @@
   -> (move-result B Kind (register-of B Kind Env X Top) R))
 
 \\ An if into R: each branch's value to R, with the registers the test took and each branch takes
-\\ given back after it, so that the if holds none of its own. Dead, a let's variable that the if is the
-\\ body of and that the else does not read: when it has the last register of its kind taken, the
-\\ else takes that back too, knowing nothing of what it held, so that a chain of alternatives, each
-\\ tried when the one before gave nothing, holds one register and not one each.
+\\ given back afterwards. Freed gives the else branch back the register of
+\\ a dead binding. Drop its word facts before the branch can reuse it.
 (define into-if
-  B Env Kind C X Y R Top Dead
+  B Env Kind C X Y R Top Freed
   -> (let Else (new-label B)
           End (new-label B)
           Tested (released B (freeze (test B Env C Else Top)))
           Then (released B (freeze (branch-into B Env Kind X R Top)))
           Jump (emit B [jump End])
           Label (emit B [label Else])
-          Freed (if (= Dead none) [] (last-register B Env Dead))
-          EnvY (if (and (cons? Freed) (= (hd Freed) 14)) (forget Env (hd (tl Freed))) Env)
-          Other (released B (freeze (do (if (cons? Freed) (address-> B (hd Freed) (hd (tl Freed))) skip)
-                                        (branch-into B EnvY Kind Y R Top))))
+          Other (released B (freeze (branch-into B (else-env B Env Freed) Kind Y R Top)))
        (emit B [label End])))
 
-\\ [Field R] when X is in register R, the last of its kind taken: field 14 counts the word registers,
-\\ which hold bits too, and field 12 the float registers. Else [].
-(define last-register
-  B Env X -> (let Binding (assoc X Env)
-               (if (and (cons? Binding) (cons? (tl Binding)) (cons? (tl (tl Binding))))
-                   (let Kind (hd (tl Binding))
-                        R (hd (tl (tl Binding)))
-                        Field (cases (element? Kind [word bits]) 14 (= Kind float) 12 true none)
-                     (if (and (number? Field) (= R (- (<-address B Field) 1))) [Field R] []))
-                   [])))
+(define else-env
+  _ Env [] -> Env
+  B Env [Field R] -> (do (address-> B Field R)
+                         (if (= Field 14) (forget Env R) Env)))
 
-\\ Whether X's register was taken after Counts, the counts of float and word registers then.
-(define took?
-  [Floats Words] Env X
-  -> (let Binding (assoc X Env)
-       (and (cons? Binding) (cons? (tl Binding)) (cons? (tl (tl Binding)))
-            (>= (hd (tl (tl Binding))) (if (= float (hd (tl Binding))) Floats Words)))))
+\\ Only give back a register taken by this let and still on top of its bank.
+\\ An alias of an older binding must stay live even if it is on top.
+(define reusable
+  B [Kind R] Floats Words
+  -> (let Field (register-field Kind)
+       (if (and (>= R (if (= Kind float) Floats Words)) (= (+ R 1) (<-address B Field)))
+           [Field R] [])))
 
 \\ Env without what tests found of word register R.
 (define forget
@@ -2051,10 +2043,12 @@
 \\ Env with X bound to V's value in a register, and, for a fixnum that may be past the greatest,
 \\ as an unchecked sum may be, that fact.
 (define bound-to
-  B Env X V Top -> (let Unboxed (unbox B Env V Top)
-                     (if (or (not (= word (hd Unboxed))) (exact? Env V))
-                         [[X | Unboxed] | Env]
-                         [[[past (second Unboxed)] | true] [X | Unboxed] | Env])))
+  B Env X V Top -> (bind-register Env X V (unbox B Env V Top)))
+
+(define bind-register
+  Env X V Value -> (if (or (not (= word (hd Value))) (exact? Env V))
+                       [[X | Value] | Env]
+                       [[[past (second Value)] | true] [X | Value] | Env]))
 
 \\ Whether X's value is a fixnum when it is one, not a sum left unchecked: a constant, a call's
 \\ result, a variable in a slot or in a word register with no fact that it may be past the

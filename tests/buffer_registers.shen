@@ -304,11 +304,15 @@
      (buffer-guarded.span-sum Bad 0 0 7)
      (buffer-registers.error (freeze (buffer-guarded.span-sum Bad 0 1 0)))]))
 (let Is (buffer-registers.instructions buffer-guarded.span-branch)
+     Good (buffer-loop.span.make 3 10)
      Bad (buffer-loop.span.make -1 2305843009213693951)
-  (buffer-registers.check "conditional invariant diff stays in the loop"
-    [true 9 "integer overflow"]
+  (buffer-registers.check "conditional diff stays in the loop and adds directly to the accumulator"
+    [true false 30 9 "integer overflow" "integer overflow"]
     [(buffer-registers.has? fix- (buffer-registers.in-loop Is))
+     (buffer-registers.has? word-move (buffer-registers.first-round Is))
+     (buffer-guarded.span-branch Good 0 4 9)
      (buffer-guarded.span-branch Bad 0 1 9)
+     (buffer-registers.error (freeze (buffer-guarded.span-branch Good 0 2 2305843009213693951)))
      (buffer-registers.error (freeze (buffer-guarded.span-branch Bad 0 2 0)))]))
 (let Is (buffer-registers.instructions buffer-guarded.span-after-write)
      B (shen-jit.bytes 4)

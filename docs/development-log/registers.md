@@ -2,6 +2,24 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Write branch results directly (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the separate register traversals after the experiment below, the returning arm of
+`branch-into` now uses `into-h`. Each branch already has a release scope in `into-if`.
+A branch that raises still runs for effect. The general case in
+`into-h` handles results that still need a move. The lowerer stays the same length.
+
+Of 4,672 functions compared from unchanged KLambda, 369 changed. They lost 568 word moves and
+20 float moves, with the same 9,012 frame slots. In `buffer-guarded.span-branch` the checked add
+writes the accumulator, also its first operand. The native loop loses one move and keeps its overflow
+check. The code for the function shrank from 1,332 to 1,328 bytes, with six word registers either way.
+
+Over 24 alternating pairs that loop took 4.2% less time. With eight different amounts of code
+compiled first over 32 more pairs, it took 4.1% less and the nine buffer loops together took 0.6%
+less. Typed spectral norm and path tracing showed no clear change over 16 pairs. Lowering twelve
+functions took about 350 ms per batch either way and allocated about 1,649 fewer bytes per set of
+twelve in 1.77 MB. The general benchmarks had a time ratio of 1.00 across 65 rows of at least 2 ms.
+
 ## Rejected sharing the two register traversals (2026-12-16, Apple M3 Max, macOS arm64)
 
 Against the single release scope for fixed destinations, tried one emitter for acquiring an operand

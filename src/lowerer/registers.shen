@@ -958,7 +958,7 @@
 \\ A branch computed into R, or, one that raises, only run.
 (define branch-into
   B Kind Env X R Top -> (shen-jit.lower.effect B Env X Top) where (raises? X)
-  B Kind Env X R Top -> (move-result B Kind (register-of B Kind Env X Top) R))
+  B Kind Env X R Top -> (into-h B Env Kind X R Top))
 
 \\ What a word operation (lib/word.shen) gives: a 64-bit word, bits, from words, a fixnum or bytes
 \\ as each takes them; a fixnum or a float from a word; or, for a comparison or anything else, slot.

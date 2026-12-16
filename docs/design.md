@@ -130,8 +130,9 @@ The emitter passes a destination through bindings, sequences and conditionals. I
 position, write a frame slot, discard the result in register code, or leave an inlined loop or frozen
 expression. An exit names both where the value goes and the label to jump to. For example, a loop
 run for effect still needs the jump, though its last store need never copy the bytes it returns.
-A conditional writing directly to a register has its own emitter so the second branch can reuse a
-register that held a value needed only by the first.
+`into-if` gives each branch its own temporary registers and the same result register. A branch
+that raises runs for effect. Other branches use `into-h` to write the result directly when possible.
+The second branch can reuse a register that held a value needed only by the first.
 
 When the caller specifies a result register, `into` saves the two register counts and restores
 them after emitting the expression. The operands are read before the destination is written.

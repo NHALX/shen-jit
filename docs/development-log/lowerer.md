@@ -10,6 +10,26 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Finish the loop body during planning** (2026-12-16, Apple M3 Max, macOS arm64,
+  against the build with direct unsigned guards). The planner uses the builder's word
+  register count and keeps the invariant names from the prefix walk. It builds both
+  paths before restoring the surrounding inlining markers. Emission still consults
+  the original head test for unchecked steps. In an instrumented build the old count
+  agreed on all 43 loop planning attempts, including a retry without invariants.
+  All 4,727 unchanged definitions in the change map kept their bytecode. The lowerer's
+  own stage 0 code shrank by 304 instructions.
+  - In 30 alternating pairs after warmup, lowering a guarded invariant difference
+    300 times took 17.87 → 17.62 ms median. Lowering a buffer sum 180 times took
+    33.15 → 32.82 ms and 120 lowerings of the register-pressure retry took
+    57.17 → 56.77 ms. Estimated heap allocation per lowering was unchanged to
+    0.35% lower across eight shapes, from the difference in peak occupancy between
+    one and 301 lowerings with no collection.
+  - The seven buffer execution timings showed no reliable change. Six alternating
+    benchmark pairs gave a geometric mean time ratio of 0.999 over 65 rows.
+    Typed loading and a closed numeric build took 0.50% and 0.41% longer in 32
+    pairs. In 64 more pairs the changes were −0.28% and +0.50% respectively,
+    both intervals including zero.
+
 - **Unsigned tests in narrowed loops** (2026-12-16, Apple M3 Max, macOS arm64, against
   the build with shared branch entry). The final rewrite passes the index, offset and
   limit directly to the emitter and bound queries. This removes the `natural` register

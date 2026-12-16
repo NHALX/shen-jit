@@ -136,6 +136,15 @@
         (buffer-registers.check "an index that steps by what it reads, past the end" [2 1 "buffer: range 3 + 1 exceeds 3 bytes"]
           [(buffer-loop.hop H 0 3 0) (buffer-loop.hop H 0 1 0) (buffer-registers.error (freeze (buffer-loop.hop H 0 10 0)))]))))
 
+\\ Narrow the true branch and keep the original test and errors on the other path.
+(let V (buffer.from-string "abc")
+     Round (buffer-registers.first-round (buffer-registers.instructions buffer-loop.even-sum))
+  (buffer-registers.check "a narrowed true branch, skipped, taken and past the view"
+    [word-unless-u< false 7 196 "buffer: range 4 + 1 exceeds 3 bytes"]
+    [(hd (hd Round)) (buffer-registers.inlines? buffer.below? Round)
+     (buffer-loop.even-sum V -1 -1 7) (buffer-loop.even-sum V 0 3 0)
+     (buffer-registers.error (freeze (buffer-loop.even-sum V 0 5 0)))]))
+
 \\ An index that goes down to a floor the head tests steps before the read, unchecked: the check goes
 \\ before the loop. Where the floor may be the least fixnum, the step stays checked, and raises first.
 (let V (buffer.from-string "abc")

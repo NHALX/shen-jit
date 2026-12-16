@@ -268,7 +268,16 @@ below a fixnum can turn a checked addition in the analysis of a local binding in
 unchecked one. In that case the lowerer resolves the bindings again before deriving the
 lower bound. This repeats no computation in the emitted code.
 
-For a narrowed loop the final rewrite gives the emitter a private test,
+When a guard can move before a loop, the lowerer plans what to compute there and
+builds the complete loop body while it still knows which branch repeats. It uses
+the builder's word register count after placing the parameters. Each word register
+used by a parameter or a hoisted field reduces the budget of 12 for invariant
+arithmetic by one. Narrowing can still use the known invariant names
+when the budget is exhausted. If emission runs out of registers, the lowerer tries
+again without invariant arithmetic or narrowing, keeping eligible guards and fields.
+
+The emitter uses the original head test to decide which parameters may take
+unchecked steps. For a narrowed loop the plan gives the fast path a private test,
 `[shen-jit.lower.within I C Lim]`. The loop has already computed a nonnegative limit
 in a word register. The test compares I minus C with that limit as unsigned words.
 Success gives I a floor of C. Only when C is zero does it also put I strictly below

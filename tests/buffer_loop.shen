@@ -2,6 +2,10 @@
 (define buffer-loop.sum {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
   V I N Acc -> (if (fx>= I N) Acc (buffer-loop.sum V (fx+ I 1) N (fx+ Acc (buffer.u8 V I)))))
 
+\\ The true branch goes round. Its bound allows a step by two until the next head test.
+(define buffer-loop.even-sum {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
+  V I N Acc -> (if (fx< I N) (buffer-loop.even-sum V (fx+ I 2) N (fx+ Acc (buffer.u8 V I))) Acc))
+
 \\ A loop that writes into W before it reads V each round: W's check goes before the loop, as nothing
 \\ comes before it, and V's stays in the loop, after the write.
 (define buffer-loop.marked {buffer.view --> buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}

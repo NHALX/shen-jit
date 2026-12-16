@@ -104,7 +104,9 @@
           Env (append (stepped Params Layout Kept [] Calls Bound 1)
                       (layout-env Params Layout))
           Looping (and (cons? Calls) (or (element? F Sealed) (shen-jit.sealed? F) (sealing?)))
-          Hoisted (if Looping (hoisted-check Env F Params Kept Body Invariants) [])
+          Hoisted (if Looping
+                      (hoisted-check Env F Params Kept Body (if Invariants (- 12 (<-address B 14)) none))
+                      [])
        (if (computes-ahead? Hoisted)
            (trap-error (unboxed-loop B Env F Params Layout Looping Hoisted Body)
                        (/. E (do (out-of-registers E) (unboxed-ahead F Params Body Sealed Kinds false))))
@@ -116,16 +118,13 @@
 
 (define unboxed-loop
   B Env F Params Layout Looping Hoisted Body
-  -> (let Ahead (if (cons? Hoisted)
-                    (ahead B Env (hd Hoisted) (+ 2 (length Params)))
-                    [Env (+ 2 (length Params))])
+  -> (let Ahead (ahead B Env Hoisted (+ 2 (length Params)))
           Within (hd Ahead)
-          Inner (if (cons? Hoisted) (second Hoisted) Body)
           Loop (if Looping
                    (let L (new-label B)
-                     (do (emit B [loop L]) (address-> B 13 [[L Layout Params F (head-tested Within Inner Layout)]])))
+                     (do (emit B [loop L]) (address-> B 13 [[L Layout Params F (head-tested Within Body Layout)]])))
                    skip)
-          Done (expr B Within (if (cons? Hoisted) (narrowed (hd Hoisted) Inner) Inner) tail (second Ahead))
+          Done (expr B Within (if (cons? Hoisted) (second Hoisted) Body) tail (second Ahead))
        (if (and (keeps-nothing-across? (<-address B 3)) (computes? (<-address B 3)))
            (code-form B)
            [])))
@@ -138,14 +137,17 @@
 \\ object changes nothing that the check found, nor any field of the parameter: those that branch reads
 \\ before any call, and outside loops inlined in it and closures, are read before the loop too, after
 \\ the check, unless the branch tests the parameter's type again, as a match of one of several structs
-\\ does, where a field of one may be past the end of another. [[P C Truth Check Fields Invs] Body],
+\\ does, where a field of one may be past the end of another. [[P C Truth Check Fields Invs Narrow] Body],
 \\ or [] where there is none: P is the parameter, C the test and Truth what it is where it goes round,
 \\ Fields each [X Op I], X the variable the branch reads field I as, by Op, shen-jit.field or
 \\ shen-jit.field-word, and Invs each [Z Op A B], what the branch computes of those and the
-\\ parameters that each round passes on as they are, when Invariants (hoisted-branch).
+\\ parameters that each round passes on as they are, when Budget allows. Budget counts word
+\\ registers left under the cap of 12 before fields. On retry it is none, disabling both
+\\ invariant arithmetic and narrowing. Body is ready to emit, including the fallback.
+\\ Use the original body for head-tested, since the fast path has a different test.
 (define hoisted-check
-  Env F Params Kept Body Invariants
-  -> (hoisted-in Env F (length Params) (kept-names Params Kept) Invariants Body)
+  Env F Params Kept Body Budget
+  -> (hoisted-in Env F (length Params) (kept-names Params Kept) Budget Body)
       where (not (writes-objects? Body))
   _ _ _ _ _ _ -> [])
 
@@ -165,19 +167,19 @@
   _ _ -> [])
 
 (define hoisted-in
-  Env F N Kept Invariants [let inlining G Body]
-  -> (let Hoisted (hoisted-in Env F N Kept Invariants Body)
+  Env F N Kept Budget [let inlining G Body]
+  -> (let Hoisted (hoisted-in Env F N Kept Budget Body)
        (if (cons? Hoisted) [(hd Hoisted) [let inlining G (second Hoisted)]] []))
-  Env F N Kept Invariants [if C X Y]
+  Env F N Kept Budget [if C X Y]
   -> (let Round [(cons? (self-calls F N X)) (cons? (self-calls F N Y))]
        (cond ((not (test-only? Env [] C)) [])
-             ((= Round [true false]) (hoisted-branch F Env Kept Invariants C true X (/. X2 [if C X2 Y])))
-             ((= Round [false true]) (hoisted-branch F Env Kept Invariants C false Y (/. Y2 [if C X Y2])))
+             ((= Round [true false]) (hoisted-branch F Env Kept Budget C true X (/. X2 [if C X2 Y])))
+             ((= Round [false true]) (hoisted-branch F Env Kept Budget C false Y (/. Y2 [if C X Y2])))
              (true [])))
   _ _ _ _ _ _ -> [])
 
 (define hoisted-branch
-  F Env Kept Invariants C Truth Branch Rebuild
+  F Env Kept Budget C Truth Branch Rebuild
   -> (let T (tested Env C)
           W (shen-jit.lower.below T Truth)
           Low (floored Env T Truth)
@@ -191,16 +193,19 @@
                             (before-call field P [] [] Unchecked))
                 Fields (hd Hoisted)
                 Body1 (tl Hoisted)
-                Limit (- 12 (+ (word-regs Env) (length (field-words Fields))))
-                Ahead (append (map (/. S [[replayed S] | true]) (hd Found)) Low)
-                Invs (if (and Invariants (> Limit 0))
-                         (reverse (second (nth 3 (pure-prefix inv F Ahead W [] [(inv-words Env Kept Fields) [] Limit] Body1))))
-                         [])
+                Words (field-words Fields)
+                Limit (if (= Budget none) 0 (- Budget (length Words)))
+                Known (append Words (kept-words Env Kept))
+                Initial [Known [] Limit]
+                Facts (if (> Limit 0)
+                          (let Ahead (append (map (/. S [[replayed S] | true]) (hd Found)) Low)
+                            (nth 3 (pure-prefix inv F Ahead W [] Initial Body1)))
+                          Initial)
+                Invs (reverse (second Facts))
                 Body2 (if (cons? Invs) (tl (before-call inv P [] Invs Body1)) Body1)
-                Narrow (if Invariants
-                           (narrowing Env C Truth (append (inv-words Env Kept Fields) (map (fn hd) Invs)) Body2)
-                           [])
-             [[P C Truth (stepped-first (hd Found) (second Check)) Fields Invs Narrow] (Rebuild Body2)])
+                Narrow (if (= Budget none) [] (narrowing Env C Truth (hd Facts) Body2))
+             [[P C Truth (stepped-first (hd Found) (second Check)) Fields Invs Narrow]
+              (planned-body Narrow Body2 Rebuild)])
            [])))
 
 \\ Check after Steps, the steps of parameters that the branch meets before it and that may leave the
@@ -214,7 +219,7 @@
 \\ some L, as unsigned words, as an access to bytes does, raising where it is not, with N and each L
 \\ the same each round: [Lim I N Ls 0], else []. Lim, computed before the loop, is the least of N
 \\ and each L, unsigned, where N is above 0, else 0: where I is below it, none of those tests can
-\\ fail, and the round runs without them (narrowed). Where the test goes round wherever I is at or
+\\ fail, and the round runs without them (planned-body). Where the test goes round wherever I is at or
 \\ above C, 0 or a constant above it, and the branch tests I less C below some L:
 \\ [Lim I G Ls C], G the greatest fixnum, which keeps Lim natural, so that the round runs without
 \\ those tests where I less C is below Lim, as unsigned words.
@@ -342,13 +347,12 @@
 \\ Only this final rewrite makes [shen-jit.lower.within I C Lim]. It tests I - C
 \\ below Lim as unsigned words. I and Lim are in word registers, C is nonnegative
 \\ and place-limit makes Lim nonnegative. Keep the original body on failure.
-(define narrowed
-  [_ _ _ _ _ _ []] Body -> Body
-  Hoisted [let inlining G Body] -> [let inlining G (narrowed Hoisted Body)]
-  [_ _ Truth _ _ _ [Lim I _ Ls C]] [if Test X Y]
+(define planned-body
+  [] Branch Rebuild -> (Rebuild Branch)
+  [Lim I _ Ls C] Branch Rebuild
   -> [if [shen-jit.lower.within I C Lim]
-         (unchecked I Ls [] (if Truth X Y))
-         [if Test X Y]])
+         (unchecked I Ls [] Branch)
+         (Rebuild Branch)])
 
 \\ X with each test that I less C is below L, [C L] one of Ls, taken to hold.
 (define unchecked
@@ -449,7 +453,8 @@
 \\ loop then keeps and nothing else writes, so that the JIT may keep the memory it holds as it keeps a
 \\ parameter's: the test and the check work above them. The loop's environment and its first free slot.
 (define ahead
-  B Env [P C Truth Check Fields Invs Narrow] Top
+  _ Env [] Top -> [Env Top]
+  B Env [[P C Truth Check Fields Invs Narrow] _] Top
   -> (let Free (+ Top (length (slot-fields Fields)))
           Reserved (if (> Free Top) (reserve B (- Free 1)) B)
           Lim (limit-register B Narrow)
@@ -664,14 +669,6 @@
   Env W As [prim + [[var X] [const K]]] -> (and (shen-jit.fixnum? K) (>= K 0) (= (word-of Env (alias-root X As)) [W]))
   Env W As [prim + [[const K] [var X]]] -> (and (shen-jit.fixnum? K) (>= K 0) (= (word-of Env (alias-root X As)) [W]))
   _ _ _ _ -> false)
-
-(define word-regs
-  [] -> 0
-  [[X K _] | Env] -> (+ 1 (word-regs Env)) where (and (shen-jit.symbol? X) (element? K [word bits]))
-  [_ | Env] -> (word-regs Env))
-
-(define inv-words
-  Env Kept Fields -> (append (field-words Fields) (kept-words Env Kept)))
 
 (define field-words
   [] -> []

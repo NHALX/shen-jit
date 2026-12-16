@@ -448,11 +448,13 @@ static int run(int argc, char **argv)
     if (tracking_slot) {
         const char *setting = getenv("SHEN_JIT_TRACE_SOURCES");
         if (setting && !strcmp(setting, "1")) {
-            vm->program->origins = calloc(1, sizeof *vm->program->origins);
-            if (!vm->program->origins) {
+            AddrMap *origins = malloc(sizeof *origins);
+            if (!origins) {
                 fprintf(stderr, "shen-jit: cannot allocate source origins\n");
                 return 1;
             }
+            *origins = (AddrMap)ADDR_MAP_INIT(*origins);
+            vm->program->origins = origins;
         }
         *tracking_slot = vm->program->origins ? V_TRUE : V_FALSE;
     }

@@ -286,8 +286,7 @@ static void test_constant_tail(void)
 {
     VM *vm = vm_create(1024, 64);
     V *s = slots(vm, 1);
-    bool ok;
-    CHECK(vm_consts_alloc(vm, 19, &ok) == 0 && ok);
+    CHECK(vm_consts_alloc(vm, 19) == 0);
     V code = make_code(vm, V_NIL, V_NIL, 0, 2, 0, 16, 0, V_NIL);
     vm_track_code(vm->program, ptr(code), PROGRAM);
     CHECK(vm->program->owned[15] == PROGRAM);
@@ -301,7 +300,7 @@ static void test_constant_tail(void)
     CHECK(vm->program->owned[18] == OWNED);
     CHECK(vm_collect(vm, 0));
     CHECK(vm->program->consts.count == 18);
-    CHECK(vm_consts_alloc(vm, 2, &ok) == 18 && ok);
+    CHECK(vm_consts_alloc(vm, 2) == 18);
     vm_consts_release(vm, 18, 2);
     s[0] = V_NIL;
     CHECK(vm_collect(vm, 0));
@@ -321,8 +320,7 @@ static void test_constant_holes(void)
 {
     VM *vm = vm_create(1024, 64);
     Program *p = vm->program;
-    bool ok;
-    CHECK(vm_consts_alloc(vm, 7, &ok) == 0 && ok);
+    CHECK(vm_consts_alloc(vm, 7) == 0);
     V code = make_code(vm, V_NIL, V_NIL, 0, 2, 2, 1, 2, V_NIL);
     vm_track_code(p, ptr(code), OWNED);
     *ra_at(&p->consts, 3) = fix(42);
@@ -330,11 +328,11 @@ static void test_constant_holes(void)
     vm_consts_release(vm, 1, 1);
     CHECK(vm_collect(vm, 0));
     CHECK(p->consts.count == 7 && p->nfree_consts == 1);
-    CHECK(vm_consts_alloc(vm, 4, &ok) == 1 && ok);
+    CHECK(vm_consts_alloc(vm, 4) == 1);
     CHECK(*ra_at(&p->consts, 3) == V_CLEARED);
     CHECK(vm_collect(vm, 0));
-    CHECK(vm_consts_alloc(vm, 1, &ok) == 5 && ok);
-    CHECK(vm_consts_alloc(vm, 1, &ok) == 7 && ok);
+    CHECK(vm_consts_alloc(vm, 1) == 5);
+    CHECK(vm_consts_alloc(vm, 1) == 7);
     vm_destroy(vm);
 }
 
@@ -880,9 +878,8 @@ static void test_promotion(void)
     Reader r = {vm, text, text + strlen(text), NULL, false};
     V *s = slots(vm, 3);
     s[0] = s[1] = s[2] = V_NIL;
-    bool ok;
-    size_t gap = vm_consts_alloc(vm, 2, &ok);
-    CHECK(ok);
+    size_t gap = vm_consts_alloc(vm, 2);
+    CHECK(gap != SIZE_MAX);
     s[0] = sj_install(vm, reader_read(&r));
     CHECK(is_proc(s[0]));
     vm_consts_release(vm, gap, 2);
@@ -924,7 +921,7 @@ static void test_promotion(void)
     CHECK(vm != NULL);
     if (!vm)
         return;
-    CHECK(vm_consts_alloc(vm, 2, &ok) == gap && ok);
+    CHECK(vm_consts_alloc(vm, 2) == gap);
     CHECK(vm_collect(vm, 0));
     p = vm->program;
     CHECK(p->owned[inner] == OWNED);
@@ -935,6 +932,23 @@ static void test_promotion(void)
     V list = *ra_at(&p->consts, start);
     CHECK(in_program(vm, ptr(list)) && ptr(list)[1] == *ra_at(&p->consts, start + 1));
     vm_destroy(vm);
+}
+
+/* Growth changes the probe positions, but the promotion queue is the
+   map's insertion order, including for keys that differ only in tag. */
+static void test_address_map(void)
+{
+    AddrMap map = ADDR_MAP_INIT(map);
+    for (size_t i = 1; i <= 512; i++) {
+        CHECK(!addr_map_get(&map, i));
+        CHECK(addr_map_put(&map, i, fix(i)));
+    }
+    CHECK(map.n == 512);
+    for (size_t i = 1; i <= map.n; i++) {
+        CHECK(map.entries[i - 1].key == i);
+        CHECK(addr_map_get(&map, i) == fix(i));
+    }
+    addr_map_free(&map);
 }
 
 static void test_loader(void)
@@ -964,6 +978,31 @@ static void test_loader(void)
     CHECK(*ra_at(&vm->program->consts, ptr(k)[CODE_CBASE] + 4) == V_NIL);
     CHECK(*ra_at(&vm->program->consts, ptr(k)[CODE_CBASE] + 5) == fix(-7));
 
+    /* A capture on either side of an empty use keeps the code. Only
+       the third slot gets a prebuilt closure. The last is unused. */
+    const char mixed[] =
+        "[defun mixed [code mixed 1 4 [] [[closure 3 0] [closure 3 0 2]"
+        " [closure 3 1 2] [closure 3 1] [closure 3 2] [closure 3 2] [return 3]]"
+        " [[code a 0 2 [] [[return 1]] []] [code b 0 2 [] [[return 1]] []]"
+        " [code c 0 2 [] [[return 1]] []] [code d 0 2 [] [[return 1]] []]]]]";
+    CHECK(load_stage0(vm, mixed, sizeof mixed - 1, &stats, &error));
+    V proc = *cell_function(vm, symbol_cell(intern_cstr(vm, "mixed")));
+    size_t start = ptr(ptr(proc)[CLO_CODE])[CODE_CBASE];
+    for (size_t i = 0; i < 4; i++) {
+        V item = *ra_at(&vm->program->consts, start + i);
+        CHECK(i == 2 ? is_proc(item) : is_type(item, T_CODE));
+    }
+
+    /* Two forward calls in the same load share one new binding. */
+    const char forward[] =
+        "[defun caller [code caller 0 5 [] [[call-sealed 2 3 later 0]"
+        " [call-sealed 2 3 later 0] [return 2]] []]]"
+        "[defun later [code later 0 2 [] [[return 1]] []]]";
+    size_t before = vm->program->consts.count;
+    CHECK(load_stage0(vm, forward, sizeof forward - 1, &stats, &error));
+    CHECK(vm->program->consts.count == before + 1);
+    CHECK(*ra_at(&vm->program->consts, before) == *cell_function(vm, symbol_cell(intern_cstr(vm, "later"))));
+
     static const char *const bad[] = {
         "[defun f [code f 0 3 [] [[frobnicate 2]] []]]",
         "[defun f [code f 0 3 [] [[move 3 2]] []]]",
@@ -985,6 +1024,9 @@ static void test_loader(void)
         "[defun f [code f 0 4 [] [[jump-unless-entry 2 1 9] [return 2]] []]]",
         "[defun f [code f 0 4 [] [[label 0] [again 0]] []]]",
         "[defun f [code f 0 4 [] [[again 0] [loop 0] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[label 0] [again 0]] []]]",
+        "[defun f [code f 0 4 [] [[loop 1] [label 1] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[again 9999999]] []]]",
         "[defun f [code f 0 4 [] [[label 0] [jump-if-false 2 0]] []]]",
         "[defun f [code f 0 4 [] [[return [const 0]]] []]]",
         "[defun f [code f 0 4 [a] [[return [const 1]]] []]]",
@@ -1047,6 +1089,7 @@ int main(void)
     test_file_read_error();
     test_file_sweep();
     test_op_info();
+    test_address_map();
     test_loader();
     test_promotion();
     test_list_tails();

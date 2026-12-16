@@ -90,7 +90,7 @@ static const char *output; /* removed if the program cannot be closed */
 static size_t cells, constants, globals, objects; /* where each range of nodes starts */
 static V *cell_names;
 static size_t *slots; /* the parent of each slot that is kept, plus one */
-static AddrMap numbers;
+static AddrMap numbers = ADDR_MAP_INIT(numbers);
 static Node *nodes;
 static Code *codes;
 static size_t *queue; /* the nodes kept, in order */

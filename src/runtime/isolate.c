@@ -307,7 +307,8 @@ static void out_scan_object(Out *o, uint64_t *s)
 static Fragment *fragment_out(VM *vm, V v, bool spawn, uint64_t **given, size_t *ngiven, const char **error,
                               V *offender)
 {
-    Out o = {.vm = vm, .ps = vm->program->isolates, .f = calloc(1, sizeof(Fragment)), .spawn = spawn, .offender = V_NIL};
+    Out o = {.vm = vm, .ps = vm->program->isolates, .f = calloc(1, sizeof(Fragment)),
+             .map = ADDR_MAP_INIT(o.map), .spawn = spawn, .offender = V_NIL};
     Fragment *f = o.f;
     if (!f) {
         o.error = "out of memory";

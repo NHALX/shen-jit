@@ -132,9 +132,8 @@ V jit_track(VM *vm, V name, V wrapper)
     Track *t = malloc(sizeof *t);
     if (!t)
         return sj_raise(vm, "out of memory");
-    bool ok;
-    size_t roots = vm_consts_alloc(vm, 2, &ok);
-    if (!ok) {
+    size_t roots = vm_consts_alloc(vm, 2);
+    if (roots == SIZE_MAX) {
         free(t);
         return sj_raise(vm, "out of memory");
     }

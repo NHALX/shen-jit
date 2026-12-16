@@ -157,6 +157,12 @@ A code object describes a frame and refers to bytecode, constants and compiled c
 frames hold their code independently of named bindings, so replacing a binding leaves old closures and
 running frames intact.
 
+The loader walks nested definitions in order, keeping its place in the list
+rooted across allocations. While checking labels it records how each nested
+code object is used. If every use closes over zero values, the loader makes
+one closure for the slot. Hand-written code can use the same slot both with
+and without captures. In that case the slot keeps the code object.
+
 When reinstalling a definition, the loader compares it with the current binding after checking and
 packing the instructions. It packs into the unused tail of the instruction buffer. Reuse requires
 the same name, arity, frame size, packed bytes and constants by identity. It excludes nested code,
@@ -412,7 +418,10 @@ tail call:     load and check P; move P and the arguments into
 
 A sealed call loads P from a constant slot instead, with no test: it was bound at install, in a slot the program keeps
 for that definition and every load shares, or, for a definition not there yet, in a slot of its load's own, bound once
-at its first call. A stage 0 definition is sealed, and with `--seal` a user's too.
+at its first call. The loader records each new slot once, even when several
+calls use it. At the end of the load it binds the slots and removes any
+unresolved entries from the shared cache. Stage 0 requires every target to
+be defined. A stage 0 definition is sealed, and with `--seal` a user's too.
 
 The JIT scans the instructions once for calls, handlers, alternate entries and the first explicit
 `loop`. The stack check, loop alignment and choice of slots and memory addresses to keep in
@@ -687,9 +696,12 @@ symbol that it refers to is published: its name moves there too, and it is never
 symbols it reaches, which are the only things in the space it writes to, and frees the slots of those nothing needs,
 until isolates exist (below).
 
-To install a definition, the builder lists its objects in discovery order. As it checks each new reference it records
-the object's offset in the block it will take, so shared tails and cycles get one copy and even a deeply nested list
-needs no recursion. Constant slots are part of the walk, except when a reinstalled leaf reuses permanent bytecode and
+To install a definition, the builder records each object's address and its
+offset in the block it will take. The entries in this map double as the work
+list. Each new object goes at the end, and the hash table holds positions
+in that order. Growing the table preserves the order. Shared tails and
+cycles get one copy and even a deeply nested list needs no recursion.
+Constant slots are part of the walk, except when a reinstalled leaf reuses permanent bytecode and
 its slots. Once the graph passes, the builder publishes any new symbols first, since their names also take space.
 It then takes one block for the definition. From here nothing can fail or collect. It copies the objects, translates
 their references using the offsets and transfers the constant slots to the program. A failure to reserve the block

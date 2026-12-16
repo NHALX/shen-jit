@@ -159,75 +159,54 @@ static size_t addr_map_index(const AddrMap *m, uintptr_t key)
     return (size_t)((key >> 3) * UINT64_C(0x9E3779B97F4A7C15) >> 20) & (m->cap - 1);
 }
 
+/* Entries stay in insertion order. Only their one-based indices move
+   when the hash table grows. */
 V addr_map_get(const AddrMap *m, uintptr_t key)
 {
-    if (!m->cap)
-        return 0;
-    for (size_t i = addr_map_index(m, key);; i = (i + 1) & (m->cap - 1)) {
-        if (!m->keys[i])
-            return 0;
-        if (m->keys[i] == key)
-            return m->values[i];
+    for (size_t i = addr_map_index(m, key); m->slots[i]; i = (i + 1) & (m->cap - 1)) {
+        const AddrEntry *e = &m->entries[m->slots[i] - 1];
+        if (e->key == key)
+            return e->value;
     }
+    return 0;
+}
+
+static void index_entry(AddrMap *m, size_t n)
+{
+    size_t i = addr_map_index(m, m->entries[n].key);
+    while (m->slots[i])
+        i = (i + 1) & (m->cap - 1);
+    m->slots[i] = n + 1;
 }
 
 bool addr_map_put(AddrMap *m, uintptr_t key, V value)
 {
-    if (!m->cap) {
-        memset(m->small_keys, 0, sizeof m->small_keys);
-        m->keys = m->small_keys;
-        m->values = m->small_values;
-        m->cap = ADDR_MAP_SMALL;
-    } else if (m->n >= (m->cap == ADDR_MAP_SMALL ? 3 * m->cap / 4 : m->cap / 2)) {
-        /* A new leaf with an inline body and its unpublished name can take
-           nine entries. Let the small table fill further before allocating. */
-        size_t cap = m->cap >= 32 ? 2 * m->cap : 64;
-        uintptr_t *keys = calloc(cap, sizeof(uintptr_t));
-        V *values = malloc(cap * sizeof(V));
-        if (!keys || !values) {
-            free(keys);
-            free(values);
+    if (m->n >= (m->cap == ADDR_MAP_SMALL ? ADDR_MAP_INLINE : m->cap / 2)) {
+        size_t cap = m->cap == ADDR_MAP_SMALL ? 64 : 2 * m->cap;
+        /* One block for the probe table and its half-capacity entries. */
+        size_t *slots = calloc(cap / 2, 2 * sizeof *slots + sizeof(AddrEntry));
+        if (!slots)
             return false;
-        }
-        size_t old_cap = m->cap;
-        uintptr_t *old_keys = m->keys;
-        V *old_values = m->values;
-        m->keys = keys;
-        m->values = values;
+        AddrEntry *entries = (AddrEntry *)(slots + cap);
+        memcpy(entries, m->entries, m->n * sizeof *entries);
+        if (m->slots != m->small_slots)
+            free(m->slots);
+        m->slots = slots;
+        m->entries = entries;
         m->cap = cap;
-        m->n = 0;
-        for (size_t i = 0; i < old_cap; i++)
-            if (old_keys[i]) {
-                size_t j = addr_map_index(m, old_keys[i]);
-                while (m->keys[j])
-                    j = (j + 1) & (cap - 1);
-                m->keys[j] = old_keys[i];
-                m->values[j] = old_values[i];
-                m->n++;
-            }
-        if (old_keys != m->small_keys) {
-            free(old_keys);
-            free(old_values);
-        }
+        for (size_t i = 0; i < m->n; i++)
+            index_entry(m, i);
     }
-    size_t i = addr_map_index(m, key);
-    while (m->keys[i])
-        i = (i + 1) & (m->cap - 1);
-    m->keys[i] = key;
-    m->values[i] = value;
+    m->entries[m->n] = (AddrEntry){key, value};
+    index_entry(m, m->n);
     m->n++;
     return true;
 }
 
 void addr_map_free(AddrMap *m)
 {
-    if (m->keys != m->small_keys) {
-        free(m->keys);
-        free(m->values);
-    }
-    m->keys = NULL;
-    m->values = NULL;
-    m->cap = m->n = 0;
+    if (m->slots != m->small_slots)
+        free(m->slots);
 }
 
 /* Plan the entire graph before publishing a symbol or changing a constant slot.
@@ -237,9 +216,7 @@ void addr_map_free(AddrMap *m)
 typedef struct {
     VM *vm;
     AddrMap offsets;
-    size_t words, cap;
-    V *items;
-    V *small;
+    size_t words;
     bool invalid;
 } Plan;
 
@@ -252,20 +229,9 @@ static bool plan_object(Plan *p, V v)
 {
     if (addr_map_get(&p->offsets, v))
         return true;
-    size_t i = p->offsets.n, words = is_symbol(v) ? 0 : object_words(v);
+    size_t words = is_symbol(v) ? 0 : object_words(v);
     if (words > PROGRAM_BYTES / sizeof(V) - p->words || !addr_map_put(&p->offsets, v, p->words + 1))
         return false;
-    if (i == p->cap) {
-        V *more = malloc(2 * i * sizeof(V));
-        if (!more)
-            return false;
-        memcpy(more, p->items, i * sizeof(V));
-        if (p->items != p->small)
-            free(p->items);
-        p->items = more;
-        p->cap *= 2;
-    }
-    p->items[i] = v;
     p->words += words;
     return true;
 }
@@ -367,17 +333,19 @@ static V promote(Plan *p, V root, bool foreign)
     if (!(foreign ? plan_object(p, root) : plan_value(p, root)))
         return V_CLEARED;
     for (size_t i = 0; i < p->offsets.n; i++)
-        if (!plan_children(p, p->items[i]))
+        if (!plan_children(p, p->offsets.entries[i].key))
             return V_CLEARED;
+    /* The map can no longer grow. Publish and copy in discovery order. */
+    const AddrEntry *items = p->offsets.entries;
     for (size_t i = 0; i < p->offsets.n; i++)
-        if (is_symbol(p->items[i]) && !program_publish(p->vm, p->items[i]))
+        if (is_symbol(items[i].key) && !program_publish(p->vm, items[i].key))
             return V_CLEARED;
     V *base = program_alloc(p->vm, p->words);
     if (!base)
         return V_CLEARED;
     V *dst = base;
     for (size_t i = 0; i < p->offsets.n; i++) {
-        V v = p->items[i];
+        V v = items[i].key;
         if (!is_symbol(v))
             dst += materialize(p, base, dst, v);
     }
@@ -387,8 +355,7 @@ static V promote(Plan *p, V root, bool foreign)
 
 static V promote_root(VM *vm, V root, bool foreign, const char **why)
 {
-    V small[ADDR_MAP_SMALL];
-    Plan p = {.vm = vm, .cap = ADDR_MAP_SMALL, .items = small, .small = small};
+    Plan p = {.vm = vm, .offsets = ADDR_MAP_INIT(p.offsets)};
     V copy = promote(&p, root, foreign);
     if (copy == V_CLEARED) {
         if (!p.invalid)
@@ -398,8 +365,6 @@ static V promote_root(VM *vm, V root, bool foreign, const char **why)
         else
             *why = "~S: code may hold only symbols, numbers, strings, booleans and lists of them";
     }
-    if (p.items != p.small)
-        free(p.items);
     addr_map_free(&p.offsets);
     return copy;
 }

@@ -369,9 +369,8 @@ void vm_destroy(VM *vm)
 #endif
         if (p->origins) {
             AddrMap *files = p->origins;
-            for (size_t i = 0; i < files->cap; i++)
-                if (files->keys[i])
-                    free((void *)files->values[i]);
+            for (size_t i = 0; i < files->n; i++)
+                free((void *)files->entries[i].value);
             addr_map_free(files);
             free(p->origins);
         }
@@ -493,10 +492,9 @@ static size_t tracked_slots(const Program *p)
 
 /* The loader may collect before filling all n slots. Even the cleared
    ones are roots until the range goes to its code or is released. */
-size_t vm_consts_alloc(VM *vm, size_t n, bool *ok)
+size_t vm_consts_alloc(VM *vm, size_t n)
 {
     Program *p = vm->program;
-    *ok = true;
     for (size_t i = 0; n && i < p->nfree_consts; i++) {
         ConstRange *r = &p->free_consts[i];
         if (r->len < n)
@@ -515,8 +513,7 @@ size_t vm_consts_alloc(VM *vm, size_t n, bool *ok)
     for (size_t i = 0; i < n; i++)
         if (!ra_push(&p->consts, V_CLEARED, &slot)) {
             p->consts.count = start;
-            *ok = false;
-            break;
+            return SIZE_MAX;
         }
     return start;
 }

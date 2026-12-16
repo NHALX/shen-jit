@@ -19,8 +19,8 @@ typedef struct {
     const char *error;
     uint32_t *buf; /* encoding buffer, outside the heap */
     size_t len, cap;
-    size_t *touched; /* cells whose sealed slots need binding after this load */
-    size_t ntouched, touched_cap;
+    size_t *pending; /* cells whose sealed slots need binding after this load */
+    size_t npending, pending_cap;
 } Loader;
 
 static const char *const op_names[] = {
@@ -131,18 +131,8 @@ static bool operand(V v, uint64_t frame, uint64_t nconst, uint64_t *out)
     return small_int(v, frame, out);
 }
 
-static bool touch_sealed(Loader *l, size_t cell)
-{
-    size_t *t = grow_array(l->touched, &l->touched_cap, l->ntouched, sizeof *t, 32);
-    if (!t)
-        return fail(l, "out of memory");
-    l->touched = t;
-    l->touched[l->ntouched++] = cell;
-    return true;
-}
-
 /* The constant slot of sealed calls to sym, cached on the program by cell index.
-   It holds sym until bind_sealed (or the first call) puts the procedure there. */
+   It holds sym until finish_load (or the first call) puts the procedure there. */
 static bool sealed_slot(Loader *l, V sym, size_t *slot)
 {
     Program *p = l->vm->program;
@@ -156,12 +146,16 @@ static bool sealed_slot(Loader *l, V sym, size_t *slot)
             s[i] = SIZE_MAX;
         p->sealed_slot = s;
     }
+    /* Only a new slot needs binding. Reserve its record before making
+       the slot visible, so failure cannot leave an unrecorded entry. */
     if (p->sealed_slot[cell] == SIZE_MAX) {
-        if (!ra_push(&p->consts, sym, &p->sealed_slot[cell]) || !touch_sealed(l, cell))
+        size_t *t = grow_array(l->pending, &l->pending_cap, l->npending, sizeof *t, 32);
+        if (!t)
             return fail(l, "out of memory");
-    } else if (!is_proc(*ra_at(&p->consts, p->sealed_slot[cell]))) {
-        if (!touch_sealed(l, cell))
-            return false;
+        l->pending = t;
+        if (!ra_push(&p->consts, sym, &p->sealed_slot[cell]))
+            return fail(l, "out of memory");
+        l->pending[l->npending++] = cell;
     }
     *slot = p->sealed_slot[cell];
     return true;
@@ -281,9 +275,11 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
 /* Labels are defined once and every target is defined, so native code never
    jumps to an undefined label; and code ends in a transfer, so it never runs
    off its end. */
-static bool check_control(Loader *l)
+static bool finish_instructions(Loader *l, size_t codes, size_t ncode)
 {
-    uint32_t *buf = l->buf;
+    enum { UNSEEN, LABEL, LOOP };
+    enum { UNUSED, EMPTY, CAPTURES };
+    const uint32_t *buf = l->buf;
     size_t len = l->len, last = 0;
     uint32_t nlabels = 0;
     for (size_t i = 0; i < len; i += insn_length(buf + i))
@@ -292,60 +288,48 @@ static bool check_control(Loader *l)
     if (nlabels > (1u << 20))
         return fail(l, "too many labels");
     unsigned char small[256];
-    size_t need = 2 * (size_t)(nlabels + 1);
-    unsigned char *defined = need <= sizeof small ? memset(small, 0, need) : calloc(need, 1);
-    if (!defined)
+    size_t need = nlabels + ncode;
+    unsigned char *labels = need <= sizeof small ? memset(small, 0, need) : calloc(need, 1);
+    if (!labels)
         return fail(l, "out of memory");
-    unsigned char *head = defined + nlabels + 1; /* the loops passed so far */
+    unsigned char *uses = labels + nlabels;
+    /* Record definitions and closure uses. An again needs a loop already
+       seen. Other jumps may go forward, so check those in the next pass. */
     bool ok = len > 0;
     for (size_t i = 0; ok && i < len; i += insn_length(buf + i)) {
         last = i;
-        if (buf[i] == OP_LABEL || buf[i] == OP_LOOP)
-            ok = !defined[buf[i + 1]]++;
+        const uint32_t *p = buf + i;
+        if (*p == OP_LABEL || *p == OP_LOOP) {
+            ok = labels[p[1]] == UNSEEN;
+            labels[p[1]] = *p == OP_LOOP ? LOOP : LABEL;
+        } else if (*p == OP_AGAIN)
+            ok = p[1] < nlabels && labels[p[1]] == LOOP;
+        else if (*p == OP_ENTRY)
+            ok = i == 0;
+        else if (*p == OP_CLOSURE && uses[p[2]] != CAPTURES)
+            uses[p[2]] = p[3] ? CAPTURES : EMPTY;
     }
     for (size_t i = 0; ok && i < len; i += insn_length(buf + i)) {
         const OpInfo *info = &op_info[buf[i]];
         if (info->flow & FLOW_JUMP) {
             uint32_t target = buf[i + info->fixed];
-            ok = target < nlabels && defined[target];
+            ok = target < nlabels && labels[target] != UNSEEN;
         }
-        if (buf[i] == OP_LOOP)
-            head[buf[i + 1]] = 1;
-        if (buf[i] == OP_AGAIN) /* back to a loop this code has passed, and nothing else */
-            ok = ok && buf[i + 1] < nlabels && head[buf[i + 1]];
-        if (buf[i] == OP_ENTRY) /* first, for more arguments than the arity */
-            ok = ok && i == 0;
     }
-    if (ok)
-        ok = !(op_info[buf[last]].flow & FLOW_NEXT);
-    if (defined != small)
-        free(defined);
-    return ok || fail(l, "bad control flow: labels or the final instruction");
-}
-
-/* A closure that captures nothing is made once, here: the slot of its code holds it instead,
-   and the closure instruction gives it (jit.c). Lowered code closes over each nested code once;
-   code written by hand may also close over one with captures, and its slot then keeps the code.
-   Making a closure may collect, which updates the slots, roots until the code is built. */
-static bool make_empty_closures(Loader *l, size_t codes)
-{
-    for (size_t i = 0; i < l->len; i += insn_length(l->buf + i)) {
-        const uint32_t *p = l->buf + i;
-        V *slot = p[0] == OP_CLOSURE && !p[3] ? ra_at(&l->vm->program->consts, codes + p[2]) : NULL;
-        if (!slot || is_proc(*slot))
-            continue;
-        V closure = make_closure(l->vm, *slot, 0, NULL);
-        if (closure == V_CLEARED)
-            return fail(l, "out of memory");
-        *slot = closure;
-    }
-    for (size_t i = 0; i < l->len; i += insn_length(l->buf + i)) {
-        const uint32_t *p = l->buf + i;
-        V *slot = p[0] == OP_CLOSURE && p[3] ? ra_at(&l->vm->program->consts, codes + p[2]) : NULL;
-        if (slot && is_proc(*slot))
-            *slot = ptr(*slot)[CLO_CODE];
-    }
-    return true;
+    if (!ok || (op_info[buf[last]].flow & FLOW_NEXT))
+        ok = fail(l, "bad control flow: labels or the final instruction");
+    /* A slot used only for closures without captures holds the closure itself.
+       Hand-written code may use it both ways and must keep the code. */
+    for (size_t i = 0; ok && i < ncode; i++)
+        if (uses[i] == EMPTY) {
+            V *slot = ra_at(&l->vm->program->consts, codes + i);
+            *slot = make_closure(l->vm, *slot, 0, NULL);
+            if (*slot == V_CLEARED)
+                ok = fail(l, "out of memory");
+        }
+    if (labels != small)
+        free(labels);
+    return ok;
 }
 
 /* Share an identical leaf, whose constants same_constants has checked, or
@@ -385,14 +369,16 @@ static bool same_constants(Loader *l, V consts, size_t n)
     return true;
 }
 
-/* Nothing here allocates, so the list stays where it is. */
-static void copy_constants(VM *vm, V consts, size_t base, size_t n)
+/* Reserving slots cannot collect. Nested code fills the remaining slots. */
+static size_t reserve_constants(VM *vm, V consts, size_t n, size_t ncode)
 {
-    for (size_t i = 0; i < n; i++, consts = ptr(consts)[1])
-        *ra_at(&vm->program->consts, base + i) = ptr(consts)[0];
+    size_t base = vm_consts_alloc(vm, n + ncode);
+    if (base != SIZE_MAX)
+        for (size_t i = 0; i < n; i++, consts = ptr(consts)[1])
+            *ra_at(&vm->program->consts, base + i) = ptr(consts)[0];
+    return base;
 }
 
-/* (code Name Arity FrameSize Constants Instructions Codes) */
 static V build_code(Loader *l, V form)
 {
     VM *vm = l->vm;
@@ -409,29 +395,35 @@ static V build_code(Loader *l, V form)
     }
     vm_root(vm, &form);
     V result = V_CLEARED;
-    if (ncode)
-        l->previous = 0; /* neither the parent nor any nested code can reuse it */
-    /* A leaf whose constants are those of the code it replaces reads them
-       there, and takes slots of its own only if it cannot reuse that code. */
-    bool allocated = false, shared = l->previous && !ncode && same_constants(l, nth(form, 4), nconst);
-    size_t cbase = shared ? ptr(l->previous)[CODE_CBASE] : vm_consts_alloc(vm, nconst + ncode, &allocated);
-    if (!shared && !allocated)
-        goto done;
-    if (!shared)
-        copy_constants(vm, nth(form, 4), cbase, nconst);
-    l->stats->constants += nconst;
-    for (size_t i = 0; i < ncode; i++) {
-        V nested = build_code(l, nth(nth(form, 6), i));
-        if (nested == V_CLEARED)
+    /* A matching leaf can defer reserving slots until reuse fails. */
+    if (l->previous && (ncode || !same_constants(l, nth(form, 4), nconst)))
+        l->previous = 0;
+    size_t cbase = SIZE_MAX;
+    if (!l->previous) {
+        cbase = reserve_constants(vm, nth(form, 4), nconst, ncode);
+        if (cbase == SIZE_MAX)
             goto done;
-        *ra_at(&vm->program->consts, cbase + nconst + i) = nested;
+    }
+    l->stats->constants += nconst;
+    if (ncode) {
+        V codes = nth(form, 6);
+        vm_root(vm, &codes);
+        for (size_t i = 0; i < ncode; i++, codes = ptr(codes)[1]) {
+            V nested = build_code(l, ptr(codes)[0]);
+            if (nested == V_CLEARED)
+                break;
+            *ra_at(&vm->program->consts, cbase + nconst + i) = nested;
+        }
+        vm_unroot(vm, 1);
+        if (l->error)
+            goto done;
     }
 
     l->len = 0;
     for (V insns = nth(form, 5); insns != V_NIL; insns = ptr(insns)[1])
         if (!encode(l, ptr(insns)[0], frame, nconst, ncode))
             goto done;
-    if (!check_control(l) || (ncode && !make_empty_closures(l, cbase + nconst)))
+    if (!finish_instructions(l, ncode ? cbase + nconst : 0, ncode))
         goto done;
     /* entry N L: a call with N arguments starts at L, with them in slots
        2 to N+1. The code's arity word carries N above the arity. */
@@ -452,7 +444,7 @@ static V build_code(Loader *l, V form)
     uint8_t *packed = (uint8_t *)(buf + l->len);
     size_t packed_len = bytecode_pack(buf, l->len, packed);
     V body = n == 8 ? nth(form, 7) : V_NIL;
-    if (shared && reusable(l, nth(form, 1), body, arity, frame, packed_len)) {
+    if (l->previous && reusable(l, nth(form, 1), body, arity, frame, packed_len)) {
         /* Keep a fresh inline body for identity tests. The old permanent
            range needs no tracking, and build_closure still makes a new procedure. */
         V *old = ptr(l->previous);
@@ -460,12 +452,11 @@ static V build_code(Loader *l, V form)
                  make_code(vm, old[CODE_NAME], old[CODE_BYTECODE], arity, frame, old[CODE_CBASE], nconst, 0, body);
         goto done;
     }
-    l->previous = 0;
-    if (shared) {
-        cbase = vm_consts_alloc(vm, nconst, &allocated);
-        if (!allocated)
+    if (l->previous) {
+        l->previous = 0;
+        cbase = reserve_constants(vm, nth(form, 4), nconst, 0);
+        if (cbase == SIZE_MAX)
             goto done;
-        copy_constants(vm, nth(form, 4), cbase, nconst);
     }
     V bytes = make_bytes(vm, packed, packed_len);
     if (bytes == V_CLEARED)
@@ -481,7 +472,7 @@ static V build_code(Loader *l, V form)
 done:
     vm_unroot(vm, 1);
     if (result == V_CLEARED) {
-        if (allocated)
+        if (cbase != SIZE_MAX)
             vm_consts_release(vm, cbase, nconst + ncode);
         fail(l, "cannot build code object");
     }
@@ -504,32 +495,30 @@ static bool is_defun_form(V form)
     return list_length(form) == 3 && symbol_named(nth(form, 0), "defun") && is_symbol(nth(form, 1));
 }
 
-/* Binds sealed calls touched by this load to the current function bindings of
+/* Binds sealed calls added by this load to the current function bindings of
    their targets. A target not defined yet keeps its symbol in the slot when
    forward is true: the first call binds it (jit.c); at stage 0 every target
-   must exist. A slot left unbound, or touched by a load that failed, leaves the
+   must exist. A slot left unbound, or added by a load that failed, leaves the
    program's cache and stays this load's: a later load would otherwise bind it
    under callers whose first call would find another definition. So a slot that
    loads share is always bound to its target's current definition, and a
    redefinition takes it out of the cache (program_install). */
-static void bind_sealed(Loader *l, bool forward)
+static void finish_load(Loader *l, bool forward)
 {
     Program *p = l->vm->program;
-    for (size_t i = 0; i < l->ntouched; i++) {
-        size_t cell = l->touched[i];
-        if (cell >= p->sealed_cap || p->sealed_slot[cell] == SIZE_MAX)
-            continue;
+    for (size_t i = 0; i < l->npending; i++) {
+        size_t cell = l->pending[i];
         V target = *cell_function(l->vm, cell);
-        V *slot = ra_at(&p->consts, p->sealed_slot[cell]);
-        if (!l->error && is_proc(target)) {
-            if (*slot != target) /* not rewritten under code already bound to it */
-                *slot = target;
-            continue;
+        if (!l->error && is_proc(target))
+            *ra_at(&p->consts, p->sealed_slot[cell]) = target;
+        else {
+            if (!forward)
+                fail(l, "sealed call to a function that is not defined");
+            p->sealed_slot[cell] = SIZE_MAX;
         }
-        if (!l->error && !forward)
-            fail(l, "sealed call to a function that is not defined");
-        p->sealed_slot[cell] = SIZE_MAX;
     }
+    free(l->buf);
+    free(l->pending);
 }
 
 bool load_stage0(VM *vm, const char *text, size_t len, LoadStats *stats, const char **error)
@@ -544,9 +533,7 @@ bool load_stage0_sealed(VM *vm, const char *text, size_t len, size_t seal_until,
                         const char **error)
 {
     pthread_once(&tables_once, init_tables);
-    Loader l = {0};
-    l.vm = vm;
-    l.stats = stats;
+    Loader l = {.vm = vm, .stats = stats};
     Reader r = {vm, text, text + len, NULL, false};
     V form = V_NIL;
     vm_root(vm, &form);
@@ -580,9 +567,7 @@ bool load_stage0_sealed(VM *vm, const char *text, size_t len, size_t seal_until,
     }
     vm_unroot(vm, 1);
     /* Sealed calls bind once everything is loaded, so they may refer forward. */
-    bind_sealed(&l, false);
-    free(l.buf);
-    free(l.touched);
+    finish_load(&l, false);
     *error = l.error;
     return !l.error;
 }
@@ -594,9 +579,7 @@ V sj_install(VM *vm, V form)
 {
     pthread_once(&tables_once, init_tables);
     LoadStats stats = {0};
-    Loader l = {0};
-    l.vm = vm;
-    l.stats = &stats;
+    Loader l = {.vm = vm, .stats = &stats};
     if (!vm_is_builder(vm))
         return sj_raise(vm, "only the builder can define functions");
     vm_root(vm, &form);
@@ -622,7 +605,7 @@ V sj_install(VM *vm, V form)
         result = build_closure(&l, form);
     else
         fail(&l, "install: expected (defun Name Code) or a code object");
-    bind_sealed(&l, true);
+    finish_load(&l, true);
     const char *refused = NULL;
     if (!l.error && defun) {
         result = program_promote(vm, result, &refused);
@@ -633,8 +616,6 @@ V sj_install(VM *vm, V form)
         result = nth(form, 1);
     }
     vm_unroot(vm, 1);
-    free(l.buf);
-    free(l.touched);
     if (refused)
         return sj_raise_text_value(vm, refused, result);
     return l.error ? sj_raise(vm, l.error) : result;

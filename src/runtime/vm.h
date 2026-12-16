@@ -345,15 +345,19 @@ V program_promote_foreign(VM *vm, V proc, const char **why);
 bool program_install(VM *vm, V name, V proc);
 bool program_define(VM *vm, size_t cell, V proc);
 
-/* From an object's old address to its copy, so that a copy keeps sharing and cycles (program.c). */
-enum { ADDR_MAP_SMALL = 16 };
+/* From an address to its copy or offset, in insertion order. Initialize
+   with ADDR_MAP_INIT in place: the first slots and entries live in the map.
+   A leaf with an inline body and an unpublished name can need nine entries. */
+enum { ADDR_MAP_SMALL = 16, ADDR_MAP_INLINE = 12 };
+typedef struct { uintptr_t key; V value; } AddrEntry;
 typedef struct AddrMap {
-    uintptr_t *keys;
-    V *values;
+    size_t *slots;
+    AddrEntry *entries;
     size_t cap, n;
-    uintptr_t small_keys[ADDR_MAP_SMALL];
-    V small_values[ADDR_MAP_SMALL];
+    size_t small_slots[ADDR_MAP_SMALL];
+    AddrEntry small_entries[ADDR_MAP_INLINE];
 } AddrMap;
+#define ADDR_MAP_INIT(m) {.slots = (m).small_slots, .entries = (m).small_entries, .cap = ADDR_MAP_SMALL}
 
 enum { TRACE_FRAMES = 256, TRACE_PATH = 512 };
 
@@ -413,7 +417,7 @@ bool vm_in_heap(const VM *vm, const void *at);
 void vm_census(VM *vm, size_t count[T_LIMIT], size_t words[T_LIMIT]);
 bool vm_stack_grow(VM *vm, size_t need_words);
 bool vm_stack_reserve(VM *vm, size_t need_words);
-size_t vm_consts_alloc(VM *vm, size_t n, bool *ok);
+size_t vm_consts_alloc(VM *vm, size_t n); /* first slot, or SIZE_MAX on failure */
 void vm_consts_release(VM *vm, size_t start, size_t n);
 /* Untracked slots are roots too. A collection marks the slots of live
    heap code REACHED, then frees those still OWNED. PROGRAM never moves. */

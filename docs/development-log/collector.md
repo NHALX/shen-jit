@@ -1611,3 +1611,49 @@ cannot grow, the next collection can recover the missing runs.
   longer and execution 0.05% longer, both intervals spanning zero.
   Packed inputs and normalized native emission traces matched, including
   with primitives sent through C.
+
+## Using the address map as the promotion list (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after sharing opcode and primitive lookup.
+The promotion plan kept the same keys twice, once in a hash table and
+once in a growing list to walk in discovery order. Now the map appends
+entries in that order and indexes them by position. A single allocation
+grows both the index and the entries. Validation still precedes publication
+and reserving the permanent block still precedes changing constant slots.
+
+- Tried keeping the list and pairing keys with values in the hash table.
+  This saved one allocation on growth but still required a separate list.
+  The ordered map makes that list unnecessary. Its inline storage costs
+  64 more bytes per map on arm64, and the promotion plan loses a separate
+  128-byte buffer and its bookkeeping.
+- Isolates also use the map, for copying messages. Setting up the small
+  index on first insertion slowed sending four-element lists by 3–9% in
+  several trials. Linear search for the first 12 or 16 entries slowed
+  installing a fresh inline body by 6–8%. Initializing each map in place
+  with its index ready avoided both costs in the comparison runs.
+- The loader now walks the nested code list with a rooted cursor. While
+  checking labels it records which nested slots need captures, saving
+  two instruction walks and avoiding a throwaway closure for mixed uses.
+  It records a new sealed slot once and reserves room for that record
+  before publishing the slot. Previously failure to grow the pending
+  list could leave an unrecorded slot in the cache.
+- Building stage 1, the loader and program builder together requested
+  1,669,192 bytes in 634 calls, down from 1,919,408 in 1,197 calls,
+  counting the requested sizes of reallocations. On HTTP the program
+  builder went from 1,179 requests to 428. Installing pre-parsed forms
+  over 32 pairs took 5.7% less time on the kernel and 0.8% less on typed
+  code. Both used exactly the same guest heap as before.
+- The installed graphs, bytecode and normalized native emission matched.
+  Exercised 19 failures in loading and promotion with retry and image
+  reload, and three failures in constant slot storage. Runtime and JIT
+  tests passed with the changed runtime units under address and undefined
+  behavior sanitizers. The core lost 54 lines.
+- Stage 1 took 2.9% less time over 24 pairs. In 18 pairs, installing
+  a definition with 1,024 nested siblings took 83% less time, a
+  deliberately wide case to check the list traversal. Sending small
+  lists through a channel was within noise and sending a message with
+  shared tails took 7.8% less time over 32 pairs. Lowering, execution
+  and building a closed numeric program were within noise. Isolated JIT
+  compilation of 3,089 typed bodies took 0.4–0.6% longer in two runs.
+  With the compiler linked first and last the differences were +0.3%
+  and zero. The typed application showed no measurable slowdown.

@@ -227,6 +227,19 @@
          (buffer-loop.down-two V (- -2305843009213693951 1) 7)
          (buffer-registers.error (freeze (buffer-loop.down-two V 5 0)))])))
 
+(let V (buffer.from-string "abc")
+     Offsets (buffer-registers.first-round (buffer-registers.instructions buffer-loop.offsets))
+     Widths (buffer-registers.first-round (buffer-registers.instructions buffer-loop.widths))
+  (do (buffer-registers.check "the proof for I - 2 leaves the test of I - 1"
+        [word- word-unless-u< true 392 "buffer: range 3 + 1 exceeds 3 bytes"]
+        [(hd (hd Offsets)) (hd (hd (tl Offsets))) (buffer-registers.inlines? buffer.below? Offsets)
+         (buffer-loop.offsets V 3 0) (buffer-registers.error (freeze (buffer-loop.offsets V 4 0)))])
+      (buffer-registers.check "one index must fit both widths"
+        [true true false 25027 "buffer: range 2 + 2 exceeds 3 bytes"]
+        [(buffer-registers.has? word-load8 Widths) (buffer-registers.has? word-load16 Widths)
+         (buffer-registers.inlines? buffer.outside Widths)
+         (buffer-loop.widths V 0 1 0) (buffer-registers.error (freeze (buffer-loop.widths V 0 3 0)))])))
+
 \\ Where the index is below where the last 16- or 32-bit field of the view starts, and below the loop's
 \\ end, tested once a round, a round reads without its own tests of the index; a view shorter than a
 \\ field leaves no such round.

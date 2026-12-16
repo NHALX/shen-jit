@@ -276,6 +276,13 @@ arithmetic by one. Narrowing can still use the known invariant names
 when the budget is exhausted. If emission runs out of registers, the lowerer tries
 again without invariant arithmetic or narrowing, keeping eligible guards and fields.
 
+The entry plan reserves one slot for each hoisted field that has no word register.
+For narrowing, the head supplies the index to prove, either I or I minus a fixed C.
+The lowerer collects distinct invariant bounds on that exact index from checks whose
+failure raises. It uses the same match to remove proven tests from the fast path.
+For instance, a bound on I minus two leaves a check of I minus one in place.
+Only the limit's name, the head bound and the collected bounds go to the entry code.
+
 The emitter uses the original head test to decide which parameters may take
 unchecked steps. For a narrowed loop the plan gives the fast path a private test,
 `[shen-jit.lower.within I C Lim]`. The loop has already computed a nonnegative limit

@@ -10,6 +10,26 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Collect bounds for the loop head's index** (2026-12-16, Apple M3 Max, macOS
+  arm64, against the build that finishes the loop body during planning). The
+  lowerer used to collect offset and bound pairs, filter by offset, then discard
+  the offset at emission. Both walks now match the same index directly. The entry
+  keeps only the limit's name and bounds, and the planner counts boxed fields
+  from the total and the word fields. The lowerer's stage 0 code shrank from
+  38,360 to 38,199 instructions including nested functions. All four builds
+  emitted identical code for 72 typed definitions, including reads at two
+  offsets and reads of two widths at one index.
+  - Tried two ways to share lookup of fields and invariant operations. Building
+    a list key saved 74 more instructions than passing the operands separately
+    but allocated up to 1.14 KiB more per lowering on the register retry. Kept
+    separate arguments, passing `none` for the absent second operand of a field.
+    Allocation matched the two original lookups on all 11 cases, measured from
+    the difference in peak heap after 301 and one lowering without collection.
+  - Over 32 rounds in rotating order, against the previous build, lowering the
+    11 cases took −0.87% to +0.29% and seven buffer loops −0.36% to +0.42%
+    (paired medians, all 95% bootstrap intervals included zero). Heap per
+    lowering changed by −0.15 to +0.08 KiB. Stage 1 took −0.11%, loading the
+    typed suite +0.10% and building the closed numeric program +0.11%.
 - **Finish the loop body during planning** (2026-12-16, Apple M3 Max, macOS arm64,
   against the build with direct unsigned guards). The planner uses the builder's word
   register count and keeps the invariant names from the prefix walk. It builds both

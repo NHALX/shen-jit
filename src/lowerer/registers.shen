@@ -113,7 +113,7 @@
            (unboxed-loop B Env F Params Layout Looping Hoisted Body))))
 
 (define computes-ahead?
-  [[_ _ _ _ _ Invs Narrow] _] -> (or (cons? Invs) (cons? Narrow))
+  [[_ _ _ _ _ _ Invs Narrow] _] -> (or (cons? Invs) (cons? Narrow))
   _ -> false)
 
 (define unboxed-loop
@@ -137,9 +137,9 @@
 \\ object changes nothing that the check found, nor any field of the parameter: those that branch reads
 \\ before any call, and outside loops inlined in it and closures, are read before the loop too, after
 \\ the check, unless the branch tests the parameter's type again, as a match of one of several structs
-\\ does, where a field of one may be past the end of another. [[P C Truth Check Fields Invs Narrow] Body],
+\\ does, where a field of one may be past the end of another. [[P C Truth Check Fields Slots Invs Narrow] Body],
 \\ or [] where there is none: P is the parameter, C the test and Truth what it is where it goes round,
-\\ Fields each [X Op I], X the variable the branch reads field I as, by Op, shen-jit.field or
+\\ Slots counts boxed fields. Fields each [X Op I], X the name of field I read by shen-jit.field or
 \\ shen-jit.field-word, and Invs each [Z Op A B], what the branch computes of those and the
 \\ parameters that each round passes on as they are, when Budget allows. Budget counts word
 \\ registers left under the cap of 12 before fields. On retry it is none, disabling both
@@ -194,7 +194,9 @@
                 Fields (hd Hoisted)
                 Body1 (tl Hoisted)
                 Words (field-words Fields)
-                Limit (if (= Budget none) 0 (- Budget (length Words)))
+                Count (length Words)
+                Slots (- (length Fields) Count)
+                Limit (if (= Budget none) 0 (- Budget Count))
                 Known (append Words (kept-words Env Kept))
                 Initial [Known [] Limit]
                 Facts (if (> Limit 0)
@@ -203,9 +205,10 @@
                           Initial)
                 Invs (reverse (second Facts))
                 Body2 (if (cons? Invs) (tl (before-call inv P [] Invs Body1)) Body1)
-                Narrow (if (= Budget none) [] (narrowing Env C Truth (hd Facts) Body2))
-             [[P C Truth (stepped-first (hd Found) (second Check)) Fields Invs Narrow]
-              (planned-body Narrow Body2 Rebuild)])
+                Head (if (= Budget none) [] (narrowing-head [] C Truth))
+                Round (plan-round Env Head (hd Facts) Body2 Rebuild)
+             [[P C Truth (stepped-first (hd Found) (second Check)) Fields Slots Invs (hd Round)]
+              (tl Round)])
            [])))
 
 \\ Check after Steps, the steps of parameters that the branch meets before it and that may leave the
@@ -215,21 +218,21 @@
   [] Check -> Check
   [Step | Steps] Check -> (stepped-first Steps [do Step Check]))
 
-\\ Where the test at the head finds I below N, and the branch that goes round tests that I is below
-\\ some L, as unsigned words, as an access to bytes does, raising where it is not, with N and each L
-\\ the same each round: [Lim I N Ls 0], else []. Lim, computed before the loop, is the least of N
-\\ and each L, unsigned, where N is above 0, else 0: where I is below it, none of those tests can
-\\ fail, and the round runs without them (planned-body). Where the test goes round wherever I is at or
-\\ above C, 0 or a constant above it, and the branch tests I less C below some L:
-\\ [Lim I G Ls C], G the greatest fixnum, which keeps Lim natural, so that the round runs without
-\\ those tests where I less C is below Lim, as unsigned words.
-(define narrowing
-  Env C Truth Inv Branch
-  -> (let Head (narrowing-head [] C Truth)
-          Ls (if (and (cons? Head) (cons? (word-of Env (hd Head))) (inv-operand? Inv (nth 3 Head)))
-                 (at-offset (second Head) (index-checks (hd Head) Inv [] Branch []))
-                 [])
-       (if (cons? Ls) [(shen-jit.lower.fresh limit) (hd Head) (nth 3 Head) Ls (second Head)] [])))
+\\ [Entry | Body], with Entry either [] or [Lim N Ls]. The head admits a
+\\ round when I - C is below positive N as unsigned words (a sufficient condition).
+\\ For a countdown N is the greatest fixnum. Compute the least of N and the bounds
+\\ on that same index before the loop. Only the fast path can omit those checks.
+(define plan-round
+  Env [I C N] Inv Branch Rebuild
+  -> (let Index (if (= C 0) I [less I C])
+          Ls (index-checks Index Inv [] Branch [])
+          Fallback (Rebuild Branch)
+       (if (cons? Ls)
+           (let Lim (shen-jit.lower.fresh limit)
+             [[Lim N Ls] | [if [shen-jit.lower.within I C Lim] (unchecked Index Ls [] Branch) Fallback]])
+           [[] | Fallback]))
+      where (and (cons? (word-of Env I)) (inv-operand? Inv N))
+  _ _ _ Branch Rebuild -> [[] | (Rebuild Branch)])
 
 \\ Orient signed comparisons for loop analysis only. A failed equality can give a
 \\ sufficient guard for narrowing, but proves no ordering for the branch itself.
@@ -265,48 +268,45 @@
       where (and (integer? E) (shen-jit.fixnum? E) (or (= D 0) (< E 2305843009213693951)))
   _ _ _ _ -> [])
 
-\\ The Ls of Found, each [C L], whose C is Off.
-(define at-offset
-  _ [] -> []
-  Off [[Off L] | Found] -> [[Off L] | (at-offset Off Found)]
-  Off [_ | Found] -> (at-offset Off Found))
-
-\\ Ls with each [C L] that a test in X finds I less C below, for L among Inv or less a constant than
-\\ one, where its else branch raises: outside loops inlined in X and closures, whose variables change.
+\\ Index is the exact alias root (I or [less I C]) required by the
+\\ head. Collect each invariant bound once, only from tests whose else raises.
 (define index-checks
-  I Inv As [if T X Y] Ls
-  -> (let L (index-check I As T)
-          Found (if (and (cons? L) (limit-in? Inv (second L)) (not (element? L Ls)) (raises? Y)) [L | Ls] Ls)
-       (index-checks I Inv As Y (index-checks I Inv As X Found)))
+  Index Inv As [if T X Y] Ls
+  -> (let L (index-check Index As T)
+          Found (if (and (not (empty? L)) (limit-in? Inv L) (not (element? L Ls)) (raises? Y)) [L | Ls] Ls)
+       (index-checks Index Inv As Y (index-checks Index Inv As X Found)))
   _ _ _ [const _] Ls -> Ls
   _ _ _ [let shen-jit.lower.loop _ _] Ls -> Ls
   _ _ _ [lambda _ _] Ls -> Ls
-  I Inv As [let X V Body] Ls -> (index-checks I Inv [[X | (index-bound As X V)] | As] Body (index-checks I Inv As V Ls))
-  I Inv As [X | Xs] Ls -> (index-checks I Inv As Xs (index-checks I Inv As X Ls))
+  Index Inv As [let X V Body] Ls
+  -> (index-checks Index Inv [[X | (index-bound As X V)] | As] Body (index-checks Index Inv As V Ls))
+  Index Inv As [X | Xs] Ls -> (index-checks Index Inv As Xs (index-checks Index Inv As X Ls))
   _ _ _ _ Ls -> Ls)
 
-\\ [C L] where T, through the lets of inlining, tests that I less C, 0 or a constant above it, is
-\\ below L as unsigned words, as buffer.below? does, else []. L may be [less X K], X less a constant
-\\ K above 0, as in field-offset's test of a field of K + 1 bytes, which first tests that X is at
-\\ least K + 1 (guards?): a round where I less C is below Lim passes that too, as Lim is 0 where X
-\\ less K is negative (least).
+\\ The bound L where T tests the required index below L as unsigned words, else [].
+\\ L may be [less X K] for a positive constant K. For a field of K + 1 bytes,
+\\ field-offset first tests X >= K + 1 (guards?). An index below Lim passes
+\\ that test too, since least sets Lim to zero where X - K is negative.
 (define index-check
-  I As [and G T] -> (let Found (index-check I As T)
-                      (if (and (cons? Found) (guards? As G (second Found))) Found []))
-  I As T -> (index-check-in I As [] T))
+  Index As [and G T]
+  -> (let Found (index-check Index As T)
+       (if (and (not (empty? Found)) (guards? As G Found)) Found []))
+  Index As T -> (index-check-in Index As [] T))
 
 \\ As index-check, past lets of I less a constant, and Ls, those of what L is.
 (define index-check-in
-  I As Ls [let inlining _ T] -> (index-check-in I As Ls T)
-  I As Ls [let X [var Y] T] -> (index-check-in I [[X | (alias-root Y As)] | As] Ls T)
-  I As Ls [let X V T] -> (let Less (less-of As V)
-                           (cond ((empty? Less) [])
-                                 ((= (second Less) I) (index-check-in I [[X | Less] | As] Ls T))
-                                 (true (index-check-in I [[X | Less] | As] [Less | Ls] T))))
-  I As Ls [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] [var A] [const _]]]
-                                              [prim shen-jit.word-op [[const wof] [var L] [const _]]]]]
+  Index As Ls [let inlining _ T] -> (index-check-in Index As Ls T)
+  Index As Ls [let X [var Y] T] -> (index-check-in Index [[X | (alias-root Y As)] | As] Ls T)
+  Index As Ls [let X V T]
+  -> (let Less (less-of As V)
+          I (if (cons? Index) (second Index) Index)
+       (cond ((empty? Less) [])
+             ((= (second Less) I) (index-check-in Index [[X | Less] | As] Ls T))
+             (true (index-check-in Index [[X | Less] | As] [Less | Ls] T))))
+  Index As Ls [prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] [var A] [const _]]]
+                                                  [prim shen-jit.word-op [[const wof] [var L] [const _]]]]]
   -> (let Root (alias-root L As)
-       (if (all-are? Root Ls) (indexed-at I (alias-root A As) Root) []))
+       (if (and (= (alias-root A As) Index) (all-are? Root Ls)) Root []))
   _ _ _ _ -> [])
 
 (define all-are?
@@ -327,11 +327,6 @@
   Inv [less X _] -> (element? X Inv)
   Inv X -> (element? X Inv))
 
-(define indexed-at
-  I I L -> [0 L]
-  I [less I C] L -> [C L]
-  _ _ _ -> [])
-
 \\ What a let binds X to in As, as bound-as says, or [less Y C] where V is variable Y less a constant
 \\ C above 0, through the lets of inlining, as an index of I - 1 is.
 (define index-bound
@@ -344,24 +339,15 @@
       where (and (integer? C) (> C 0) (shen-jit.fixnum? C))
   _ _ -> [])
 
-\\ Only this final rewrite makes [shen-jit.lower.within I C Lim]. It tests I - C
-\\ below Lim as unsigned words. I and Lim are in word registers, C is nonnegative
-\\ and place-limit makes Lim nonnegative. Keep the original body on failure.
-(define planned-body
-  [] Branch Rebuild -> (Rebuild Branch)
-  [Lim I _ Ls C] Branch Rebuild
-  -> [if [shen-jit.lower.within I C Lim]
-         (unchecked I Ls [] Branch)
-         (Rebuild Branch)])
-
-\\ X with each test that I less C is below L, [C L] one of Ls, taken to hold.
+\\ Omit any test proved by the fast path, even if its own else does not raise.
 (define unchecked
-  I Ls As [if T X Y] -> (unchecked I Ls As X) where (element? (index-check I As T) Ls)
+  Index Ls As [if T X Y] -> (unchecked Index Ls As X) where (element? (index-check Index As T) Ls)
   _ _ _ [const K] -> [const K]
   _ _ _ [let shen-jit.lower.loop Info Body] -> [let shen-jit.lower.loop Info Body]
   _ _ _ [lambda X Body] -> [lambda X Body]
-  I Ls As [let X V Body] -> [let X (unchecked I Ls As V) (unchecked I Ls [[X | (index-bound As X V)] | As] Body)]
-  I Ls As [X | Xs] -> [(unchecked I Ls As X) | (unchecked I Ls As Xs)]
+  Index Ls As [let X V Body]
+  -> [let X (unchecked Index Ls As V) (unchecked Index Ls [[X | (index-bound As X V)] | As] Body)]
+  Index Ls As [X | Xs] -> [(unchecked Index Ls As X) | (unchecked Index Ls As Xs)]
   _ _ _ X -> X)
 
 \\ Whether X tests whether P is a struct of some kind, as a struct's predicate does.
@@ -390,7 +376,7 @@
   check P As G [let _ [var Y] [let inlining [const G] _]] -> [G | [var Y]]
       where (= (alias-root Y As) P)
   field P As Fields [prim Op [[var Y] [const I]]]
-  -> (let Found (field-variable Op I Fields)
+  -> (let Found (replacement Op I none Fields)
        (if (cons? Found)
            [Fields | Found]
            (let X (shen-jit.lower.fresh field)
@@ -399,7 +385,7 @@
   inv _ As Invs [prim Op [A B]]
   -> (let A1 (inv-operand As A)
           B1 (inv-operand As B)
-          Found (if (and (cons? A1) (cons? B1)) (inv-variable Op A1 B1 Invs) [])
+          Found (if (and (cons? A1) (cons? B1)) (replacement Op A1 B1 Invs) [])
        (if (cons? Found) [Invs | Found] []))
       where (inv-op? Op)
   _ _ _ _ _ -> [])
@@ -443,10 +429,12 @@
            (let RMore (before-call-in Mode P As (hd RX) Xs)
              [(hd RMore) | [(tl RX) | (tl RMore)]]))))
 
-(define field-variable
-  _ _ [] -> []
-  Op I [[X Op I] | _] -> [var X]
-  Op I [_ | Fields] -> (field-variable Op I Fields))
+\\ Fields have one operand (none for the second), invariant operations two.
+(define replacement
+  _ _ _ [] -> []
+  Op I none [[X Op I] | _] -> [var X]
+  Op A B [[X Op A B] | _] -> [var X]
+  Op A B [_ | Entries] -> (replacement Op A B Entries))
 
 \\ Before the loop: the test, the check where the test goes round, and there the fields, each fixnum read
 \\ into a word register of its own and anything else into a slot of its own, from Top up, which the
@@ -454,8 +442,8 @@
 \\ parameter's: the test and the check work above them. The loop's environment and its first free slot.
 (define ahead
   _ Env [] Top -> [Env Top]
-  B Env [[P C Truth Check Fields Invs Narrow] _] Top
-  -> (let Free (+ Top (length (slot-fields Fields)))
+  B Env [[P C Truth Check Fields Slots Invs Narrow] _] Top
+  -> (let Free (+ Top Slots)
           Reserved (if (> Free Top) (reserve B (- Free 1)) B)
           Lim (limit-register B Narrow)
           Skip (new-label B)
@@ -470,7 +458,7 @@
           Joined (emit B [label Skip])
        [Limited Free]))
 
-\\ A narrowed loop's limit (narrowing) in a word register of its own, 0 where the loop goes round no
+\\ A narrowed loop's limit (plan-round) in a word register of its own, 0 where the loop goes round no
 \\ time, so that it runs as before.
 (define limit-register
   _ [] -> none
@@ -482,12 +470,12 @@
 \\ negative, as X less K, computed unchecked, is where X is below K or the least fixnum.
 (define place-limit
   _ Env [] _ _ -> Env
-  B Env [Lim _ [const N] Ls _] R Top
+  B Env [Lim [const N] Ls] R Top
   -> (do (if (> N 0)
              (do (emit B [word-move R [const (constant B N)]]) (least B Env Ls R Top))
              skip)
          [[Lim word R] | Env])
-  B Env [Lim _ N Ls _] R Top
+  B Env [Lim N Ls] R Top
   -> (let Done (new-label B)
           ON (shen-jit.lower.word B Env N Top)
        (do (emit B [word-unless< [const (constant B 0)] ON Done])
@@ -498,7 +486,7 @@
 
 (define least
   _ _ [] _ _ -> skip
-  B Env [[_ [less L K]] | Ls] R Top
+  B Env [[less L K] | Ls] R Top
   -> (do (released B (freeze (let Pos (new-label B)
                                   OL (word-instruction-to B Env word- [var L] [const K] Top new)
                                (do (emit B [word-unless< OL [const (constant B 0)] Pos])
@@ -506,7 +494,7 @@
                                    (emit B [label Pos])
                                    (lower-to B OL R)))))
          (least B Env Ls R Top))
-  B Env [[_ L] | Ls] R Top -> (do (lower-to B (shen-jit.lower.word B Env [var L] Top) R) (least B Env Ls R Top)))
+  B Env [L | Ls] R Top -> (do (lower-to B (shen-jit.lower.word B Env [var L] Top) R) (least B Env Ls R Top)))
 
 \\ R, made OL where OL is below it, as unsigned words.
 (define lower-to
@@ -520,11 +508,6 @@
   B Env [[X Op A B2] | Invs] Free
   -> (let W (word-arithmetic-to B Env Op A B2 Free new)
        (place-invs B [[X word W] | Env] Invs Free)))
-
-(define slot-fields
-  [] -> []
-  [[X shen-jit.field I] | Fields] -> [[X shen-jit.field I] | (slot-fields Fields)]
-  [_ | Fields] -> (slot-fields Fields))
 
 (define place-fields
   _ Env _ [] _ _ Bound -> (append Bound Env)
@@ -604,7 +587,7 @@
   -> (let A1 (inv-operand As A)
           B1 (inv-operand As B)
        (if (inv-operands? Inv A1 B1)
-           (let Found (inv-variable Op A1 B1 Invs)
+           (let Found (replacement Op A1 B1 Invs)
              (cond ((cons? Found) [pure (second Found) [Inv Invs Limit]])
                    ((< (length Invs) Limit)
                     (let Z (shen-jit.lower.fresh inv)
@@ -696,11 +679,6 @@
   Inv A B -> (and (inv-operand? Inv A) (inv-operand? Inv B)
                   (or (and (cons? A) (= (hd A) var))
                       (and (cons? B) (= (hd B) var)))))
-
-(define inv-variable
-  _ _ _ [] -> []
-  Op A B [[X Op A B] | _] -> [var X]
-  Op A B [_ | Invs] -> (inv-variable Op A B Invs))
 
 \\ Whether X calls a function or applies a closure anywhere, but in an error's message, which then raises:
 \\ nothing runs after that.

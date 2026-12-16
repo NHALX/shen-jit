@@ -92,6 +92,8 @@ struct VM;
 
 /* Called before publication, including identical code. False leaves the old definition installed. */
 bool jit_redefine(struct VM *vm, size_t cell, V proc);
+/* Called by the builder during collection while forwarding pointers are valid. */
+void jit_sweep_native(struct VM *vm);
 V jit_track(struct VM *vm, V name, V wrapper);
 bool jit_end_tracking(struct VM *vm);
 
@@ -128,8 +130,6 @@ typedef struct Program {
     /* Sealed-call constant slot for each target cell, or SIZE_MAX (loader.c). */
     size_t *sealed_slot;
     size_t sealed_cap;
-    /* Drop native bodies whose weak code objects were not forwarded. */
-    void (*sweep_native)(struct VM *vm);
     /* Process-specific addresses restored when an image loads. */
     void *compile_stub;
     void *foreign_stub;

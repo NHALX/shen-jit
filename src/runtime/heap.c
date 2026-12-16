@@ -1017,11 +1017,8 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         }
     }
     vm->nfiles = kept;
-    if (owner && vm->program->sweep_native) {
-        program_compile_lock(vm); /* an isolate may be compiling */
-        vm->program->sweep_native(vm);
-        program_compile_unlock(vm);
-    }
+    if (owner && vm->program->jit)
+        jit_sweep_native(vm);
 
     vm->space = to;
     vm->live_end = c.next;

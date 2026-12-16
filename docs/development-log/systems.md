@@ -719,6 +719,35 @@ probe text sections gave a small difference under Rosetta for one guard
 (32.37 and 32.75 ns). The five independent rounds on arm64 put the kernel
 suite at 155 ms for both builds.
 
+### Direct native sweep (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the shared patch writer above. The native sweep callback
+was set exactly when the JIT was attached. The builder now checks the
+JIT pointer and calls its sweep directly while the old space still holds
+forwarding pointers. The JIT takes the recursive compile lock around the
+same walk as before. This removes three core lines and leaves the collector
+free of compile locking.
+
+Median elapsed times in ms over 32 alternating pairs after warmup.
+The last column gives the median change within pairs.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 120 collections before creating closures | 8.64 | 8.57 | −0.68% |
+| 100 collections with 2,000 live compiled closures | 14.47 | 14.44 | −0.38% |
+| Collect after dropping the closures | 0.39 | 0.37 | −4.52% |
+| 5,000 temporary evaluations calling an open function | 28.49 | 28.65 | +0.34% |
+| 100 builder collections while a worker calls 1,200 fresh definitions | 15.09 | 15.17 | +0.26% |
+
+All five 95% bootstrap intervals included zero. The first four rows ran
+in sequence. Every run checked each surviving closure and ended with
+9,289 native bodies compiled and 9,014 freed. The worker test also kept a
+temporary closure live across the collections. In separate runs dropping
+the 2,000 closures freed exactly 2,000 additional bodies in both builds.
+With profiling or perf maps enabled, both retained all native bodies.
+Six SLJIT streams including
+a forwarding and redefinition test matched after address substitution.
+
 ## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
 
 Use the separate study image to opt into longer type errors. The file,

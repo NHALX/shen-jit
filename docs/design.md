@@ -501,7 +501,10 @@ heap address.
 
 Each native body owns a block of backtrace sites, patches and inlining chains.
 Return addresses index the sites and function cells index the patches. Redefining
-a name rewrites and unlinks its patches. When a weak code object dies, the JIT
+a name rewrites and unlinks its patches. During a builder collection,
+`jit_sweep_native` takes the compile lock while forwarding pointers are
+still available. It updates the weak references to surviving code objects.
+Worker collections leave this list alone. When a weak code object dies, the JIT
 unlinks the remaining records in its block and frees both the block and the
 SLJIT executable memory. Installed bodies stay in the program. The profiler
 and perf map can also keep code addresses alive. Enabling interrupt checks

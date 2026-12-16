@@ -4915,8 +4915,9 @@ void *jit_foreign_stub(Jit *jit) { return jit->foreign; }
 
 /* Only the builder's movable code needs a forwarding check. The profiler
    and perf map keep addresses valid even after the code object dies. */
-static void sweep_native(VM *vm)
+void jit_sweep_native(VM *vm)
 {
+    program_compile_lock(vm); /* an isolate may be compiling */
     Jit *jit = vm->program->jit;
     for (Native **at = &jit->weak; *at;) {
         Native *body = *at;
@@ -4944,6 +4945,7 @@ static void sweep_native(VM *vm)
         free(body);
         jit->nfreed++;
     }
+    program_compile_unlock(vm);
 }
 
 void jit_stats(VM *vm, size_t *compiled, size_t *freed, size_t *bytes)
@@ -5006,7 +5008,6 @@ void jit_attach(VM *vm, Jit *jit)
     vm->program->jit = jit;
     vm->program->compile_stub = jit->compile;
     vm->program->foreign_stub = jit->foreign;
-    vm->program->sweep_native = sweep_native;
 }
 
 bool jit_init(VM *vm)
@@ -5024,7 +5025,6 @@ void jit_destroy(VM *vm)
         jit_end_tracking(vm);
 #endif
     if (vm->program->jit) {
-        vm->program->sweep_native = NULL;
         jit_dispose(vm->program->jit);
         vm->program->jit = NULL;
     }

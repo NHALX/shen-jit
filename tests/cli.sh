@@ -1119,6 +1119,13 @@ check site-patched "$dir/sites.out" "patched 15"
 check site-callee "$dir/sites.out" "  in site-inc"
 check site-caller "$dir/sites.out" "  in site-live"
 
+# The builder must follow the same temporary body across successive
+# collections, even as other temporary bodies are reclaimed.
+"$SHEN" eval -e '(set kept (eval-kl [lambda x [+ x 1]]))
+    ((value kept) 1) (shen-jit.collect) (eval-kl [[lambda y [+ y 1]] 2])
+    (shen-jit.collect) ((value kept) 41)' > "$dir/kept.out"
+check native-forwarded "$dir/kept.out" 42
+
 # The native code of code objects that died goes back to the JIT: evaluating
 # 2000 expressions, each calling a lambda of its own, compiles 2000 of them,
 # and a few hundred at most stay. A definition's code stays, in the program

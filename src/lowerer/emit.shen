@@ -1,13 +1,14 @@
 \\ Emission. Env maps the variables of the current code object to slots;
 \\ any other variable is captured. Top is the first free slot: every slot
 \\ that may still be read lies below it, so windows and temporaries go at or
-\\ above it. A Target is a slot below Top, or tail for a tail position.
+\\ above it. A Target is a slot below Top, tail to return, effect to discard in register code,
+\\ or an exit as below.
 \\ Nothing writes a slot while a variable bound to it is in scope, so a let
 \\ of one local variable to another shares its slot (inlining makes many).
 
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
-  (externals [apply call-sealed call-value capture closure const entry exit goto jump jump-if-false
+  (externals [apply call-sealed call-value capture closure const effect entry exit goto jump jump-if-false
     jump-unless-entry label move none pop-handler prim push-handler skip slot tail-call
     tail-call-sealed tail-call-value trap var w< w<= wof wu< wu<= new word- word-unless-u<])
 
@@ -24,7 +25,7 @@
       where (and (final? Target) (> (thaws G Body true) 0))
   B Env [let G [freeze E] Body] Target Top
   -> (expr B Env (thaw-in G E Body) Target Top)
-      where (inline-thaw? G E Body)
+      where (and (not (= Target effect)) (inline-thaw? G E Body))
   B Env [let G [freeze E] Body] D Top -> (frozen-value B Env G E Body slot D Top)
       where (and (number? D) (> (thaws G Body true) 0))
   B Env [apply [var G]] Target _ -> (emit B [jump (goto-label G Env)])
@@ -34,10 +35,8 @@
   B Env [let shen-jit.lower.loop [const Info] Body] Target Top
   -> (released B (freeze (inlined-loop B Env Info Body Target Top)))
       where (final? Target)
-  B Env [let shen-jit.lower.loop [const Info] Body] D Top
-  -> (let End (new-label B)
-       (do (released B (freeze (alone B (freeze (inlined-loop B Env Info Body [exit slot D End] Top)))))
-           (emit B [label End])))
+  B Env [let shen-jit.lower.loop [const Info] Body] effect Top -> (loop-value B Env Info Body effect none Top)
+  B Env [let shen-jit.lower.loop [const Info] Body] D Top -> (loop-value B Env Info Body slot D Top)
   B Env [let X V Body] Target Top -> (let Bound (let-bound B Env X V Top) (expr B (hd Bound) Body Target (tl Bound)))
   B Env [do X Y] Target Top
   -> (do (shen-jit.lower.effect B Env X Top)
@@ -45,6 +44,9 @@
   B Env [call F Args] Target Top -> (shen-jit.lower.again B Env F Args Top)
       where (and (final? Target) (loops? B F Args))
   B Env X [exit Kind Dest End] Top -> (shen-jit.lower.exit B Env X Kind Dest End Top)
+  _ _ [const _] effect _ -> skip
+  _ _ [var _] effect _ -> skip
+  B Env X effect Top -> (value-h B Env X effect Top)
   B Env [call F Args] tail Top
   -> (let N (length Args)
        (do (loop-args B Env Args (slots-from 2 Args) [] (if (> Top (+ N 2)) Top (+ N 2)) [] [])
@@ -134,13 +136,15 @@
        (do (released B (freeze (alone B (freeze (shen-jit.lower.goto B Env G E Body [exit Kind Dest End] Top)))))
            (emit B [label End]))))
 
-\\ A target that never falls through: a tail position, or an exit of an inlined loop.
-\\ A store into bytes from registers, for its value, which is the bytes: the store, then them.
+\\ For effect the enclosing expression releases the registers. For a slot, release
+\\ the store's temporaries here and give back the bytes.
 (define store-value
+  B Env Op M I V effect Top -> (stored B Env Op (operand B Env M Top) I V Top)
   B Env Op M I V D Top -> (let OM (operand B Env M Top)
                                Store (released B (freeze (stored B Env Op OM I V Top)))
                             (if (= OM D) skip (emit B [move D OM]))))
 
+\\ A target that never falls through: a tail position, or an exit of an inlined loop.
 (define final?
   tail -> true
   [exit | _] -> true
@@ -236,7 +240,13 @@
 (define shen-jit.lower.value
   B Env X D Top -> (do (reserve B D) (value-h B Env X D Top)))
 
+\\ Recognise stores before giving a discarded result a temporary slot.
 (define value-h
+  B Env [prim Op [M I V]] D Top -> (store-value B Env Op M I V D Top)
+      where (register-store? B Env Op I V)
+  B Env [prim shen-jit.copy-bytes [M I W [const 0] [const 8]]] D Top -> (store-value B Env shen-jit.s64! M I W D Top)
+      where (word-stored? B Env I W)
+  B Env X effect Top -> (shen-jit.lower.value B Env X Top (+ Top 1))
   B _ [const X] D _ -> (emit B [const D (constant B X)])
   \\ A read that register code takes into a register, here into its slot as it is.
   B Env [prim Op Args] D Top -> (emit B [prim D (emitted-prim Op) | (operands B Env Args Top)])
@@ -269,10 +279,6 @@
        (do (value-h B Env [prim cons Args] D Top)
            (emit B [prim D cons [const K] D])))
       where (>= D (+ 2 (<-address B 1)))
-  B Env [prim Op [M I V]] D Top -> (store-value B Env Op M I V D Top)
-      where (register-store? B Env Op I V)
-  B Env [prim shen-jit.copy-bytes [M I W [const 0] [const 8]]] D Top -> (store-value B Env shen-jit.s64! M I W D Top)
-      where (word-stored? B Env I W)
   B Env [prim Op Args] D Top
   -> (emit B [prim D Op | (operands B Env Args Top)])
   B Env [lambda X Body] D Top -> (shen-jit.lower.closure B Env lambda [X] Body D Top)
@@ -384,13 +390,13 @@
            (emit B [label Then])
            (released B (freeze (if-branch B Env C true X Target Top)))
            (place-end B End)))
-      where (cons? (negated-last C))
+      where (and (not (= Target effect)) (cons? (negated-last C)))
   B Env C X Y Target Top
   -> (let Else (new-label B)
           End (end-label B Target)
        (do (released B (freeze (do (test B Env C Else Top)
                                    (if-branch B Env C true X Target Top))))
-           (jump-to-end B End)
+           (if (and (= Target effect) (raises? X)) skip (jump-to-end B End))
            (emit B [label Else])
            (released B (freeze (if-branch B Env C false Y Target Top)))
            (place-end B End))))

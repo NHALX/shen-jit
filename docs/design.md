@@ -126,6 +126,13 @@ emission, and works on plain Shen lists. At runtime `eval-kl` is ordinary guest 
 executable has no KLambda reader or lowerer in C, and the installer and the JIT translate instructions
 mechanically.
 
+The emitter passes a destination through bindings, sequences and conditionals. It can return in tail
+position, write a frame slot, discard the result in register code, or leave an inlined loop or frozen
+expression. An exit names both where the value goes and the label to jump to. For example, a loop
+run for effect still needs the jump, though its last store need never copy the bytes it returns.
+A conditional writing directly to a register has its own emitter so the second branch can reuse a
+register that held a value needed only by the first.
+
 A code object describes a frame and refers to bytecode, constants and compiled code. Closures and active
 frames hold their code independently of named bindings, so replacing a binding leaves old closures and
 running frames intact.

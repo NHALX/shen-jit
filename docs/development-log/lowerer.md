@@ -10,6 +10,20 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **One emitter for discarded expressions and values** (2026-12-16, Apple M3 Max,
+  macOS arm64, against the build after the loader experiments). In register code,
+  pass `effect` through the ordinary expression and branch rules. A branch that
+  raises still needs no jump, and an inlined store need not copy its result.
+  Slot, register and discarded results now share the join for a non-tail loop.
+  Sharing store recognition separately saved another three lines. Releasing the
+  store's temporaries twice cost about 160 bytes per lowering of the buffer fill
+  loop, so the effect case uses the enclosing release. The two steps removed 19
+  and 3 lines, and 234 and 288 instructions from the lowerer's own bytecode.
+  All 4,666 functions with unchanged KLambda gave the same code. Over 24 rounds
+  rotating the three builds, paired median changes from the original were +0.2%
+  for lowering twelve functions repeatedly and +0.2% for seven byte loops, both
+  within noise. Lowering each function once used about 3.2 KiB less in total.
+
 - **Rejected keeping a field plan for register exhaustion** (2026-12-16,
   Apple M3 Max, macOS arm64, against the build that skips terminal call
   scans). When hoisted arithmetic or

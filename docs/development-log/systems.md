@@ -594,6 +594,43 @@ procedure as the origin key. It survives collection and an in-flight
 untrack or replacement. The wrapper itself stays out of the trace.
 Record a new path only after installation succeeds.
 
+### One compile stub (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the build with shared instruction descriptions. The first
+track used to allocate a second executable stub and save 32 bytes
+of the shared stub before writing a jump over its entry.
+Now the shared helper checks the procedure under the compile lock.
+The JIT prepares new sites before publishing the body. The redefinition
+callback and patching of existing inline guards and self calls stay as
+before. This saves 82 lines of core code excluding comments and blanks.
+
+A closure made after its body has compiled takes the native entry
+directly. To exercise the stub, fill a vector with a million closures
+capturing distinct numbers before calling any of them. In a separate
+instrumented build the counter reached a million stub entries during
+the first pass. Looking up tracking state for every closure cost 7.2%
+on this pass (4.32 to 4.62 ms), including with seven unrelated functions
+compiled first. Only definitions without captures can be tracked, so
+skip the lookup for closures with captures.
+
+Median elapsed times in ms over 32 alternating pairs after warmup.
+The last column gives the median change within pairs.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| First calls, one million closures | 4.63 | 4.60 | −1.37% |
+| Second pass | 2.32 | 2.29 | −1.46% |
+| Create and store four million captures | 17.22 | 17.35 | +0.55% |
+| Create and invoke four million captures | 26.18 | 26.34 | −0.86% |
+| Track and untrack 100 times | 1.49 | 1.38 | −6.49% |
+
+With the seven extra functions the paired changes were −0.41%, +0.32%,
++0.60%, −0.26% and −8.94%. The 95% bootstrap intervals for all four
+closure timings include zero in both layouts. The compile stub and
+guest SLJIT streams matched after address substitution on the closure
+and tracking probes, contract examples, typed tests and raw numeric code.
+Native sizes can vary with placement.
+
 ## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
 
 Use the separate study image to opt into longer type errors. The file,

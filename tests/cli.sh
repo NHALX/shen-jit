@@ -1049,6 +1049,16 @@ contains track-abort "$dir/calls" '==>0'
 contains track-worker "$dir/calls" ' normal]'
 grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
 check track-builder-only "$dir/count" 1
+# Compile the caller while its target is tracked. Keep the caller tracked
+# across changes to the target, then use both ordinary entries again.
+"$SHEN" eval -e "$show $caller (track show) (track caller) (caller [1])
+    (untrack show) (caller [2]) (shen-jit.collect) (track show) (caller [3])
+    (untrack caller) (untrack show) (caller [4])" > "$dir/calls"
+check track-restored "$dir/calls" 5
+grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
+check track-new-sites "$dir/count" 2
+grep -c 'Inputs to caller' "$dir/calls" > "$dir/count"
+check track-partial "$dir/count" 3
 "$SHEN" eval -e "$show $caller (track show) (track caller) (set old (tracked))
     $show [(tracked) (value old)]" > "$dir/calls"
 check track-retire-same "$dir/calls" '[[caller] [caller show]]'

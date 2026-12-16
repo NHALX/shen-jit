@@ -150,7 +150,7 @@ struct Jit {
     size_t nchains, chains_cap;
     size_t ncompiled, nfreed, generated_bytes;
 #if !SJ_RUNNER
-    struct Tracking *tracking;
+    struct Track *tracking;
 #endif
 };
 
@@ -560,27 +560,6 @@ static V h_push_handler(VM *vm, void *catch_addr, size_t quiet)
     vm->handlers[vm->nhandlers++] = (Handler){(size_t)(vm->fp - vm->stack) << 1 | quiet, catch_addr};
     return V_NIL;
 }
-
-static void *compile_code(VM *vm, V code);
-
-/* Entered through a closure whose entry is still the compile stub. */
-static void *h_compile(VM *vm)
-{
-    program_compile_lock(vm); /* isolates share code (isolate.c) */
-    uint64_t *p = ptr(vm->fp[1]);
-    uint64_t *code = ptr(p[CLO_CODE]);
-    if (!code[CODE_NATIVE]) {
-        void *native = compile_code(vm, p[CLO_CODE]);
-        if (!native)
-            fatal("native compilation failed");
-        __atomic_store_n(&code[CODE_NATIVE], (uint64_t)(uintptr_t)native, __ATOMIC_RELEASE);
-    }
-    uint64_t entry = code[CODE_NATIVE]; /* read before the lock goes, as the REPL's recompiling clears it */
-    __atomic_store_n(&p[PROC_ENTRY], entry, __ATOMIC_RELEASE);
-    program_compile_unlock(vm);
-    return (void *)(uintptr_t)entry;
-}
-
 
 /* Emitting a code object. */
 
@@ -4287,7 +4266,11 @@ static size_t strip_marks(uint32_t *words, size_t *n, void **out)
     return count;
 }
 
-static void *compile_code(VM *vm, V code)
+#if !SJ_RUNNER
+#include "track.h"
+#endif
+
+static void *compile_code(VM *vm, V code, bool wrapper)
 {
     Jit *jit = vm->program->jit;
     jit->nchains = 0;
@@ -4723,6 +4706,10 @@ static void *compile_code(VM *vm, V code)
         for (size_t i = 0; i < e.nguards; i++)
             patch_put(vm, patch++, e.guards[i].cell, sljit_get_label_addr(e.guards[i].at),
                       sljit_get_label_addr(e.guards[i].stub->start));
+#if !SJ_RUNNER
+        if (jit->tracking)
+            track_compiled(jit, body, wrapper);
+#endif
     }
     if (native && is_symbol(co[CODE_NAME])) {
         V name = ptr(co[CODE_NAME])[SYM_NAME];
@@ -4757,6 +4744,44 @@ done:
     return native;
 }
 
+/* Entered through a closure whose entry is still the compile stub. */
+static void *h_compile(VM *vm)
+{
+    program_compile_lock(vm);
+    V proc = vm->fp[1];
+    bool wrapper = false, publish = true;
+#if !SJ_RUNNER
+    Jit *jit = vm->program->jit;
+    /* Only capture-free definitions can be tracked. Match the installed
+       procedure by identity since the private bypass shares its code. */
+    for (Track *t = hdr_size(ptr(proc)[0]) ? NULL : jit->tracking; t; t = t->next) {
+        if (proc != t->proc)
+            continue;
+        if (vm_is_builder(vm)) {
+            proc = vm->fp[1] = *ra_at(&vm->program->consts, t->roots);
+            wrapper = true;
+        } else
+            publish = false;
+        break;
+    }
+#endif
+    V code = ptr(proc)[CLO_CODE];
+    uint64_t *co = ptr(code);
+    if (!co[CODE_NATIVE]) {
+        void *native = compile_code(vm, code, wrapper);
+        if (!native)
+            fatal("native compilation failed");
+        __atomic_store_n(&co[CODE_NATIVE], (uintptr_t)native, __ATOMIC_RELEASE);
+    }
+    uintptr_t entry = co[CODE_NATIVE]; /* recompilation can clear it after unlock */
+    /* Workers execute the original body, but must leave the shared
+       entry pointing to this stub for the builder. */
+    if (publish)
+        __atomic_store_n(&ptr(proc)[PROC_ENTRY], entry, __ATOMIC_RELEASE);
+    program_compile_unlock(vm);
+    return (void *)entry;
+}
+
 static struct sljit_label *emit_stub(struct sljit_compiler *c, struct sljit_label *unwind, void *fn)
 {
     struct sljit_label *entry = sljit_emit_label(c);
@@ -4776,22 +4801,6 @@ static struct sljit_label *emit_stub(struct sljit_compiler *c, struct sljit_labe
     sljit_emit_op2(c, SLJIT_SHL, R3, R3, IMM(3));                     \
     sljit_emit_op2(c, SLJIT_ADD, R3, R3, FP, 0);                      \
     sljit_emit_op1(c, SLJIT_MOV, VMF(top), R3)
-
-static void emit_compiler(struct sljit_compiler *c, void *helper)
-{
-    PUBLISH_WINDOW();
-    sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
-    call_c(c, SLJIT_ARGS1(P, P), helper);
-    sljit_emit_op1(c, SLJIT_MOV, R2, VMF(count));
-    struct sljit_jump *no_arguments = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0));
-    sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(2)); /* compiling may collect */
-    sljit_set_label(no_arguments, sljit_emit_label(c));
-    sljit_emit_ijump(c, SLJIT_JUMP, R0);
-}
-
-#if !SJ_RUNNER
-#include "track.h"
-#endif
 
 /* The adapter and the shared stubs, compiled once per JIT. They hold no
    VM address, so they can exist before an image loads, which needs the
@@ -4847,7 +4856,14 @@ Jit *jit_create(void)
     sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), unwind);
 
     struct sljit_label *compile = sljit_emit_label(c);
-    emit_compiler(c, (void *)h_compile);
+    PUBLISH_WINDOW();
+    sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
+    call_c(c, SLJIT_ARGS1(P, P), (void *)h_compile);
+    sljit_emit_op1(c, SLJIT_MOV, R2, VMF(count));
+    struct sljit_jump *no_compile_args = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0));
+    sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(2)); /* compiling may collect */
+    sljit_set_label(no_compile_args, sljit_emit_label(c));
+    sljit_emit_ijump(c, SLJIT_JUMP, R0);
 
     /* The entry of every C function: h_foreign reads what it needs from the window. */
     struct sljit_label *foreign = sljit_emit_label(c);

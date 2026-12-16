@@ -388,15 +388,19 @@ so the loop cannot cache memory addresses.
 
 ### Tracking open functions
 
-The first `track` temporarily redirects the shared compilation stub.
-A tracked procedure points at this stub even if it has already compiled.
-The builder enters a temporary wrapper that prints the call and invokes
-the original code through a private closure. Workers enter the original
-body. The wrapper and closure occupy two ordinary constant slots.
-The existing inline guards and self jumps exchange their live bytes with
-their fallback branches. The temporary compiler does the same for new
-sites. Untracking reverses the exchanges, and the last untrack restores
-the compile stub. The closed runner omits the tracking compiler.
+A tracked procedure points at the shared compile stub even if its
+body has already compiled. Under the compile lock, `h_compile` checks
+the procedure's identity. The builder enters a temporary wrapper that
+prints the call and invokes the original code through a private closure.
+That closure shares the code but bypasses tracking. Workers enter the
+original body and leave the installed procedure pointing at the stub.
+Two ordinary constant slots keep the wrapper and private closure alive.
+
+Tracking exchanges the live bytes of inline guards and self jumps with
+their fallback branches. The JIT does the same for new sites before
+publishing a compiled body. Untracking reverses the exchanges and
+restores the procedure's native entry if available. The closed runner
+omits the tracking checks.
 
 The wrapper restores the previous nesting depth on failure. On entry
 it checks whether the surrounding handlers would allow backtrace capture.

@@ -1505,3 +1505,33 @@ excluding blanks and comments.
   graph and nested code. Each time, the previous binding and heap slots survived,
   including collection, image reload and a retry. Added a smaller reservation
   failure and image regression test to the runtime suite.
+
+## Rejected direct closure construction and temporary code templates (2026-12-16)
+
+Apple M3 Max, macOS arm64, against the ordered promotion plan. Tried each
+change separately over 30 interleaved rounds. Both left permanent space and
+the stage 1 image unchanged.
+
+- When the loader returns exactly the previous code, the closure alone
+  needs permanent space. Allocating it there saved 24 heap bytes and 24.5%
+  of the time to reinstall an identity function in a C loop. A Shen script
+  installing the same bytecode 30,000 times took 6.2% less time. None of
+  29,708 installs in the redefinition benchmark qualified. Of those, 20,700
+  shared bytecode but needed a new inline body. Reloading numeric source
+  qualified 396 times in 2,202 installs and took the same time. Keep the
+  common path and save the 12 extra lines.
+- Tried keeping the outer closure and code header on the C stack and
+  packing bytes after an aligned header in the loader's buffer. Nested
+  code and expressions still used the heap. Promotion copied the templates
+  before a collection or buffer reuse could invalidate them. This saved
+  514,200 of 8,508,320 heap bytes while loading stage 0. Installing fresh
+  inline bodies in the C loop took 10% less time. The full stage 1 build
+  was 0.6% faster with an interval spanning zero. Loading HTTP used 0.3%
+  less heap and one more 4 KiB buffer allocation. Numeric source reloads
+  showed no gain. The lifetime constraints and 28 extra lines cost too much.
+- The installed graphs and packed JIT inputs matched with a large semispace.
+  On the default heap, collection timing changed some function cell and
+  sealed slot numbers. Decoding found no other instruction differences.
+  Both trials passed 35 injected failures each, including collection,
+  image reload and retry, and the runtime and JIT tests with the changed
+  files under address and undefined behaviour sanitizers.

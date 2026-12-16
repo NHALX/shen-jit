@@ -2,6 +2,23 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Rejected sharing the two register traversals (2026-12-16, Apple M3 Max, macOS arm64)
+
+Against the single release scope for fixed destinations, tried one emitter for acquiring an operand
+and writing a particular register. A second version kept direct arithmetic and bit operations ahead
+of the shared rules. In typed tests, buffer loops and library loads, the four rules shared by the two
+paths accounted for 4,692 of 59,578 visits. Of those, 4,047 were inlining markers, 642 conditionals
+and three frozen bindings. Separate tests exercised both single and repeated thaws on both paths.
+
+Both versions gave identical application bytecode and the same retries. They saved six and four lines,
+246 and 245 instructions from the lowerer itself. Both needed a dispatcher to resume after an inline
+marker or thaw. The shared marker closure captured the destination too. Lowering twelve functions
+allocated about 358 more bytes in 1.77 MB. Over 24 balanced rounds, paired median lowering times moved
+−0.25% and −0.39%, seven byte loops −0.04% and −0.80%, all within noise. Kept the separate traversals.
+They make explicit when an operand can be borrowed and when a register must be written. In the combined
+one, a catch-all conversion rule had to intercept every request for an operand before the rules that
+assume a register number.
+
 ## Temporary registers when the destination is known (2026-12-16, Apple M3 Max, macOS arm64)
 
 Against the build that shares emission for discarded expressions, measured both register counts before and

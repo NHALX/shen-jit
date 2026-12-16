@@ -10,6 +10,28 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Rejected combining guard removal and field substitution** (2026-12-16,
+  Apple M3 Max, macOS arm64, against the build that skips the last operand's
+  call scan). Tried both rewrites in one walk. A returning call in a removed
+  guard can change where the next walk stops. A substituted field can expose a
+  new alias of the parameter through nested lets. In either case, or on any
+  surviving type test, the lowerer restored the fresh name counter and ran
+  the original passes. Rejecting every compound alias ruled out 43 of 44 plans
+  in a sealed load of 72 targeted definitions. Checking for substituted fields
+  in those aliases admitted 42. The two remaining type tests were in
+  `buffer-loop.typed-again` and `buffer-loop.marked`.
+  - Measured the heap cursor around each pass without collections. Guard
+    removal allocated 463,984 bytes, type analysis 92,768 and field collection
+    448,784. The combined walk including fallback allocated 541,280 in all.
+    Over 32 alternating pairs without instrumentation, lowering the ascending
+    sum took 4.1% less time, the register retry 12.4% less and the two fallbacks
+    13.9% and 10.3% more. All 72 definitions kept their bytecode.
+  - The buffer register suite took 0.8% less time over 30 pairs. Typed loading,
+    closed numeric builds and loading HTTP and IPv4 showed no clear benefit.
+    Re-lowering 1,512 typed library definitions and 41 numeric and tracer
+    definitions never reached guard removal. The narrow gain did not justify
+    16 more core lines, 271 more stage 0 instructions and a second set of
+    rules for when substitution is safe.
 - **Stop scanning the last operand for calls** (2026-12-16, Apple M3 Max,
   macOS arm64, against the build that collects bounds on the exact index).
   The pre-call walk matches replacements directly. An unmatched operation

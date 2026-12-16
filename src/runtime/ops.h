@@ -6,127 +6,134 @@
 
 #include "vm.h"
 
-/* X(name, symbolic name, fixed operand count) */
+/* X(opcode, name, fixed symbolic operand count, roles in encoded order).
+   d destination slot (always first), s source slot, o slot or constant, a call window,
+   k relative constant, c nested code, i capture, p primitive, n argument count, u inline span,
+   f absolute function cell, F absolute sealed-call slot, L label definition, l label target,
+   h loop head, b loop back edge, r float register, w/v word/vector destination, W word or
+   constant, V vector source. The register instructions start at OP_LOOP.
+   For float-load/store only the register is described. Their remaining words use the
+   primitive layout, with the same counted operand list as prim and closure. */
 #define SJ_OPCODES(X)                         \
-    X(OP_MOVE, "move", 2)                     \
-    X(OP_CONST, "const", 2)                   \
-    X(OP_CAPTURE, "capture", 2)               \
-    X(OP_CLOSURE, "closure", 2)               \
-    X(OP_PRIM, "prim", 2)                     \
-    X(OP_LABEL, "label", 1)                   \
-    X(OP_JUMP, "jump", 1)                     \
-    X(OP_JUMP_IF_FALSE, "jump-if-false", 2)   \
-    X(OP_CALL, "call", 4)                     \
-    X(OP_CALL_SEALED, "call-sealed", 4)       \
-    X(OP_CALL_VALUE, "call-value", 3)         \
-    X(OP_TAIL_CALL, "tail-call", 3)           \
-    X(OP_TAIL_CALL_SEALED, "tail-call-sealed", 3) \
-    X(OP_TAIL_CALL_VALUE, "tail-call-value", 2)   \
-    X(OP_RETURN, "return", 1)                 \
-    X(OP_PUSH_HANDLER, "push-handler", 1)     \
-    X(OP_POP_HANDLER, "pop-handler", 0)       \
-    X(OP_EXCEPTION, "exception", 1)           \
-    X(OP_ENTRY, "entry", 2)                   \
-    X(OP_JUMP_UNLESS_ENTRY, "jump-unless-entry", 3) \
-    X(OP_INLINE, "inline", 2)                 \
-    X(OP_LOOP, "loop", 1)                     \
-    X(OP_AGAIN, "again", 1)                   \
-    X(OP_FLOAT_NUMBER, "float-number", 2)       \
-    X(OP_FLOAT_BOX, "float-box", 2)             \
-    X(OP_FLOAT_MOVE, "float-move", 2)           \
-    X(OP_FLOAT_NEG, "float-neg", 2)             \
-    X(OP_FLOAT_ABS, "float-abs", 2)             \
-    X(OP_FLOAT_SQRT, "float-sqrt", 2)           \
-    X(OP_FLOAT_ADD, "float+", 3)                \
-    X(OP_FLOAT_SUB, "float-", 3)                \
-    X(OP_FLOAT_MUL, "float*", 3)                \
-    X(OP_FLOAT_DIV, "float/", 3)                \
-    X(OP_FLOAT_UNLESS_LT, "float-unless<", 3)   \
-    X(OP_FLOAT_UNLESS_GT, "float-unless>", 3)   \
-    X(OP_FLOAT_UNLESS_LE, "float-unless<=", 3)  \
-    X(OP_FLOAT_UNLESS_GE, "float-unless>=", 3)  \
-    X(OP_FLOAT_UNLESS_EQ, "float-unless=", 3)   \
-    X(OP_FLOAT_LOAD, "float-load", 3)           \
-    X(OP_FLOAT_STORE, "float-store", 3)         \
-    X(OP_FLOAT_LOAD_AT, "float-load-at", 3)     \
-    X(OP_FLOAT_STORE_AT, "float-store-at", 3)   \
-    X(OP_FLOAT_FROM_WORD, "float-from-word", 2) \
-    X(OP_WORD_FROM_FLOAT, "word-from-float", 2) \
-    X(OP_WORD_NUMBER, "word-number", 2)       \
-    X(OP_WORD_BOX, "word-box", 2)             \
-    X(OP_WORD_MOVE, "word-move", 2)           \
-    X(OP_WORD_ADD, "word+", 3)                \
-    X(OP_WORD_SUB, "word-", 3)                \
-    X(OP_WORD_MUL, "word*", 3)                \
-    X(OP_WORD_AND, "word-and", 3)             \
-    X(OP_WORD_OR, "word-or", 3)               \
-    X(OP_WORD_XOR, "word-xor", 3)             \
-    X(OP_WORD_SHL, "word-shl", 3)             \
-    X(OP_WORD_SHR, "word-shr", 3)             \
-    X(OP_WORD_SAR, "word-sar", 3)             \
-    X(OP_WORD_ROTL, "word-rotl", 3)           \
-    X(OP_WORD_ROTR, "word-rotr", 3)           \
-    X(OP_WORD_UNLESS_LT, "word-unless<", 3)   \
-    X(OP_WORD_UNLESS_GT, "word-unless>", 3)   \
-    X(OP_WORD_UNLESS_LE, "word-unless<=", 3)  \
-    X(OP_WORD_UNLESS_GE, "word-unless>=", 3)  \
-    X(OP_WORD_UNLESS_EQ, "word-unless=", 3)   \
-    X(OP_WORD_UNLESS_ULT, "word-unless-u<", 3) \
-    X(OP_WORD_UNLESS_UGT, "word-unless-u>", 3) \
-    X(OP_WORD_UNLESS_ULE, "word-unless-u<=", 3) \
-    X(OP_WORD_UNLESS_UGE, "word-unless-u>=", 3) \
-    X(OP_WORD_LOAD8, "word-load8", 3)         \
-    X(OP_WORD_LOAD16, "word-load16", 3)       \
-    X(OP_WORD_LOAD32, "word-load32", 3)       \
-    X(OP_WORD_LOAD_S32, "word-load-s32", 3)   \
-    X(OP_WORD_LOAD64, "word-load64", 3)       \
-    X(OP_WORD_STORE8, "word-store8", 3)       \
-    X(OP_WORD_STORE16, "word-store16", 3)     \
-    X(OP_WORD_STORE32, "word-store32", 3)     \
-    X(OP_WORD_STORE64, "word-store64", 3)     \
-    X(OP_FIX_ADD, "fix+", 3)                  \
-    X(OP_FIX_SUB, "fix-", 3)                  \
-    X(OP_FIX_MUL, "fix*", 3)                  \
-    X(OP_FLOAT_CALL1, "float-call1", 3)         \
-    X(OP_FLOAT_CALL2, "float-call2", 4)         \
-    X(OP_FLOAT_CALL3, "float-call3", 5)         \
-    X(OP_FLOAT_DIVIDE, "float-divide", 3)       \
-    X(OP_FLOAT_LOAD_INDEX, "float-load-index", 3) \
-    X(OP_FLOAT_STORE_INDEX, "float-store-index", 3) \
-    X(OP_FIX_STORE8, "fix-store8", 3)         \
-    X(OP_FIX_STORE16, "fix-store16", 3)       \
-    X(OP_FIX_STORE32, "fix-store32", 3)       \
-    X(OP_FIX_STORE_S32, "fix-store-s32", 3)   \
-    X(OP_FIX_FROM_FLOAT, "fix-from-float", 2) \
-    X(OP_WORD_LOAD_INDEX, "word-load-index", 3) \
-    X(OP_WORD_STORE_INDEX, "word-store-index", 3) \
-    X(OP_FIX_SHL, "fix-shl", 3)               \
-    X(OP_FIX_SAR, "fix-sar", 3)               \
-    X(OP_FIX_CLZ, "fix-clz", 2)               \
-    X(OP_FIX_CTZ, "fix-ctz", 2)               \
-    X(OP_FIX_POPCOUNT, "fix-popcount", 2)     \
-    X(OP_VEC_LOAD, "vec-load", 3)             \
-    X(OP_VEC_STORE, "vec-store", 3)           \
-    X(OP_VEC_SPLAT, "vec-splat", 2)           \
-    X(OP_VEC_MOVE, "vec-move", 2)             \
-    X(OP_VEC_EQ, "vec=", 3)                   \
-    X(OP_VEC_AND, "vec-and", 3)               \
-    X(OP_VEC_OR, "vec-or", 3)                 \
-    X(OP_VEC_XOR, "vec-xor", 3)               \
-    X(OP_VEC_MASK, "vec-mask", 2)             \
-    X(OP_WORD_CTZ, "word-ctz", 2)             \
-    X(OP_WORD_CLZ, "word-clz", 2)             \
-    X(OP_VEC_SHR, "vec-shr", 3)               \
-    X(OP_VEC_LOOKUP, "vec-lookup", 3)         \
-    X(OP_VEC_MAX, "vec-max", 3)               \
-    X(OP_VEC_MIN, "vec-min", 3)               \
-    X(OP_VEC_ADD, "vec+", 3)                  \
-    X(OP_VEC_SUB, "vec-", 3)                  \
-    X(OP_VEC_ANDNOT, "vec-andnot", 3)         \
-    X(OP_FIX_BSWAP32, "fix-bswap32", 2)
+    X(OP_MOVE,                 "move",                 2, "ds")             \
+    X(OP_CONST,                "const",                2, "dk")             \
+    X(OP_CAPTURE,              "capture",              2, "di")             \
+    X(OP_CLOSURE,              "closure",              2, "dc")             \
+    X(OP_PRIM,                 "prim",                 2, "dp")             \
+    X(OP_LABEL,                "label",                1, "L")              \
+    X(OP_JUMP,                 "jump",                 1, "l")              \
+    X(OP_JUMP_IF_FALSE,        "jump-if-false",        2, "ol")             \
+    X(OP_CALL,                 "call",                 4, "dafn")           \
+    X(OP_CALL_SEALED,          "call-sealed",          4, "daFn")           \
+    X(OP_CALL_VALUE,           "call-value",           3, "dan")            \
+    X(OP_TAIL_CALL,            "tail-call",            3, "afn")            \
+    X(OP_TAIL_CALL_SEALED,     "tail-call-sealed",     3, "aFn")            \
+    X(OP_TAIL_CALL_VALUE,      "tail-call-value",      2, "an")             \
+    X(OP_RETURN,               "return",               1, "o")              \
+    X(OP_PUSH_HANDLER,         "push-handler",         1, "l")              \
+    X(OP_POP_HANDLER,          "pop-handler",          0, "")               \
+    X(OP_EXCEPTION,            "exception",            1, "d")              \
+    X(OP_ENTRY,                "entry",                2, "nl")             \
+    X(OP_JUMP_UNLESS_ENTRY,    "jump-unless-entry",    3, "snl")            \
+    X(OP_INLINE,               "inline",               2, "fu")             \
+    X(OP_LOOP,                 "loop",                 1, "h")              \
+    X(OP_AGAIN,                "again",                1, "b")              \
+    X(OP_FLOAT_NUMBER,         "float-number",         2, "ro")             \
+    X(OP_FLOAT_BOX,            "float-box",            2, "dr")             \
+    X(OP_FLOAT_MOVE,           "float-move",           2, "rr")             \
+    X(OP_FLOAT_NEG,            "float-neg",            2, "rr")             \
+    X(OP_FLOAT_ABS,            "float-abs",            2, "rr")             \
+    X(OP_FLOAT_SQRT,           "float-sqrt",           2, "rr")             \
+    X(OP_FLOAT_ADD,            "float+",               3, "rrr")            \
+    X(OP_FLOAT_SUB,            "float-",               3, "rrr")            \
+    X(OP_FLOAT_MUL,            "float*",               3, "rrr")            \
+    X(OP_FLOAT_DIV,            "float/",               3, "rrr")            \
+    X(OP_FLOAT_UNLESS_LT,      "float-unless<",        3, "rrl")            \
+    X(OP_FLOAT_UNLESS_GT,      "float-unless>",        3, "rrl")            \
+    X(OP_FLOAT_UNLESS_LE,      "float-unless<=",       3, "rrl")            \
+    X(OP_FLOAT_UNLESS_GE,      "float-unless>=",       3, "rrl")            \
+    X(OP_FLOAT_UNLESS_EQ,      "float-unless=",        3, "rrl")            \
+    X(OP_FLOAT_LOAD,           "float-load",           3, "r")              \
+    X(OP_FLOAT_STORE,          "float-store",          3, "r")              \
+    X(OP_FLOAT_LOAD_AT,        "float-load-at",        3, "roW")            \
+    X(OP_FLOAT_STORE_AT,       "float-store-at",       3, "oWr")            \
+    X(OP_FLOAT_FROM_WORD,      "float-from-word",      2, "rW")             \
+    X(OP_WORD_FROM_FLOAT,      "word-from-float",      2, "wr")             \
+    X(OP_WORD_NUMBER,          "word-number",          2, "wo")             \
+    X(OP_WORD_BOX,             "word-box",             2, "dW")             \
+    X(OP_WORD_MOVE,            "word-move",            2, "wW")             \
+    X(OP_WORD_ADD,             "word+",                3, "wWW")            \
+    X(OP_WORD_SUB,             "word-",                3, "wWW")            \
+    X(OP_WORD_MUL,             "word*",                3, "wWW")            \
+    X(OP_WORD_AND,             "word-and",             3, "wWW")            \
+    X(OP_WORD_OR,              "word-or",              3, "wWW")            \
+    X(OP_WORD_XOR,             "word-xor",             3, "wWW")            \
+    X(OP_WORD_SHL,             "word-shl",             3, "wWW")            \
+    X(OP_WORD_SHR,             "word-shr",             3, "wWW")            \
+    X(OP_WORD_SAR,             "word-sar",             3, "wWW")            \
+    X(OP_WORD_ROTL,            "word-rotl",            3, "wWW")            \
+    X(OP_WORD_ROTR,            "word-rotr",            3, "wWW")            \
+    X(OP_WORD_UNLESS_LT,       "word-unless<",         3, "WWl")            \
+    X(OP_WORD_UNLESS_GT,       "word-unless>",         3, "WWl")            \
+    X(OP_WORD_UNLESS_LE,       "word-unless<=",        3, "WWl")            \
+    X(OP_WORD_UNLESS_GE,       "word-unless>=",        3, "WWl")            \
+    X(OP_WORD_UNLESS_EQ,       "word-unless=",         3, "WWl")            \
+    X(OP_WORD_UNLESS_ULT,      "word-unless-u<",       3, "WWl")            \
+    X(OP_WORD_UNLESS_UGT,      "word-unless-u>",       3, "WWl")            \
+    X(OP_WORD_UNLESS_ULE,      "word-unless-u<=",      3, "WWl")            \
+    X(OP_WORD_UNLESS_UGE,      "word-unless-u>=",      3, "WWl")            \
+    X(OP_WORD_LOAD8,           "word-load8",           3, "woW")            \
+    X(OP_WORD_LOAD16,          "word-load16",          3, "woW")            \
+    X(OP_WORD_LOAD32,          "word-load32",          3, "woW")            \
+    X(OP_WORD_LOAD_S32,        "word-load-s32",        3, "woW")            \
+    X(OP_WORD_LOAD64,          "word-load64",          3, "woW")            \
+    X(OP_WORD_STORE8,          "word-store8",          3, "oWW")            \
+    X(OP_WORD_STORE16,         "word-store16",         3, "oWW")            \
+    X(OP_WORD_STORE32,         "word-store32",         3, "oWW")            \
+    X(OP_WORD_STORE64,         "word-store64",         3, "oWW")            \
+    X(OP_FIX_ADD,              "fix+",                 3, "wWW")            \
+    X(OP_FIX_SUB,              "fix-",                 3, "wWW")            \
+    X(OP_FIX_MUL,              "fix*",                 3, "wWW")            \
+    X(OP_FLOAT_CALL1,          "float-call1",          3, "rfr")            \
+    X(OP_FLOAT_CALL2,          "float-call2",          4, "rfrr")           \
+    X(OP_FLOAT_CALL3,          "float-call3",          5, "rfrrr")          \
+    X(OP_FLOAT_DIVIDE,         "float-divide",         3, "rrr")            \
+    X(OP_FLOAT_LOAD_INDEX,     "float-load-index",     3, "roW")            \
+    X(OP_FLOAT_STORE_INDEX,    "float-store-index",    3, "oWr")            \
+    X(OP_FIX_STORE8,           "fix-store8",           3, "oWW")            \
+    X(OP_FIX_STORE16,          "fix-store16",          3, "oWW")            \
+    X(OP_FIX_STORE32,          "fix-store32",          3, "oWW")            \
+    X(OP_FIX_STORE_S32,        "fix-store-s32",        3, "oWW")            \
+    X(OP_FIX_FROM_FLOAT,       "fix-from-float",       2, "wr")             \
+    X(OP_WORD_LOAD_INDEX,      "word-load-index",      3, "woW")            \
+    X(OP_WORD_STORE_INDEX,     "word-store-index",     3, "oWW")            \
+    X(OP_FIX_SHL,              "fix-shl",              3, "wWW")            \
+    X(OP_FIX_SAR,              "fix-sar",              3, "wWW")            \
+    X(OP_FIX_CLZ,              "fix-clz",              2, "wW")             \
+    X(OP_FIX_CTZ,              "fix-ctz",              2, "wW")             \
+    X(OP_FIX_POPCOUNT,         "fix-popcount",         2, "wW")             \
+    X(OP_VEC_LOAD,             "vec-load",             3, "voW")            \
+    X(OP_VEC_STORE,            "vec-store",            3, "oWV")            \
+    X(OP_VEC_SPLAT,            "vec-splat",            2, "vW")             \
+    X(OP_VEC_MOVE,             "vec-move",             2, "vV")             \
+    X(OP_VEC_EQ,               "vec=",                 3, "vVV")            \
+    X(OP_VEC_AND,              "vec-and",              3, "vVV")            \
+    X(OP_VEC_OR,               "vec-or",               3, "vVV")            \
+    X(OP_VEC_XOR,              "vec-xor",              3, "vVV")            \
+    X(OP_VEC_MASK,             "vec-mask",             2, "wV")             \
+    X(OP_WORD_CTZ,             "word-ctz",             2, "wW")             \
+    X(OP_WORD_CLZ,             "word-clz",             2, "wW")             \
+    X(OP_VEC_SHR,              "vec-shr",              3, "vVW")            \
+    X(OP_VEC_LOOKUP,           "vec-lookup",           3, "vVV")            \
+    X(OP_VEC_MAX,              "vec-max",              3, "vVV")            \
+    X(OP_VEC_MIN,              "vec-min",              3, "vVV")            \
+    X(OP_VEC_ADD,              "vec+",                 3, "vVV")            \
+    X(OP_VEC_SUB,              "vec-",                 3, "vVV")            \
+    X(OP_VEC_ANDNOT,           "vec-andnot",           3, "vVV")            \
+    X(OP_FIX_BSWAP32,          "fix-bswap32",          2, "wW")
 
 enum {
-#define SJ_OP_ENUM(op, name, n) op,
+#define SJ_OP_ENUM(op, name, n, roles) op,
     SJ_OPCODES(SJ_OP_ENUM)
 #undef SJ_OP_ENUM
     OP_COUNT
@@ -136,7 +143,7 @@ enum {
 static inline size_t insn_length(const uint32_t *p)
 {
     static const unsigned char fixed[] = {
-#define SJ_OP_FIXED(op, name, n) n,
+#define SJ_OP_FIXED(op, name, n, roles) n,
         SJ_OPCODES(SJ_OP_FIXED)
 #undef SJ_OP_FIXED
     };
@@ -150,57 +157,16 @@ static inline size_t insn_length(const uint32_t *p)
 #define WORD_REGISTERS 16
 #define VECTOR_REGISTERS 16
 
-/* What each operand of the instructions on them is: s a slot written, o a slot or constant read,
-   r a float register, w a word register written, W a word register or constant read, v a vector
-   register written, V one read, l a label jumped to on a test, h a loop's head, which defines a label,
-   b a label jumped back to.
-   float-load and float-store are laid out as prim is, with the float register first. */
+typedef struct {
+    uint8_t fixed;
+    char roles[6];
+} OpInfo;
+
+extern const OpInfo op_info[OP_COUNT];
+
 static inline const char *raw_kinds(unsigned op)
 {
-    switch (op) {
-    case OP_LOOP: return "h";
-    case OP_AGAIN: return "b";
-    case OP_FLOAT_NUMBER: return "ro";
-    case OP_FLOAT_BOX: return "sr";
-    case OP_FLOAT_MOVE: case OP_FLOAT_NEG: case OP_FLOAT_ABS: case OP_FLOAT_SQRT: return "rr";
-    case OP_FLOAT_ADD: case OP_FLOAT_SUB: case OP_FLOAT_MUL: case OP_FLOAT_DIV: case OP_FLOAT_DIVIDE: return "rrr";
-    case OP_FLOAT_UNLESS_LT: case OP_FLOAT_UNLESS_GT: case OP_FLOAT_UNLESS_LE: case OP_FLOAT_UNLESS_GE:
-    case OP_FLOAT_UNLESS_EQ: return "rrl";
-    case OP_FLOAT_LOAD: case OP_FLOAT_STORE: return "r";
-    case OP_FLOAT_LOAD_AT: case OP_FLOAT_LOAD_INDEX: return "roW";
-    case OP_FLOAT_STORE_AT: case OP_FLOAT_STORE_INDEX: return "oWr";
-    case OP_FLOAT_FROM_WORD: return "rW";
-    case OP_WORD_FROM_FLOAT: return "wr";
-    case OP_WORD_NUMBER: return "wo";
-    case OP_WORD_BOX: return "sW";
-    case OP_WORD_MOVE: return "wW";
-    case OP_WORD_ADD: case OP_WORD_SUB: case OP_WORD_MUL: case OP_WORD_AND: case OP_WORD_OR: case OP_WORD_XOR:
-    case OP_WORD_SHL: case OP_WORD_SHR: case OP_WORD_SAR: case OP_WORD_ROTL: case OP_WORD_ROTR: return "wWW";
-    case OP_WORD_UNLESS_LT: case OP_WORD_UNLESS_GT: case OP_WORD_UNLESS_LE: case OP_WORD_UNLESS_GE:
-    case OP_WORD_UNLESS_EQ: case OP_WORD_UNLESS_ULT: case OP_WORD_UNLESS_UGT: case OP_WORD_UNLESS_ULE:
-    case OP_WORD_UNLESS_UGE: return "WWl";
-    case OP_WORD_LOAD8: case OP_WORD_LOAD16: case OP_WORD_LOAD32: case OP_WORD_LOAD_S32: case OP_WORD_LOAD64:
-    case OP_WORD_LOAD_INDEX:
-        return "woW";
-    case OP_WORD_STORE8: case OP_WORD_STORE16: case OP_WORD_STORE32: case OP_WORD_STORE64: case OP_WORD_STORE_INDEX:
-    case OP_FIX_STORE8: case OP_FIX_STORE16: case OP_FIX_STORE32: case OP_FIX_STORE_S32: return "oWW";
-    case OP_FIX_ADD: case OP_FIX_SUB: case OP_FIX_MUL: case OP_FIX_SHL: case OP_FIX_SAR: return "wWW";
-    case OP_FIX_CLZ: case OP_FIX_CTZ: case OP_FIX_POPCOUNT: case OP_FIX_BSWAP32: return "wW";
-    case OP_FIX_FROM_FLOAT: return "wr";
-    case OP_VEC_LOAD: return "voW";
-    case OP_VEC_STORE: return "oWV";
-    case OP_VEC_SPLAT: return "vW";
-    case OP_VEC_MOVE: return "vV";
-    case OP_VEC_EQ: case OP_VEC_AND: case OP_VEC_OR: case OP_VEC_XOR: case OP_VEC_LOOKUP: case OP_VEC_MAX:
-    case OP_VEC_MIN: case OP_VEC_ADD: case OP_VEC_SUB: case OP_VEC_ANDNOT: return "vVV";
-    case OP_VEC_SHR: return "vVW";
-    case OP_VEC_MASK: return "wV";
-    case OP_WORD_CTZ: case OP_WORD_CLZ: return "wW";
-    case OP_FLOAT_CALL1: return "rfr";
-    case OP_FLOAT_CALL2: return "rfrr";
-    case OP_FLOAT_CALL3: return "rfrrr";
-    default: return NULL;
-    }
+    return op >= OP_LOOP ? op_info[op].roles : NULL;
 }
 
 /* An operand of prim, jump-if-false or return is a slot, or a constant of

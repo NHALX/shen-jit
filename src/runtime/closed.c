@@ -647,7 +647,7 @@ static void read_registers(const uint32_t *op)
         for (size_t i = 0; kinds[i]; i++) {
             uint32_t x = op[1 + i];
             switch (kinds[i]) {
-            case 's': put(x, ANY); break;
+            case 'd': put(x, ANY); break;
             case 'o': not_table(operand(x)); break;
             case 'l': case 'b': reach(x); break;
             case 'f':
@@ -1007,14 +1007,13 @@ static void relocate_calls(V bytes)
     size_t length = bytecode_unpack((const uint8_t *)string_bytes(bytes), size, buf);
     for (size_t i = 0; i < length; i += insn_length(buf + i)) {
         uint32_t *op = buf + i;
-        switch (op[0]) {
-        case OP_INLINE: op[1] = new_cell[op[1]]; break;
-        case OP_CALL: op[3] = new_cell[op[3]]; break;
-        case OP_TAIL_CALL: op[2] = new_cell[op[2]]; break;
-        case OP_FLOAT_CALL1: case OP_FLOAT_CALL2: case OP_FLOAT_CALL3: op[2] = new_cell[op[2]]; break;
-        case OP_CALL_SEALED: op[3] = new_const[op[3]]; break;
-        case OP_TAIL_CALL_SEALED: op[2] = new_const[op[2]]; break;
-        default: break;
+        const char *roles = op_info[op[0]].roles;
+        for (size_t j = 0; roles[j]; j++) {
+            uint32_t *x = &op[1 + j];
+            if (roles[j] == 'f')
+                *x = new_cell[*x];
+            else if (roles[j] == 'F')
+                *x = new_const[*x];
         }
     }
     /* Indexes only decrease. Keep the builder's bytes intact for the address map. */

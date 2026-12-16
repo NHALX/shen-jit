@@ -795,6 +795,31 @@ static const char sample_stage0[] =
     "  [[code lambda 1 4 [] [[capture 3 0] [prim 3 + 3 2] [return 3]] []]]]]\n"
     "[defun k [code k 0 3 [\"\\\"hi\" 1.5 sym true [] -7] [[const 2 0] [return 2]] []]]\n";
 
+/* These properties let the loader, JIT and closed builder read the same rows. */
+static void test_op_info(void)
+{
+    for (unsigned op = 0; op < OP_COUNT; op++) {
+        const OpInfo *info = &op_info[op];
+        const char *roles = info->roles;
+        CHECK(info->fixed < sizeof info->roles);
+        if (op == OP_FLOAT_LOAD || op == OP_FLOAT_STORE)
+            CHECK(info->fixed == 3 && !strcmp(roles, "r"));
+        else
+            CHECK(strlen(roles) == info->fixed);
+        CHECK(strspn(roles, "dsoakcipnfFuLlhbrwWvV") == strlen(roles));
+        CHECK(!strchr(roles, 'd') || strchr(roles, 'd') == roles);
+    }
+    /* Absolute references are renumbered when closing a program. */
+    CHECK(!strcmp(op_info[OP_INLINE].roles, "fu"));
+    CHECK(!strcmp(op_info[OP_CALL].roles, "dafn"));
+    CHECK(!strcmp(op_info[OP_CALL_SEALED].roles, "daFn"));
+    CHECK(!strcmp(op_info[OP_TAIL_CALL].roles, "afn"));
+    CHECK(!strcmp(op_info[OP_TAIL_CALL_SEALED].roles, "aFn"));
+    CHECK(!strcmp(op_info[OP_FLOAT_CALL1].roles, "rfr"));
+    CHECK(!strcmp(op_info[OP_FLOAT_CALL2].roles, "rfrr"));
+    CHECK(!strcmp(op_info[OP_FLOAT_CALL3].roles, "rfrrr"));
+}
+
 static void test_loader(void)
 {
     VM *vm = vm_create(256, 64);
@@ -894,6 +919,7 @@ int main(void)
 {
     test_file_read_error();
     test_file_sweep();
+    test_op_info();
     test_loader();
     test_list_tails();
 #ifdef _WIN32

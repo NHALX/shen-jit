@@ -24,14 +24,14 @@ typedef struct {
 } Loader;
 
 static const char *const op_names[] = {
-#define SJ_OP_NAME(op, name, n) name,
+#define SJ_OP_NAME(op, name, n, roles) name,
     SJ_OPCODES(SJ_OP_NAME)
 #undef SJ_OP_NAME
 };
-static const unsigned op_fixed[] = {
-#define SJ_OP_FIXED(op, name, n) n,
-    SJ_OPCODES(SJ_OP_FIXED)
-#undef SJ_OP_FIXED
+const OpInfo op_info[OP_COUNT] = {
+#define SJ_OP_INFO(op, name, n, roles) [op] = {n, roles},
+    SJ_OPCODES(SJ_OP_INFO)
+#undef SJ_OP_INFO
 };
 
 static int16_t op_table[LOOKUP_SIZE];
@@ -208,17 +208,6 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
     if (!emit(l, op))
         return false;
     uint64_t x;
-    /* Each operand position has a kind: s slot, o slot or constant (an
-       operand), k constant, c code, i capture index, l label, f function symbol,
-       n count, r a float register, w a word register, W a word register or a constant. */
-    static const char *const kinds[OP_COUNT] = {
-        [OP_MOVE] = "ss", [OP_CONST] = "sk", [OP_CAPTURE] = "si",
-        [OP_CLOSURE] = "sc", [OP_PRIM] = "s", [OP_LABEL] = "l", [OP_JUMP] = "l",
-        [OP_JUMP_IF_FALSE] = "ol", [OP_CALL] = "ssfn", [OP_CALL_SEALED] = "ssfn",
-        [OP_CALL_VALUE] = "ssn", [OP_TAIL_CALL] = "sfn", [OP_TAIL_CALL_SEALED] = "sfn",
-        [OP_TAIL_CALL_VALUE] = "sn", [OP_RETURN] = "o", [OP_PUSH_HANDLER] = "l",
-        [OP_POP_HANDLER] = "", [OP_EXCEPTION] = "s", [OP_ENTRY] = "nl",
-        [OP_JUMP_UNLESS_ENTRY] = "snl", [OP_INLINE] = "fl"};
     /* What reads or writes memory is laid out as prim is, in the words the JIT reads: the
        register, the primitive that raises what is wrong with it, a count and the operands. */
     if (op == OP_FLOAT_LOAD || op == OP_FLOAT_STORE) {
@@ -236,18 +225,17 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         l->stats->instructions++;
         return true;
     }
-    const char *kind = raw_kinds(op) ? raw_kinds(op) : kinds[op];
-    size_t fixed = strlen(kind);
-    if (op == OP_PRIM)
-        fixed = 2;
-    if (n < 1 + fixed || ((op != OP_CLOSURE && op != OP_PRIM) && n != 1 + op_fixed[op]))
+    const OpInfo *info = &op_info[op];
+    const char *kind = info->roles;
+    size_t required = 1 + info->fixed;
+    if (n < required || (n != required && op != OP_CLOSURE && op != OP_PRIM))
         return fail(l, "wrong operand count");
 
-    for (size_t i = 0; i < strlen(kind); i++) {
+    for (size_t i = 0; i < info->fixed; i++) {
         V v = nth(insn, 1 + i);
         bool ok;
         switch (kind[i]) {
-        case 's': ok = small_int(v, frame, &x); break;
+        case 'd': case 's': case 'a': ok = small_int(v, frame, &x); break;
         case 'o': ok = operand(v, frame, nconst, &x); break;
         case 'k': ok = small_int(v, nconst, &x); break;
         case 'c': ok = small_int(v, ncode, &x); break;
@@ -256,7 +244,7 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
                 return fail(l, "capture index exceeds 4095");
             ok = small_int(v, MAX_CAPTURES, &x);
             break;
-        case 'l': case 'h': case 'b': ok = small_int(v, UINT32_MAX, &x); break;
+        case 'u': case 'L': case 'l': case 'h': case 'b': ok = small_int(v, UINT32_MAX, &x); break;
         case 'n':
             ok = byte_count(l, v, &x, op == OP_ENTRY ? "entry has more than 255 parameters" :
                                                        "call has more than 255 arguments");
@@ -265,9 +253,17 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         case 'w': ok = small_int(v, WORD_REGISTERS, &x); break;
         case 'W': ok = operand(v, WORD_REGISTERS, nconst, &x); break;
         case 'v': case 'V': ok = small_int(v, VECTOR_REGISTERS, &x); break;
-        default: /* 'f' */
+        case 'p': {
+            long p = primitive_index(v);
+            if (p < 0 || (size_t)primitive_arity((size_t)p) != n - 3)
+                return fail(l, "unknown primitive or wrong arity");
+            x = (uint64_t)p;
+            ok = true;
+            break;
+        }
+        case 'f': case 'F':
             ok = is_symbol(v);
-            if (ok && (op == OP_CALL_SEALED || op == OP_TAIL_CALL_SEALED)) {
+            if (ok && kind[i] == 'F') {
                 size_t slot = 0;
                 ok = sealed_slot(l, v, &slot);
                 x = slot;
@@ -275,10 +271,12 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
                 x = symbol_cell(v);
                 symbol_mark_called(v); /* the code holds its cell */
             }
+            break;
+        default: return fail(l, "unknown operand kind");
         }
         if (!ok || !emit(l, x))
             return fail(l, "bad operand");
-        if (x == 1 && (kind[i] == 'o' || kind[i] == 's'))
+        if (x == 1 && strchr("dsao", kind[i]))
             l->uses_proc = true;
     }
 
@@ -289,19 +287,11 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         if ((uint64_t)(a + 1 + count) >= frame)
             return fail(l, "call window outside the frame");
     }
-    if (op == OP_PRIM) {
-        long p = primitive_index(nth(insn, 2));
-        if (p < 0 || (size_t)primitive_arity((size_t)p) != n - 3)
-            return fail(l, "unknown primitive or wrong arity");
-        if (!emit(l, (uint64_t)p) || !emit(l, n - 3))
-            return false;
-    } else if (op == OP_CLOSURE) {
-        if (n - 3 > MAX_CAPTURES)
+    if (op == OP_PRIM || op == OP_CLOSURE) {
+        if (op == OP_CLOSURE && n - 3 > MAX_CAPTURES)
             return fail(l, "closure has more than 4096 captures");
         if (!emit(l, n - 3))
             return false;
-    }
-    if (op == OP_PRIM || op == OP_CLOSURE) {
         for (V args = list_drop(insn, 3); args != V_NIL; args = ptr(args)[1]) {
             V v = ptr(args)[0];
             bool ok = op == OP_PRIM ? operand(v, frame, nconst, &x) : small_int(v, frame, &x);

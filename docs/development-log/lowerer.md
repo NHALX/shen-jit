@@ -10,6 +10,38 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Primitive descriptions and lookup** (2026-12-16, Apple M3 Max, macOS
+  arm64, against the build after constant slot ownership). The two final
+  primitive numbers, `raise-cond` and `shen-jit.field`, now have ordinary
+  name and arity entries. Dropping an unused pointer from every entry
+  shrank the table from 3,528 to 2,384 bytes. Format 7 still checksums
+  the same prefix. A comparison against the old loader matched all 149
+  packed primitive instructions and rejected 287 wrong argument counts.
+  The lowerer needs its own names on a bootstrap host. The self-hosting
+  test compares both inventories, accounting for the two emitted only by
+  the lowerer and for `eval-kl`, which lowers to a call.
+  - Share one probe loop for the separate opcode and primitive tables.
+    Storing name pointers in the hash slots took 14 KiB more static
+    storage. It saved 0.9% on typed code and 1.4% on kernel code in 30
+    rounds installing already parsed forms against the compact version.
+    Keep the compact indices. The first shared lookup took 2% longer on
+    the kernel forms, and forcing it inline did not reliably help.
+  - Walking back from the head of each instruction to fetch each fixed
+    operand and then to find the variable tail was unnecessary. Carry
+    the list of remaining operands through both loops. In 24 rounds that
+    took 2.1% less time for typed code and 0.9% less for kernel code
+    than before the change. Forcing the lookup inline gave no clear
+    benefit. Both guest allocation and the sizes and number of C
+    allocation requests in the loader and program builder matched.
+  - In 32 final pairs, installation took 1.9% less time on typed forms
+    and 1.2% less on kernel forms. Lowering and execution were within
+    0.2% over 20 pairs. All seven application and build timings included
+    zero change in their 95% intervals. Two runs of 160 startup pairs
+    did too. The typed tests retained one extra error string (56 bytes)
+    because the addresses of the literals changed which messages shared
+    a cache slot. Normalized native emission matched for 4,653 bodies,
+    also with primitives forced through C.
+
 - **One emitter for discarded expressions and values** (2026-12-16, Apple M3 Max,
   macOS arm64, against the build after the loader experiments). In register code,
   pass `effect` through the ordinary expression and branch rules. A branch that

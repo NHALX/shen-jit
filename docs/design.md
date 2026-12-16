@@ -83,7 +83,8 @@ ownership of those slots. Loading also applies these rules:
   good. File streams load closed.
 - **Pointers from C** keep their kind and load dead, with no owner and zero address and length.
 
-An image is tied to the exact build that wrote it, by an identifier and a checksum of the primitive names.
+An image is tied to the exact build that wrote it by a build identifier.
+The loader also checks the count and name checksum of the ordinary primitives.
 
 A root array is stored as the ranges of its slots that are in use, and the loader clears the others. An image
 of a program, one with an entry point, is marked in its trailer, so that the executable that ends with it starts

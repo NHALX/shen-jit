@@ -142,6 +142,39 @@ static V function(const char *name)
     return *cell_function(vm, symbol_cell(intern_cstr(vm, name)));
 }
 
+/* The lowerer also runs on a host without our C table. Compare its
+   numeric groups in both directions, leaving out special forms. */
+static void check_primitives(void)
+{
+    bool seen[P_COUNT] = {false};
+    V groups = jit_call(vm, function("shen-jit.lower.fixed-names"), 0, NULL);
+    for (; is_pair(groups); groups = ptr(groups)[1]) {
+        V group = ptr(groups)[0], arity = ptr(group)[0];
+        if (!is_fix(arity))
+            continue;
+        for (V names = ptr(ptr(group)[1])[0]; is_pair(names); names = ptr(names)[1]) {
+            V name = ptr(names)[0];
+            int i = 0;
+            while (i < P_COUNT && !symbol_named(name, primitive_table[i].name))
+                i++;
+            if (i == P_COUNT || seen[i] || fixval(arity) != primitive_table[i].arity) {
+                fputs("unknown, duplicate or wrong-arity lowerer primitive: ", stderr);
+                print_value(name, 0);
+                fputc('\n', stderr);
+                failures++;
+            } else
+                seen[i] = true;
+        }
+    }
+    for (int i = 0; i < P_COUNT; i++) {
+        bool expected = i != P_EVAL_KL && i != PRIM_RAISE_COND && i != PRIM_FIELD;
+        if (seen[i] != expected) {
+            fprintf(stderr, "unexpected primitive membership: %s\n", primitive_table[i].name);
+            failures++;
+        }
+    }
+}
+
 /* Reads every form of a file onto the front of a rooted list, in order. */
 static bool read_all(const char *path, bool kl, V *out)
 {
@@ -402,8 +435,10 @@ int main(int argc, char **argv)
     vm->stress = stress;
     run_cases(argv[2]);
     vm->stress = false;
-    if (!stress)
+    if (!stress) {
+        check_primitives();
         self_host(argv[1]);
+    }
     printf("%zu collections\n", vm->collections);
     jit_destroy(vm);
     vm_destroy(vm);

@@ -405,8 +405,9 @@ Image format 7 uses a header followed by sections and a trailer, all little-endi
 - **Header:** magic `SJHI`, format version, the executable's build identifier
   (an image loads only into the build that wrote it), word size, the sizes of the
   program space's symbol slots and objects, of the heap and of the root sections,
-  the program space's first free symbol slot, and the primitive table's size and a
-  checksum of its names, so an image cannot load against a different primitive table.
+  the program space's first free symbol slot, and the count and name checksum of
+  the ordinary primitives. Format 7 excludes the two trailing entries
+  `raise-cond` and `shen-jit.field` from both.
 - **Symbols** come first. The header counts the four 64-bit words each symbol occupies
   in memory. On disk a symbol takes 20 bytes, consisting of a packed name reference
   (below), a 64-bit hash and the 64-bit cell word. A free slot has a zero name and stores

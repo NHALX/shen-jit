@@ -5,7 +5,7 @@
    bases to every pointer and then rebuilds what is specific to the process. */
 #include "delta.h"
 #include "file.h"
-#include "vm.h"
+#include "ops.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -15,7 +15,9 @@
 #define SJ_BUILD_ID "development"
 #endif
 
-enum { IMAGE_VERSION = 7 };
+/* Version 7 counts and checksums the names before the two primitives
+   reserved for the lowerer. */
+enum { IMAGE_VERSION = 7, IMAGE_PRIMITIVES = PRIM_RAISE_COND };
 
 typedef struct {
     char magic[4];
@@ -97,7 +99,7 @@ bool image_is_program(const char *path)
 static uint64_t primitive_checksum(void)
 {
     uint64_t h = 0;
-    for (size_t i = 0; i < primitive_count; i++)
+    for (size_t i = 0; i < IMAGE_PRIMITIVES; i++)
         h = h * 31 + hash_bytes(primitive_table[i].name, strlen(primitive_table[i].name));
     return h;
 }
@@ -307,7 +309,7 @@ static uint64_t write_contents(const char *path, const char *mode, const ImageCo
     ImageHeader h = {{'S', 'J', 'H', 'I'}, IMAGE_VERSION, {0}, sizeof(V), c->words[IMAGE_SYMBOLS],
                      c->words[IMAGE_PROGRAM], c->words[IMAGE_HEAP], c->words[IMAGE_CELLS],
                      c->words[IMAGE_CONSTS], c->words[IMAGE_GLOBALS], c->free_symbol,
-                     primitive_count, primitive_checksum()};
+                     IMAGE_PRIMITIVES, primitive_checksum()};
     strncpy(h.build, SJ_BUILD_ID, sizeof h.build - 1);
     FILE *f = sj_fopen(path, mode);
     bool ok = f && h.symbol_words % SYM_WORDS == 0 && fwrite(&h, sizeof h, 1, f) == 1;
@@ -675,7 +677,7 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
         fseek(f, end - (long)t.length, SEEK_SET) != 0 ||
         fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "SJHI", 4) != 0 ||
         h.version != IMAGE_VERSION || memcmp(h.build, build, sizeof build) != 0 ||
-        h.word_size != sizeof(V) || h.primitive_count != primitive_count ||
+        h.word_size != sizeof(V) || h.primitive_count != IMAGE_PRIMITIVES ||
         h.primitive_checksum != primitive_checksum())
         goto fail;
     size_t stride = image_symbol_bytes(h.program_words, h.heap_words);

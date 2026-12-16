@@ -967,7 +967,12 @@ static void test_loader(void)
     static const char *const bad[] = {
         "[defun f [code f 0 3 [] [[frobnicate 2]] []]]",
         "[defun f [code f 0 3 [] [[move 3 2]] []]]",
-        "[defun f [code f 0 4 [] [[prim 2 + 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 + 2] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 raise-cond 2] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 shen-jit.field 2] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 move 2 3] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 0] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[+ 2 2 3] [return 2]] []]]",
         "[defun f [code f 0 4 [] [[call 2 2 g 1]] []]]",
         "[defun f [code f 0 4 [] [[call-sealed 2 0 undefined-g 0]] []]]",
         "[defun f [code f 0 4 [] [[const 2 0]] []]]",

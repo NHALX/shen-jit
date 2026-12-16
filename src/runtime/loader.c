@@ -34,28 +34,40 @@ const OpInfo op_info[OP_COUNT] = {
 #undef SJ_OP_INFO
 };
 
-static int16_t op_table[LOOKUP_SIZE];
-static int16_t prim_table[LOOKUP_SIZE];
+_Static_assert(OP_COUNT < LOOKUP_SIZE && P_COUNT < LOOKUP_SIZE, "lookup needs an empty slot");
 static pthread_once_t tables_once = PTHREAD_ONCE_INIT;
 
-static void table_put(int16_t *table, const char *name, int16_t value)
+/* Zero is empty. Store the index plus one. */
+static uint16_t op_table[LOOKUP_SIZE], prim_table[LOOKUP_SIZE];
+
+static void table_put(uint16_t *table, const char *name, int index)
 {
-    size_t i = (size_t)hash_bytes(name, strlen(name)) & (LOOKUP_SIZE - 1);
-    while (table[i] >= 0)
+    size_t i = hash_bytes(name, strlen(name)) & (LOOKUP_SIZE - 1);
+    while (table[i])
         i = (i + 1) & (LOOKUP_SIZE - 1);
-    table[i] = value;
+    table[i] = index + 1;
 }
 
 static void init_tables(void)
 {
-    for (size_t i = 0; i < LOOKUP_SIZE; i++)
-        op_table[i] = prim_table[i] = -1;
-    for (unsigned op = 0; op < OP_COUNT; op++)
-        table_put(op_table, op_names[op], (int16_t)op);
-    for (size_t i = 0; i < primitive_count; i++)
-        table_put(prim_table, primitive_table[i].name, (int16_t)i);
-    table_put(prim_table, "raise-cond", (int16_t)PRIM_RAISE_COND);
-    table_put(prim_table, "shen-jit.field", (int16_t)PRIM_FIELD);
+    for (int i = 0; i < OP_COUNT; i++)
+        table_put(op_table, op_names[i], i);
+    for (int i = 0; i < P_COUNT; i++)
+        table_put(prim_table, primitive_table[i].name, i);
+}
+
+static int lookup(const uint16_t *table, V symbol)
+{
+    if (!is_symbol(symbol))
+        return -1;
+    size_t i = ptr(symbol)[SYM_HASH] & (LOOKUP_SIZE - 1);
+    for (; table[i]; i = (i + 1) & (LOOKUP_SIZE - 1)) {
+        int index = table[i] - 1;
+        const char *name = table == op_table ? op_names[index] : primitive_table[index].name;
+        if (symbol_named(symbol, name))
+            return index;
+    }
+    return -1;
 }
 
 static bool fail(Loader *l, const char *message)
@@ -73,16 +85,11 @@ static size_t list_length(V list)
     return list == V_NIL ? n : (size_t)-1;
 }
 
-static V list_drop(V list, size_t n)
-{
-    while (n--)
-        list = ptr(list)[1];
-    return list;
-}
-
 static V nth(V list, size_t i)
 {
-    return ptr(list_drop(list, i))[0];
+    while (i--)
+        list = ptr(list)[1];
+    return ptr(list)[0];
 }
 
 static bool emit(Loader *l, uint64_t word)
@@ -122,41 +129,6 @@ static bool operand(V v, uint64_t frame, uint64_t nconst, uint64_t *out)
         return true;
     }
     return small_int(v, frame, out);
-}
-
-static unsigned opcode_index(V head)
-{
-    if (!is_symbol(head))
-        return OP_COUNT;
-    for (size_t i = (size_t)ptr(head)[SYM_HASH] & (LOOKUP_SIZE - 1); op_table[i] >= 0; i = (i + 1) & (LOOKUP_SIZE - 1)) {
-        unsigned op = (unsigned)op_table[i];
-        if (symbol_named(head, op_names[op]))
-            return op;
-    }
-    return OP_COUNT;
-}
-
-static const char *prim_name(unsigned idx)
-{
-    return idx == PRIM_RAISE_COND ? "raise-cond"
-         : idx == PRIM_FIELD ? "shen-jit.field" : primitive_table[idx].name;
-}
-
-static long primitive_index(V name)
-{
-    if (!is_symbol(name))
-        return -1;
-    for (size_t i = (size_t)ptr(name)[SYM_HASH] & (LOOKUP_SIZE - 1); prim_table[i] >= 0; i = (i + 1) & (LOOKUP_SIZE - 1)) {
-        unsigned idx = (unsigned)prim_table[i];
-        if (symbol_named(name, prim_name(idx)))
-            return (long)idx;
-    }
-    return -1;
-}
-
-static int primitive_arity(size_t index)
-{
-    return index == PRIM_RAISE_COND ? 0 : index == PRIM_FIELD ? 2 : primitive_table[index].arity;
 }
 
 static bool touch_sealed(Loader *l, size_t cell)
@@ -202,8 +174,8 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
     size_t n = list_length(insn);
     if (n == (size_t)-1 || n == 0)
         return fail(l, "malformed instruction");
-    unsigned op = opcode_index(nth(insn, 0));
-    if (op == OP_COUNT)
+    int op = lookup(op_table, nth(insn, 0));
+    if (op < 0)
         return fail(l, "unknown instruction");
     if (!emit(l, op))
         return false;
@@ -231,8 +203,9 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
     if (n < required || (n != required && op != OP_CLOSURE && op != OP_PRIM))
         return fail(l, "wrong operand count");
 
-    for (size_t i = 0; i < info->fixed; i++) {
-        V v = nth(insn, 1 + i);
+    V args = ptr(insn)[1];
+    for (size_t i = 0; i < info->fixed; i++, args = ptr(args)[1]) {
+        V v = ptr(args)[0];
         bool ok;
         switch (kind[i]) {
         case 'd': case 's': case 'a': ok = small_int(v, frame, &x); break;
@@ -254,8 +227,8 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         case 'W': ok = operand(v, WORD_REGISTERS, nconst, &x); break;
         case 'v': case 'V': ok = small_int(v, VECTOR_REGISTERS, &x); break;
         case 'p': {
-            long p = primitive_index(v);
-            if (p < 0 || (size_t)primitive_arity((size_t)p) != n - 3)
+            int p = lookup(prim_table, v);
+            if (p < 0 || primitive_table[p].arity != n - required)
                 return fail(l, "unknown primitive or wrong arity");
             x = (uint64_t)p;
             ok = true;
@@ -288,11 +261,11 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
             return fail(l, "call window outside the frame");
     }
     if (op == OP_PRIM || op == OP_CLOSURE) {
-        if (op == OP_CLOSURE && n - 3 > MAX_CAPTURES)
+        if (op == OP_CLOSURE && n - required > MAX_CAPTURES)
             return fail(l, "closure has more than 4096 captures");
-        if (!emit(l, n - 3))
+        if (!emit(l, n - required))
             return false;
-        for (V args = list_drop(insn, 3); args != V_NIL; args = ptr(args)[1]) {
+        for (; args != V_NIL; args = ptr(args)[1]) {
             V v = ptr(args)[0];
             bool ok = op == OP_PRIM ? operand(v, frame, nconst, &x) : small_int(v, frame, &x);
             if (!ok || !emit(l, x))

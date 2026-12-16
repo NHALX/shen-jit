@@ -216,8 +216,7 @@ static inline size_t bytecode_unpack(const uint8_t *in, size_t n, uint32_t *w)
     return k;
 }
 
-/* Primitive operands index the primitive table (prims.c, same order);
-   raise-cond and shen-jit.field, which only the lowerer emits, follow it. */
+/* Primitive operands index primitive_table in prims.c, in this order. */
 enum Prim {
     P_ADD, P_SUB, P_MUL, P_DIV, P_LT, P_GT, P_LE, P_GE, P_EQ, P_NUMBERP,
     P_CONS, P_HD, P_TL, P_CONSP, P_CN, P_POS, P_TLSTR, P_STR, P_STRINGP,
@@ -286,13 +285,18 @@ enum Prim {
     P_TRIM_HEAP, /* shen-jit.trim-heap */
     P_TRACK, P_TRACK_BODY, P_TRACK_DEPTH, P_TRACK_EXIT,
     P_TRACE_THROUGH, P_TRACE_RESTORE, /* shen-jit.finally's handler lets a backtrace through (prims.c) */
+    /* Only the lowerer emits these. The native checker refuses unchecked
+       field reads (docs/bytecode.md). A dynamic index uses <-address. */
+    PRIM_RAISE_COND, PRIM_FIELD,
     P_COUNT
 };
-#define PRIM_RAISE_COND P_COUNT
-/* (prim D shen-jit.field O (const K)): element K of the vector in O, read with no check, where
-   typechecked code calls a struct's reader (docs/bytecode.md). Not a function, and the checker of
-   hand-written code refuses it; with a K that is not a constant, it reads as <-address does. */
-#define PRIM_FIELD (P_COUNT + 1)
+
+typedef struct {
+    const char *name;
+    unsigned arity;
+} Primitive;
+
+extern const Primitive primitive_table[];
 
 bool sj_equal_at(V a, V b, unsigned depth);
 /* Keep the ordinary entry in the caller: no extra out-of-line wrapper before

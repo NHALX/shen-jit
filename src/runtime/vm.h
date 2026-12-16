@@ -543,15 +543,6 @@ const struct shen_api *ffi_api(void);
 void ffi_drain_roots(VM *vm);
 
 /* image.c */
-typedef struct {
-    const char *name;
-    int arity;
-    void *entry;
-} Primitive;
-
-extern const Primitive primitive_table[];
-extern const size_t primitive_count;
-
 /* An image in memory, its pointers as image.c stores them: offsets in the heap, or with one of these
    bits in the program space's symbols or objects. */
 #define IMAGE_IN_SYMBOLS (UINT64_C(1) << 62)

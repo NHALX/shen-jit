@@ -112,6 +112,12 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(jump-unless-entry S N L)` | Continue at L unless slot S holds a procedure that takes N arguments at once: a closure whose code has `(entry N _)` or takes exactly N, which only a definition's does, or a foreign function of N. Applied one argument at a time, the last two would fail. |
 | `(inline F N)` | The next N instructions are a body of F inlined here: no code, but backtraces name F for errors raised in them. Not in stage 0 code. |
 
+The operand of `prim` names an entry in `primitive_table` in `prims.c`.
+The loader checks its arity and encodes its index, the corresponding
+`enum Prim` value in `ops.h`. Opcode names and primitive names have
+separate lookups. The lowerer's own arity table also runs on bootstrap
+hosts and includes only primitives callable by name.
+
 Primitive names are the 39 KLambda primitives, except `eval-kl` (see below),
 plus:
 

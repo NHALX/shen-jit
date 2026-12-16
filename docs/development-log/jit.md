@@ -781,6 +781,22 @@ slowdown. Keep the default alignment.
 
 ## Prolog and byte-buffer primitives
 
+- **One description per indexed access** (2026-12-16, Apple M3 Max, macOS arm64, against the build
+  after the JIT stopped falling through `simple-error`). The JIT used to classify the same operation
+  separately for cache selection, width, direction and emission. An opcode table for register code
+  and a small decoder for primitives now give all four answers. The slow path reads the instruction
+  again. Widths are in bytes and the index shift has its own field. A switch for register code took
+  2.7% longer to compile the typed batch than the first table in 30 interleaved rounds. With the
+  final table the 3,088 typed definitions compiled 1.2% faster than before and stage 0 was level.
+  For 4,653 definitions including a new mixed-index loop, the SLJIT operations agreed after address
+  relocation, both ordinarily and with primitives forced through C.
+  The C fallback shares validation across widths. Passing the width from the dispatcher cost 4.5%
+  on repeated signed 32-bit stores. Choosing it in the callee instead saved 5.8% over the original
+  in 36 paired rounds. Forced C reads of unsigned 16-bit values cost 1.7% more. Ordinary reads were
+  level, and signed 64-bit reads and writes, which always take this route, took 12% and 11% less
+  time in separate runs. Ten buffer loops, lowering time, allocation and loading and running the JSON
+  streaming example were level. The two files lost 44 lines of code together.
+
 - **Inline `shen.lazyderef`** (2026-11-04, M3 Max). Variables are 1.00-1.04 steps from their value, so the cost was
   the call. `hamilton` 0.63, Einstein 0.76, kernel suite 0.96, executable 14 KB smaller. **Rejected:** fewer checks
   in it, through facts for slots known to hold absvectors (best of 15): `hamilton` 0.97, kernel suite 1.01, stlib

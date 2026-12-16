@@ -1515,42 +1515,37 @@ static __attribute__((noinline)) V backtrace(VM *vm)
    target. */
 static V bytes_access(VM *vm, unsigned prim)
 {
+    size_t width;
+    switch (prim) {
+    case P_U8: case P_SET_U8: width = 1; break;
+    case P_U16: case P_SET_U16: width = 2; break;
+    case P_U32: case P_S32: case P_F32: case P_SET_U32: case P_SET_S32: case P_SET_F32: width = 4; break;
+    default: width = 8; break; /* s64 and f64 */
+    }
     V b = vm->args[0], i = vm->args[1], x = vm->args[2];
-    size_t width = (size_t)1 << ((prim - P_U8) % 3), length;
+    size_t length;
     char *base;
     if (!memory_of(b, &base, &length))
         return sj_raise_value(vm, "bytes: ~S is not a byte buffer", b);
     if (!is_fix(i) || fixval(i) < 0 || (uint64_t)fixval(i) + width > length)
         return sj_raise_value(vm, "bytes: ~S is not a valid index", i);
-    uint64_t n = 0;
-    if (prim <= P_U32) {
-        memcpy(&n, base + fixval(i), width);
+    /* Only a store takes a third argument. */
+    if (primitive_table[prim].arity == 3 && is_read_only(b))
+        return sj_raise_value(vm, "bytes: ~S is read only", b);
+    char *at = base + fixval(i);
+    switch (prim) {
+    case P_U8: case P_U16: case P_U32: {
+        uint64_t n = 0;
+        memcpy(&n, at, width);
         return fix((int64_t)n);
     }
-    if (is_read_only(b))
-        return sj_raise_value(vm, "bytes: ~S is read only", b);
-    if (!is_fix(x) || fixval(x) < 0 || (uint64_t)fixval(x) >> (8 * width))
-        return sj_raise_value(vm, "bytes: ~S does not fit", x);
-    n = (uint64_t)fixval(x);
-    memcpy(base + fixval(i), &n, width);
-    return b;
-}
-
-/* The widths C structs have beyond those above: signed integers and floating point. */
-static V wide_access(VM *vm, unsigned prim)
-{
-    V b = vm->args[0], i = vm->args[1], x = vm->args[2];
-    bool narrow = prim == P_S32 || prim == P_F32 || prim == P_SET_S32 || prim == P_SET_F32;
-    size_t width = narrow ? 4 : 8, length;
-    char *base;
-    if (!memory_of(b, &base, &length))
-        return sj_raise_value(vm, "bytes: ~S is not a byte buffer", b);
-    if (!is_fix(i) || fixval(i) < 0 || (uint64_t)fixval(i) + width > length)
-        return sj_raise_value(vm, "bytes: ~S is not a valid index", i);
-    char *at = base + fixval(i);
-    if (prim >= P_SET_S32 && is_read_only(b))
-        return sj_raise_value(vm, "bytes: ~S is read only", b);
-    switch (prim) {
+    case P_SET_U8: case P_SET_U16: case P_SET_U32: {
+        if (!is_fix(x) || fixval(x) < 0 || (uint64_t)fixval(x) >> (8 * width))
+            return sj_raise_value(vm, "bytes: ~S does not fit", x);
+        uint64_t n = (uint64_t)fixval(x);
+        memcpy(at, &n, width);
+        return b;
+    }
     case P_S32: {
         int32_t n;
         memcpy(&n, at, sizeof n);
@@ -2135,9 +2130,8 @@ V sj_primitive(VM *vm, size_t index)
     case P_BYTES: case P_BYTES_LENGTH: case P_STRING_BYTES: case P_BYTES_STRING: case P_COPY_BYTES:
         return bytes_primitive(vm, (unsigned)index);
     case P_U8: case P_U16: case P_U32: case P_SET_U8: case P_SET_U16: case P_SET_U32:
-        return bytes_access(vm, (unsigned)index);
     case P_S32: case P_S64: case P_F32: case P_F64: case P_SET_S32: case P_SET_S64: case P_SET_F32: case P_SET_F64:
-        return wide_access(vm, (unsigned)index);
+        return bytes_access(vm, (unsigned)index);
     case P_BIT_AND: case P_BIT_OR: case P_BIT_XOR: case P_BIT_NOT: case P_SHIFT_LEFT: case P_SHIFT_RIGHT:
     case P_ROTATE32: case P_BSWAP32: case P_POPCOUNT: case P_CLZ: case P_CTZ:
         return bit_operation(vm, (unsigned)index);

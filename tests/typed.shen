@@ -607,6 +607,13 @@
     [(typed.has? float-load-index loop-scaled-sum) (typed.has? float-load-index scaled-get)
      (typed.has? float-store-index scaled-set) (loop-scaled-sum B 0 3 (float 0)) (scaled-get B 2)
      (scaled-get (scaled-set B 1 5.0) 1)]))
+(typed.check "one buffer indexed in both elements and bytes"
+  [true true 8.0 "bytes: 24 is not a valid index" "bytes: 17 is not a valid index"]
+  (let B (typed.doubles [1.0 2.0 3.0])
+    [(typed.has? float-load-index loop-mixed-units) (typed.has? float-load-at loop-mixed-units)
+     (loop-mixed-units B 0 8 2 (float 0))
+     (typed.error (freeze (typed.call loop-mixed-units [B 3 0 4 (float 0)])))
+     (typed.error (freeze (typed.call loop-mixed-units [B 0 17 1 (float 0)])))]))
 (typed.check "past either end, as an index of bytes says it"
   (let B (typed.doubles [1.0 2.0 3.0])
     (map (/. F (typed.error F)) [(freeze (shen-jit.f64 B (* 3 8))) (freeze (shen-jit.f64 B (* -1 8)))

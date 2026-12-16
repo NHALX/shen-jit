@@ -411,6 +411,15 @@ registers share that information. A self tail call also makes the body a loop he
 arguments from a call window, a parameter can change even when no instruction writes its slot,
 so the loop cannot cache memory addresses.
 
+For each indexed memory operation the JIT uses the same description to choose a cache,
+check the index, emit the load or store and report a failure. It gives the width in bytes,
+whether the operation writes, whether the index is tagged and how far to shift an element
+index to get a byte offset. A store has a separate limit so a read-only buffer can still
+serve reads. For word indices in bytes the cache holds the exclusive limit for the narrowest
+access. Wider accesses also check the remaining bytes. A loop using only element indices
+can compare directly with the element count. Tagged indices or a mix of units need the full
+byte length. The C primitives check accesses independently.
+
 - **The first argument also travels in a register,** CACHE, which holds the last result. A callee that reads slot 2 before
   its first branch starts with it cached. The slot, not the register, is the root, so whatever may collect
   reloads CACHE from the slot.

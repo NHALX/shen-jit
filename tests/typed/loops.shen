@@ -158,6 +158,12 @@
   B I N Acc -> Acc where (fx>= I N)
   B I N Acc -> (loop-scaled-sum B (fx+ I 1) N (fl+ Acc (shen-jit.f64 B (fx* I 8)))))
 
+\\ The same cached buffer is indexed in elements and bytes.
+(define loop-mixed-units {buffer.storage --> fixnum --> fixnum --> fixnum --> float --> float}
+  B I J N Acc -> Acc where (fx>= I N)
+  B I J N Acc -> (loop-mixed-units B (fx+ I 1) (fx+ J 8) N
+                    (fl+ Acc (fl+ (shen-jit.f64 B (fx* I 8)) (shen-jit.f64 B J)))))
+
 (define scaled-get {buffer.storage --> fixnum --> float}
   B I -> (shen-jit.f64 B (fx* I 8)))
 

@@ -9,7 +9,7 @@
   (use shen-jit)
   (externals [apply call-sealed call-value capture closure const entry exit goto jump jump-if-false
     jump-unless-entry label move none pop-handler prim push-handler skip slot tail-call
-    tail-call-sealed tail-call-value trap var w< w<= wof wu< wu<=])
+    tail-call-sealed tail-call-value trap var w< w<= wof wu< wu<= new word- word-unless-u<])
 
 (define shen-jit.lower.slot
   X Env -> (let Binding (assoc X Env)
@@ -494,6 +494,12 @@
   -> (mark B F (freeze (test B Env Body Else Top)))
   B Env [let shen-jit.lower.loop C Body] Else Top
   -> (emit B [jump-if-false (operand B Env [let shen-jit.lower.loop C Body] Top) Else])
+  B Env [shen-jit.lower.within I C Lim] Else Top
+  -> (released B
+       (freeze (let Index (if (= C 0)
+                             (hd (word-of Env I))
+                             (word-instruction-to B Env word- [var I] [const C] Top new))
+                 (emit B [word-unless-u< Index (hd (word-of Env Lim)) Else]))))
   B Env [prim Op [X Y]] Else Top -> (unboxed-test B Env Op X Y Else Top)
       where (unboxed-test? B Env Op [X Y])
   B Env [prim shen-jit.word-op [[const Op] X Y]] Else Top -> (unboxed-test B Env Op X Y Else Top)

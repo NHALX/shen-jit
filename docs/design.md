@@ -268,6 +268,13 @@ below a fixnum can turn a checked addition in the analysis of a local binding in
 unchecked one. In that case the lowerer resolves the bindings again before deriving the
 lower bound. This repeats no computation in the emitted code.
 
+For a narrowed loop the final rewrite gives the emitter a private test,
+`[shen-jit.lower.within I C Lim]`. The loop has already computed a nonnegative limit
+in a word register. The test compares I minus C with that limit as unsigned words.
+Success gives I a floor of C. Only when C is zero does it also put I strictly below
+the limit. An ordinary unsigned comparison has no such guarantee about its limit.
+The emitter uses `word-unless-u<` directly, preceded by `word-` for a nonzero offset.
+
 The builder records the next free float
 and word registers and the loops' heads with each parameter's place, and the environment binds a variable to
 `[float R]`, `[word W]` or `[bits W]`, a fixnum or a 64-bit word, as well as to a slot or a label. A word leaves

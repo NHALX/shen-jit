@@ -207,6 +207,17 @@
          (buffer-registers.error (freeze (buffer-loop.down-pairs Inner 3 0)))
          (buffer-registers.error (freeze (buffer-loop.down-pairs V 4 0)))])))
 
+\\ The guard subtracts the full offset as a word. At the least fixnum it must
+\\ fall back to the original exit test without raising on the subtraction.
+(let V (buffer.from-string "abc")
+     Round (buffer-registers.first-round (buffer-registers.instructions buffer-loop.down-two))
+  (do (buffer-registers.check "a narrowed round with offset two" [word- word-unless-u< false]
+        [(hd (hd Round)) (hd (hd (tl Round))) (buffer-registers.has? fix- Round)])
+      (buffer-registers.check "offset two at both ends" [196 98 7 "buffer: range 3 + 1 exceeds 3 bytes"]
+        [(buffer-loop.down-two V 4 0) (buffer-loop.down-two V 3 0)
+         (buffer-loop.down-two V (- -2305843009213693951 1) 7)
+         (buffer-registers.error (freeze (buffer-loop.down-two V 5 0)))])))
+
 \\ Where the index is below where the last 16- or 32-bit field of the view starts, and below the loop's
 \\ end, tested once a round, a round reads without its own tests of the index; a view shorter than a
 \\ field leaves no such round.

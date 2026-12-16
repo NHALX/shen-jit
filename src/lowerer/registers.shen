@@ -339,22 +339,16 @@
       where (and (integer? C) (> C 0) (shen-jit.fixnum? C))
   _ _ -> [])
 
-\\ A loop's body, narrowed where its record says so (narrowing): where I less C is below Lim, the
-\\ branch that goes round without its tests that I less C is below one of Ls; else the body as it was.
+\\ Only this final rewrite makes [shen-jit.lower.within I C Lim]. It tests I - C
+\\ below Lim as unsigned words. I and Lim are in word registers, C is nonnegative
+\\ and place-limit makes Lim nonnegative. Keep the original body on failure.
 (define narrowed
   [_ _ _ _ _ _ []] Body -> Body
   Hoisted [let inlining G Body] -> [let inlining G (narrowed Hoisted Body)]
   [_ _ Truth _ _ _ [Lim I _ Ls C]] [if Test X Y]
-  -> [if [prim shen-jit.word-op [[const wu<] (offset-word I C)
-                                             [prim shen-jit.word-op [[const wof] [var Lim] [const 0]]]]]
+  -> [if [shen-jit.lower.within I C Lim]
          (unchecked I Ls [] (if Truth X Y))
          [if Test X Y]])
-
-\\ I less C, as a word.
-(define offset-word
-  I 0 -> [prim shen-jit.word-op [[const wof] [var I] [const 0]]]
-  I C -> [prim shen-jit.word-op [[const w-] [prim shen-jit.word-op [[const wof] [var I] [const 0]]]
-                                            [prim shen-jit.word-op [[const wof] [const C] [const 0]]]]])
 
 \\ X with each test that I less C is below L, [C L] one of Ls, taken to hold.
 (define unchecked
@@ -487,7 +481,7 @@
   -> (do (if (> N 0)
              (do (emit B [word-move R [const (constant B N)]]) (least B Env Ls R Top))
              skip)
-         [[[natural R] | true] [Lim word R] | Env])
+         [[Lim word R] | Env])
   B Env [Lim _ N Ls _] R Top
   -> (let Done (new-label B)
           ON (shen-jit.lower.word B Env N Top)
@@ -495,7 +489,7 @@
            (emit B [word-move R ON])
            (least B Env Ls R Top)
            (emit B [label Done])
-           [[[natural R] | true] [Lim word R] | Env])))
+           [[Lim word R] | Env])))
 
 (define least
   _ _ [] _ _ -> skip
@@ -2011,14 +2005,7 @@
                    (if (cons? Found) [[[floor (hd Found)] | (second Found)] | Env] Env)))
 
 (define lowest
-  \\ P less C below a natural E as unsigned words, as in a narrowed round, finds P at or above C.
-  [Env prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
-                                          [prim shen-jit.word-op [[const wof] E [const _]]]]] true
-  -> (lowest-of Env P [const 0] 0) where (known? natural Env E)
-  [Env prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const w-] [prim shen-jit.word-op [[const wof] P [const _]]]
-                                                                             [prim shen-jit.word-op [[const wof] [const C] [const _]]]]]
-                                          [prim shen-jit.word-op [[const wof] E [const _]]]]] true
-  -> (lowest-of Env P [const C] 0) where (known? natural Env E)
+  [Env shen-jit.lower.within I C _] true -> (lowest-of Env [var I] [const C] 0)
   [Env | C] Truth -> (lowest-relation Env (signed-relation C Truth)))
 
 (define lowest-relation
@@ -2067,10 +2054,8 @@
   Env C -> [Env | C])
 
 (define shen-jit.lower.below
-  \\ Below as unsigned words, where E is not negative (natural), as a narrowed loop's limit is not.
-  [Env prim shen-jit.word-op [[const wu<] [prim shen-jit.word-op [[const wof] P [const _]]]
-                                          [prim shen-jit.word-op [[const wof] E [const _]]]]] true
-  -> (below-of Env P E) where (known? natural Env E)
+  \\ With a nonzero offset the test bounds I - C, so I itself may reach Lim.
+  [Env shen-jit.lower.within I 0 Lim] true -> (below-of Env [var I] [var Lim])
   [Env | C] Truth -> (below-relation Env (signed-relation C Truth)))
 
 (define below-relation

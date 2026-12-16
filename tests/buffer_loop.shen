@@ -27,6 +27,8 @@
 \\ also runs once before the check, before the loop, and stays checked in it.
 (define buffer-loop.back {buffer.view --> fixnum --> fixnum --> fixnum}
   V I Acc -> (if (fx< I 0) Acc (buffer-loop.back V (fx- I 1) (fx+ Acc (buffer.u8 V I)))))
+(define buffer-loop.down-two {buffer.view --> fixnum --> fixnum --> fixnum}
+  V I Acc -> (if (fx< I 2) Acc (buffer-loop.down-two V (fx- I 2) (fx+ Acc (buffer.u8 V (fx- I 2))))))
 (define buffer-loop.back-to {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
   V Low I Acc -> (if (fx<= I Low) Acc (buffer-loop.back-to V Low (fx- I 1) (fx+ Acc (buffer.u8 V (fx- I 1))))))
 (define buffer-loop.back-from {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}

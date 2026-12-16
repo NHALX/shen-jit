@@ -10,6 +10,25 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Unsigned tests in narrowed loops** (2026-12-16, Apple M3 Max, macOS arm64, against
+  the build with shared branch entry). The final rewrite passes the index, offset and
+  limit directly to the emitter and bound queries. This removes the `natural` register
+  fact and the nested patterns that recovered those operands from word primitives.
+  In the bootstrapped lowerer, `lowest` and `below` together fell from 2,608 instructions
+  to 124. The executable with its image shrank by 12,488 bytes. All 4,728 functions
+  with unchanged KLambda in the change map kept their bytecode.
+  - Compared direct emission with passing the offset expression to `unboxed-test`.
+    Both saved seven source lines. In 30 runs per build after warmup, balancing all six
+    orders, lowering the ascending sum 300 times took 57.87 ms before, 56.83 ms reusing
+    the emitter and 56.67 ms directly. For the countdown it took 51.98, 50.97 and
+    50.83 ms. No reliable time difference between the alternatives across eleven
+    workloads. Kept direct emission to remove `offset-word` and the temporary expressions.
+  - Both versions matched the original bytecode for 45 buffer and comparison definitions
+    and 12 more loops under increasing register pressure, including the fallback to slots.
+    An ordinary unsigned comparison took 0.8% longer in the first run with direct emission.
+    In isolation at 65 million iterations the paired median difference was +0.21%
+    (95% bootstrap interval −0.39% to +0.64%).
+
 - **Branch entry** (2026-12-16, Apple M3 Max, macOS arm64, against the build with shared
   loop facts and signed comparisons). One operation emits the overflow check and extends
   the environment for ordinary and effect-only branches. The bound queries share the

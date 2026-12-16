@@ -645,6 +645,28 @@ Each chunk holds 4,096 eight-byte words. These savings cover the two arrays at l
 The owning collector also visits fewer constant slots, for example 5,140 instead of 26,389
 in depends. The closed executable test compares root counts with the full retention report.
 
+## Reading closed programs (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the build after sharing JIT predicate emission. Closed builds of depends,
+shen-git, source-deps and the guide generator spent 34.74 ms in marking in total before
+and 26.91 ms after (15 interleaved rounds, paired median −22%). Full builds moved less.
+In 18 uninstrumented pairs the total was 627 and 624 ms, within noise.
+
+A single switch for result facts and dependencies scattered checks for the final pass.
+Keeping them separate was just as fast. Looking up the primitive's own name only for
+diagnostics, skipping calls while settling facts and merging captures directly all helped.
+The largest saving in temporary storage came from counting handler pushes and inline marks
+while counting labels. Previously each bytecode word got space for both stacks.
+Direct allocation requests from closed.c fell from 114,584 to 55,878 and the sum of the
+requested sizes from 52.2 to 22.9 MB over the four builds. This counts repeated requests,
+including reallocations.
+
+A trial that routed isolate targets through ordinary name handling missed the dependency
+on worker startup. Comparing the full retention reports for source-deps caught it.
+Kept that dependency explicit. With the same builder image and build identifier,
+26 closed images and their retention reports matched byte for byte, as did 22 refusal
+diagnostics. The JIT object code was unchanged.
+
 ## Embedded image compression trial (2026-12-13, macOS arm64)
 
 The best candidate for keeping startup time was to pack just the symbol and root tables.

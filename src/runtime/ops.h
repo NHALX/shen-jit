@@ -139,6 +139,12 @@ enum {
     OP_COUNT
 };
 
+/* In these instructions p[3] counts the operands starting at p[4]. */
+static inline bool counted_operands(unsigned op)
+{
+    return op == OP_CLOSURE || op == OP_PRIM || op == OP_FLOAT_LOAD || op == OP_FLOAT_STORE;
+}
+
 /* The length in words of the encoded instruction at p. */
 static inline size_t insn_length(const uint32_t *p)
 {
@@ -147,7 +153,7 @@ static inline size_t insn_length(const uint32_t *p)
         SJ_OPCODES(SJ_OP_FIXED)
 #undef SJ_OP_FIXED
     };
-    if (p[0] == OP_CLOSURE || p[0] == OP_PRIM || p[0] == OP_FLOAT_LOAD || p[0] == OP_FLOAT_STORE)
+    if (counted_operands(p[0]))
         return 4 + p[3];
     return 1 + fixed[p[0]];
 }

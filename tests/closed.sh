@@ -135,6 +135,10 @@ cat > "$dir/closed.shen" <<'EOF'
 (define same-form -> (output "~A~%" (= (form double) (form double))))
 (define global-of N -> (value N))
 (define globals -> (output "~A ~A~%" (global-of c.*names*) (trap-error (global-of c.*none*) (/. E none))))
+(define head-global Names -> (value (hd Names)))
+(define via-head -> (output "~A~%" (head-global [(intern "c.*names*")])))
+(define capture-table -> (let Table (value *property-vector*) (freeze Table)))
+(define store-table -> (address-> (absvector 2) 1 (value *property-vector*)))
 (define computed-global -> (output "~A~%" (value (hd (value c.*globals*)))))
 (set c.*globals* [c.*names*])
 
@@ -239,6 +243,7 @@ runs arities '0 2' arities
 runs names '8 12 2 [1 2]' names
 runs same-form 'true' same-form
 runs globals '[double triple] none' globals
+runs via-head '[double triple]' via-head
 runs computed '[20 30]' computed --dispatch computed double --dispatch computed triple
 runs inlined '[20 30]' inlined --dispatch inlined-call double --dispatch inlined-call triple
 runs chosen '42' chosen --dispatch chosen double
@@ -263,6 +268,10 @@ refused no-function 'closed build: --keep nowhere: there is no such function' da
 refused no-caller 'closed build: --dispatch nowhere: there is no such function' data --dispatch nowhere double
 refused no-target 'closed build: --dispatch nowhere: there is no such function' data --dispatch data nowhere
 refused computed-global 'requires a computed global name in value' computed-global
+# A kept function can be passed any name even if all known callers pass literals.
+refused escaping 'requires a computed global name in value' globals --keep global-of
+refused capture-table 'requires *property-vector* other than through get, put and unput' capture-table
+refused store-table 'requires *property-vector* other than through get, put and unput' store-table
 refused computed-property 'requires a computed property of *property-vector*' computed-property
 refused raw-properties 'shen.dict-count -> requires *property-vector* other than through get, put and unput' raw-properties
 refused new-properties 'requires a change to *property-vector*' new-properties

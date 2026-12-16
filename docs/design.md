@@ -92,9 +92,14 @@ reach, found after the collection that any image starts with:
 - **Nodes** are function cells, arities, constant slots, global slots and objects. Marking goes from the entry point
   and `--keep`'s functions through what each holds, and, for a code object, what its bytecode names: the cells it
   calls, and what its primitives look up.
-- **Reading a code object** is a forward analysis of its slots, joined at labels and repeated until nothing changes:
-  each holds a value that the code names, a parameter, a procedure, the property table, or anything. So a name is
-  known where a primitive that looks it up is given it, also through branches, handlers and what a closure captures.
+- **Reading a code object** tracks what each slot can hold, including a literal name, a parameter,
+  the head of a list, a procedure or the property table. At a label the incoming paths must agree for a
+  fact to survive. If any path can bring the property table, the restrictions on that table still apply.
+  The builder repeats this analysis until the facts at labels settle. It then follows dependencies and
+  checks for forbidden uses in a final pass. Code without labels needs only that pass.
+- **Primitive results and dependencies** answer different questions. For example, `intern` of a known
+  string can give the next instruction a known symbol. The final pass keeps that symbol and checks
+  every argument, including those that cannot affect which symbol the primitive returns.
 - **Parameters** are followed through calls. What a function does with each, as a name it calls or reads, or as a list
   whose head is one, is recorded, and done at each call to what the caller passes, which may be the caller's own
   parameter. That holds for
@@ -114,8 +119,8 @@ reach, found after the collection that any image starts with:
 
 The image packs symbols, objects, function cells and constants. Each symbol keeps a distinct cell, even
 when unbound. Each code object's constants stay together, so only their base moves. The writer renumbers
-call targets and inline marks in the packed bytecode. Calls in unreachable branches still need valid slots
-when the JIT compiles them. They can share cleared slots. Global numbers stay unchanged. Inline bodies are
+call targets and inline marks using the bytecode operand roles for function cells and sealed slots.
+Calls in unreachable branches still need valid slots when the JIT compiles them. They can share cleared slots. Global numbers stay unchanged. Inline bodies are
 left out because only the lowerer and guards of open calls read them, and a guard can fall back to a call.
 
 ## The lowerer and code objects

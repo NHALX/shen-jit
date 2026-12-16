@@ -779,10 +779,17 @@ the first isolate starts, so an endpoint or isolate saved in an image matches no
 next run. At the end of a stream the primitive gives a marker,
 `shen-jit.end-of-stream`, which nothing can send; the port's `channel.receive` turns it into
 "channel closed" and `channel.next` into `[closed]`, and `channel.wait-any`'s `[]` becomes
-`[timeout]`. Each isolate waits on a condition of its own, with a
-time limit for `channel.wait-any`, which looks at several receive endpoints without receiving,
-so that a supervisor can wake for whichever of its connections ends and still look at a socket
-or a clock now and then. A monitor is a channel of capacity 1 that gets `[down I Reason]` when I
+`[timeout]`.
+
+Each isolate waits on a condition of its own. Under the lock, `channel.receive`,
+`channel.receive-any` and `channel.wait-any` check for cancellation, then look for the first
+ready endpoint in order. If they must sleep, they mark just those channels so a send or close
+can wake them. They repeat the checks on waking, even when the deadline expires. A zero-time
+poll checks once without reading the clock. A receive takes the message under the lock and
+copies it into the heap after unlocking. A timed wait only reports the endpoint, so a supervisor
+can look at a socket or a clock between waits without consuming messages.
+
+A monitor is a channel of capacity 1 that gets `[down I Reason]` when I
 ends, and is closed then, so that what reads it again does not wait for ever; one made while I is
 ending waits for it to have ended, as the isolate counts as running until then. `kill` marks the isolate, which raises "killed", once, at its next channel operation or
 `isolate.check-kill`, even if the kill came before it started, so that its handlers clean up

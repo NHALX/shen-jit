@@ -1085,20 +1085,14 @@ static int wait_turn_until(Isolates *ps, VM *vm, const struct timespec *until)
     return waited == ETIMEDOUT && !last ? 0 : waited;
 }
 
-/* With the lock held, which it releases if it gives one: "killed" or "interrupted", to raise now; a
-   Ctrl-C is only the builder's. */
-static const char *stopped(VM *vm, Isolates *ps)
+/* With the lock held, take a pending cancellation once. Only the builder gets Ctrl-C. */
+static const char *stopped(VM *vm)
 {
-    const char *why = NULL;
     if (vm->isolate->kill_pending) {
         vm->isolate->kill_pending = false;
-        why = "killed";
-    } else if (vm->interrupted == INTERRUPT && sj_take_interrupt(vm)) {
-        why = "interrupted";
+        return "killed";
     }
-    if (why)
-        pthread_mutex_unlock(&ps->lock);
-    return why;
+    return vm->interrupted == INTERRUPT && sj_take_interrupt(vm) ? "interrupted" : NULL;
 }
 
 /* Marks the endpoints of a receive as waited on, or not. */
@@ -1155,8 +1149,50 @@ static Channel *first_ready(Isolates *ps, VM *vm, V endpoints, int by, V *found,
     }
 }
 
-/* (channel.receive R), or with `any`, (channel.receive-any Rs), which gives [R Message]; at the end of
-   a stream, shen-jit.end-of-stream, which the port turns into what each gives then. */
+/* Called with the lock held and returns with it held. A timed wait checks
+   cancellation and readiness once more after expiry. A zero-time poll starts
+   with that final check. Receives have no deadline. Inline so that the receive
+   path needs no deadline checks while holding the lock. */
+static inline __attribute__((always_inline)) Channel *wait_ready(
+    Isolates *ps, VM *vm, V endpoints, int by, const struct timespec *until,
+    V *from, const char **error)
+{
+    bool poll = by == BY_WAIT_ANY && !until;
+    for (;;) {
+        *error = stopped(vm);
+        if (*error)
+            return NULL;
+        Channel *ready = first_ready(ps, vm, endpoints, by, from, error);
+        if (*error || *from != V_NIL || poll)
+            return ready;
+        if (by == BY_RECEIVE_ANY && !is_pair(endpoints)) {
+            *error = "channel.receive-any: no channels";
+            return NULL;
+        }
+        waiting(ps, endpoints, by != BY_RECEIVE, true);
+        int waited = wait_turn_until(ps, vm, until);
+        waiting(ps, endpoints, by != BY_RECEIVE, false);
+        poll = until && waited != 0;
+    }
+}
+
+/* Observe readiness without taking a message or freeing a closed channel. */
+static V wait_any(VM *vm, Isolates *ps, V endpoints, V ms)
+{
+    if (!is_fix(ms) || fixval(ms) < 0 || fixval(ms) > 86400000)
+        return sj_raise_value(vm, "channel.wait-any: ~S is not a number of milliseconds up to a day", ms);
+    struct timespec until;
+    if (fixval(ms))
+        until = after_ms(fixval(ms));
+    V from = V_NIL;
+    const char *error;
+    pthread_mutex_lock(&ps->lock);
+    wait_ready(ps, vm, endpoints, BY_WAIT_ANY, fixval(ms) ? &until : NULL, &from, &error);
+    pthread_mutex_unlock(&ps->lock);
+    return error ? raise_copy(vm, error, from) : from;
+}
+
+/* Take the fragment under the lock, then copy it into this heap outside the lock. */
 static V receive(VM *vm, Isolates *ps, V endpoints, bool any)
 {
     V from = V_NIL, got = V_NIL;
@@ -1165,34 +1201,20 @@ static V receive(VM *vm, Isolates *ps, V endpoints, bool any)
     vm_root(vm, &got);
     const char *error = NULL;
     pthread_mutex_lock(&ps->lock);
-    for (;;) {
-        if ((error = stopped(vm, ps)))
-            break;
-        Channel *ready = first_ready(ps, vm, endpoints, any ? BY_RECEIVE_ANY : BY_RECEIVE, &from, &error);
-        if (!error && from != V_NIL && !ready)
+    Channel *ready = wait_ready(ps, vm, endpoints, any ? BY_RECEIVE_ANY : BY_RECEIVE, NULL, &from, &error);
+    if (!ready) {
+        pthread_mutex_unlock(&ps->lock);
+        if (!error)
             error = "channel closed";
-        if (!error && any && !is_pair(endpoints))
-            error = "channel.receive-any: no channels";
-        if (error) {
-            pthread_mutex_unlock(&ps->lock);
-            break;
-        }
-        if (ready && ready->count) {
-            Fragment *f = dequeue(ready);
-            pthread_mutex_unlock(&ps->lock);
-            got = fragment_in(vm, f);
-            fragment_free(f);
-            break;
-        }
-        if (ready) {
-            channel_free(ps, ready);
-            pthread_mutex_unlock(&ps->lock);
-            got = ps->end;
-            break;
-        }
-        waiting(ps, endpoints, any, true);
-        wait_turn_until(ps, vm, NULL);
-        waiting(ps, endpoints, any, false);
+    } else if (ready->count) {
+        Fragment *f = dequeue(ready);
+        pthread_mutex_unlock(&ps->lock);
+        got = fragment_in(vm, f);
+        fragment_free(f);
+    } else {
+        channel_free(ps, ready);
+        pthread_mutex_unlock(&ps->lock);
+        got = ps->end;
     }
     V result = got;
     if (error) {
@@ -1220,11 +1242,8 @@ static V send(VM *vm, Isolates *ps, V sender, V v)
         return raise_copy(vm, error, offender);
     pthread_mutex_lock(&ps->lock);
     for (;;) {
-        const char *why = stopped(vm, ps);
-        if (why) {
-            fragment_free(f);
-            return sj_raise(vm, why);
-        }
+        if ((error = stopped(vm)))
+            break;
         Channel *c = channel_at(ps, index, generation);
         if (!c || c->closed) {
             error = "channel closed";
@@ -1329,37 +1348,6 @@ static V share(VM *vm, V v)
     }
     fragment_free(f);
     return root == V_CLEARED ? sj_raise(vm, "out of memory") : root;
-}
-
-/* (channel.wait-any Rs Ms): the first of the receive endpoints Rs that a receive would not wait
-   on, as it has a message or is closed, after at most Ms milliseconds, or () if none is by then.
-   It receives nothing. */
-static V wait_any(VM *vm, Isolates *ps, V endpoints, V ms)
-{
-    if (!is_fix(ms) || fixval(ms) < 0 || fixval(ms) > 86400000)
-        return sj_raise_value(vm, "channel.wait-any: ~S is not a number of milliseconds up to a day", ms);
-    struct timespec until = after_ms(fixval(ms));
-    const char *error = NULL;
-    V found = V_NIL;
-    pthread_mutex_lock(&ps->lock);
-    for (bool late = false;; late = true) {
-        const char *why = stopped(vm, ps);
-        if (why)
-            return sj_raise(vm, why);
-        first_ready(ps, vm, endpoints, BY_WAIT_ANY, &found, &error);
-        if (found != V_NIL || late || fixval(ms) == 0)
-            break;
-        waiting(ps, endpoints, true, true);
-        int waited = 0;
-        const char *later = NULL;
-        V seen = V_NIL;
-        while (waited == 0 && !vm->isolate->kill_pending && vm->interrupted != INTERRUPT &&
-               (first_ready(ps, vm, endpoints, BY_WAIT_ANY, &seen, &later), seen == V_NIL))
-            waited = wait_turn_until(ps, vm, &until);
-        waiting(ps, endpoints, true, false);
-    }
-    pthread_mutex_unlock(&ps->lock);
-    return error ? sj_raise_value(vm, error, found) : found;
 }
 
 /* With the lock held: marks an isolate killed, but not the builder or one that has ended, and wakes

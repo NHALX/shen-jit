@@ -145,6 +145,16 @@
   0 -> true
   K -> (and (= (pt.ask pt.reply K) K) (pt.in-turn (- K 1))))
 
+(define pt.send-full
+  Out -> (let R (channel.new 1)
+              S (channel.sender R)
+              _ (channel.send S first)
+              _ (channel.send Out ready)
+           (channel.send S second)))
+
+(define pt.wait-empty
+  Out -> (do (channel.send Out ready) (channel.wait-any [] 86400000)))
+
 (define pt.wait-long
   Out -> (do (channel.send Out ready) (channel.wait-any [(channel.new 1)] 86400000)))
 
@@ -390,6 +400,20 @@
        _ (channel.send (channel.sender R2) x)
     [Message (channel.receive R2)]))
 
+(pt.check "only wait-any accepts an empty list" [[timeout] [timeout] "channel.receive-any: no channels"]
+  [(channel.wait-any [] 0) (channel.wait-any [] 1) (pt.message (freeze (channel.receive-any [])))])
+
+(pt.check "a closed channel stays ready through polls and slot reuse" [true true [closed] true x]
+  (let R (channel.new 1)
+       _ (channel.close (channel.sender R))
+       First (pt.ready (channel.wait-any [R R] 0))
+       Second (pt.ready (channel.wait-any [R] 100))
+       End (channel.next R)
+       New (channel.new 1)
+       _ (channel.send (channel.sender New) x)
+       Stale (pt.ready (channel.wait-any [R New] 0))
+    [(shen-jit.same? R First) (shen-jit.same? R Second) End (shen-jit.same? R Stale) (channel.receive New)]))
+
 (pt.check "wait-any gives [timeout] once its time has passed" [timeout] (channel.wait-any [(channel.new 1)] 10))
 
 (pt.check "wait-any gives the first that has a message or is closed, and receives nothing" [true true x]
@@ -448,6 +472,10 @@
        M (isolate.monitor P)
        _ (isolate.kill P)
     (pt.third (channel.receive M))))
+
+(pt.check "kill reaches a sender on a full channel" killed (pt.kill-when-ready pt.send-full))
+
+(pt.check "kill reaches wait-any with no endpoints" killed (pt.kill-when-ready pt.wait-empty))
 
 (pt.check "kill wakes an isolate in wait-any" killed (pt.kill-when-ready pt.wait-long))
 

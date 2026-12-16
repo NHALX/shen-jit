@@ -941,3 +941,31 @@ space idle. Kept the spare on macOS only.
 
 The nested C call test checks the worker's stack reservation and unused
 pages on Windows before recursing until Shen catches stack overflow.
+
+## One wait loop for channels (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the version just after sharing image traversal and page operations.
+A receive and a timed wait now use the same loop under the isolates' lock.
+Cancellation leaves the lock with the caller, so a cancelled send takes the
+usual error path. A timed wait keeps one deadline across wakeups and checks
+cancellation and readiness once more at expiry. A poll needs no clock read.
+
+Over 24 alternating rounds, 250,000 zero-time polls on an empty channel
+took 44% less time and 150,000 polls with the fourth endpoint ready took
+30% less. These are tight loops. Capacity-one handoffs and four producers
+sharing a channel both changed by +0.1%. A stream of 100,000 messages
+through a channel of 64 changed by +1.0%, within noise.
+
+- Keep the receiver's root scope and inline the shared loop into the two
+  callers. With a smaller root scope and a separate call, two threads sending
+  and receiving 220,000 integers with `receive-any` took 3.0% longer with
+  one endpoint and 3.7% longer with four. With the retained version the
+  differences were −0.5% and +0.1% over the same 28 rotating rounds.
+  Inlining alone did not recover throughput. The stripped executable
+  stayed the same size.
+- Keep registration on each selected channel. Tried marking the isolate
+  instead, and signalling on every empty-to-nonempty transition without
+  a mark. With 10,000 sends to unrelated channels while the builder waited
+  for one other channel and then a monitor, the builder entered a condition
+  wait 175–202 times across the two alternatives, against twice with
+  per-channel marks. Neither gave a consistent throughput gain.

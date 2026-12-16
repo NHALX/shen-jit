@@ -426,6 +426,20 @@ Lowering rules, the collector and the kernel port have their own sections.
   stack; boolean results, raises and two slow paths share their emitters. Smaller code, no change in time: the bench
   suite read 1.00.
 
+- **No fall-through after `simple-error`** (2026-12-16, Apple M3 Max, macOS arm64, against the build
+  after the lowerer stopped emitting jumps from raising arms). Of 6,587 raises in 3,088 typed definitions,
+  5,872 immediately preceded a label with a branch into it. Merging the state after the raise lost a cached
+  slot at 1,055 labels and weakened 1,233 length facts. Ignoring that edge saved one load in `buffer.u16-be`
+  and three in `buffer-loop.marked`. Sharing the rule with liveness changed no fusion counts. Kept it so the
+  two walks agree. Most of the saving came from going straight to unwind after calling C, skipping the
+  result check, store and return to the body. Local jumps to quiet handlers stay as they were.
+  Across 30 interleaved rounds the label change alone saved 0.05% of native bytes. Removing the return
+  with or without the liveness change saved 4.19% and cut JIT time 2.6%. Checking the primitive first
+  in the shared rule brought the cost on 1,564 stage 0 definitions down to 0.44% (about 0.08 ms), with
+  typed compilation still 2.2% faster in that comparison. Across 48 rounds with 12 code placements,
+  compiling fresh copies of `buffer.offset` took 3.7% less time and `buffer-loop.marked` ran 0.85% faster.
+  Handled bounds errors were level. No general speedup.
+
 ## Compile time and code memory
 
 **One description per opcode** (2026-12-16, macOS arm64, against `af39109d`).

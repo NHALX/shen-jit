@@ -3859,6 +3859,12 @@ static bool writes_slot(const uint32_t *p, uint32_t s)
     return op_info[p[0]].roles[0] == 'd' && p[1] == s;
 }
 
+/* OP_PRIM normally continues, but simple-error always transfers to a handler or unwinds. */
+static bool falls_through(const uint32_t *p)
+{
+    return p[0] == OP_PRIM ? p[2] != P_SIMPLE_ERROR : op_info[p[0]].flow & FLOW_NEXT;
+}
+
 /* Whether slot s is written before it is read on every path from the two
    successors of a jump-if-false, or from after alone when target is NONE.
    It visits each instruction once, so the walk ends, also round a loop. */
@@ -3885,7 +3891,7 @@ static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
             dead = false;
         else if (!writes_slot(p, s)) {
             const OpInfo *info = &op_info[p[0]];
-            if (info->flow & FLOW_NEXT)
+            if (falls_through(p))
                 todo[ntodo++] = i + insn_length(p);
             if (info->flow & FLOW_JUMP)
                 todo[ntodo++] = label_pos[p[info->fixed]];
@@ -4085,7 +4091,8 @@ static void emit_slow_paths(Emit *e)
                     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
                     sljit_emit_op1(c, SLJIT_MOV, R1, IMM(p[2]));
                     call_c_raising(e, s, SLJIT_ARGS2(W, P, W), (void *)h_prim);
-                    if (p[0] != OP_PRIM) { /* a float register's: it only comes here to raise */
+                    /* Raw float operations only come here to raise. */
+                    if (p[0] != OP_PRIM || !falls_through(p)) {
                         to_unwind(e, sljit_emit_jump(c, SLJIT_JUMP));
                         break;
                     }
@@ -4662,7 +4669,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             e.pairs &= ~(UINT64_C(1) << p[1]);
             e.lengths[p[1]] = 0;
         }
-        falls = op_info[p[0]].flow & FLOW_NEXT;
+        falls = falls_through(p);
         /* A restart after a collection runs the instruction again from the
            state before it; going back after a slow path continues from the
            state after it. Other slow paths raise, or come before a call. */

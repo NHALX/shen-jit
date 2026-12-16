@@ -417,6 +417,10 @@ so the loop cannot cache memory addresses.
 - **A result read only from CACHE is not stored,** when nothing between it and its one reader could collect.
   Liveness walks share a work stack and an array of visited marks for one compilation, clearing the marks
   before each walk. If either buffer could not be allocated, the store is kept.
+- **`simple-error` has no normal successor.** At a label just after it, only branches into the label
+  contribute facts about cached slots, pairs and vector lengths. The liveness walk reads the message
+  operand and stops on that path. A local quiet handler still gets a direct jump. When the JIT calls
+  C to raise, it jumps straight to the unwinder afterwards.
 - **Tests branch directly.** A Boolean primitive followed by a jump on its result branches on the comparison and stores
   nothing, and after a `cons?` that falls through, `hd` and `tl` of that slot need no test, until a call, a jump, a
   loop's head or a write to the slot, register code between them included. So, after a struct's reader has found

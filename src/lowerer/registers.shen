@@ -955,10 +955,11 @@
 (define branch-of?
   Env Kind X -> (or (raises? X) (= Kind (kind Env X))))
 
-\\ A branch computed into R, or, one that raises, only run.
+\\ into-if releases both register banks around each branch, so a branch that raises can
+\\ go straight to expr for effect. Only a returning branch has to write R.
 (define branch-into
-  B Kind Env X R Top -> (shen-jit.lower.effect B Env X Top) where (raises? X)
-  B Kind Env X R Top -> (into-h B Env Kind X R Top))
+  B Env Kind X R Top -> (expr B Env X effect Top) where (raises? X)
+  B Env Kind X R Top -> (into-h B Env Kind X R Top))
 
 \\ What a word operation (lib/word.shen) gives: a 64-bit word, bits, from words, a fixnum or bytes
 \\ as each takes them; a fixnum or a float from a word; or, for a comparison or anything else, slot.
@@ -1712,13 +1713,13 @@
   -> (let Else (new-label B)
           End (new-label B)
           Tested (released B (freeze (test B Env C Else Top)))
-          Then (released B (freeze (branch-into B Kind Env X R Top)))
+          Then (released B (freeze (branch-into B Env Kind X R Top)))
           Jump (emit B [jump End])
           Label (emit B [label Else])
           Freed (if (= Dead none) [] (last-register B Env Dead))
           EnvY (if (and (cons? Freed) (= (hd Freed) 14)) (forget Env (hd (tl Freed))) Env)
           Other (released B (freeze (do (if (cons? Freed) (address-> B (hd Freed) (hd (tl Freed))) skip)
-                                        (branch-into B Kind EnvY Y R Top))))
+                                        (branch-into B EnvY Kind Y R Top))))
        (emit B [label End])))
 
 \\ [Field R] when X is in register R, the last of its kind taken: field 14 counts the word registers,

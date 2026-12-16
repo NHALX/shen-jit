@@ -2,6 +2,26 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Release raising branches once (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared three changes to the direct branch emitter below. Each used the release scope already in
+`into-if` and called `expr` for effect on a raising arm. This saved 987 temporary closures in typed
+tests, buffer loops and library loads. All three made the same bytecode as before for 3,016 typed
+definitions and took the same retries in the pressure tests.
+
+Moving the test to the start of `into-h` saved two lines but made `raises?` visit 241,682 nodes
+instead of 163,722. A sequence of 32 bindings took 432 visits instead of eight. This version also
+changed an exit of a frozen expression outside the intended branch path, dropping a conversion
+and move after an error. Inlining the test in both arms added a line and duplicated the decision.
+It lowered a batch of six check-heavy and nested cases 1.72% faster than the baseline over 24
+balanced rounds, but the paired difference from keeping the helper was inconclusive.
+
+Kept `branch-into` with its arguments in the order of `into-h`. The lowerer lost three instructions
+and stayed the same length in source. Lowering twelve inputs together allocated about 505 fewer
+bytes in 1.77 MB. Paired median batch time moved −0.71% over 24 rounds, and nine buffer loops
+together moved −0.04% over 32 pairs with different amounts of code compiled first. Both intervals
+included zero.
+
 ## Write branch results directly (2026-12-16, Apple M3 Max, macOS arm64)
 
 Compared with the separate register traversals after the experiment below, the returning arm of

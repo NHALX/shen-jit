@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.21] - 2026-12-17
+
 ### Changed
 
 - Image format 8 uses shorter encodings for `float-load` and `float-store`.
@@ -1175,7 +1177,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - Initial release
 
-[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.20...HEAD
+[Unreleased]: https://github.com/tizoc/shen-jit/compare/v0.21...HEAD
+[0.21]: https://github.com/tizoc/shen-jit/compare/v0.20...v0.21
 [0.20]: https://github.com/tizoc/shen-jit/compare/v0.19...v0.20
 [0.19]: https://github.com/tizoc/shen-jit/compare/v0.18...v0.19
 [0.18]: https://github.com/tizoc/shen-jit/compare/v0.17...v0.18

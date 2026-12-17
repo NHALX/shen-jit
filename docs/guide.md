@@ -12,6 +12,9 @@ shen-jit eval -e '(map (+ 1) [1 2 3])'
 
 The result is `[2 3 4]`.
 
+In the [illustrated architecture guide](architecture.html), follow a list function from
+Shen through KLambda and bytecode to the machine instructions that run its loop.
+
 ## Getting started
 
 - [Installation and first steps](getting-started.md) — Install a release, build from source and try the REPL.

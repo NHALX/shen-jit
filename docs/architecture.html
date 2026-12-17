@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Shen/JIT turns Shen into native code</title>
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f2ec,#1a1c1f);--desk:light-dark(#cbc6b8,#0d0e10);--gut:clamp(16px,4vw,56px);--panel:light-dark(#fffdf8,#212428);
+  --ink:light-dark(#212529,#e9e7e2);--mute:light-dark(#585e66,#a7aaae);
+  --acc:light-dark(#e0961f,#f0b04f);--acctext:light-dark(#8f5a06,#f3bd66);
+  --tint:light-dark(#fbebcc,#3b3120);--rule:light-dark(#212529,#666a70);
+  --mono:ui-monospace,Menlo,Consolas,monospace;--sans:system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--desk);color:var(--ink);font:16.5px/1.6 var(--sans);overflow-x:clip}
+.sheet{max-width:1240px;margin:0 auto;background:var(--bg);position:relative}
+@media(min-width:1300px){body{padding:40px 24px 64px}.sheet{border:1.5px solid var(--rule);box-shadow:8px 8px 0 var(--rule);padding-inline:26px}
+.sheet::before,.sheet::after{content:"";position:absolute;top:0;bottom:0;width:26px;background:radial-gradient(circle at 13px 14px,var(--desk) 0 5px,transparent 5.5px) 0 0/26px 28px,var(--tint)}
+.sheet::before{left:0;border-right:1.5px dashed var(--rule)}.sheet::after{right:0;border-left:1.5px dashed var(--rule)}}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(var(--gut),env(safe-area-inset-left,0px));padding-right:max(var(--gut),env(safe-area-inset-right,0px));border-top:2px solid var(--rule)}
+.in{max-width:1160px;margin:0 auto}
+.prose{max-width:70ch}
+h1,h2,h3{font-family:var(--mono);font-weight:600;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(32px,5.2vw,52px);letter-spacing:-.02em}
+h2{font-size:clamp(26px,3.4vw,36px);letter-spacing:-.01em}
+h3{font-size:19px;margin-top:1.6em}
+p{margin:0 0 1em}
+a{color:inherit;text-decoration-color:var(--acc);text-decoration-thickness:2px;text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.9em;overflow-wrap:anywhere;background:var(--tint);padding:0 .25em}
+pre{font:14px/1.55 var(--mono);background:var(--panel);border:1.5px solid var(--rule);box-shadow:4px 4px 0 var(--rule);padding:14px 16px;margin:0;overflow-x:auto}
+pre code{background:none;padding:0;font-size:inherit;overflow-wrap:normal}
+.c{color:var(--mute)}
+.k{color:var(--acctext);font-weight:600}
+.scroll{overflow-x:auto}
+svg{display:block;max-width:100%;height:auto;font-family:var(--mono)}
+figure{margin:0}
+figcaption{font-size:14px;color:var(--mute);margin-top:12px;max-width:80ch}
+
+/* hero */
+header.band{border-top:0;position:relative}
+.logo{text-decoration:none;font:600 22px/1 var(--mono);margin-bottom:28px;display:inline-block}
+.logo b{color:var(--acc);font-weight:600}
+.lead{font-size:clamp(17px,1.6vw,19px);max-width:62ch}
+.hero{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(24px,3vw,40px)}
+.hero h1{max-width:24ch}
+.introcols{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:clamp(20px,4vw,56px);align-items:start}
+.introcols .facts{margin-top:4px}
+@media(max-width:860px){.introcols{grid-template-columns:minmax(0,1fr)}}
+.facts{list-style:none;padding:0;margin:24px 0 0;display:grid;gap:10px}
+.facts li{border-left:4px solid var(--acc);padding:2px 0 2px 12px}
+.facts b{font-family:var(--mono)}
+.map{background:var(--panel);border:1.5px solid var(--rule);box-shadow:6px 6px 0 var(--rule);padding:10px}
+.map .scroll svg{min-width:560px}
+.bx{fill:var(--panel);stroke:currentColor;stroke-width:1.5}
+a:hover .bx,a:focus .bx{fill:var(--tint)}
+a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}svg a:focus-visible{outline:none}svg a:focus-visible .bx{stroke:var(--acc);stroke-width:3}
+.t{font-size:13.5px;font-weight:600;fill:currentColor;text-anchor:middle}
+.s{font-size:11px;fill:var(--mute);text-anchor:middle}
+.lb{font-size:11px;fill:currentColor}
+.fr{fill:none;stroke:currentColor;stroke-width:1;stroke-dasharray:5 4}
+.fl{font-size:11.5px;fill:var(--acctext);font-weight:600}
+.ar{stroke:currentColor;stroke-width:1.5;fill:none}
+.hot .bx{fill:var(--tint)}
+
+/* nav */
+nav.toc{position:relative;z-index:5;background:var(--ink);color:var(--bg);display:flex;gap:4px;padding:6px calc(var(--gut) - 10px)}
+nav.toc a{flex:none;font:600 14px/1 var(--mono);color:inherit;text-decoration:none;padding:13px 10px;min-height:44px;display:flex;align-items:center}
+nav.toc a:hover,nav.toc a:focus-visible{background:var(--acc);color:#1a1c1f;outline:none}
+@media(min-width:900px){nav.toc{position:sticky;top:0}}
+@media(max-width:899px){nav.toc::after{content:"→";flex:none;position:sticky;right:0;display:flex;align-items:center;padding:0 6px 0 18px;font:600 16px var(--mono);background:linear-gradient(to right,transparent,var(--ink) 40%)}}
+.hint{display:none;font:13px/1.4 var(--mono);color:var(--mute);margin:8px 0 0}
+@media(max-width:700px){.hint{display:block}}
+.asm{font-size:13.5px}
+.asm .o{color:var(--mute)}
+.try{margin-top:28px}
+
+/* journey */
+.step{display:grid;grid-template-columns:150px minmax(0,1fr);gap:20px;padding:22px 0;border-top:1.5px dashed var(--rule)}
+.step:first-of-type{border-top:0}
+.tag{font:600 15px/1.3 var(--mono)}
+.tag span{display:block;font:400 13px/1.4 var(--sans);color:var(--mute);margin-top:4px}
+@media(max-width:640px){.step{grid-template-columns:minmax(0,1fr);gap:8px}}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}
+.code-first{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.copy{display:flex;justify-content:flex-end;margin-bottom:6px}
+button{font:600 13px/1 var(--mono);color:var(--ink);background:var(--panel);border:1.5px solid var(--rule);padding:0 14px;min-height:36px;cursor:pointer}
+button:hover{background:var(--tint)}button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+ul.pts{padding-left:1.1em;margin:0}ul.pts li{margin-bottom:.55em}
+ul.pts li::marker{color:var(--acc)}
+
+/* flows */
+.flow{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 26px;list-style:none;padding:0}
+.flow li{flex:1 1 150px;background:var(--panel);border:1.5px solid var(--rule);padding:12px 14px;position:relative}
+.flow li b{display:block;font:600 15px/1.25 var(--mono);margin-bottom:4px}
+.flow li span{font-size:14.5px;color:var(--mute)}
+.flow.big li{flex-basis:240px}
+.flow li.acc{background:var(--tint);border-color:var(--acc)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:28px}
+.box{background:var(--panel);border:1.5px solid var(--rule);box-shadow:4px 4px 0 var(--rule);padding:18px 20px}
+.box h3{margin-top:0}
+
+/* tables */
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--panel)}
+th,td{overflow-wrap:anywhere;text-align:left;vertical-align:top;padding:8px 12px;border:1px solid var(--rule)}
+th{font:600 14px var(--mono);background:var(--tint)}
+td:first-child{font-family:var(--mono)}
+.bits td:first-child{color:var(--acctext);font-weight:600}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-family:var(--sans);color:var(--mute)}.stack td:empty{display:none}}
+.num{font:600 clamp(28px,3vw,38px)/1 var(--mono);color:var(--acctext);display:block;margin-bottom:6px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:0;border:1.5px solid var(--rule);margin:22px 0}
+.figs div{padding:16px 18px;border-right:1.5px solid var(--rule);background:var(--panel)}
+.figs div:last-child{border-right:0}
+@media(max-width:700px){.figs div{border-right:0;border-bottom:1.5px solid var(--rule)}.figs div:last-child{border-bottom:0}}
+.diag{background:var(--panel);border:1.5px solid var(--rule);padding:12px;margin:22px 0}
+.diag svg{min-width:560px}
+footer.band{font-size:14px;color:var(--mute)}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="sheet">
+
+<header class="band" id="start">
+<div class="in hero">
+  <div class="intro">
+    <a class="logo" href="index.html" aria-label="Shen/JIT guide home">[shen<b>/</b>jit]</a>
+    <h1>How Shen/JIT turns Shen into native code</h1>
+    <div class="introcols"><p class="lead">Shen/JIT is an implementation of Shen with its own runtime, written in C. Every definition takes the same road: the kernel, Shen's own implementation written in Shen, turns it into KLambda, a small Lisp; a lowerer written in Shen turns KLambda into register bytecode; and a baseline JIT compiles that bytecode to machine code the first time the function is called.</p>
+    <ul class="facts">
+      <li><b>No interpreter.</b> Every function is compiled, whole, at its first call.</li>
+      <li><b>The lowerer is Shen.</b> The runtime receives symbolic instructions. C packs them into bytecode and compiles them to machine code.</li>
+      <li><b>Starts from an image.</b> Loading the kernel happened at build time and was saved in the executable.</li>
+    </ul></div>
+  </div>
+  <figure class="map">
+    <div class="scroll">
+    <svg viewBox="0 0 800 452" role="img" aria-label="Architecture map: Shen source is read by the kernel, which emits KLambda; the lowerer turns it into a code object; the loader installs it in the program space; on the first call the JIT emits native code, which runs on a VM's guest stack and allocates in its heap. A heap image boots the system.">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <text class="fl" x="20" y="26">Shen code, running as guest code</text>
+      <a href="#journey"><rect class="bx" x="20" y="40" width="140" height="56"/><text class="t" x="90" y="64">Shen source</text><text class="s" x="90" y="82">.shen files, REPL</text></a>
+      <a href="#journey"><rect class="bx" x="227" y="40" width="140" height="56"/><text class="t" x="297" y="64">Kernel</text><text class="s" x="297" y="82">macros, types</text></a>
+      <a href="#journey"><rect class="bx" x="433" y="40" width="140" height="56"/><text class="t" x="503" y="64">KLambda</text><text class="s" x="503" y="82">plain lists</text></a>
+      <a href="#lowerer"><g class="hot"><rect class="bx" x="640" y="40" width="140" height="56"/></g><text class="t" x="710" y="64">Lowerer</text><text class="s" x="710" y="82">written in Shen</text></a>
+      <line class="ar" x1="160" y1="68" x2="225" y2="68" marker-end="url(#ar)"/><text class="lb" x="193" y="60" text-anchor="middle">reads</text>
+      <line class="ar" x1="367" y1="68" x2="431" y2="68" marker-end="url(#ar)"/><text class="lb" x="400" y="60" text-anchor="middle">emits</text>
+      <line class="ar" x1="573" y1="68" x2="638" y2="68" marker-end="url(#ar)"/><text class="lb" x="606" y="60" text-anchor="middle">input</text>
+
+      <rect class="fr" x="8" y="124" width="784" height="108"/>
+      <text class="fl" x="20" y="144">Program: shared by every isolate</text>
+      <line class="ar" x1="710" y1="96" x2="710" y2="158" marker-end="url(#ar)"/><text class="lb" x="718" y="118">code object</text>
+      <a href="#lowerer"><rect class="bx" x="640" y="160" width="140" height="56"/><text class="t" x="710" y="184">Loader</text><text class="s" x="710" y="202">checks, packs</text></a>
+      <a href="#memory"><rect class="bx" x="433" y="160" width="140" height="56"/><text class="t" x="503" y="184">Program space</text><text class="s" x="503" y="202">never copied</text></a>
+      <a href="#jit"><g class="hot"><rect class="bx" x="227" y="160" width="140" height="56"/></g><text class="t" x="297" y="184">JIT</text><text class="s" x="297" y="202">SLJIT, per function</text></a>
+      <a href="#calls"><rect class="bx" x="20" y="160" width="140" height="56"/><text class="t" x="90" y="184">Native code</text><text class="s" x="90" y="202">no C stack frames</text></a>
+      <line class="ar" x1="640" y1="188" x2="575" y2="188" marker-end="url(#ar)"/><text class="lb" x="607" y="180" text-anchor="middle">install</text>
+      <line class="ar" x1="433" y1="188" x2="369" y2="188" marker-end="url(#ar)"/><text class="lb" x="400" y="180" text-anchor="middle">1st call</text>
+      <line class="ar" x1="227" y1="188" x2="162" y2="188" marker-end="url(#ar)"/><text class="lb" x="194" y="180" text-anchor="middle">emits</text>
+
+      <line class="ar" x1="90" y1="216" x2="90" y2="296" marker-end="url(#ar)"/><text class="lb" x="98" y="252">runs on</text>
+      <line class="ar" x1="150" y1="216" x2="262" y2="296" marker-end="url(#ar)"/><text class="lb" x="214" y="252">allocates</text>
+      <rect class="fr" x="8" y="262" width="582" height="108"/>
+      <text class="fl" x="580" y="282" text-anchor="end">VM: one per isolate</text>
+      <a href="#calls"><rect class="bx" x="20" y="298" width="140" height="56"/><text class="t" x="90" y="322">Guest stack</text><text class="s" x="90" y="340">frames, windows</text></a>
+      <a href="#memory"><rect class="bx" x="227" y="298" width="140" height="56"/><text class="t" x="297" y="322">Heap</text><text class="s" x="297" y="340">copying GC</text></a>
+      <a href="#errors"><rect class="bx" x="433" y="298" width="140" height="56"/><text class="t" x="503" y="322">Handlers</text><text class="s" x="503" y="340">and global slots</text></a>
+      <a href="#isolates"><rect class="bx" x="652" y="310" width="140" height="56" opacity=".55"/><rect class="bx" x="646" y="304" width="140" height="56" opacity=".8"/><rect class="bx" x="640" y="298" width="140" height="56"/><text class="t" x="710" y="322">Isolates</text><text class="s" x="710" y="340">more VMs</text></a>
+      <line class="ar" x1="592" y1="326" x2="638" y2="326" marker-start="url(#ar)" marker-end="url(#ar)"/><text class="lb" x="615" y="318" text-anchor="middle">msgs</text>
+
+      <a href="#build"><rect class="bx" x="20" y="392" width="553" height="48"/><text class="t" x="296" y="413">Heap image</text><text class="s" x="296" y="430">program space and heap, saved at build time</text></a>
+      <line class="ar" x1="330" y1="392" x2="330" y2="356" marker-end="url(#ar)"/><text class="lb" x="338" y="380">boots</text>
+      <a href="#ffi"><rect class="bx" x="640" y="392" width="140" height="48"/><text class="t" x="710" y="413">C libraries</text><text class="s" x="710" y="430">one foreign stub</text></a>
+    </svg>
+    </div>
+    <p class="hint">Scroll sideways to see the whole diagram →</p>
+    <figcaption>Click a box to jump to its part of this guide. The top row is ordinary Shen code, called guest code here, that Shen/JIT compiles and runs like any program, the lowerer included. The dashed frames are the two halves of the runtime: the Program, shared, and a VM for each isolate, a thread with a heap of its own.</figcaption>
+  </figure>
+</div>
+</header>
+
+<nav class="toc scroll" aria-label="Sections">
+  <a href="#journey">Journey</a><a href="#build">Build</a><a href="#lowerer">Lowerer</a><a href="#names">Names</a><a href="#calls">Calls</a><a href="#jit">JIT</a><a href="#errors">Errors</a><a href="#values">Values</a><a href="#memory">Memory</a><a href="#isolates">Isolates</a><a href="#ffi">C</a><a href="#files">Files</a><a href="#choices">Choices</a>
+</nav>
+
+<main>
+<section class="band" id="journey">
+<div class="in">
+  <h2>One definition, four forms</h2>
+  <p class="prose">Follow <code>len</code> from Shen to machine code. The KLambda and symbolic bytecode below are reformatted from <code>ps</code> and <code>shen-jit.code</code> on Shen/JIT 0.21. The assembly shows the hot loop and return from one macOS arm64 run.</p>
+
+  <div class="step">
+    <div class="tag">Shen<span>What you write</span></div>
+    <div>
+      <div class="copy"><button type="button" data-copy="c1">Copy</button></div>
+      <pre id="c1"><code>(define len
+  [] Acc -> Acc
+  [_ | Xs] Acc -> (len Xs (+ Acc 1)))</code></pre>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="tag">KLambda<span>The kernel, itself Shen code, compiles patterns into tests</span></div>
+    <div>
+      <pre><code>(defun len (V1218 V1219)
+  (cond ((= () V1218) V1219)
+        ((cons? V1218) (len (tl V1218) (+ V1219 1)))
+        (true (shen.f-error len))))</code></pre>
+      <p style="margin-top:14px" class="prose">KLambda is a small Lisp: 39 primitives and a handful of special forms. Everything above it (the reader, macros, pattern matching, the type checker, Prolog) is kernel code that Shen/JIT runs like any other program.</p>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="tag">Bytecode<span>The lowerer resolves names to frame slots and makes control flow explicit</span></div>
+    <div class="two code-first">
+      <pre><code><span class="c">;; code len, arity 2, frame 5 slots
+;; constants: 0 = [], 1 = 1, 2 = len
+;; destination first; bare numbers
+;; are slots, [const K] constants</span>
+[prim 4 = [const 0] 2]   <span class="c">; s4 := (s2 = [])</span>
+[jump-if-false 4 0]
+[return 3]              <span class="c">; empty: Acc</span>
+[label 0]
+[prim 4 cons? 2]
+[jump-if-false 4 1]
+[prim 2 tl 2]           <span class="c">; Xs over s2</span>
+[prim 3 + 3 [const 1]]  <span class="c">; Acc+1 over s3</span>
+<span class="k">[tail-call 0 len 2]</span>     <span class="c">; window 0</span>
+[label 1]
+[const 2 2]             <span class="c">; s2 := len</span>
+[tail-call-sealed 0 shen.f-error 1]</code></pre>
+      <ul class="pts">
+        <li>Slot 2 holds the list and slot 3 the accumulator. Parameters start at 2 because slot 0 is the return address and slot 1 the running procedure.</li>
+        <li>A call names its window and ends with its argument count. This tail call uses window 0, the current frame itself: the new arguments were computed straight into slots 2 and 3, so nothing is copied before the jump.</li>
+        <li>The call to <code>len</code> is open: by its meaning it goes through <code>len</code>'s function cell, the slot holding the name's current definition, so a later <code>define</code> replaces it. The machine code below keeps that meaning without looking the cell up on every turn. The kernel's <code>shen.f-error</code> is sealed: its target was fixed at install (see the lowerer).</li>
+        <li>The loader checks every operand, encodes each instruction as 32-bit words, and stores each word as a variable-length integer; nearly every word fits in one byte.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="step">
+    <div class="tag">Native code<span>Compiled by the JIT on the first call: arm64, macOS</span></div>
+    <div class="two code-first">
+      <pre class="asm"><code><span class="c">; entry</span>
+<span class="o">+000</span> cmp   x2, #2          <span class="c">; given 2 arguments?</span>
+<span class="o">+004</span> b.ne  arity_stub
+<span class="o">+008</span> ldr   x23, [x19, #16] <span class="c">; slot 2, the list</span>
+<span class="o">+00c</span> ldr   x24, [x19, #24] <span class="c">; slot 3, Acc</span>
+<span class="o">+010</span> mov   x25, #2         <span class="c">; slot 4</span>
+<span class="o">+014</span> nop   <span class="c">; five of them: align the loop</span>
+<span class="c">; loop</span>
+<span class="o">+028</span> cmp   x23, #2         <span class="c">; list = []?</span>
+<span class="o">+02c</span> b.eq  +0d4            <span class="c">; out-of-line return</span>
+<span class="o">+030</span> sub   x1, x23, #3     <span class="c">; cons?: pair tag 011</span>
+<span class="o">+034</span> tst   x1, #7
+<span class="o">+038</span> b.ne  +098            <span class="c">; no clause: f-error</span>
+<span class="o">+03c</span> ldur  x23, [x23, #5]  <span class="c">; tl, with no test</span>
+<span class="o">+040</span> mov   x0, x24
+<span class="o">+044</span> tst   x0, #3          <span class="c">; Acc a fixnum?</span>
+<span class="o">+048</span> b.ne  +0e0            <span class="c">; other numbers</span>
+<span class="o">+04c</span> adds  x0, x0, #4      <span class="c">; + 1, tagged</span>
+<span class="o">+050</span> b.vs  +0e0            <span class="c">; overflow</span>
+<span class="o">+054</span> mov   x24, x0
+<span class="o">+058</span> <span class="k">b     +028</span>            <span class="c">; self tail call</span>
+<span class="c">; return, placed after the body</span>
+<span class="o">+0d4</span> mov   x0, x24         <span class="c">; result: Acc</span>
+<span class="o">+0d8</span> ldr   x10, [x19]      <span class="c">; return address</span>
+<span class="o">+0dc</span> br    x10</code></pre>
+      <ul class="pts">
+        <li>SLJIT's saved registers S0 to S6 are x19 to x25 here: x19 is the frame pointer, x20 the VM, x22 the heap pointer, and x23 to x25 hold slots 2 to 4 for the whole loop.</li>
+        <li>Until its first call, <code>len</code> enters through the shared compilation stub. In this noninteractive run the compiled function checks the argument count at <code>+000</code> and skips the stack check. Its frame is small and it makes only tail calls, so it qualifies as a leaf.</li>
+        <li>Each test branches directly, storing no Boolean. The exit, a test against a constant whose branch only returns, jumps to a return placed after the body, so a turn of the loop is 13 instructions with one taken jump, back.</li>
+        <li>After the pair test, <code>tl</code> is one load: a pair is tagged 3 and its tail is at byte 8, hence the offset 5. Fixnum 1 is 4 once tagged, so <code>+ 1</code> is one add, checked for overflow.</li>
+        <li>The open self tail call is the direct jump at <code>+058</code>. The ordinary call through <code>len</code>'s function cell sits right after it, at <code>+05c</code>; redefining <code>len</code> rewrites that one jump, so the next turn takes the call. On platforms other than arm64 and x86-64, the loop compares the cell's procedure on each turn instead.</li>
+        <li>In this 456-byte example, <code>+098</code> calls <code>shen.f-error</code>. At <code>+0e0</code> the JIT can add a float and box the result. If the box will not fit, the C primitive dispatcher handles the addition and allocation.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="try">
+    <h3>Try it</h3>
+    <p class="prose">At the REPL, inspect the two intermediate forms and run the function. The last expression gives <code>3</code>.</p>
+    <div class="copy"><button type="button" data-copy="c3">Copy</button></div>
+    <pre id="c3"><code>(define len
+  [] Acc -> Acc
+  [_ | Xs] Acc -> (len Xs (+ Acc 1)))
+(ps len)
+(shen-jit.code len)
+(len [a b c] 0)</code></pre>
+    <p class="prose" style="margin-top:1em">For the assembly above, use a noninteractive run from the repository root. The REPL enables interrupt checks that change the loop. Even in the same mode, alignment can change the padding, offsets and total size.</p>
+    <div class="copy"><button type="button" data-copy="c4">Copy</button></div>
+    <pre id="c4"><code>SHEN_JIT_PERF_MAP=1 build/shen-jit eval \
+  -e '(define len
+        [] Acc -&gt; Acc
+        [_ | Xs] Acc -&gt; (len Xs (+ Acc 1)))' \
+  -e '(len [a b c] 0)'</code></pre>
+    <p class="prose" style="margin-top:1em">The map at <code>/tmp/perf-PID.map</code> lists each compiled function’s address and byte count in hexadecimal. To disassemble <code>len</code>, run under a debugger and pause after the call, before the process exits. The map identifies the range in that process. It contains no instruction bytes.</p>
+  </div>
+</div>
+</section>
+
+<section class="band" id="build">
+<div class="in">
+  <h2>Built in stages, started from an image</h2>
+  <p class="prose">Loading Shen source does more than install definitions: it sets globals, registers packages, installs macros and types, and records arities. Shen/JIT avoids replaying all that at every start by running it once, at build time, and saving the resulting heap.</p>
+  <ol class="flow big">
+    <li><b>Stage 0, under a host</b><span>A host, the previous Shen/JIT release or Shen/Scheme, which gives identical output, lowers the kernel's KLambda less the functions the port replaces, the port (Shen/JIT's own Shen code), the lowerer itself, and seven kernel extensions such as namespaces and type annotations. The output is text files of code objects, described below, in <code>build/stage0</code>. Their hashes are in <code>generated.sha256</code>; release tarballs carry them, so a C compiler alone can build.</span></li>
+    <li><b>Stage 1, the runtime alone</b><span>Installs every stage 0 definition (no guest code runs yet), sets host globals such as <code>*os*</code>, calls <code>shen.initialise</code> and the port's initialiser, then writes the image.</span></li>
+    <li class="acc"><b>One file</b><span>The image is appended to the runtime to make <code>build/shen-jit</code>. Saved executables and <code>make stlib</code> work the same way, through <code>shen-jit.save-executable</code>.</span></li>
+    <li><b>Startup</b><span>Reads the image from the end of its own file, or from <code>SHEN_JIT_IMAGE</code>: program space first, then the heap, relocating pointers. No native code is ever saved.</span></li>
+  </ol>
+  <div class="two">
+    <div>
+      <h3>What loading an image fixes up</h3>
+      <ul class="pts">
+        <li><b>Closures:</b> the native entry is only a cache, reset to the compile-on-first-call stub.</li>
+        <li><b>Foreign functions:</b> entry set to the foreign stub, C address cleared, looked up again at the first call.</li>
+        <li><b>Cells and global slots:</b> the heap refers to them by number, so nothing needs rebinding.</li>
+        <li><b>Streams:</b> standard streams are rebound to the process's handles; file streams load closed.</li>
+        <li><b>C pointers:</b> load dead, with no owner, address or length.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Closed programs</h3>
+      <p><code>build --closed</code> writes an image of only what the entry point can reach. It reads installed bytecode to follow calls, constants and what primitives look up, including names passed on as arguments, and refuses a name it cannot work out unless <code>--dispatch</code> declares it. From a release build the result runs on a smaller runtime with no bootstrap, image writer or loader of definitions; a release stores that runtime as a checked list of differences from the full one.</p>
+      <p>An image is tied by a build identifier to the exact executable that wrote it.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="lowerer">
+<div class="in">
+  <h2>The lowerer: KLambda to register bytecode</h2>
+  <p class="prose">The lowerer is about six files of Shen in <code>src/lowerer/</code>, in the namespace <code>shen-jit.lower</code>, working on plain lists. At runtime <code>eval-kl</code> is ordinary guest code: it runs the lowerer, hands the result to the <code>install</code> primitive and runs it. So the executable has no KLambda reader or compiler in C.</p>
+  <ol class="flow">
+    <li><b>Prepare</b><span>Type forms dropped, pattern chains shared, small functions inlined</span></li>
+    <li><b>Normalise</b><span>Fixed names, temporaries numbered</span></li>
+    <li><b>Tail positions</b><span>Which calls replace the frame</span></li>
+    <li><b>Closures</b><span>Captured variables made explicit</span></li>
+    <li><b>Slots &amp; windows</b><span>Each variable gets a frame slot; each call a window</span></li>
+    <li class="acc"><b>Emit</b><span>Instructions, constants, nested code</span></li>
+  </ol>
+
+  <div class="cols">
+    <div>
+      <h3 style="margin-top:0">A code object</h3>
+      <pre><code>(code Name Arity FrameSize
+      Constants Instructions
+      Codes Inline)</code></pre>
+      <p style="margin-top:14px">Constants are literal values referred to by index; <code>Codes</code> are nested <code>lambda</code> and <code>freeze</code> bodies; <code>Inline</code> is <code>(Params Body)</code> when callers may inline the definition. Each Shen closure points to its code object. Slot 1 of a running frame holds the procedure.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0">The instruction set</h3>
+      <table class="stack">
+        <thead><tr><th>Group</th><th>Instructions</th></tr></thead>
+        <tbody>
+          <tr><td>Data</td><td><code>move</code> <code>const</code> <code>capture</code> <code>closure</code></td></tr>
+          <tr><td>Work</td><td><code>prim</code>, one instruction for every primitive</td></tr>
+          <tr><td>Control</td><td><code>label</code> <code>jump</code> <code>jump-if-false</code> <code>return</code></td></tr>
+          <tr><td>Calls</td><td><code>call</code> <code>call-sealed</code> <code>call-value</code> and their three tail forms</td></tr>
+          <tr><td>Errors</td><td><code>push-handler</code> <code>pop-handler</code> <code>exception</code></td></tr>
+          <tr><td>Arity</td><td><code>entry</code> <code>jump-unless-entry</code> for lambdas given several arguments at once</td></tr>
+          <tr><td>Marks</td><td><code>inline</code>, so backtraces still name inlined bodies</td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:10px;font-size:14.5px;color:var(--mute)">Typed code and hand-written native code (<code>lib/native.shen</code>) add float, word and vector register instructions and structured loops.</p>
+    </div>
+  </div>
+
+  <h3>Sealed and open</h3>
+  <p class="prose">Stage 1 seals the kernel, port and lowerer. It leaves the seven extensions open so their tests can reload them. Use <code>--seal</code> to seal user definitions. A sealed call keeps its target in a constant slot and the lowerer may inline it. An ordinary open call reads the current binding from a function cell. An inlined open call or a direct self jump must respect that binding too. On arm64 and x86-64 the JIT patches these sites when the binding changes.</p>
+  <h3>Typed code in registers</h3>
+  <p class="prose">Under <code>(optimise +)</code>, a typechecked definition with <code>float</code>, <code>fixnum</code> or 64-bit word parameters is lowered first with those values unboxed in float and word registers and its sealed self tail calls as a loop. If that cannot work (a register value still needed after a call, a handler, too few registers) it is lowered again as usual. The JIT still checks floats read from slots. For a sealed struct reader the lowerer can also use the declared field position to emit a direct load.</p>
+  <h3>The loader</h3>
+  <p class="prose"><code>loader.c</code> checks structure: operand shapes and ranges, windows, labels and how the code ends. It trusts the lowerer for the rest, so wrong code given to the <code>install</code> primitive can crash; code written by hand goes through the stricter checker in <code>lib/native.shen</code> first, which holds the rules lowered code is tested against. The loader then packs the words, makes one shared closure for code that captures nothing, and promotes the definition into the program space.</p>
+  <p class="prose">Reinstallation always makes a fresh closure. For a simple leaf or self loop the loader can reuse the previous bytecode, constants and compiled entry. It checks the name, arity, frame size, packed instructions and identity of the constants. Nested code, captures and inline marks or guards rule out reuse. A loop must call itself by name in tail position at the same arity, keep the same inline body and make no explicit use of the procedure in slot 1.</p>
+</div>
+</section>
+
+<section class="band" id="names">
+<div class="in">
+  <h2>Names, closures and code</h2>
+  <p class="prose">Three things are easy to blur: a name, the procedure it is bound to, and the code that procedure runs. Keeping them apart is what lets Shen/JIT redefine functions while code is running, share code between isolates and reuse compiled code across calls.</p>
+  <div class="two">
+    <pre><code>symbol len          <span class="c">program space</span>
+  │ its number
+  ▼
+function cell       <span class="c">fixed array, outside the heap</span>
+  │
+  ▼
+closure             <span class="c">the procedure</span>
+  ├─ native entry ──► machine code, or a stub
+  ├─ code object
+  │    ├─ bytecode
+  │    ├─ constant slots
+  │    └─ nested code
+  └─ captured values</code></pre>
+    <div>
+      <h3 style="margin-top:0">When <code>len</code> is defined again</h3>
+      <ul class="pts">
+        <li>The function cell now points to a fresh closure. A changed body normally gets a new code object.</li>
+        <li>A running frame keeps its procedure in slot 1. Its closure still points to the old code, so the current invocation continues there.</li>
+        <li>The next open call sees the new binding. If the code changed, the JIT redirects patched self jumps and inline guards to the ordinary call through the cell.</li>
+        <li>Sealed callers that were already bound keep their constant slot and the procedure it held.</li>
+        <li>The old version stays in the program space: installed code is never freed.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="calls">
+<div class="in">
+  <h2>Frames, windows and calls</h2>
+  <p class="prose">Each isolate has one contiguous guest stack, separate from the C stack. A frame is a run of slots from the frame pointer. Calls use <b>overlapping windows</b>: the caller writes the callee's procedure and arguments into a window above every slot it still needs, and that window becomes the bottom of the callee's frame. An ordinary call copies no arguments.</p>
+  <figure class="diag">
+    <div class="scroll">
+    <svg viewBox="0 0 820 214" role="img" aria-label="A caller frame with slots 0 to 4 for return address, procedure, two arguments and a local, and a call window at offset A equal to 5 that becomes the callee's frame, slots 0 to 3, with more slots above.">
+      <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <text class="fl" x="20" y="22">caller frame, at FP</text>
+      <line class="ar" x1="20" y1="32" x2="668" y2="32"/><line class="ar" x1="20" y1="28" x2="20" y2="38"/><line class="ar" x1="668" y1="28" x2="668" y2="38"/>
+      <g>
+        <rect class="bx" x="20" y="50" width="72" height="62"/><text class="t" x="56" y="76">0</text><text class="s" x="56" y="96">return</text>
+        <rect class="bx" x="92" y="50" width="72" height="62"/><text class="t" x="128" y="76">1</text><text class="s" x="128" y="96">procedure</text>
+        <rect class="bx" x="164" y="50" width="72" height="62"/><text class="t" x="200" y="76">2</text><text class="s" x="200" y="96">arg</text>
+        <rect class="bx" x="236" y="50" width="72" height="62"/><text class="t" x="272" y="76">3</text><text class="s" x="272" y="96">arg</text>
+        <rect class="bx" x="308" y="50" width="72" height="62"/><text class="t" x="344" y="76">4</text><text class="s" x="344" y="96">local</text>
+      </g>
+      <g style="color:var(--acctext)">
+        <rect class="bx" x="380" y="50" width="72" height="62" style="fill:var(--tint)"/><text class="t" x="416" y="76">A</text><text class="s" x="416" y="96">return</text>
+        <rect class="bx" x="452" y="50" width="72" height="62" style="fill:var(--tint)"/><text class="t" x="488" y="76">A+1</text><text class="s" x="488" y="96">callee</text>
+        <rect class="bx" x="524" y="50" width="72" height="62" style="fill:var(--tint)"/><text class="t" x="560" y="76">A+2</text><text class="s" x="560" y="96">arg</text>
+        <rect class="bx" x="596" y="50" width="72" height="62" style="fill:var(--tint)"/><text class="t" x="632" y="76">A+3</text><text class="s" x="632" y="96">arg</text>
+      </g>
+      <rect class="fr" x="668" y="50" width="72" height="62"/><rect class="fr" x="740" y="50" width="72" height="62"/>
+      <text class="s" x="704" y="86">local</text><text class="s" x="776" y="86">local</text>
+      <text class="lb" x="416" y="134" text-anchor="middle">0</text><text class="lb" x="488" y="134" text-anchor="middle">1</text><text class="lb" x="560" y="134" text-anchor="middle">2</text><text class="lb" x="632" y="134" text-anchor="middle">3</text><text class="lb" x="704" y="134" text-anchor="middle">4</text><text class="lb" x="776" y="134" text-anchor="middle">5</text>
+      <line class="ar" x1="380" y1="148" x2="812" y2="148"/><line class="ar" x1="380" y1="144" x2="380" y2="154"/><line class="ar" x1="812" y1="144" x2="812" y2="154"/>
+      <text class="fl" x="380" y="172">callee frame, at FP + A</text>
+      <text class="lb" x="20" y="134">slots live across the call sit below A</text>
+      <text class="lb" x="20" y="198">a tail call reuses slots 1 to n+1 of the current frame instead, keeping FP and the return address</text>
+    </svg>
+    </div>
+    <p class="hint">Scroll sideways to see the whole diagram →</p>
+    <figcaption>The caller's frame is sized to cover its largest window, so it only ever writes inside itself. Every slot live across a call is below A; everything at or above A, except the window, is dead during the call.</figcaption>
+  </figure>
+
+  <div class="two">
+    <div>
+      <h3 style="margin-top:0">The native convention</h3>
+      <p>Compiled functions share one SLJIT context and push nothing on the C stack: a return is an indirect jump through the frame's return address, and C is reached only through explicit calls. That is what lets an exception unwind many frames without <code>longjmp</code>. S registers are SLJIT's saved registers, R its scratch ones.</p>
+      <table class="stack">
+        <thead><tr><th>Register</th><th>Holds</th></tr></thead>
+        <tbody>
+          <tr><td>S0</td><td>Frame pointer</td></tr>
+          <tr><td>S1</td><td>The VM context</td></tr>
+          <tr><td>S2</td><td>CACHE: the last result, and the first argument on entry</td></tr>
+          <tr><td>S3</td><td>Heap pointer, written back around C calls that may allocate</td></tr>
+          <tr><td>S4+</td><td>Slots kept in registers: loops, results read again soon</td></tr>
+          <tr><td>R2</td><td>Argument count (COUNT below)</td></tr>
+          <tr><td>R0</td><td>The result of a return</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <div class="copy"><button type="button" data-copy="c2">Copy</button></div>
+      <pre id="c2"><code><span class="c">call f, arguments already in A+2..A+n+1:</span>
+  load P from f's function cell
+  check P is a procedure
+  store P at [FP+A+1], return label at [FP+A]
+  FP += A; COUNT = n
+  jump to P's entry
+<span class="c">return label:</span>
+  FP -= A; store R0 in the call's destination slot
+<span class="c">entry:</span>
+  if COUNT != n: jump to the arity stub
+  if FP + frame > limit: grow the stack
+<span class="c">return:</span>
+  result to R0
+  jump through [FP]</code></pre>
+      <p style="margin-top:14px;font-size:15px">Because the callee checks its own arity, an uncompiled function or a foreign function is just another entry address. There is no partial-application object: a named call with the wrong count raises. Extra arguments to a closure are applied one at a time, except that when they are all variables or constants, a closure whose code starts with <code>(entry N L)</code>, as the lowerer makes for a lambda that returns lambdas, takes all N in one call; <code>jump-unless-entry</code> tests for it.</p>
+    </div>
+  </div>
+  <p class="prose" style="margin-top:20px">The stack reserves 1 GiB of address space per VM and grows in place, doubling its writable part, so a frame's address never changes. The shared stubs and the stack-growth path that run before a callee's frame exists (compile, arity mismatch, stack growth, foreign entry) find the procedure and arguments already rooted in the window.</p>
+</div>
+</section>
+
+<section class="band" id="jit">
+<div class="in">
+  <h2>The JIT: whole functions, compiled on demand</h2>
+  <p class="prose">After scanning for labels, calls and handlers, <code>jit.c</code> emits each body in one pass using SLJIT. The common path stays short. Less frequent cases branch to code after the body, which can call C when needed.</p>
+  <p class="prose">When the REPL first enables Ctrl-C handling, the JIT resets previously compiled entries to the compilation stub. Their next call generates code with interrupt checks, including checks in loops. Active frames can still use the earlier machine code.</p>
+  <div class="figs">
+    <div><span class="num">1st call</span>when a function is compiled, one at a time under a lock</div>
+    <div><span class="num">64</span>slots per function whose shape the JIT tracks</div>
+    <div><span class="num">6 / 4</span>loop slots kept in registers: 6 on arm64, 4 on x86-64</div>
+  </div>
+  <div class="cols">
+    <div class="box"><h3>Facts at labels</h3><p>For each of the first 64 slots the JIT can know that it holds a pair, or a vector of at least some length, and whether a store into it is known to be allowed. Where paths join at a label, only facts true on every path survive. After <code>cons?</code>, <code>hd</code> and <code>tl</code> need no test; a struct's checked reader tests its length once, so the next reads of that struct are one load each. In typed code the lowerer can replace a sealed field reader with an unchecked field load. Unboxing a numeric value can still require a type check.</p></div>
+    <div class="box"><h3>The CACHE register</h3><p>The last result stays in a register. A result whose one reader takes it from CACHE is not written to its slot when nothing in between could collect. The slot, not the register, is the root, so a collection reloads CACHE from it.</p></div>
+    <div class="box"><h3>Loops in registers</h3><p>Code that loops through a self tail call, calls nothing except in tail position and has no handlers, or has a <code>loop</code> that calls only on its way out, keeps slots 2 and up in registers when they fit, storing them back before anything that may collect. In other code, two more registers hold results read again soon.</p></div>
+    <div class="box"><h3>Patches</h3><p>On arm64 and x86-64, inline guards for open functions and open self tail calls are patched in place when a name is redefined; elsewhere the guard is a test each time. Shen's <code>(track F)</code>, which traces calls, flips the same sites to their fallback calls, which reach a printing wrapper.</p></div>
+    <div class="box"><h3>Tests branch</h3><p>A predicate whose result only feeds its jump branches directly, storing no Boolean. In a loop, an equality with a constant whose true branch only returns jumps out of line, as in the <code>len</code> example.</p></div>
+    <div class="box"><h3>Stubs</h3><p>Shared stubs cover compile-on-first-call, arity mismatch, foreign entry, allocation and the primitive dispatcher; each function has its own stack-growth path. Each may collect, so each runs with every live value rooted in a slot.</p></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="errors">
+<div class="in">
+  <div class="two">
+    <div>
+      <h2>Exceptions without longjmp</h2>
+      <p>The kernel raises and catches errors as part of ordinary control flow, so raising must be cheap. Each VM keeps a <b>handler stack</b> beside the guest stack. A record holds only a frame offset and a catch address: the handler is code at a label in the same function.</p>
+      <p>Raising goes through one shared stub. C builds the exception, pops the record, sets the frame pointer and returns the catch address; the stub jumps there. Guest calls are never followed by a status check, and <code>setjmp</code> is not used.</p>
+    </div>
+    <ol class="flow" style="flex-direction:column;margin-top:0">
+      <li><b>Quiet handlers</b><span>A handler that never reads its exception builds none. Under a quiet handler in the same function, a failing primitive jumps straight to it.</span></li>
+      <li><b>Helpers</b><span>C helpers that may raise return <code>V_CLEARED</code>, a marker no Shen value equals, tested only at their call sites.</span></li>
+      <li><b>Tail calls</b><span>The protected expression of <code>trap-error</code> is never in tail position, so no tail call replaces a frame whose handler is live.</span></li>
+      <li><b>Backtraces</b><span>An uncaught error keeps a backtrace when no handler that might catch it is active. Bodies inlined after stage 0 are marked, so they are named as if they were called.</span></li>
+    </ol>
+  </div>
+</div>
+</section>
+
+<section class="band" id="values">
+<div class="in">
+  <h2>Values are tagged 64-bit words</h2>
+  <p class="prose">The low three bits say what a word is. Fixnums need only the low two bits, which are zero, so they get 62 bits, and addition, subtraction and comparison work on the tagged words directly. Pairs have no header and take two words; every other heap object starts with a header word whose tag no value has, so a linear scan can tell a pair from an object.</p>
+  <div class="scroll">
+  <table class="bits">
+    <thead><tr><th>Low bits</th><th>Kind</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>…x00</td><td>Fixnum</td><td>62-bit signed integer. A result outside the range raises: the core has no bignums.</td></tr>
+      <tr><td>001</td><td>Object</td><td>Points to a headered object: strings, vectors, boxed floats (16 bytes each), byte buffers, streams, code.</td></tr>
+      <tr><td>010</td><td>Special</td><td><code>[]</code>, <code>false</code>, <code>true</code>, and internal markers; a Prolog variable is a special that takes no memory.</td></tr>
+      <tr><td>011</td><td>Pair</td><td>Two words, head and tail, no header.</td></tr>
+      <tr><td>101</td><td>Procedure</td><td>A closure or a foreign function, carrying the native entry calls jump to.</td></tr>
+      <tr><td>110</td><td>Symbol</td><td>The symbol's address in the program space. The symbol holds its name hash and its number, which also indexes its function cell.</td></tr>
+      <tr><td>111</td><td>Header</td><td>Only at the start of an object: its size and which fields hold values. Never a value.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="prose" style="margin-top:18px">Globals are numbered: each VM has a slot per number, at a fixed offset from the VM register, so once a constant name has its number, <code>(value *x*)</code> compiles to a load from that slot. Function cells and constants live outside the heap in two arrays with fixed bases, shared by all isolates.</p>
+</div>
+</section>
+
+<section class="band" id="memory">
+<div class="in">
+  <h2>Memory: one copying heap per VM, one program space</h2>
+  <p class="prose">Most allocations advance a pointer in a dedicated area. When space runs out, Cheney’s copying collector moves live objects into the other survivor space. This needs no write barriers or remembered sets. Large objects live in separate blocks.</p>
+  <figure class="diag">
+    <div class="scroll">
+    <svg viewBox="0 0 820 204" role="img" aria-label="One reserved block holds copying space A, the allocation area and copying space B. New objects go into the allocation area; a collection copies survivors from the area and the current space into the other space, and the area starts over.">
+      <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <text class="fl" x="20" y="22">one reserved block of address space</text>
+      <rect class="bx" x="20" y="64" width="240" height="60"/><text class="t" x="140" y="90">Space A</text><text class="s" x="140" y="108">survivors, this time</text>
+      <g style="color:var(--acctext)"><rect class="bx" x="260" y="64" width="300" height="60" style="fill:var(--tint)"/><text class="t" x="410" y="90">Allocation area</text><text class="s" x="410" y="108">bump pointer, reset each collection</text></g>
+      <rect class="bx" x="560" y="64" width="240" height="60"/><text class="t" x="680" y="90">Space B</text><text class="s" x="680" y="108">survivors, next time</text>
+      <line class="ar" x1="410" y1="36" x2="410" y2="62" marker-end="url(#ar3)"/><text class="lb" x="418" y="46">new objects</text>
+      <path class="ar" d="M410 124 Q410 160 560 160 L 676 160 L 676 128" marker-end="url(#ar3)"/>
+      <path class="ar" d="M140 124 Q140 172 400 172 L 690 172 L 690 128" marker-end="url(#ar3)" style="stroke-dasharray:4 3"/>
+      <text class="lb" x="410" y="196" text-anchor="middle">a collection copies what lives into the other space</text>
+    </svg>
+    </div>
+    <p class="hint">Scroll sideways to see the whole diagram →</p>
+    <figcaption>Survivors alternate between the two spaces; new objects always start at the beginning of the same area. Collections come as often as with two plain semispaces, while new objects are always written to the same addresses, which stay in cache.</figcaption>
+  </figure>
+  <div class="cols">
+    <div>
+      <h3 style="margin-top:0">How the heap behaves</h3>
+      <ul class="pts">
+        <li><b>Sizing:</b> after a collection each of the three regions targets five times the live data, with very large buffers weighted less.</li>
+        <li><b>Lists stay contiguous:</b> when a pair is copied, its tail's pairs are copied right after it, against Cheney's breadth-first order.</li>
+        <li><b>Large objects</b> of 32K words or more live in their own blocks and are marked, not copied.</li>
+        <li><b>Weak things:</b> private symbols nothing needs are freed (until isolates exist), unreachable streams closed, dead code's constant slots reused.</li>
+        <li><b>Floats</b> are boxed; hand-written and typed code can keep them in float registers the collector never sees.</li>
+      </ul>
+    </div>
+    <div>
+      <h3 style="margin-top:0">The program space</h3>
+      <p>A reserved range that collections neither copy nor scan; a pointer into it is recognised by one range test. Every symbol has a slot at its start. Once installed, a definition is copied there with everything it reaches: code objects, bytecode, constants, and closures that capture nothing. Installed code is never moved or freed, a redefined function's old version included, so it stays put for the JIT and for every isolate. Before the first worker starts, collection can reclaim unused private symbol slots.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0">Roots and the stack</h3>
+      <p>Roots are the guest stack, global slots, constant slots that hold heap values, values C has registered, and a few VM fields. The stack is scanned linearly from its base, which three rules make sound: slots above the top are cleared at each collection, fresh stack pages read as fixnum zero, and return addresses are 4-byte aligned so they scan as fixnums.</p>
+    </div>
+  </div>
+
+  <h3>Who lives how long</h3>
+  <p class="prose">Generated code can embed an address if it stays valid for the lifetime of the code. A movable value needs a root across a collection. Generated code can reload it from a frame slot afterwards.</p>
+  <div class="scroll">
+  <table class="stack">
+    <thead><tr><th>What</th><th>Where</th><th>Moves</th><th>Freed</th></tr></thead>
+    <tbody>
+      <tr><td>Ordinary values</td><td>A VM's heap</td><td>At each collection</td><td>When unreachable</td></tr>
+      <tr><td>Large strings, buffers, vectors</td><td>Blocks of their own, from 32K words</td><td>Never</td><td>When unreachable</td></tr>
+      <tr><td>Anonymous code and closures with captures</td><td>VM heap</td><td>Live heap objects move at collection</td><td>Each dies when unreachable. Native code follows its code object unless profiling keeps the address.</td></tr>
+      <tr><td>Installed definitions</td><td>Program space</td><td>Never</td><td>Never, old versions included</td></tr>
+      <tr><td>Installed definitions’ machine code</td><td>Executable memory</td><td>Never</td><td>Retained for the program’s lifetime</td></tr>
+      <tr><td>Published symbols, shared values</td><td>Program space</td><td>Never</td><td>Never</td></tr>
+      <tr><td>Private symbols</td><td>Program space; the name on the heap</td><td>The name does</td><td>When nothing needs them, until isolates exist</td></tr>
+      <tr><td>Function cells, constant slots</td><td>Fixed arrays outside the heap</td><td>Never</td><td>Dead code's constant slots are reused</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>When an allocation runs out of room</h3>
+  <ol class="flow">
+    <li><b>Check</b><span>For a simple <code>cons</code>, the JIT checks whether advancing the heap pointer by two words would exceed the limit. If so, it branches to the allocation stub before writing the pair.</span></li>
+    <li><b>Publish</b><span>The slow path saves live tagged values from registers into frame slots, writes back the heap pointer and tells the collector where the live stack ends.</span></li>
+    <li><b>Collect</b><span>The runtime makes room, collecting if needed. Collection updates roots, including frame slots. Unboxed floats and words contain no heap references.</span></li>
+    <li><b>Resume</b><span>On success the compiled code reloads the heap pointer and saved slots, then retries the allocation. The pair now uses the updated values of its head and tail.</span></li>
+  </ol>
+</div>
+</section>
+
+<section class="band" id="isolates">
+<div class="in">
+  <h2>A Program, and a VM per isolate</h2>
+  <p class="prose">The runtime splits what every thread shares from what each one owns. An <b>isolate</b> runs the program's definitions on an OS thread of its own, with its own heap, globals and property list, and talks to others only through channels. The <b>builder</b>, the isolate a program starts as, is the only one that defines.</p>
+  <div class="cols" style="margin:22px 0">
+    <div class="box"><h3>Program, shared</h3><ul class="pts"><li>Program space: code and published symbols</li><li>Function cells, arities and constant slots</li><li>Global numbering</li><li>The JIT and its native code</li></ul></div>
+    <div class="box" style="background:var(--tint)"><h3>VM, one per isolate</h3><ul class="pts"><li>Heap and collector</li><li>Guest stack and handler stack</li><li>Global slots</li><li>Its private symbols and C roots</li></ul></div>
+  </div>
+  <div class="two">
+    <ul class="pts">
+      <li><b>Messages are copied.</b> A value is copied out of the sender's heap into a fragment, a buffer outside every heap, preserving sharing and cycles, then into the receiver's heap. A string or buffer of 256 KB or more moves as a block: one copy in all.</li>
+      <li><b>Functions travel by name.</b> Symbols, constants and program functions cross by pointer; a closure in a heap does not cross. Send a name, and the isolate gets it with <code>fn</code>.</li>
+      <li><b>Shared storage.</b> <code>isolate.share</code> copies a value into the program space once; every isolate reads it by pointer, and stores into it are refused by a header bit that costs nothing on reads.</li>
+    </ul>
+    <ul class="pts">
+      <li><b>The program is fixed while isolates run.</b> Defining is refused while any other isolate is alive, so nothing patches code isolates are running and the builder never has to stop them. Isolates still JIT-compile at first call, but grammars and Datalog programs prepare their code in the builder before spawning.</li>
+      <li><b>No safe points.</b> Isolates are never stopped mid-code: a kill lands at the next channel operation, waking an isolate that waits on one, or at <code>isolate.check-kill</code>, which the I/O library's waits call, so its handlers can clean up; code compiled for an isolate is the same code any program runs.</li>
+    </ul>
+  </div>
+</div>
+</section>
+
+<section class="band" id="ffi">
+<div class="in">
+  <div class="two">
+    <div>
+      <h2>Calling C, and C calling in</h2>
+      <p>A foreign function is a procedure like any other, entered through one shared stub, whose C helper converts the arguments as its description says. A call needs no new instruction and no code per signature.</p>
+      <p>Memory outside the heap is a pointer with a length, and the byte primitives accept it where they accept a buffer, with the same bounds check. A dead pointer has length 0, so nothing else tests for it.</p>
+    </div>
+    <div>
+      <h3>From C into Shen</h3>
+      <p>C written for Shen, over <code>include/shen.h</code>, calls in with <code>shen_call</code>, through a nested entry that pushes a boundary handler, so no <code>longjmp</code> crosses C. An error comes back as the marker <code>SHEN_ERROR</code>: C returns it on, which propagates the error, or reads it with <code>shen_exception</code> and goes on. C keeps values alive in registered locals or in roots that outlive a call (<code>shen_root_new</code>). The API is written so that a generational collector stays possible.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="files">
+<div class="in">
+  <h2>Where each part lives</h2>
+  <div class="scroll">
+  <table class="stack">
+    <thead><tr><th>File</th><th>What it holds</th></tr></thead>
+    <tbody>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/tree/7684368262819e2e5422c197c0a0c160eed372e0/src/lowerer">src/lowerer/</a></td><td>The lowerer: <code>lower</code>, <code>inline</code>, <code>normalise</code>, <code>builders</code>, <code>emit</code>, <code>registers</code>; and the stage 0 driver</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/tree/7684368262819e2e5422c197c0a0c160eed372e0/src/port">src/port/</a></td><td>Overrides of kernel functions, the <code>shen-jit.*</code> functions, <code>defstruct</code> and the module loader</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/ops.h">src/runtime/ops.h</a></td><td>The opcode table: names, operand roles and control flow, read by loader, JIT and closed-program writer alike</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/loader.c">loader.c</a></td><td>Encodes and checks lowered code; installs it</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/jit.c">jit.c</a></td><td>The baseline JIT over SLJIT</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/prims.c">prims.c</a></td><td>The primitive table and the C versions native code falls back to</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/heap.c">heap.c</a></td><td>VM context, root arrays, guest stack and the collector</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/program.c">program.c</a></td><td>The program space and symbol slots</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/objects.c">objects.c</a></td><td>Object constructors and the symbol table</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/image.c">image.c</a></td><td>Writing and loading heap images</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/closed.c">closed.c</a></td><td>Closed programs: reachability over installed bytecode</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/isolate.c">isolate.c</a></td><td>Isolates, channels, message copying, shared storage</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/ffi.c">ffi.c</a></td><td>Calling C functions from Shen</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/reader.c">reader.c</a></td><td>Reads stage 0 text only; Shen's reader is kernel code</td></tr>
+      <tr><td><a href="https://github.com/tizoc/shen-jit/blob/7684368262819e2e5422c197c0a0c160eed372e0/src/runtime/main.c">main.c</a></td><td>The executable: stage 1, startup, the command line</td></tr>
+    </tbody>
+  </table>
+  </div>
+</div>
+</section>
+
+<section class="band" id="choices">
+<div class="in">
+  <h2>Choices and their costs</h2>
+  <p class="prose">Shen/JIT must perform well and stay small. A mechanism that makes it noticeably larger or harder to follow needs clear evidence that it is worth it. Each choice above buys something and pays for it.</p>
+  <div class="scroll">
+  <table class="stack">
+    <thead><tr><th>Choice</th><th>Buys</th><th>Costs</th></tr></thead>
+    <tbody>
+      <tr><td>No interpreter</td><td>One execution engine and one calling convention</td><td>Code run once is still compiled first</td></tr>
+      <tr><td>Baseline whole-function JIT</td><td>Fast, predictable compilation in a single emission pass</td><td>No optimisation across functions but the lowerer's inlining</td></tr>
+      <tr><td>Lowerer in Shen</td><td>Language transformations stay in Shen; no KLambda compiler in C</td><td>Bootstrapping from a checkout requires a host. Release archives include the generated files.</td></tr>
+      <tr><td>A heap per isolate</td><td>Each collects alone, with no global pause</td><td>Messages are copied</td></tr>
+      <tr><td>Permanent program space</td><td>Stable addresses for code and symbols; sharing by pointer</td><td>Superseded definitions are never freed</td></tr>
+      <tr><td>Copying collector</td><td>Bump allocation, no write barriers</td><td>Each collection copies live objects in the ordinary heap and marks large objects in place</td></tr>
+      <tr><td>Saved images</td><td>Fast startup with the kernel loaded</td><td>An image works only with the build that wrote it</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>Left out on purpose</h3>
+  <ol class="flow big">
+    <li><b>An interpreter</b><span>A platform without an SLJIT backend could add one: slots and instructions do not depend on the JIT. It would serve a whole VM, never mixed with native code.</span></li>
+    <li><b>A generational collector</b><span>Not now. The C API is written so that one stays possible.</span></li>
+    <li><b>Bignums in the core</b><span>An integer outside 62 bits raises. Libraries outside the default image can provide them.</span></li>
+  </ol>
+</div>
+</section>
+
+</main>
+<footer class="band">
+<div class="in"><a href="index.html">Guide home</a> · <a href="design.html">How Shen/JIT works</a> · <a href="bytecode.html">Shen/JIT instructions and frames</a> · <a href="#start">Back to top</a></div>
+</footer>
+</div>
+
+<script>
+{
+  for (const b of document.querySelectorAll('button[data-copy]')) {
+    b.addEventListener('click', async () => {
+      const el = document.getElementById(b.dataset.copy);
+      try { await navigator.clipboard.writeText(el.innerText); b.textContent = 'Copied'; }
+      catch (e) { b.textContent = 'Select and copy'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>

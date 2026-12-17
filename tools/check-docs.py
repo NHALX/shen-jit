@@ -57,6 +57,18 @@ def main() -> int:
     guide = os.path.join(ROOT, "docs", "guide.md")
     with open(guide, encoding="utf-8") as f:
         catalog = strip_fenced_code(f.read())
+    # The illustrated guide is copied verbatim. Its local links name rendered pages.
+    if "](architecture.html)" not in catalog:
+        errors.append("docs/guide.md: missing architecture guide link")
+    with open(os.path.join(ROOT, "docs", "architecture.html"), encoding="utf-8") as f:
+        architecture = f.read()
+    ids = set(re.findall(r' id="([^"]+)"', architecture))
+    for target in re.findall(r' (?:href="#|data-copy=")([^"]+)"', architecture):
+        if target not in ids:
+            errors.append(f"docs/architecture.html: missing target #{target}")
+    for page in re.findall(r' href="([\w-]+)\.html"', architecture):
+        if page != "index" and page not in pages:
+            errors.append(f"docs/architecture.html: unknown guide page {page}.html")
     listed = re.findall(r"^- \[[^\]]+\]\(([\w-]+)\.md\)", catalog, re.M)
     if len(listed) != len(set(listed)):
         errors.append("docs/guide.md: duplicate navigation entry")

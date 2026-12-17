@@ -195,6 +195,7 @@ $table-of-contents$
     </nav>
 $endif$
 $endif$
+    <a class="home" href="architecture.html">Illustrated architecture guide</a>
     <nav aria-label="Guide">
 $navigation$
     </nav>
@@ -257,6 +258,9 @@ $endif$
   var input = document.getElementById('search-input');
   var results = document.getElementById('search-results');
   if (!index || !box || !input || !results) return;
+  // The illustrated guide is a standalone HTML page outside the Markdown index.
+  index.push({u: 'architecture.html', p: 'Illustrated architecture guide',
+              t: 'How Shen/JIT turns Shen into native code', k: 'architecture KLambda bytecode assembly JIT'});
   box.hidden = false;
 
   function clear() {

@@ -13,7 +13,8 @@ async function check(browser) {
     for (const width of [1280, 390]) {
       const boxes = await Promise.all(pages.map(async p => {
         await p.setViewportSize({width, height: 950})
-        await p.waitForFunction(() => document.querySelector('#toc').open === (innerWidth > 896))
+        if (file !== 'architecture.html')
+          await p.waitForFunction(() => document.querySelector('#toc').open === (innerWidth > 896))
         return p.evaluate(() => [...document.querySelectorAll('main, main *')].map(e => {
           const {x, y, width, height} = e.getBoundingClientRect()
           return [x, y, width, height]
@@ -35,6 +36,14 @@ async function check(browser) {
   }
   const page = pages[1]
   await page.setViewportSize({width: 1280, height: 950})
+  await page.goto(pathToFileURL('build/guide-native/index.html').href)
+  await page.fill('#search-input', 'architecture')
+  await page.locator('#search-results a[href="architecture.html"]').click()
+  await page.waitForURL('**/architecture.html')
+  await page.locator('nav a[href="#journey"]').click()
+  await page.waitForURL('**/architecture.html#journey')
+  await page.locator('footer a[href="index.html"]').click()
+  await page.waitForURL('**/index.html')
   await page.goto(pathToFileURL('build/guide-native/index.html').href + '#install')
   await page.waitForURL('**/getting-started.html#install')
   await page.fill('#search-input', 'buffer.new')
@@ -49,6 +58,12 @@ async function check(browser) {
     return route.fulfill({path: dirs[1] + '/' + url.slice(base.length)})
   })
   await hosted.goto(base + 'index.html')
+  await hosted.locator('main a[href="architecture.html"]').click()
+  await hosted.waitForURL(base + 'architecture.html')
+  await hosted.locator('footer a[href="design.html"]').click()
+  await hosted.waitForURL(base + 'design.html')
+  await hosted.locator('a.home[href="index.html"]').click()
+  await hosted.waitForURL(base + 'index.html')
   await hosted.locator('main a[href="examples.html"]').first().click()
   await hosted.locator('main a[href^="app-"]').first().click()
   await hosted.waitForURL(base + 'app-*.html*')

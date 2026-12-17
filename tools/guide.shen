@@ -182,6 +182,7 @@
          Title (lookup Names Full)
          Label (md.plain Xs)
          Target (cases (or (= Full false) (= Path "")) Url
+                       (= Full "docs/architecture.html") (cn "architecture.html" Frag)
                        (lookup Published Full) (cn (page-file (base Full)) Frag)
                        true (cat [(repo) Full Frag]))
          Text (if (and (not (= Title false)) (or (= Label Full) (= Label (md.drop Full 5))))

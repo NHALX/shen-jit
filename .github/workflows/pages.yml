@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - 'docs/*.md'
+      - 'docs/architecture.html'
       - 'example-apps/*/README.md'
       - '!docs/development-log.md'
       - '!docs/overrides.md'

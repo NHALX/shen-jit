@@ -12,6 +12,8 @@ from pathlib import Path
 def check_links(root):
     guide = root / "guide"
     pages = {p: p.read_text(encoding="utf-8") for p in guide.glob("*.html")}
+    if guide / "architecture.html" not in pages or 'href="architecture.html"' not in pages[guide / "index.html"]:
+        raise SystemExit("missing offline architecture guide or link from guide home")
     anchors = {p: set(re.findall(r' id="([^"]+)"', text)) for p, text in pages.items()}
 
     def check(source, link):

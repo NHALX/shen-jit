@@ -44,7 +44,9 @@ function Link(link)
   end
   local page = path:match('^docs/([%w-]+)%.md$')
   local example = path:match('^example%-apps/([%w-]+)/README%.md$')
-  if example then
+  if path == 'docs/architecture.html' then
+    link.target = 'architecture.html' .. fragment
+  elseif example then
     link.target = 'app-' .. example .. '.html' .. fragment
   elseif page == 'guide' then
     link.target = 'index.html' .. fragment

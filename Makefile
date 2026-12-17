@@ -488,6 +488,7 @@ GUIDE_PANDOC := $(PANDOC) -f gfm -t html --standalone --toc --toc-depth=2 --sect
   --template=site/template.html --lua-filter=site/guide.lua
 guide: perf-history-page
 	rm -rf $(BUILD)/guide && mkdir -p $(BUILD)/guide/assets
+	cp docs/architecture.html $(BUILD)/guide/
 	$(GUIDE_PANDOC) -o $(BUILD)/guide/index.html docs/guide.md
 	for src in $(GUIDE_DOCS); do \
 	  page=$$(basename "$$src" .md); \
@@ -514,6 +515,7 @@ guide-native test-guide-native: GUIDE_APPS := $(sort $(GUIDE_APPS))
 guide-native: export SHEN_JIT_MAX_HEAP ?= 1G
 guide-native: $(GUIDE_TOOL) $(FS_ADAPTER) perf-history-page
 	rm -rf $(BUILD)/guide-native && mkdir -p $(BUILD)/guide-native/assets
+	cp docs/architecture.html $(BUILD)/guide-native/
 	$(GUIDE_TOOL) docs/guide.md $(GUIDE_DOCS) $(GUIDE_APPS) --check docs/development-log.md \
 	  docs/overrides.md $(wildcard docs/development-log/*.md) README.md AGENTS.md src/lowerer/README.md
 	cp assets/*.png $(BUILD)/guide-native/assets/

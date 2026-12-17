@@ -11,7 +11,7 @@ examples='docs/refine.md docs/processes.md docs/fs.md docs/tree-sitter.md docs/c
 if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ]; then
     if git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$base"; then
         if git diff --quiet --no-renames "$base" HEAD -- . \
-            ':(exclude)docs/*.md' ':(exclude)example-apps/*/README.md' \
+            ':(exclude)docs/*.md' ':(exclude)docs/architecture.html' ':(exclude)example-apps/*/README.md' \
             ':(exclude)README.md' ':(exclude)CHANGELOG.md' ':(exclude)AGENTS.md' \
             ':(exclude)site/*' ':(exclude)assets/*.png' ':(exclude)tools/check-docs.py' \
             ':(exclude)tools/guide-index.py' ':(exclude)tools/guide_headings.py' \

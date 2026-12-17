@@ -7,6 +7,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [0.21] - 2026-12-17
 
+### Added
+
+- An illustrated architecture guide follows a Shen function from source to native code.
+  It is available on the website and in the offline guide shipped with releases.
+
 ### Changed
 
 - Image format 8 uses shorter encodings for `float-load` and `float-store`.

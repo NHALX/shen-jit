@@ -921,8 +921,10 @@ after allocating a block. It leaves the sender's objects untouched and allocates
 the sender's heap. Symbols, constants, the program's functions and the closures its code makes
 once cross by pointer.
 
-The receiver makes room first, then uses the collector's forwarding routine on the fragment,
-which it frees next. Both copy a list's spine together and link consecutive pairs as they go.
+Before taking any blocks, the receiver asks the heap to reserve room for the whole message.
+The heap checks the limit, reserves large block entries and allocates the copied part. This can
+collect. The receiver then takes the blocks and uses the collector's forwarding routine on the
+fragment without collecting again. It frees the fragment afterward. Both copy a list's spine together and link consecutive pairs as they go.
 A collection follows pairs inside the old space. A receive follows pairs outside program space.
 A byte buffer or string of 256 KB or more, which a fragment keeps in a block of its own,
 is not copied in: the block becomes one of the receiver's large objects as it is, so a big

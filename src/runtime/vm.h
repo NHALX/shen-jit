@@ -407,7 +407,7 @@ void profile_code(const void *start, size_t size, const char *name, size_t len);
 uint64_t *vm_alloc(VM *vm, size_t words);
 enum { LARGE_WORDS = 1 << 15 }; /* 256 KB */
 uint64_t *vm_alloc_object(VM *vm, size_t words); /* a vector or string, maybe large */
-bool vm_large_room(VM *vm, size_t words, size_t n);
+uint64_t *vm_alloc_fragment(VM *vm, size_t total, size_t large, size_t blocks);
 void vm_adopt_large(VM *vm, uint64_t *p, size_t words);
 bool vm_collect(VM *vm, size_t need_words);
 bool vm_trim_heap(VM *vm);

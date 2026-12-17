@@ -1233,29 +1233,9 @@ static void large_insert(VM *vm, uint64_t *p, size_t words)
     vm->large_words += words;
 }
 
-/* A large object: a spare block of the same size if there is one, or a new
-   one. Large allocations count toward the next collection, which frees the
-   dead ones, and toward SHEN_JIT_MAX_HEAP. */
-static uint64_t *alloc_large(VM *vm, size_t words)
-{
-    if (!vm_large_room(vm, words, 1))
-        return NULL;
-    vm->large_since += words;
-    for (size_t i = 0; i < vm->nlarge; i++)
-        if (vm->large[i].spare && vm->large[i].words == words) {
-            vm->large[i].spare = false;
-            return vm->large[i].object;
-        }
-    uint64_t *p = malloc(words * sizeof(uint64_t));
-    if (!p)
-        return NULL;
-    large_insert(vm, p, words);
-    return p;
-}
-
-/* Room for large objects of `words` in all and `n` more blocks, which may collect; false if the
-   limit leaves none. Then alloc_large makes one, or vm_adopt_large takes blocks, collecting nothing. */
-bool vm_large_room(VM *vm, size_t words, size_t n)
+/* Check the whole request against the limit and reserve n large block
+   entries. For messages, words includes the portion to be copied. */
+static bool large_room(VM *vm, size_t words, size_t n)
 {
     if (vm->large_since + words > vm->space_words || vm->stress)
         vm_collect(vm, 0);
@@ -1273,6 +1253,36 @@ bool vm_large_room(VM *vm, size_t words, size_t n)
         return false;
     vm->large = more;
     return true;
+}
+
+/* A large object: a spare block of the same size if there is one, or a new
+   one. Large allocations count toward the next collection, which frees the
+   dead ones, and toward SHEN_JIT_MAX_HEAP. */
+static uint64_t *alloc_large(VM *vm, size_t words)
+{
+    if (!large_room(vm, words, 1))
+        return NULL;
+    vm->large_since += words;
+    for (size_t i = 0; i < vm->nlarge; i++)
+        if (vm->large[i].spare && vm->large[i].words == words) {
+            vm->large[i].spare = false;
+            return vm->large[i].object;
+        }
+    uint64_t *p = malloc(words * sizeof(uint64_t));
+    if (!p)
+        return NULL;
+    large_insert(vm, p, words);
+    return p;
+}
+
+/* Reserve the whole incoming message against the limit, then allocate
+   its copied part. Collections here can only shorten the large block list.
+   From here through adoption and copying the caller cannot collect. */
+uint64_t *vm_alloc_fragment(VM *vm, size_t total, size_t large, size_t blocks)
+{
+    if (blocks && !large_room(vm, total, blocks))
+        return NULL;
+    return vm_alloc(vm, total - large);
 }
 
 static void charge_large(VM *vm, size_t words)

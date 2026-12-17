@@ -2265,3 +2265,30 @@ bytes, then two totalling 384 bytes, then none. With 128 vectors only
 the linked version removed all four. Kept the links to eliminate that
 failure path. A descriptor grows from 24 to 32 bytes, 1 KiB more for
 these blocks. Median peak RSS stayed between 33 and 34 MiB throughout.
+
+## Reserving a received message (2026-12-17, Apple M3 Max, macOS arm64)
+
+The receiver used to disable collection stress and advance the allocation
+cursor itself. The heap now checks the entire message against the limit,
+reserves the table entries for incoming large blocks and allocates the
+copied portion normally. A collection during that allocation can shrink
+the table's used prefix but cannot consume the reserved entries. No
+collection is allowed once the first block changes hands.
+
+Compared the original with heap reservation alone and with recording the
+adopted block count and size while sending. Median milliseconds over 18
+rotations, using a channel in one context for the first three rows.
+
+| Work | Original | Heap | Count at send |
+| --- | ---: | ---: | ---: |
+| 120,000 small lists | 11.84 | 11.38 | 11.52 |
+| 750 lists with one 300,000-byte buffer twice | 13.94 | 13.93 | 13.92 |
+| 180 lists with two buffers and a repeated vector | 12.75 | 12.74 | 12.69 |
+| Parallel suite | 112.59 | 112.65 | 112.59 |
+| Isolate suite | 414.65 | 412.27 | 414.73 |
+
+Kept heap reservation alone. Counting at send added two words to every
+fragment and needed a second accounting site for monitor messages. Neither
+broader workload showed a clear gain. A combined request over the limit
+failed before any block was taken. An accepted request kept its buffer
+through a collection, including with collection stress enabled.

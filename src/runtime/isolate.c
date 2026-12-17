@@ -428,19 +428,8 @@ static V fragment_in(VM *vm, Fragment *f)
             large += f->blocks[b].used;
             nlarge++;
         }
-    size_t words = f->words - large;
-    V root = V_CLEARED;
-    size_t stress = vm->stress;
-    vm->stress = 0; /* the room made here is used here */
-    if ((!nlarge || vm_large_room(vm, f->words, nlarge)) && /* the whole of it, under the heap's limit */
-        ((size_t)(vm->hlimit - vm->hp) >= words || vm_make_room(vm, words)) &&
-        (size_t)(vm->hlimit - vm->hp) >= words) {
-        uint64_t *start = vm->hp;
-        vm->hp += words;
-        root = copy_fragment(vm, f, start);
-    }
-    vm->stress = stress;
-    return root == V_CLEARED ? sj_raise(vm, "out of memory") : root;
+    uint64_t *start = vm_alloc_fragment(vm, f->words, large, nlarge);
+    return start ? copy_fragment(vm, f, start) : sj_raise(vm, "out of memory");
 }
 
 /* ---------------------------------------------------------------------------------------------

@@ -436,6 +436,29 @@ static void test_large_limit(void)
     vm_destroy(vm);
 }
 
+/* A fragment whose copied and adopted parts fit separately but not
+   together must fail before transferring any block. */
+static void test_fragment_room(void)
+{
+    VM *vm = vm_create(LARGE_WORDS, 64);
+    vm->max_words = 2 * LARGE_WORDS;
+    CHECK(!vm_alloc_fragment(vm, 2 * LARGE_WORDS, LARGE_WORDS, 1));
+    CHECK(vm->nlarge == 0 && vm->hp == vm->area_from);
+
+    V *s = slots(vm, 1);
+    vm->stress = 1;
+    uint64_t *block = calloc(LARGE_WORDS, sizeof(V));
+    block[0] = HEADER(T_BYTES, (LARGE_WORDS - 1) * sizeof(V));
+    uint64_t *pair = vm_alloc_fragment(vm, LARGE_WORDS + 2, LARGE_WORDS, 1);
+    CHECK(pair && vm->stress == 1);
+    vm_adopt_large(vm, block, LARGE_WORDS);
+    pair[0] = pair[1] = tagged(block, TAG_OBJECT);
+    s[0] = tagged(pair, TAG_PAIR);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->large_words == LARGE_WORDS && ptr(ptr(s[0])[0]) == block);
+    vm_destroy(vm);
+}
+
 /* Buffers holding half the limit leave the area what the limit leaves
    them, less the reserve, not a tenth of a semispace sized for them. */
 static void test_large_room(void)
@@ -1318,6 +1341,7 @@ int main(void)
     test_long_list();
     test_large_growth();
     test_large_limit();
+    test_fragment_room();
     test_large_room();
     test_world_under_stress();
     test_stale_under_stress();

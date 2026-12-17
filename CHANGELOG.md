@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A first `set` of a computed global name inside `trap-error` could run the
+  handler and leave the name unbound when the handler ignored the exception.
 - If memory ran short while rebuilding the weak symbol table, a collection
   could leave names pointing into the old heap. The collector now updates
   those names even when it has to keep the old table.

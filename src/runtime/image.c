@@ -605,8 +605,6 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
         V sym = tagged(s, TAG_SYMBOL);
         bool pub = symbol_published(sym);
         symbol_table_put(pub ? &vm->program->published : &vm->own, sym);
-        if (pub && symbol_global(sym) >= vm->program->published_global_top)
-            vm->program->published_global_top = symbol_global(sym) + 1;
     }
     return true;
 }

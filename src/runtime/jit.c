@@ -3135,21 +3135,27 @@ static void emit_prim(Emit *e, const uint32_t *p)
     }
     case P_VALUE:
     case P_SET: {
-        /* A global's value is in the VM's slots, by its number (vm.h): a constant symbol,
-           numbered as its code is compiled, is one load at a fixed offset from the VM's
-           register, and another symbol's number is in its cell word. A symbol with no number
-           goes to C, which numbers it for set and raises for value, as it does for anything
-           but a symbol, and for an unbound value. */
+        /* Use a fixed VM offset for an established global or a published
+           name. A temporary expression may mention a private name without
+           ever setting it. Keep it weak and read its number from the
+           stable symbol slot so this code sees a later binding. */
         sljit_s32 cell = SLJIT_MEM1(VMR);
         sljit_sw at = 0;
-        V *slot = (arg[0] & OPERAND_CONST) && is_symbol(*operand_cell(e, arg[0]))
-                      ? global_slot_new(e->vm, *operand_cell(e, arg[0])) : NULL;
+        V name = (arg[0] & OPERAND_CONST) ? *operand_cell(e, arg[0]) : V_NIL;
+        V *slot = NULL;
+        if (is_symbol(name))
+            slot = symbol_published(name) ? global_slot_new(e->vm, name) : global_slot(e->vm, name);
         if (slot) {
             at = (sljit_sw)((char *)slot - (char *)e->vm);
         } else {
-            sljit_s32 r = operand_reg(e, arg[0]);
-            slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R1, r, 0, TAG_SYMBOL));
-            sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(r), SYM_CELL * sizeof(V) - TAG_SYMBOL);
+            if (is_symbol(name)) {
+                slow = slow_path(e, SLOW_PRIM, NULL);
+                sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)&ptr(name)[SYM_CELL]);
+            } else {
+                sljit_s32 r = operand_reg(e, arg[0]);
+                slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R1, r, 0, TAG_SYMBOL));
+                sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(r), SYM_CELL * sizeof(V) - TAG_SYMBOL);
+            }
             sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(CELL_BITS));
             /* Slot 0 is always unbound, so a value read there goes to C as any unbound one does;
                only a store must not land there. */
@@ -3170,12 +3176,12 @@ static void emit_prim(Emit *e, const uint32_t *p)
                 slow_jump(c, slow, unbound);
             else
                 slow = slow_path(e, SLOW_PRIM, unbound);
+            /* A failed read always raises. A first set can succeed in C. */
+            slow->catch_label = quiet_catch(e);
         } else {
             sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, arg[1]));
             sljit_emit_op1(c, SLJIT_MOV, cell, at, R0);
         }
-        if (slow)
-            slow->catch_label = quiet_catch(e);
         store_result(e, dst);
         break;
     }

@@ -655,9 +655,18 @@ either a header, which gives its size and which fields hold values, or the head 
 
 Symbols live in the program space (see "Collection"), in slots that never move, so a symbol is its address. Each symbol
 stores its name hash and its one-based slot number. That number also identifies its function cell, so
-a call target gives the symbol's address directly. Cell zero is reserved. A symbol gets a separate global
-number once code names it as a global or it is set. The global slots lie after the VM in its own block of address space,
-so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2).
+a call target gives the symbol's address directly. Cell zero is reserved.
+
+A global has a separate number and a slot at that number in each VM. The slots follow the VM in its
+block of address space. For a constant name that already has a number, emitted code accesses the slot
+at a fixed offset from the VM's register. The JIT can also number a published name when it compiles
+the access, since the name already lasts for the life of the program.
+
+A temporary expression can read an unbound private name or contain a `set` that never runs. For
+such a name the JIT loads the number from the symbol, which the code's constants keep alive.
+Zero means unnumbered. A read then raises and a first assignment goes to C to allocate the number.
+The same compiled code sees the number on its next access. Only a failed read can go straight to a
+handler that ignores the exception, since a first assignment can succeed.
 
 Function cells and constants live outside the heap in two contiguous arrays shared by the program's
 isolates. Each has a fixed base, so emitted code can embed a slot address or index from the base
@@ -730,10 +739,10 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
   The sweep counts live blocks by kind as it sets dead blocks aside for reuse. It frees unused spares on the next collection.
 - **Weak symbols.** A collection drops unpublished symbols that nothing needs. Free symbol slots
   link to each other by cell number. Reusing a slot also reuses its cleared function and arity.
-  A free suffix leaves both ranges together, so images omit it. Global numbers are recycled separately.
+  A free suffix leaves both ranges together, so images omit it. A global number keeps its symbol
+  even while its value is unbound, so the host can reserve a slot across a collection.
   The sweep decides which symbols survive before sizing the replacement table. If that allocation
-  fails it keeps the old table, forwards all its private names and cancels the reuse of global
-  numbers from this sweep.
+  fails it keeps the old table and forwards all its private names.
 - **Other weak things.** Streams nothing reaches are closed. The constant slots of dead code are reused,
   with a free tail excluded from scans and images. A guarded pointer nothing reaches has its value put on a list for Shen.
   That value is a root until then, so nothing has to come back

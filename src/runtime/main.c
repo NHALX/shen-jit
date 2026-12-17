@@ -391,16 +391,11 @@ static int run(int argc, char **argv)
     V *startup = named_global(vm, "shen-jit.*startup-datatypes*");
     if (!startup)
         return 1;
-    /* A value before the next name is interned, which may collect: a symbol with no value that
-       nothing reaches goes then, and its slot is given to the next global numbered, as a closed
-       program, which has neither name, showed under stress. */
-    *startup = V_NIL;
     V types = intern_cstr(vm, "shen.*datatypes*");
     if (types == V_CLEARED)
         return 1;
     V datatypes = global_value(vm, types);
-    if (datatypes != V_CLEARED)
-        *startup = datatypes;
+    *startup = datatypes == V_CLEARED ? V_NIL : datatypes;
     vm->max_words = max_heap && max_heap < vm->space_words ? vm->space_words : max_heap;
     /* A binary with an entry point (shen-jit.save-executable) is a program:
        its arguments are all its own, and it runs instead of the launcher. */
@@ -455,9 +450,6 @@ static int run(int argc, char **argv)
        Below them on the stack, where they stay rooted, are *hush* and *argv*
        as the image had them: -q and script set them for this run only, so a
        saved image gets them back. */
-    /* Symbols never move, and these have values, so nothing drops them or their slots. *argv* has
-       none in a closed program that does not read it, so a program's gets one before the strings
-       below allocate, which may collect; the list of them replaces it. */
     V *hush = named_global(vm, "*hush*");
     V *argv_slot = named_global(vm, "*argv*");
     if (!hush || !argv_slot)
@@ -469,8 +461,6 @@ static int run(int argc, char **argv)
     args[0] = *hush;
     args[1] = *argv_slot;
     args[2] = V_NIL;
-    if (program)
-        *argv_slot = V_NIL;
     vm->top = args + 3;
     for (int i = argc - 1; i >= 0; i--) {
         if (i > 0 && i < first)

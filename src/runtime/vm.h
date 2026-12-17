@@ -104,13 +104,9 @@ typedef struct Program {
     RootArray cells;
     RootArray consts;
     size_t max_frame; /* largest frame size of any code object */
-    /* Global numbers (objects.c): each VM has a slot for each, by number. Number 0 is none.
-       Numbers of dropped symbols are reused, and those above the last one kept leave the
-       range that collections walk. */
+    /* Each VM has a slot for every global number. Zero means unnumbered.
+       Numbers grow only on binding, host reservation or use of a published name. */
     size_t nglobals;           /* one past the highest number in use, at least 1 */
-    size_t *free_globals;
-    size_t nfree_globals, free_globals_cap;
-    size_t published_global_top; /* one past the highest number of a published symbol */
     /* The tags determine ownership. free_consts indexes reusable runs,
        rebuilt in slot order by the owning collector. */
     unsigned char *owned;
@@ -244,9 +240,7 @@ typedef struct VM {
     const struct shen_api *api;
 
 
-    /* Global values, by the number a symbol gets once code names it as a global or it is set
-       (objects.c, Program): the slots lie in the VM's own block of address space, committed as
-       numbers grow, so emitted code reads one at a fixed offset from the VM's register. */
+    /* Global slots follow the VM at fixed offsets, committed as numbers grow. */
     size_t globals_committed;  /* slots committed, all holding a value or V_CLEARED */
     size_t block_bytes;        /* the reserved block the VM lies in */
     V globals[];
@@ -459,8 +453,9 @@ static inline size_t symbol_global(V sym)
 {
     return (size_t)(__atomic_load_n(&ptr(sym)[SYM_CELL], __ATOMIC_ACQUIRE) >> CELL_BITS & CELL_MASK);
 }
-/* A global's slot, or NULL when it has none and so no value; global_slot_new makes one first,
-   and is NULL only when it cannot. Any VM may number a symbol. */
+/* A lookup leaves an unnumbered symbol alone. global_slot_new reserves
+   a number and keeps the symbol for the life of the program, even if
+   the slot is unbound. Any VM may do this. */
 static inline V *global_slot(VM *vm, V sym)
 {
     size_t n = symbol_global(sym);

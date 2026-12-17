@@ -1894,3 +1894,46 @@ Kept the existing path. The prototypes added 81 and 110 lines respectively,
 including duplicated constructor code. Sharing initialisation would still
 leave two allocation lifetimes and a new rollback protocol. The generic
 graph walk remains necessary for literals, shared data and foreign objects.
+
+## Numbering private globals on assignment (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after the permanent definition experiments.
+Compiling a temporary expression used to give a global number even to a
+name read while unbound or set only in a branch never taken. The weak
+symbol sweep recovered these numbers and had to undo that work if the
+replacement table failed to allocate. All 715 constant global accesses
+during bootstrap used published names. Of 23 private accesses in the
+typed suite only five needed a new number, all stores.
+
+Kept fixed offsets for published and numbered names. Other constant
+names use the number in the stable symbol slot. This saves the dynamic
+symbol check and lets the same code see a later assignment. A number now
+keeps its name alive, including a slot reserved explicitly by the host.
+Removed recycling, its rollback and the separate limit for published
+globals. This also exposed an existing bug. A handler ignoring its error
+could intercept a computed first assignment before it ran. Only failed
+reads can take that shortcut.
+
+Deferring reads alone still numbered every skipped assignment. For a
+temporary closure compiled before binding and called 1.5 million times
+afterwards, using the general dynamic path cost 11.4% on reads and 5.9%
+on stores. Always calling C cost 41% and 55%. Loading the number directly
+cost 2.5% and 0.6% in the first comparison. With the handler fix one run
+gave 18% and 7%, then four repetitions gave 2.1–3.1% and −0.6 to +1.8%.
+
+For 3,000 fresh failed reads or skipped assignments the highest number
+fell from 3,085 to 85. Each saved three C allocation requests and 57,376
+bytes in the instrumented runtime, excluding SLJIT. The extra instructions
+raised median native code from 846 to 924 KiB and 907 to 1,181 KiB
+respectively. These workloads took 2.3% and 7.0% longer. Neither pattern
+occurred at scale in the application runs.
+
+Across twelve paired rounds the typed suite, sealed HTTP, Datalog load
+and reachability, kernel tests, THORN, eval, definitions and tracking
+moved by −0.6 to +0.6%. Each median's bootstrap interval included zero.
+Peak occupied heap agreed in all eleven workloads with 512 MiB
+semispaces. Over 24 pairs, compilation CPU moved by +0.02% on bootstrap
+and +0.03% on typed and loop code. Packed instructions, normalized SLJIT
+output and JIT allocation counts and bytes agreed for 4,650 definitions.
+Checked collection across first binding, failed table rebuild and retry,
+concurrent numbering, isolate growth and image reload.

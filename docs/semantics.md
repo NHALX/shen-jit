@@ -86,11 +86,11 @@ by index. Emitted code can embed their addresses. A code object
 owns its range of constant slots: the collector copies them with it, and reuses
 them once it is dead (heap.c).
 
-A global's value is in a slot of the VM's own, by a number that a symbol gets
-once code names it as a global or it is `set`: a symbol never set and never named
-so takes none, and reads as unbound. The slots follow the VM in one block of
-address space, committed as numbers grow, so emitted code reads one at a fixed
-offset from the VM's register. A dropped symbol's number is reused.
+A global has one number for the life of the program and a separate value slot in
+each VM. An unnumbered symbol reads as unbound. Its first `set` assigns a number
+unless the host already reserved one or the JIT assigned one to a published name.
+Compiling a reference to a private name leaves it unnumbered until then.
+The slots follow the VM in one block of address space, committed as numbers grow.
 
 ## 3. Numbers
 

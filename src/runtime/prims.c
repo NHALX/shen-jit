@@ -999,7 +999,7 @@ static V save_executable(VM *vm, bool closed)
     char *name = home_path(vm), *temporary = name ? malloc(strlen(name) + 5) : NULL;
     if (temporary)
         sprintf(temporary, "%s.tmp", name);
-    /* Symbols never move, and these have values, so nothing drops them. */
+    /* Global slots stay put across collections. */
     V *home = named_global(vm, "*home-directory*");
     V *hush = named_global(vm, "*hush*");
     V *argv = named_global(vm, "*argv*");
@@ -1011,8 +1011,6 @@ static V save_executable(VM *vm, bool closed)
         return sj_raise_value(vm, "save-executable: cannot write ~S", vm->args[0]);
     }
     *home = empty; /* where it was built means nothing where it runs */
-    /* Nothing else keeps this symbol alive, so its value is set before anything can
-       collect, which would drop it. */
     V *entry_slot = named_global(vm, "shen-jit.*entry*");
     if (!entry_slot) {
         sj_remove(temporary);

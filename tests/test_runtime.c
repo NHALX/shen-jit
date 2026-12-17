@@ -714,8 +714,10 @@ static void test_symbol_publication(void)
     VM *vm = vm_create(1024, 64);
     Program *p = vm->program;
     V discarded = intern_cstr(vm, "discarded");
-    CHECK(global_slot_new(vm, discarded) != NULL);
-    size_t hole = symbol_global(discarded);
+    CHECK(global_slot(vm, discarded) == NULL);
+    V reserved = intern_cstr(vm, "reserved");
+    V *slot = global_slot_new(vm, reserved);
+    CHECK(slot && *slot == V_CLEARED);
     V kept = intern_cstr(vm, "kept");
     *global_slot_new(vm, kept) = fix(42);
     CHECK(program_publish(vm, kept));
@@ -723,10 +725,10 @@ static void test_symbol_publication(void)
     CHECK(program_publish(vm, kept) && p->space.objects_next == after && p->published.count == 1);
     vm_collect(vm, 0);
     CHECK(symbol_find(vm, "discarded", 9) == V_NIL);
+    CHECK(symbol_find(vm, "reserved", 8) == reserved && global_slot(vm, reserved) == slot);
     V next = intern_cstr(vm, "next");
-    CHECK(global_slot_new(vm, next) != NULL && symbol_global(next) == hole);
-    CHECK(global_value(vm, next) == V_CLEARED);
     *global_slot_new(vm, next) = fix(17);
+    CHECK(global_slot(vm, next) != slot && *slot == V_CLEARED);
 
     /* No room for the next name. The builder can still collect and retry. */
     V *end = p->space.end;

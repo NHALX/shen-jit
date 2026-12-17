@@ -160,6 +160,12 @@ tests without negating a constant, as the smallest fixnum's negation overflows."
 (value 5 (set zz 5))
 (value 5 (value zz))
 (error (value unbound-zz))
+"A first set can succeed on the slow path even when the handler ignores the exception."
+(value 61 (trap-error (set late-constant 61) (lambda E caught)))
+(value 61 (value late-constant))
+(value 73 (let Name (intern "late-computed") (trap-error (set Name 73) (lambda E caught))))
+(value 73 (value late-computed))
+(value caught (trap-error (set 1 2) (lambda E caught)))
 (value (65 255 ()) (let S (open "kl-tmp.bin" out) (let A (write-byte 65 S) (let B (write-byte 255 S) (let C (close S) (cons A (cons B (cons C ()))))))))
 (value (65 255 -1) (let S (open "kl-tmp.bin" in) (let A (read-byte S) (let B (read-byte S) (let C (read-byte S) (let D (close S) (cons A (cons B (cons C ())))))))))
 (value () (let S (open "kl-tmp.bin" in) (let A (close S) (close S))))

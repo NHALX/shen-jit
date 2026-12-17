@@ -403,7 +403,6 @@ void vm_destroy(VM *vm)
         free(p->published.retired);
         ra_free(&p->cells);
         ra_free(&p->consts);
-        free(p->free_globals);
         free(p->owned);
         free(p->free_consts);
         free(p);
@@ -798,35 +797,13 @@ static void free_spares(VM *vm)
     vm->nlarge = kept;
 }
 
-/* A name must still find its value, function and arity. A call by name
-   also keeps the cell. Record any reusable global number before counting
-   the survivors so failure to grow the free list keeps the symbol too. */
+/* Numbering a global keeps its name. Compiling a reference alone
+   can only number a published symbol. */
 static bool keep_symbol(VM *vm, V sym)
 {
-    size_t cell = symbol_cell(sym), n = symbol_global(sym);
-    if ((ptr(sym)[SYM_CELL] & (UINT64_C(1) << MARK_BIT | UINT64_C(1) << CALLED_BIT)) ||
-        (n && vm->globals[n] != V_CLEARED) || *cell_function(vm, cell) != V_CLEARED ||
-        *cell_arity(vm, cell) != V_CLEARED)
-        return true;
-    if (!n)
-        return false;
-    Program *p = vm->program;
-    size_t *list = grow_array(p->free_globals, &p->free_globals_cap, p->nfree_globals, sizeof *list, 1024);
-    if (!list)
-        return true;
-    p->free_globals = list;
-    list[p->nfree_globals++] = n;
-    return false;
-}
-
-/* Free numbers at or above top leave the list. */
-static void trim_free(size_t *list, size_t *n, size_t top)
-{
-    size_t kept = 0;
-    for (size_t i = 0; i < *n; i++)
-        if (list[i] < top)
-            list[kept++] = list[i];
-    *n = kept;
+    size_t cell = symbol_cell(sym);
+    return (ptr(sym)[SYM_CELL] & (UINT64_C(1) << MARK_BIT | UINT64_C(1) << CALLED_BIT)) ||
+           symbol_global(sym) || *cell_function(vm, cell) != V_CLEARED || *cell_arity(vm, cell) != V_CLEARED;
 }
 
 /* Drop the unused suffix of both arrays after a burst of temporary
@@ -858,13 +835,13 @@ static void trim_symbols(Program *program, size_t live)
 
 /* The table of symbols that are not published is weak (objects.c): after everything else is
    copied, a new table gets the surviving symbols with their names. The others give back
-   their cells, global numbers and slots.
+   their cells and symbol slots.
    Symbols published since the last collection leave the table. */
 static void sweep_symbols(VM *vm, Copy *c)
 {
     SymbolTable *old = &vm->own;
     Program *program = vm->program;
-    size_t live = 0, before = program->nfree_globals;
+    size_t live = 0;
     for (size_t i = 0; i < old->cap; i++) {
         V s = old->slots[i];
         if (s && !symbol_published(s) && keep_symbol(vm, s)) {
@@ -874,7 +851,6 @@ static void sweep_symbols(VM *vm, Copy *c)
     }
     SymbolTable t = {0};
     bool rebuild = symbol_table_reserve(&t, live);
-    size_t global_top = program->published_global_top > 1 ? program->published_global_top : 1;
     uint64_t *mark = c->next;
     for (size_t i = 0; i < old->cap; i++) {
         V s = old->slots[i];
@@ -886,20 +862,14 @@ static void sweep_symbols(VM *vm, Copy *c)
             continue;
         }
         p[SYM_CELL] &= ~(UINT64_C(1) << MARK_BIT);
-        if (symbol_global(s) >= global_top)
-            global_top = symbol_global(s) + 1;
         copy_slot(c, &p[SYM_NAME]);
         if (rebuild)
             symbol_table_put(&t, s);
     }
     drain(c, mark);
-    if (!rebuild) { /* Keep the old table, with every name forwarded. */
-        program->nfree_globals = before;
+    if (!rebuild) /* Keep the old table, with every name forwarded. */
         return;
-    }
     trim_symbols(program, t.count + program->published.count);
-    trim_free(program->free_globals, &program->nfree_globals, global_top);
-    program->nglobals = global_top;
     free(old->slots);
     *old = t;
 }

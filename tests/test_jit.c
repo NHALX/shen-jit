@@ -103,6 +103,33 @@ static V install(const char *text)
     return *cell_function(vm, symbol_cell(name));
 }
 
+/* A reference in temporary code must not reserve a permanent global.
+   Both the failed read and the skipped assignment compile before binding. */
+static void test_late_global(void)
+{
+    const char *text = "[code late 1 4 [late-global] [[jump-if-false 2 0] "
+                       "[prim 3 set [const 0] 2] [return 3] [label 0] "
+                       "[prim 3 value [const 0]] [return 3]] []]";
+    Reader r = {vm, text, text + strlen(text), NULL, false};
+    size_t before = vm->program->nglobals;
+    V f = sj_install(vm, reader_read(&r));
+    vm_root(vm, &f);
+    V arg = V_FALSE;
+    CHECK(raised(jit_call(vm, f, 1, &arg), "late-global has no value"));
+    CHECK(vm->program->nglobals == before);
+    CHECK(vm_collect(vm, 0));
+    arg = V_TRUE;
+    CHECK(jit_call(vm, f, 1, &arg) == V_TRUE);
+    CHECK(vm->program->nglobals == before + 1);
+    V name = symbol_find(vm, "late-global", 11);
+    CHECK(is_symbol(name) && global_value(vm, name) == V_TRUE);
+    *global_slot(vm, name) = fix(73);
+    CHECK(vm_collect(vm, 0));
+    arg = V_FALSE;
+    CHECK(jit_call(vm, f, 1, &arg) == fix(73));
+    vm_unroot(vm, 1);
+}
+
 static void test_reinstall(void)
 {
     const char *leaf = "[defun add3 [code add3 1 4 [3] [[prim 3 + 2 [const 0]] [return 3]] [] [[x] [+ x 3]]]]";
@@ -254,6 +281,7 @@ int main(int argc, char **argv)
     correctness("normal");
     vm->stress = true;
     correctness("GC stress");
+    test_late_global();
     test_reinstall();
     vm->stress = false;
     vm_collect(vm, 0);

@@ -355,9 +355,6 @@ bool program_publish(VM *vm, V sym)
         return false;
     s[SYM_NAME] = name;
     s[SYM_CELL] = (s[SYM_CELL] & ~(UINT64_C(1) << MARK_BIT)) | UINT64_C(1) << PUBLISHED_BIT;
-    size_t n = symbol_global(sym);
-    if (n >= vm->program->published_global_top)
-        vm->program->published_global_top = n + 1;
     symbol_table_put(table, sym);
     return true;
 }
@@ -422,9 +419,8 @@ static V intern_missing(VM *vm, V name, uint64_t hash)
     return found;
 }
 
-/* A global gets a number when code names it or it is set (vm.h), the next free one; once isolates
-   exist, under the lock, and with a slot in every isolate before the symbol shows it. Nothing here
-   allocates in the heap. */
+/* Assign a permanent number. Once isolates exist, commit a slot in every
+   VM under the lock before publishing the number. No heap allocation. */
 V *global_slot_new(VM *vm, V sym)
 {
     size_t n = symbol_global(sym);
@@ -439,19 +435,10 @@ V *global_slot_new(VM *vm, V sym)
         }
     }
     V *slot = NULL;
-    if (vm->program->nfree_globals) {
-        n = vm->program->free_globals[--vm->program->nfree_globals];
-    } else if (vm->program->nglobals <= CELL_MASK && vm_globals_commit(vm, vm->program->nglobals + 1) &&
-               isolates_commit_globals(vm->program, vm->program->nglobals + 1)) { /* before any code can use it */
-        n = vm->program->nglobals;
-        __atomic_store_n(&vm->program->nglobals, n + 1, __ATOMIC_RELEASE); /* collections read it */
-    } else {
-        n = 0;
-    }
-    if (n) {
+    n = vm->program->nglobals;
+    if (n <= CELL_MASK && vm_globals_commit(vm, n + 1) && isolates_commit_globals(vm->program, n + 1)) {
+        __atomic_store_n(&vm->program->nglobals, n + 1, __ATOMIC_RELEASE);
         __atomic_fetch_or(&ptr(sym)[SYM_CELL], (uint64_t)n << CELL_BITS, __ATOMIC_RELEASE);
-        if (symbol_published(sym) && n >= vm->program->published_global_top)
-            vm->program->published_global_top = n + 1;
         slot = &vm->globals[n];
     }
     if (shared)

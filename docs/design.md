@@ -467,7 +467,22 @@ directly. The JIT removes the markers and maps each span to word offsets
 in the remaining instructions before looking for instructions to fuse.
 
 Each label holds its bytecode position, native target and the facts that
-agree on entry. SLJIT's compiler owns the pending jumps, return sites,
+agree on entry. For each of the first 64 slots the JIT can remember a
+pair or a vector of a known minimum length. Zero means unknown. A
+separate bit on a vector means a store is known to be allowed. A join takes the
+smaller length and keeps the bit only if both paths have it. Register
+locations are tracked separately.
+
+The JIT records a fused test's false edge once, before learning anything
+from success, even when only C can take that edge. The later emission of
+slow paths uses the label's register assignments without changing them.
+While locating labels the JIT marks handler targets and labels with a
+backward edge as having an incoming path with no known facts or cached
+slots. This lets it emit the body once. Explicit loop heads also start
+empty. Closed builds need to discover dependencies on every path and
+iterate instead.
+
+SLJIT's compiler owns the pending jumps, return sites,
 patches and slow paths. Each slow path collects its incoming jumps.
 The JIT emits the paths in creation order so a pointer access can fall
 back to an earlier primitive path and an exit test can reach its return.
@@ -516,9 +531,10 @@ tagged indices. For word indices a store checks write permission first.
 - **Tests branch directly.** The same predicate emitter can store a Boolean or branch on
   false when the jump is its last use. In a loop, equality with an identity or fixnum constant
   can instead branch on true to an out-of-line return, leaving the loop body straight ahead.
-  After a `cons?` that falls through, `hd` and `tl` of that slot need no test, until a call, a jump, a
-  loop's head or a write to the slot, register code between them included. So, after a struct's reader has found
-  a slot's value a vector at least as long as the struct, do the struct's other reads of it. A run of conses, as a chain
+  After a `cons?` that falls through, `hd` and `tl` of that slot need no test while the pair is known.
+  A struct read checks the whole struct so later fields need no check. A call, a handler push,
+  a loop head or a write to the slot can invalidate these facts. Register operations on other
+  slots leave them alone. A run of conses, as a chain
   with constant heads lowers to, checks room once and passes each pair on in CACHE.
 - **Leaves skip the stack check:** code that makes no call, with a frame of at most 64 words. Every check
   reserves 64 words beyond its own frame, and `jit_call` reserves as much, so a leaf's frame is always in checked space.

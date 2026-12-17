@@ -6,6 +6,38 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Engine decisions
 
+- **One incoming state per bytecode edge** (2026-12-17, Apple M3 Max,
+  macOS arm64, against the build after global slot recycling was removed).
+  Two installed bodies read field zero
+  of a two-field struct from a one-element vector without raising.
+  One jumped back to an ordinary label after replacing the vector.
+  The other branched around the longer allocation with a dynamic
+  `shen-jit.arity?`. Only C took that edge. In both cases the JIT
+  had already emitted the label using only the other path's length.
+  Seed backward targets and handlers with an empty state and record
+  a fused branch once, even if all its jumps come later. Emitting
+  slow paths used to merge an empty register cache into a label after
+  reloading it, changing the reloads for subsequent paths. Now the
+  label stays fixed. Comparisons that branch before calling C already
+  have the right registers.
+  - Tried shared operations over the pair bitmap and vector lengths,
+    then one 16-bit fact per slot. The latter saves eight bytes per
+    label and a move copies a single fact. One check serves constant
+    vector reads, stores and struct reads. Capping lengths at 63 for
+    one byte per slot saved another 1.4 MB over 4,650 definitions but
+    lost checks the JIT could omit on longer vectors, with no clear
+    application gain.
+  - In 20 rotating rounds, compilation CPU for 1,561 bootstrap and
+    3,089 typed and loop definitions went from 15.43 to 15.43 ms and
+    36.76 to 36.28 ms. Same 49,274 allocation requests, 174,856 fewer
+    bytes. In 48 alternating pairs median native sizes changed by
+    less than 0.01%. Normalized emission changed only cache reloads
+    in 70 bodies. Forced through C, all matched.
+  - Twelve alternating pairs on repeated field reads, list walks
+    and string branches were within 1% by paired median. Independent
+    workloads apart from 4 ms startup were within 2%. No general
+    speed claim.
+
 - **Fixed-width float accesses with tagged indices** (2026-12-17,
   Apple M3 Max, macOS arm64, against the build after sharing frozen
   variable analysis). The loader expanded `float-load` and `float-store`

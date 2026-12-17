@@ -103,6 +103,47 @@ static V install(const char *text)
     return *cell_function(vm, symbol_cell(name));
 }
 
+/* The loader accepts an ordinary jump back to a label. The first
+   vector has room for two fields, the next only for field zero. */
+static void test_slot_facts(void)
+{
+    const char *short_struct = "struct: <<shen.fail!>> is shorter than its struct";
+    install("[defun revisit [code revisit 1 6 [0 1 2 false] "
+            "[[prim 3 absvector [const 2]] [label 0] "
+            "[prim 4 shen-jit.struct-ref 3 [const 0] [const 2]] "
+            "[jump-if-false 2 1] [const 2 3] [prim 3 absvector [const 1]] "
+            "[jump 0] [label 1] [return 4]] []]]");
+    CHECK(raised(call("revisit", 1, V_TRUE), short_struct));
+
+    /* A dynamic name sends the fused test entirely through C. Only
+       the fall-through replaces the short vector with a longer one. */
+    install("[defun join [code join 1 6 [0 1 2] "
+            "[[prim 3 absvector [const 1]] [prim 4 shen-jit.arity? 2 [const 1]] "
+            "[jump-if-false 4 0] [prim 3 absvector [const 2]] [label 0] "
+            "[prim 5 shen-jit.struct-ref 3 [const 0] [const 2]] [return 5]] []]]");
+    CHECK(raised(call("join", 1, intern_cstr(vm, "missing-name")), short_struct));
+    V result = call("join", 1, intern_cstr(vm, "revisit"));
+    CHECK(result == vm->fail);
+
+    /* Both an explicit loop and a handler can see the slot after a
+       write that was absent on the first path to the label. */
+    install("[defun again-test [code again-test 1 6 [0 1 2 false] "
+            "[[prim 3 absvector [const 2]] [loop 0] "
+            "[prim 4 shen-jit.struct-ref 3 [const 0] [const 2]] "
+            "[jump-if-false 2 1] [const 2 3] [prim 3 absvector [const 1]] "
+            "[again 0] [label 1] [return 4]] []]]");
+    CHECK(raised(call("again-test", 1, V_TRUE), short_struct));
+
+    install("[defun caught [code caught 1 6 [0 1 2] "
+            "[[prim 3 absvector [const 2]] [jump-if-false 2 0] "
+            "[push-handler 0] [prim 3 absvector [const 1]] [prim 4 hd 2] "
+            "[pop-handler] [return 4] [label 0] "
+            "[prim 5 shen-jit.struct-ref 3 [const 0] [const 2]] [return 5]] []]]");
+    CHECK(raised(call("caught", 1, V_TRUE), short_struct));
+    result = call("caught", 1, V_FALSE);
+    CHECK(result == vm->fail);
+}
+
 /* A reference in temporary code must not reserve a permanent global.
    Both the failed read and the skipped assignment compile before binding. */
 static void test_late_global(void)
@@ -281,6 +322,7 @@ int main(int argc, char **argv)
     correctness("normal");
     vm->stress = true;
     correctness("GC stress");
+    test_slot_facts();
     test_late_global();
     test_reinstall();
     vm->stress = false;

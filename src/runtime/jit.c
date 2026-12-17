@@ -628,6 +628,21 @@ typedef struct {
 
 static const SlotCache empty_cache = {NONE, {NONE, NONE}};
 
+/* Zero means unknown. A slot can hold a pair or a vector with a
+   minimum length and, after allocation or a store, permission to write. */
+enum { FACT_SLOTS = 64, LENGTH_MASK = 0x3fff, UNSHARED = 0x4000, PAIR = 0x8000 };
+typedef struct {
+    uint16_t slot[FACT_SLOTS];
+} SlotFacts;
+
+typedef struct {
+    const uint32_t *insn;
+    struct sljit_label *native;
+    bool seen;
+    SlotCache cache;
+    SlotFacts facts;
+} Label;
+
 typedef struct Slow {
     struct Slow *next;
     SlowKind kind;
@@ -698,27 +713,8 @@ typedef struct {
     const uint32_t *words; /* the bytecode, and the next instruction's offset */
     size_t nwords, next;
     const uint32_t *proven_test; /* test whose result dead_store already proved dead */
-    /* Slots below 64 known to hold a pair: set where a cons? test falls
-       through, cleared when the slot is written, at labels and after calls,
-       and kept through register code.
-       hd and tl of such a slot need no tag check. */
-    uint64_t pairs;
-    /* The least length each slot below 64 is known to have as a vector, or 0: set where a struct
-       read finds a struct, and kept and cleared as the pairs are. A struct read of a slot known
-       to be long enough needs no test. */
-    uint16_t lengths[64];
-    /* Position, native target and incoming facts. Jumps only go forward, so all
-       those from the code before a label are known where it is placed; with
-       falling through, they decide what CACHE and the pairs hold there.
-       Slow paths come later and load CACHE before jumping. */
-    struct {
-        size_t pos;
-        struct sljit_label *native;
-        bool seen;
-        SlotCache cache;
-        uint64_t pairs;
-        uint16_t lengths[64];
-    } *at_label;
+    SlotFacts facts;
+    Label *at_label;
     /* Scratch buffers shared by dead_after's walks of this code. */
     size_t *todo;
     unsigned char *seen;
@@ -814,28 +810,30 @@ static sljit_s32 raw_register(const Emit *e, uint32_t n, sljit_s32 through)
    lets a program build only integers, and shen-jit.install checks shapes alone. */
 static sljit_s32 word_kind(const Emit *e, uint32_t x) { return x & OPERAND_CONST ? SLJIT_IMM : raw_kind(e, x); }
 
-enum { LENGTH_MASK = 0x7FFFu, LENGTH_UNSHARED = 0x8000u };
+static uint16_t slot_fact(const Emit *e, uint32_t slot)
+{
+    return slot < FACT_SLOTS ? e->facts.slot[slot] : 0;
+}
 
-/* One more way into a label, with the current state. */
+/* Keep only what every path into this label guarantees. */
 static void reach_label(Emit *e, uint32_t label)
 {
-    if (!e->at_label[label].seen) {
-        e->at_label[label].seen = true;
-        e->at_label[label].cache = e->cache;
-        e->at_label[label].pairs = e->pairs;
-        memcpy(e->at_label[label].lengths, e->lengths, sizeof e->lengths);
-    } else {
-        if (e->at_label[label].cache.slot != e->cache.slot)
-            e->at_label[label].cache.slot = NONE;
-        for (int k = 0; k < KEPT; k++)
-            if (e->at_label[label].cache.kept[k] != e->cache.kept[k])
-                e->at_label[label].cache.kept[k] = NONE;
-        e->at_label[label].pairs &= e->pairs;
-        for (int k = 0; k < 64; k++) {
-            uint16_t a = e->at_label[label].lengths[k], b = e->lengths[k];
-            uint16_t len = (a & LENGTH_MASK) < (b & LENGTH_MASK) ? (a & LENGTH_MASK) : (b & LENGTH_MASK);
-            e->at_label[label].lengths[k] = len ? len | ((a & b) & LENGTH_UNSHARED) : 0;
-        }
+    Label *l = &e->at_label[label];
+    if (!l->seen) {
+        l->seen = true;
+        l->cache = e->cache;
+        l->facts = e->facts;
+        return;
+    }
+    if (l->cache.slot != e->cache.slot)
+        l->cache.slot = NONE;
+    for (int k = 0; k < KEPT; k++)
+        if (l->cache.kept[k] != e->cache.kept[k])
+            l->cache.kept[k] = NONE;
+    for (int k = 0; k < FACT_SLOTS; k++) {
+        uint16_t a = l->facts.slot[k], b = e->facts.slot[k];
+        uint16_t x = a & LENGTH_MASK, y = b & LENGTH_MASK;
+        l->facts.slot[k] = (x < y ? x : y) | (a & b & (PAIR | UNSHARED));
     }
 }
 
@@ -1660,17 +1658,25 @@ static bool keeps_cache(const uint32_t *p)
     }
 }
 
-/* Where what the pairs and lengths record ends: a call, tail call, return or handler push, a jump,
-   or a loop's head, which jumps back reach with the slots as they may be. Register code keeps them. */
-static bool ends_known(const uint32_t *p)
+/* Called for actual writes only. A fused test leaves its destination alone. */
+static uint16_t result_fact(const Emit *e, const uint32_t *p)
 {
-    switch (p[0]) {
-    case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE: case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED:
-    case OP_TAIL_CALL_VALUE: case OP_RETURN: case OP_PUSH_HANDLER: case OP_JUMP: case OP_AGAIN: case OP_LOOP:
-        return true;
-    default:
-        return false;
+    if (*p == OP_MOVE)
+        return slot_fact(e, p[2]);
+    if (*p != OP_PRIM)
+        return 0;
+    switch (p[2]) {
+    case P_CONS: return PAIR;
+    case P_SET_ADDRESS: return slot_fact(e, p[4]);
+    case P_ABSVECTOR3: return 3 | UNSHARED;
+    case P_ABSVECTOR: case P_FILLED_VECTOR:
+        if (fixnum_operand(e, p[4])) {
+            int64_t n = fixval(*operand_cell(e, p[4]));
+            if (n > 0 && n <= 4096)
+                return (uint16_t)n | UNSHARED;
+        }
     }
+    return 0;
 }
 
 /* A loop that keeps its slots in registers stores them to the frame before
@@ -1833,7 +1839,7 @@ static void finish_test(Emit *e, uint32_t dst, uint32_t label, struct sljit_jump
     if (label != NONE) {
         for (int i = 0; i < n; i++)
             if (no[i])
-                to_label(e, no[i], label);
+                fixup(e, no[i], label);
         if (yes)
             sljit_set_label(yes, sljit_emit_label(c));
         return;
@@ -2814,7 +2820,7 @@ static Slow *emit_equality(Emit *e, const uint32_t *p, uint32_t label, const uin
         if (ret)
             slow_path(e, SLOW_RETURN, sljit_emit_cmp(c, SLJIT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])))->insn = ret;
         else if (label != NONE)
-            to_label(e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])), label);
+            fixup(e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, OPND(e, arg[1 - k]), OPND(e, arg[k])), label);
         else {
             sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET_Z, OPND(e, arg[1 - k]), OPND(e, arg[k]));
             store_boolean_from_flags(e, SLJIT_ZERO, p[1]);
@@ -2855,8 +2861,8 @@ static Slow *emit_equality(Emit *e, const uint32_t *p, uint32_t label, const uin
         slow->exit = exit;
     } else if (label != NONE) {
         if (plain)
-            to_label(e, plain, label);
-        to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
+            fixup(e, plain, label);
+        fixup(e, sljit_emit_jump(c, SLJIT_JUMP), label);
         slow->back = sljit_emit_label(c);
         sljit_set_label(same, slow->back);
     } else {
@@ -2892,7 +2898,7 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
         struct sljit_jump *no[3];
         emit_arity_test(e, arg, no);
         for (int i = 0; i < 3; i++)
-            to_label(e, no[i], label);
+            fixup(e, no[i], label);
         return NULL;
     }
     if (prim == P_INLINEDP && (arg[0] & OPERAND_CONST) && is_symbol(*operand_cell(e, arg[0])) &&
@@ -2903,9 +2909,8 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
         V f = *cell_function(e->vm, cell), body = *operand_cell(e, arg[1]);
         bool now = is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(ptr(f)[CLO_CODE])[CODE_INLINE] == body;
         if (!now) {
-            to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
+            fixup(e, sljit_emit_jump(c, SLJIT_JUMP), label);
         } else if (PATCH_SELF) {
-            reach_label(e, label);
             struct sljit_label *at = sljit_emit_label(c);
             emit_patch_nop(c);
             Slow *stub = slow_path(e, SLOW_GUARD, NULL);
@@ -2915,7 +2920,7 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
             struct sljit_jump *no[3];
             emit_inlined_test(e, cell, arg[1], no);
             for (int i = 0; i < 3; i++)
-                to_label(e, no[i], label);
+                fixup(e, no[i], label);
         }
         return NULL;
     }
@@ -2931,7 +2936,7 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
     sljit_sw bw;
     Slow *slow = slow_path(e, SLOW_PRIM, fixnum_operands(e, arg[0], arg[1], &bk, &bw));
     if (label != NONE)
-        to_label(e, sljit_emit_cmp(c, cond ^ 1, R0, bk, bw), label);
+        fixup(e, sljit_emit_cmp(c, cond ^ 1, R0, bk, bw), label);
     else {
         sljit_emit_op2u(c, SLJIT_SUB | SLJIT_SET(cond & ~1), R0, bk, bw);
         store_boolean_from_flags(e, cond, dst);
@@ -2996,7 +3001,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
     case P_HD:
     case P_TL: {
         sljit_s32 r = operand_reg(e, arg[0]);
-        if (!(arg[0] < 64 && (e->pairs >> arg[0]) & 1)) {
+        if (slot_fact(e, arg[0]) != PAIR) {
             slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R1, r, 0, TAG_PAIR));
             slow->catch_label = quiet_catch(e);
         }
@@ -3293,67 +3298,50 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_set_label(nonzero, sljit_emit_label(c));
         sljit_emit_op2(c, SLJIT_SHL, HOME(e, dst), R1, IMM(2));
         break;
-    case P_STRUCT_REF: {
-        /* Element K of a struct of N elements, which <-address would read testing that it is a vector
-           longer than K: tested instead as one at least N long, so that the slot is known to hold
-           every field, and the struct's next reads of it are one load each. */
-        if (!(fixnum_operand(e, arg[1]) && fixnum_operand(e, arg[2]) &&
-              (uint64_t)*operand_cell(e, arg[1]) < (uint64_t)*operand_cell(e, arg[2]) &&
-              (uint64_t)*operand_cell(e, arg[2]) <= fix(4096))) {
-            slow = dispatch_primitive(e);
-            break;
-        }
-        sljit_sw k = fixval(*operand_cell(e, arg[1])), n = fixval(*operand_cell(e, arg[2]));
-        bool slot = !(arg[0] & OPERAND_CONST) && arg[0] < 64;
-        sljit_s32 r = operand_reg(e, arg[0]);
-        if (!(slot && (e->lengths[arg[0]] & LENGTH_MASK) >= (uint16_t)n)) {
-            sljit_s32 t = r == SLJIT_R2 ? SLJIT_R1 : SLJIT_R2;
-            slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, t, 0, r, 0, TAG_OBJECT));
-            slow->catch_label = quiet_catch(e);
-            sljit_emit_op1(c, SLJIT_MOV, t, 0, SLJIT_MEM1(r), -TAG_OBJECT);
-            slow_jump(c, slow, unless_longer_vector(c, t, n - 1, true));
-            if (slot)
-                e->lengths[arg[0]] = (uint16_t)n | (e->lengths[arg[0]] & LENGTH_UNSHARED);
-        }
-        put_result(e, dst, SLJIT_MEM1(r), (1 + k) * (sljit_sw)sizeof(V) - TAG_OBJECT);
-        break;
-    }
+    case P_STRUCT_REF:
     case P_GET_ADDRESS:
     case P_SET_ADDRESS:
-        /* An absvector and a fixnum index within it. Anything else takes the
-           slow path, which raises. The index, i << 2, compares unsigned with
-           length << 2, and addresses element i at offset (i << 2) << 1. */
+        /* A struct read checks the whole struct so later fields need no
+           test. An ordinary constant access needs only the indexed prefix. */
         if (fixnum_operand(e, arg[1]) && (uint64_t)*operand_cell(e, arg[1]) < fix(4096)) {
-            /* A small constant index i: the length must exceed it, which the
-               type test checks too, and the element is at a constant offset. */
             sljit_sw i = fixval(*operand_cell(e, arg[1]));
-            bool slot = !(arg[0] & OPERAND_CONST) && arg[0] < 64;
+            uint16_t need = (uint16_t)(i + 1);
+            if (prim == P_STRUCT_REF) {
+                if (!fixnum_operand(e, arg[2]) || (uint64_t)*operand_cell(e, arg[2]) > fix(4096) ||
+                    fixval(*operand_cell(e, arg[2])) <= i) {
+                    slow = dispatch_primitive(e);
+                    break;
+                }
+                need = (uint16_t)fixval(*operand_cell(e, arg[2]));
+            }
+            bool store = prim == P_SET_ADDRESS;
+            uint16_t fact = slot_fact(e, arg[0]), len = fact & LENGTH_MASK;
             sljit_s32 r = operand_reg(e, arg[0]);
-            bool known = slot && (e->lengths[arg[0]] & LENGTH_MASK) > (uint16_t)i &&
-                         (prim == P_GET_ADDRESS || (e->lengths[arg[0]] & LENGTH_UNSHARED));
-            if (!known) {
-                sljit_s32 t = r == SLJIT_R2 ? SLJIT_R1 : SLJIT_R2;
+            sljit_s32 t = r == SLJIT_R2 ? SLJIT_R1 : SLJIT_R2;
+            if (len < need || (store && !(fact & UNSHARED))) {
                 slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, t, 0, r, 0, TAG_OBJECT));
                 slow->catch_label = quiet_catch(e);
                 sljit_emit_op1(c, SLJIT_MOV, t, 0, SLJIT_MEM1(r), -TAG_OBJECT);
-                slow_jump(c, slow, unless_longer_vector(c, t, i, prim == P_GET_ADDRESS));
-                if (slot) {
-                    uint16_t cur = e->lengths[arg[0]];
-                    uint16_t len = (cur & LENGTH_MASK) > (uint16_t)(i + 1) ? (cur & LENGTH_MASK) : (uint16_t)(i + 1);
-                    e->lengths[arg[0]] = len | (cur & LENGTH_UNSHARED) | (prim == P_SET_ADDRESS ? LENGTH_UNSHARED : 0);
-                }
+                slow_jump(c, slow, unless_longer_vector(c, t, need - 1, !store));
+                if (arg[0] < FACT_SLOTS)
+                    e->facts.slot[arg[0]] = (len > need ? len : need) | (store ? UNSHARED : fact & UNSHARED);
             }
             sljit_sw at = (1 + i) * (sljit_sw)sizeof(V) - TAG_OBJECT;
-            if (prim == P_GET_ADDRESS) {
-                put_result(e, dst, SLJIT_MEM1(r), at);
-            } else {
-                sljit_s32 t = r == SLJIT_R2 ? SLJIT_R1 : SLJIT_R2;
+            if (store) {
                 sljit_emit_op1(c, SLJIT_MOV, t, 0, OPND(e, arg[2]));
                 sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(r), at, t, 0);
                 put_result(e, dst, r, 0);
+            } else {
+                put_result(e, dst, SLJIT_MEM1(r), at);
             }
             break;
         }
+        if (prim == P_STRUCT_REF) {
+            slow = dispatch_primitive(e);
+            break;
+        }
+        /* A dynamic fixnum index, i << 2, compares unsigned with
+           length << 2 and addresses element i at offset (i << 2) << 1. */
         sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, arg[0]));
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R0, TAG_OBJECT));
         slow->catch_label = quiet_catch(e); /* C raises wherever these checks fail */
@@ -3780,7 +3768,7 @@ static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
         memset(seen, 0, n);
         todo[ntodo++] = after;
         if (target != NONE)
-            todo[ntodo++] = e->at_label[target].pos;
+            todo[ntodo++] = e->at_label[target].insn - w;
     }
     while (dead && ntodo) {
         size_t i = todo[--ntodo];
@@ -3795,7 +3783,7 @@ static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
             if (falls_through(p))
                 todo[ntodo++] = i + insn_length(p);
             if (info->flow & FLOW_JUMP)
-                todo[ntodo++] = e->at_label[p[info->fixed]].pos;
+                todo[ntodo++] = e->at_label[p[info->fixed]].insn - w;
             if (ntodo > n)
                 dead = false; /* the stack is full, so assume the worst */
         }
@@ -3996,7 +3984,7 @@ static void emit_slow_paths(Emit *e)
                 sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), R0);
             else { /* fused with a branch: these primitives return Booleans */
                 reload_cache(e, e->at_label[s->branch].cache);
-                to_label(e, sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(V_FALSE)), s->branch);
+                fixup(e, sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(V_FALSE)), s->branch);
             }
             go_back(e, s);
             if (same[0]) {
@@ -4016,8 +4004,8 @@ static void emit_slow_paths(Emit *e)
                     sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), IMM(V_FALSE));
                     go_back(e, s);
                 } else {
-                    reload_cache(e, e->at_label[s->branch].cache);
-                    to_label(e, sljit_emit_jump(c, SLJIT_JUMP), s->branch);
+                    /* These comparisons branch before calling C and leave the cache intact. */
+                    fixup(e, sljit_emit_jump(c, SLJIT_JUMP), s->branch);
                 }
             }
             break;
@@ -4041,7 +4029,7 @@ static void emit_slow_paths(Emit *e)
             break;
         case SLOW_PUSH_HANDLER:
             publish(e);
-            to_label(e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), s->branch);
+            fixup(e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), s->branch);
             sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
             sljit_emit_op1(c, SLJIT_MOV, R2, IMM(s->words));
             call_c_raising(e, s, SLJIT_ARGS3(W, P, P, W), (void *)h_push_handler);
@@ -4112,7 +4100,7 @@ static void emit_slow_paths(Emit *e)
         case SLOW_GUARD:
             /* The inlined callee was redefined: take the call. */
             reload_cache(e, e->at_label[s->branch].cache);
-            to_label(e, sljit_emit_jump(c, SLJIT_JUMP), s->branch);
+            fixup(e, sljit_emit_jump(c, SLJIT_JUMP), s->branch);
             break;
         case SLOW_GROW:
             /* The frame is not set up yet: only the window is live. */
@@ -4214,10 +4202,24 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     void *native = NULL, *generated = NULL;
     if (!c || (nlabels && !e.at_label) || (shape.pushes && !e.handlers))
         goto done;
-    if (nlabels)
-        for (size_t i = 0; i < nwords; i += insn_length(words + i))
-            if (words[i] == OP_LABEL || words[i] == OP_LOOP)
-                e.at_label[words[i + 1]].pos = i;
+    /* A handler can unwind here with arbitrary slots. A backward edge
+       arrives after we emit its target. Give both an empty incoming state
+       now, so no forward path can establish facts or cache bindings. */
+    if (nlabels) {
+        for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
+            const uint32_t *p = words + i;
+            const OpInfo *info = &op_info[*p];
+            if (*p == OP_LABEL || *p == OP_LOOP)
+                e.at_label[p[1]].insn = p;
+            else if (info->flow & FLOW_JUMP) {
+                Label *l = &e.at_label[p[info->fixed]];
+                if (l->insn || *p == OP_PUSH_HANDLER) {
+                    l->seen = true;
+                    l->cache = empty_cache;
+                }
+            }
+        }
+    }
     sljit_set_context(c, 0, ARG_TYPES, SCRATCHES, SAVEDS, LOCALS);
 
     /* Entry: check the argument count and that the frame fits. A lambda
@@ -4382,22 +4384,29 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                     i = ret_at;
                     break;
                 }
+                /* One false edge, even if several native jumps take it
+                   or only the slow path can. Record it before refining
+                   the fall-through. */
+                reach_label(&e, next[2]);
                 i = after; /* the loop then steps over the jump */
-                if (p[2] == P_CONSP && p[4] < 64)
-                    e.pairs |= UINT64_C(1) << p[4];
-                else if (p[2] == P_TAGGEDP && p[4] < 64 && (e.lengths[p[4]] & LENGTH_MASK) < 1)
-                    e.lengths[p[4]] = 1 | (e.lengths[p[4]] & LENGTH_UNSHARED);
+                if (p[2] == P_CONSP && p[4] < FACT_SLOTS)
+                    e.facts.slot[p[4]] = PAIR;
+                else if (p[2] == P_TAGGEDP && p[4] < FACT_SLOTS && !(e.facts.slot[p[4]] & LENGTH_MASK))
+                    e.facts.slot[p[4]] = 1;
             } else {
                 emit_prim(&e, p);
             }
             break;
         }
-        case OP_LABEL:
-            e.at_label[p[1]].native = sljit_emit_label(c);
+        case OP_LABEL: {
+            Label *l = &e.at_label[p[1]];
+            l->native = sljit_emit_label(c);
             if (falls)
                 reach_label(&e, p[1]);
-            e.post = e.at_label[p[1]].seen ? e.at_label[p[1]].cache : empty_cache;
+            e.post = l->seen ? l->cache : empty_cache;
+            e.facts = l->facts;
             break;
+        }
         /* A jump or return after a raise has no other way in.
            Branches enter at labels and loops. */
         case OP_JUMP:
@@ -4426,11 +4435,11 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                one argument at a time, the last two would fail: fn's templates call them so
                (shen-jit.function). */
             sljit_emit_op1(c, SLJIT_MOV, R0, OPND(&e, p[1]));
-            to_label(&e, tag_cmp(c, SLJIT_NOT_EQUAL, R1, R0, TAG_PROC), p[3]);
+            fixup(&e, tag_cmp(c, SLJIT_NOT_EQUAL, R1, R0, TAG_PROC), p[3]);
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R0), -TAG_PROC);
             struct sljit_jump *foreign = sljit_emit_cmp(c, SLJIT_EQUAL, R1, IMM(HEADER(T_FOREIGN, p[2])));
             sljit_emit_op2(c, SLJIT_AND, R1, R1, IMM(0xFF));
-            to_label(&e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_CLOSURE << 3 | TAG_HEADER)), p[3]);
+            fixup(&e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_CLOSURE << 3 | TAG_HEADER)), p[3]);
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R0), CLO_CODE * sizeof(V) - TAG_PROC);
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R1), CODE_ARITY * sizeof(V) - TAG_OBJECT);
             struct sljit_jump *exact = sljit_emit_cmp(c, SLJIT_EQUAL, R1, IMM(p[2]));
@@ -4468,7 +4477,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         case OP_PUSH_HANDLER: {
             /* Inline while the handler array has room; C grows it. A handler
                whose code does not start with exception never reads it. */
-            const uint32_t *h = words + e.at_label[p[1]].pos;
+            const uint32_t *h = e.at_label[p[1]].insn;
             h += insn_length(h);
             size_t quiet = h >= words + nwords || h[0] != OP_EXCEPTION;
             e.handlers[e.nhandlers++] = quiet ? p[1] : NONE;
@@ -4486,10 +4495,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             if (quiet)
                 sljit_emit_op2(c, SLJIT_OR, R1, R1, IMM(1));
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), offsetof(Handler, fp_offset), R1);
-            to_label(&e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), p[1]);
-            e.at_label[p[1]].cache = empty_cache; /* reached by unwinding */
-            e.at_label[p[1]].pairs = 0;
-            memset(e.at_label[p[1]].lengths, 0, sizeof e.lengths);
+            fixup(&e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), p[1]);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), offsetof(Handler, catch_addr), R1);
             s->back = sljit_emit_label(c);
             break;
@@ -4505,47 +4511,12 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         }
         if (e.post.slot == NONE && pre.slot != NONE && keeps_cache(p) && !writes_slot(p, pre.slot))
             e.post.slot = pre.slot;
-        if (p[0] == OP_LABEL) {
-            e.pairs = e.at_label[p[1]].seen ? e.at_label[p[1]].pairs : 0;
-            if (e.at_label[p[1]].seen)
-                memcpy(e.lengths, e.at_label[p[1]].lengths, sizeof e.lengths);
-            else
-                memset(e.lengths, 0, sizeof e.lengths);
-        } else if (ends_known(p)) {
-            e.pairs = 0;
-            memset(e.lengths, 0, sizeof e.lengths);
-        } else if (p[0] == OP_MOVE) {
-            if (p[1] < 64) {
-                if (p[2] < 64 && ((e.pairs >> p[2]) & 1))
-                    e.pairs |= UINT64_C(1) << p[1];
-                else
-                    e.pairs &= ~(UINT64_C(1) << p[1]);
-                e.lengths[p[1]] = p[2] < 64 ? e.lengths[p[2]] : 0;
-            }
-        } else if (p[0] == OP_PRIM && i == (size_t)(p - words) && p[1] < 64) {
-            uint32_t prim = p[2];
-            if (prim == P_CONS) {
-                e.pairs |= UINT64_C(1) << p[1];
-                e.lengths[p[1]] = 0;
-            } else if (prim == P_ABSVECTOR3) {
-                e.pairs &= ~(UINT64_C(1) << p[1]);
-                e.lengths[p[1]] = 3 | LENGTH_UNSHARED;
-            } else if ((prim == P_ABSVECTOR || prim == P_FILLED_VECTOR) && fixnum_operand(&e, p[4])) {
-                int64_t n = fixval(*operand_cell(&e, p[4]));
-                e.pairs &= ~(UINT64_C(1) << p[1]);
-                e.lengths[p[1]] = n > 0 && n <= 4096 ? (uint16_t)n | LENGTH_UNSHARED : 0;
-            } else if (prim == P_SET_ADDRESS) {
-                e.pairs &= ~(UINT64_C(1) << p[1]);
-                e.lengths[p[1]] = p[4] < 64 ? e.lengths[p[4]] : 0;
-            } else {
-                e.pairs &= ~(UINT64_C(1) << p[1]);
-                e.lengths[p[1]] = 0;
-            }
-        } else if (op_info[p[0]].roles[0] == 'd' && p[1] < 64 && p[0] != OP_PRIM) {
-            /* A fused primitive leaves its destination alone. */
-            e.pairs &= ~(UINT64_C(1) << p[1]);
-            e.lengths[p[1]] = 0;
-        }
+        const OpInfo *info = &op_info[*p];
+        if (!(info->flow & FLOW_NEXT) || *p == OP_PUSH_HANDLER || *p == OP_LOOP ||
+            *p == OP_CALL || *p == OP_CALL_SEALED || *p == OP_CALL_VALUE)
+            e.facts = (SlotFacts){0};
+        else if (info->roles[0] == 'd' && p[1] < FACT_SLOTS && words + i == p)
+            e.facts.slot[p[1]] = result_fact(&e, p);
         falls = falls_through(p);
         /* A restart after a collection runs the instruction again from the
            state before it; going back after a slow path continues from the

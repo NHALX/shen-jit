@@ -12,6 +12,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- In hand-written bytecode, a backward jump or a predicate that branches
+  through C could cause the JIT to skip a required check. A struct read
+  could then succeed on a vector shorter than the struct.
+
 - A first `set` of a computed global name inside `trap-error` could run the
   handler and leave the name unbound when the handler ignored the exception.
 - If memory ran short while rebuilding the weak symbol table, a collection

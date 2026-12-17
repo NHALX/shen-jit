@@ -17,7 +17,7 @@
 
 /* A description is an absvector, built by lib/ffi.shen: */
 enum {
-    DESC_NAME,    /* the symbol defined; jit_backtrace reads it too */
+    DESC_NAME,    /* the symbol defined */
     DESC_LIBRARY, /* the symbol naming the library, for messages */
     DESC_FILES,   /* the list of file names to try; [] for the executable */
     DESC_SYMBOL,  /* the function's name in C */
@@ -147,13 +147,17 @@ static W call_variadic(void *f, const Call *c, unsigned fixed)
     return fixed == 1 ? call_variadic1(f, c) : fixed == 2 ? call_variadic2(f, c) : call_variadic3(f, c);
 }
 
+static const V *foreign_desc(V f) { return ptr(ptr(f)[FOREIGN_DESC]) + 1; }
+
+V ffi_name(V f) { return foreign_desc(f)[DESC_NAME]; }
+
 /* Loading. Libraries are remembered by the file names they were declared with, since trying
    names that do not exist is slow and a library has many functions. The lock guards them.
    The image advertises the feature shen-jit/ffi only where they load (main.c). */
 #ifdef SHEN_JIT_STATIC
 bool ffi_loads_libraries(void) { return false; }
 
-static void *resolve(VM *vm, uint64_t *f)
+static void *resolve(VM *vm, V f)
 {
     (void)f;
     sj_raise(vm, "foreign: this static build cannot load libraries");
@@ -246,9 +250,10 @@ static void *open_library(V files, const char *self)
     return library;
 }
 
-static void *resolve(VM *vm, uint64_t *f)
+/* Keep library lookup out of the cached address check on every call. */
+NOT_INLINED static void *resolve(VM *vm, V f)
 {
-    const uint64_t *desc = ptr(f[FOREIGN_DESC]) + 1;
+    const V *desc = foreign_desc(f);
     V symbol = desc[DESC_SYMBOL], name = ptr(desc[DESC_LIBRARY])[SYM_NAME];
     char c_name[256];
     snprintf(c_name, sizeof c_name, "%.*s", string_length(symbol) < 255 ? (int)string_length(symbol) : 255,
@@ -271,7 +276,7 @@ static void *resolve(VM *vm, uint64_t *f)
         return NULL;
     }
     /* Isolates may find it at once: they store the same address. */
-    __atomic_store_n(&f[FOREIGN_ADDRESS], (uint64_t)(uintptr_t)address, __ATOMIC_RELAXED);
+    __atomic_store_n(&ptr(f)[FOREIGN_ADDRESS], (uint64_t)(uintptr_t)address, __ATOMIC_RELAXED);
     return address;
 }
 #endif
@@ -396,46 +401,48 @@ static V call_procedure(VM *vm, void *function, size_t n);
    Read the binding's descriptor so a replacement cannot inherit the promise. */
 V ffi_lookup_name(V f)
 {
-    const V *desc = ptr(ptr(f)[FOREIGN_DESC]) + 1;
+    const V *desc = foreign_desc(f);
     if (desc[DESC_RESULT] == fix(F_LIMIT) && desc[DESC_FLAGS] != fix(PROCEDURE_NO_LOOKUP))
         return desc[DESC_NAME];
     return V_NIL;
 }
 
-/* Whether f is a C function of n doubles giving a double, neither blocking nor variadic, which
-   typed code calls with its floats in registers (jit.c, float-call1 and the rest). */
-bool ffi_floats(V f, unsigned n)
+static void *foreign_address(VM *vm, V f)
 {
-    if (!is_proc(f) || hdr_type(ptr(f)[0]) != T_FOREIGN || ptr(f)[FOREIGN_ARITY] != n)
-        return false;
-    const uint64_t *desc = ptr(ptr(f)[FOREIGN_DESC]) + 1;
-    if (fixval(desc[DESC_RESULT]) != F_DOUBLE || fixval(desc[DESC_FLAGS]) != 0)
-        return false;
-    for (unsigned i = 0; i < n; i++)
-        if (fixval(desc[DESC_TYPES + i]) != F_DOUBLE)
-            return false;
-    return true;
+    void *address = (void *)(uintptr_t)__atomic_load_n(&ptr(f)[FOREIGN_ADDRESS], __ATOMIC_RELAXED);
+    return address ? address : resolve(vm, f);
 }
 
-/* The address of f, a C function, found on its first call; V_CLEARED, having raised, if not found. */
-V ffi_address(VM *vm, V f)
+/* The float-call instructions take one to three doubles and return a double.
+   A replacement must still have that form, neither blocking nor variadic. */
+V h_foreign_address(VM *vm, V *cell)
 {
-    void *function = (void *)(uintptr_t)__atomic_load_n(&ptr(f)[FOREIGN_ADDRESS], __ATOMIC_RELAXED);
-    if (!function && !(function = resolve(vm, ptr(f))))
-        return V_CLEARED;
-    return (V)(uintptr_t)function;
+    V f = *cell;
+    if (!is_proc(f) || hdr_type(ptr(f)[0]) != T_FOREIGN)
+        goto invalid;
+    size_t n = hdr_size(ptr(f)[0]);
+    const V *desc = foreign_desc(f);
+    if (n < 1 || n > 3 || desc[DESC_RESULT] != fix(F_DOUBLE) || desc[DESC_FLAGS] != fix(0))
+        goto invalid;
+    for (size_t i = 0; i < n; i++)
+        if (desc[DESC_TYPES + i] != fix(F_DOUBLE))
+            goto invalid;
+    void *address = foreign_address(vm, f);
+    return address ? (V)(uintptr_t)address : V_CLEARED;
+invalid:
+    return sj_raise_value(vm, "~S is no longer a C function of doubles", f);
 }
 
 V h_foreign(VM *vm)
 {
-    uint64_t *f = ptr(vm->fp[1]);
-    const uint64_t *desc = ptr(f[FOREIGN_DESC]) + 1;
-    size_t n = vm->count;
-    if (n != f[FOREIGN_ARITY])
-        return sj_raise_arity(vm, desc[DESC_NAME], (size_t)f[FOREIGN_ARITY], n);
-    void *function = (void *)(uintptr_t)__atomic_load_n(&f[FOREIGN_ADDRESS], __ATOMIC_RELAXED);
-    if (!function && !(function = resolve(vm, f)))
+    V f = vm->fp[1];
+    size_t n = vm->count, arity = hdr_size(ptr(f)[0]);
+    if (n != arity)
+        return sj_raise_arity(vm, ffi_name(f), arity, n);
+    void *function = foreign_address(vm, f);
+    if (!function)
         return V_CLEARED;
+    const V *desc = foreign_desc(vm->fp[1]);
     int64_t flags = fixval(desc[DESC_FLAGS]);
     unsigned result = (unsigned)fixval(desc[DESC_RESULT]), fixed = (unsigned)(flags >> FLAG_FIXED_SHIFT);
     if (result == F_LIMIT)
@@ -472,7 +479,6 @@ V h_foreign(VM *vm)
     vm->foreign_error = error;
     vm->foreign_c_error = c_error;
 
-
     V out;
     switch (result) {
     case F_VOID: out = V_NIL; break;
@@ -482,7 +488,7 @@ V h_foreign(VM *vm)
     case F_DOUBLE: out = make_float(vm, dbl); break;
     case F_STRING: out = result_string(vm, (const char *)(uintptr_t)word, buffers); break;
     case F_POINTER:
-        out = word ? make_pointer(vm, word, ptr(ptr(vm->fp[1])[FOREIGN_DESC])[1 + DESC_KIND]) : V_NIL;
+        out = word ? make_pointer(vm, word, desc[DESC_KIND]) : V_NIL;
         break;
     default: /* F_INT64 */
         if (!fix_fits((int64_t)word)) {
@@ -690,7 +696,7 @@ static VM *vm_of(shen_vm *v) { return (VM *)(void *)((char *)v - offsetof(VM, ap
 static void misuse(VM *vm, const char *who, const char *what)
 {
     V f = vm && vm->fp ? vm->fp[1] : V_NIL;
-    V name = is_proc(f) && hdr_type(ptr(f)[0]) == T_FOREIGN ? ptr(ptr(ptr(f)[FOREIGN_DESC])[1 + DESC_NAME])[SYM_NAME] : V_NIL;
+    V name = is_proc(f) && hdr_type(ptr(f)[0]) == T_FOREIGN ? ptr(ffi_name(f))[SYM_NAME] : V_NIL;
     fflush(stdout);
     fprintf(stderr, "shen-jit: foreign function %.*s: %s %s\n", name == V_NIL ? 1 : (int)string_length(name),
             name == V_NIL ? "?" : string_bytes(name), who, what);
@@ -991,11 +997,9 @@ static shen_root_box *api_root_new(shen_vm *sv, shen_value v)
             vm->foreign_roots = chunks;
             if (!(chunks[i / FOREIGN_ROOT_CHUNK] = malloc(FOREIGN_ROOT_CHUNK * sizeof **chunks)))
                 return NULL;
-            for (size_t k = 0; k < FOREIGN_ROOT_CHUNK; k++)
-                chunks[i / FOREIGN_ROOT_CHUNK][k].value = V_NIL; /* so a collection can scan them */
         }
         r = &vm->foreign_roots[i / FOREIGN_ROOT_CHUNK][i % FOREIGN_ROOT_CHUNK];
-        vm->nforeign_roots = i + 1;
+        vm->nforeign_roots = i + 1; /* GC scans only this prefix. */
     }
     r->api = vm->api;
     r->owner = vm;

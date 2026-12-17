@@ -4,7 +4,6 @@
 
 flag ffi.c define_foreign name: a symbol from vm->args, published if replacing a tracked function, otherwise only make_pair allocates and roots it
 flag ffi.c ffi_primitive b: a fixnum by then, which a type test checked
-flag ffi.c h_foreign desc: in the program space, where shen-jit.foreign copies a foreign procedure and its description; resolve collects only on its error path
 flag isolate.c handle tag: a published symbol, which collections keep
 flag isolate.c release_rounds run: a procedure read from a function cell, in the program space
 flag jit.c jit_call_nested proc: h_push_handler collects only when it fails, and then the caller returns

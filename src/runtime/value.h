@@ -72,7 +72,7 @@ enum {
     T_FLOAT,       /* [double raw] */
     T_VECTOR,     /* size: length; values follow */
     T_CLOSURE,    /* size: capture count; [entry raw][code][captures...] */
-    T_FOREIGN,    /* [entry raw][desc][address raw][arity raw]: a C function (ffi.c) */
+    T_FOREIGN,    /* size: arity; [entry raw][desc][address raw]: a C function (ffi.c) */
     T_CODE,       /* [native raw][arity][frame][cbase][nconst][ncode] raw,
                      then [name][bytecode] */
     T_EXCEPTION,  /* [message][value]: the value goes before the message */
@@ -98,7 +98,7 @@ enum {
     FLOAT_VALUE = 1, FLOAT_WORDS = 2,
     PROC_ENTRY = 1,
     CLO_CODE = 2, CLO_CAPS = 3,
-    FOREIGN_DESC = 2, FOREIGN_ADDRESS = 3, FOREIGN_ARITY = 4, FOREIGN_WORDS = 5,
+    FOREIGN_DESC = 2, FOREIGN_ADDRESS = 3, FOREIGN_WORDS = 4,
     CODE_NATIVE = 1, CODE_ARITY = 2, CODE_FRAME = 3, CODE_CBASE = 4,
     CODE_NCONST = 5, CODE_NCODE = 6, CODE_NAME = 7, CODE_BYTECODE = 8,
     CODE_INLINE = 9, /* (Params Body) of a small sealed definition, or [] */

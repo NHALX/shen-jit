@@ -93,7 +93,7 @@ static void describe(Buf *b, V v, int depth)
         put(b, ">");
         break;
     case T_FOREIGN:
-        put(b, "<foreign %llu ", (unsigned long long)o[FOREIGN_ARITY]);
+        put(b, "<foreign %llu ", (unsigned long long)hdr_size(o[0]));
         describe(b, o[FOREIGN_DESC], depth + 1);
         put(b, ">");
         break;
@@ -831,6 +831,7 @@ static void test_image_round_trip(void)
     CHECK(ptr(ptr(world)[5])[CODE_NATIVE] == 0);
     CHECK(ptr(ptr(world)[7])[PROC_ENTRY] == (uint64_t)(uintptr_t)&foreign);
     CHECK(ptr(ptr(world)[7])[FOREIGN_ADDRESS] == 0);
+    CHECK(hdr_size(ptr(ptr(world)[7])[0]) == 1);
     CHECK(ptr(ptr(world)[12])[POINTER_ADDRESS] == 0); /* it loads dead */
     CHECK(ptr(ptr(world)[12])[POINTER_LENGTH] == 0);
     CHECK(ptr(ptr(world)[12])[POINTER_OWNER] == V_NIL);

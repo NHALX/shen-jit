@@ -80,7 +80,8 @@ before program objects. When a promoted copy shares constant slots with its orig
 ownership of those slots. Loading also applies these rules:
 
 - **Procedures:** a closure's native entry is a cache, set on load to the compile-on-first-call stub. A foreign
-  function's is set to its stub, and its address is cleared, so it is found again at its first call.
+  function keeps its arity in its header. Loading sets its entry to the foreign stub and clears its C address,
+  so the runtime looks it up again at its first call.
 - **Code objects** load with no native code: no emitted code is saved.
 - **Root cells and global slots** are referred to from the heap by index or number, so nothing in the heap needs
   rebinding. Only emitted code holds their addresses or offsets.

@@ -393,7 +393,7 @@ static size_t backtrace_frames(VM *vm, V *names, size_t max, bool *evaluated, co
         if (hdr_type(ptr(proc)[0]) == T_CLOSURE)
             name = ptr(ptr(proc)[CLO_CODE])[CODE_NAME];
         else if (hdr_type(ptr(proc)[0]) == T_FOREIGN)
-            name = ptr(ptr(proc)[FOREIGN_DESC])[1];
+            name = ffi_name(proc);
         else
             break;
         n = chain_names(vm, chain, names, n, max, files);
@@ -500,14 +500,6 @@ static V h_bad_shift(VM *vm, sljit_sw count) { return sj_raise_value(vm, "bit op
 static V h_bswap_fit(VM *vm, sljit_sw value)
 {
     return sj_raise_value(vm, "shen-jit.bswap32: ~S does not fit in 32 bits", fix(value));
-}
-
-/* The address of the C function in cell, for float-call1 and the rest. */
-static V h_foreign_address(VM *vm, V *cell)
-{
-    if (!ffi_floats(*cell, 1) && !ffi_floats(*cell, 2) && !ffi_floats(*cell, 3))
-        return sj_raise_value(vm, "~S is no longer a C function of doubles", *cell);
-    return ffi_address(vm, *cell);
 }
 
 static V h_too_big(VM *vm, sljit_sw word)
@@ -4430,21 +4422,17 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             sljit_emit_op1(c, SLJIT_MOV, R0, OPND(&e, p[1]));
             to_label(&e, tag_cmp(c, SLJIT_NOT_EQUAL, R1, R0, TAG_PROC), p[3]);
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R0), -TAG_PROC);
+            struct sljit_jump *foreign = sljit_emit_cmp(c, SLJIT_EQUAL, R1, IMM(HEADER(T_FOREIGN, p[2])));
             sljit_emit_op2(c, SLJIT_AND, R1, R1, IMM(0xFF));
-            struct sljit_jump *foreign = sljit_emit_cmp(c, SLJIT_EQUAL, R1, IMM(T_FOREIGN << 3 | TAG_HEADER));
             to_label(&e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_CLOSURE << 3 | TAG_HEADER)), p[3]);
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R0), CLO_CODE * sizeof(V) - TAG_PROC);
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R1), CODE_ARITY * sizeof(V) - TAG_OBJECT);
             struct sljit_jump *exact = sljit_emit_cmp(c, SLJIT_EQUAL, R1, IMM(p[2]));
             sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(32));
             to_label(&e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(p[2])), p[3]);
-            struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
-            sljit_set_label(foreign, sljit_emit_label(c));
-            sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(SLJIT_R0), FOREIGN_ARITY * sizeof(V) - TAG_PROC);
-            to_label(&e, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(p[2])), p[3]);
             struct sljit_label *taken = sljit_emit_label(c);
             sljit_set_label(exact, taken);
-            sljit_set_label(done, taken);
+            sljit_set_label(foreign, taken);
             break;
         }
         case OP_JUMP_IF_FALSE: {

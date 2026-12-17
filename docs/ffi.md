@@ -233,13 +233,13 @@ static int walk_callback(void *data, int i)
 
 ## How it works
 
-A foreign function is a `T_FOREIGN` object, `[entry][desc][address][arity]`, with a procedure's tag, and every one enters through the same SLJIT stub, beside
+A foreign function is a `T_FOREIGN` object with a procedure's tag. Its header holds the arity, so the JIT can check the type and argument count in one comparison. The three words after the header are `[entry][desc][address]`. Every foreign function enters through the same SLJIT stub, beside
 the arity and compile stubs. So no instruction is new and there is no code per signature. `desc` is an absvector that `lib/ffi.shen` builds, of the name, the library, its file names, the C name, the result, the flags, the kind of a
 pointer returned, and the argument types.
 
 The stub publishes the window, calls `h_foreign`, jumps to the unwinder on `V_CLEARED`, and returns through slot 0.
 
-`h_foreign` (`src/runtime/ffi.c`) reads the procedure and the arguments from the window, finds the function if this is its first call, converts into argument words and doubles, and calls through a cast:
+`h_foreign` (`src/runtime/ffi.c`) reads the procedure and the arguments from the window. It shares the cached address check and first-call lookup with the slow path for calls in float registers. It converts the arguments into words and doubles and calls through a cast:
 
 - **POSIX:** integers and doubles take their registers independently, so two casts, for an integer and a double result, fill all of them, and a function reads those it has.
 - **Win64:** the first four arguments each take a register by position, so there are 16 casts, by which of them are doubles, for each kind of result, with later arguments as raw stack words.
@@ -252,6 +252,7 @@ C for Shen is given the address of `vm->api`, whose first word is the table, and
 
 A root that outlives a call is four words that never move: its table, its value, a link and the VM that made it. `shen_root_delete` takes no `shen_vm`, so the wrapper finds the table in the root itself. It pushes the root on its VM's lock-free list, which that VM drains at the next
 `shen_root_new`, collection or its end. The link is apart from the value because a collection may be writing the value while another thread deletes it.
+The VM allocates boxes in chunks of 256. A collection visits only boxes handed out at least once. The VM clears deleted boxes before reusing them.
 
 Isolates call foreign functions from several threads at once, so those must be safe to call so. Loading a library
 takes a lock around the cache of those loaded.

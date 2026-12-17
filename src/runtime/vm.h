@@ -544,9 +544,9 @@ static inline double float_value(V r)
 V h_foreign(VM *vm);
 V ffi_primitive(VM *vm, unsigned prim);
 bool ffi_loads_libraries(void);
-bool ffi_floats(V f, unsigned n);
+V ffi_name(V f);
 V ffi_lookup_name(V f);
-V ffi_address(VM *vm, V f);
+V h_foreign_address(VM *vm, V *cell);
 const struct shen_api *ffi_api(void);
 void ffi_drain_roots(VM *vm);
 

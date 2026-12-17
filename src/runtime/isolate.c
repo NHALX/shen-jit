@@ -976,7 +976,7 @@ static bool unary(VM *vm, V f)
         return false;
     if (hdr_type(ptr(f)[0]) == T_CLOSURE)
         return (ptr(ptr(f)[CLO_CODE])[CODE_ARITY] & UINT32_MAX) == 1;
-    return hdr_type(ptr(f)[0]) == T_FOREIGN && ptr(f)[FOREIGN_ARITY] == 1;
+    return ptr(f)[0] == HEADER(T_FOREIGN, 1);
 }
 
 static V spawn(VM *vm, Isolates *ps, V name, V argument)

@@ -105,11 +105,10 @@ V make_foreign(VM *vm, V desc, size_t arity)
     vm_unroot(vm, 1);
     if (!p)
         return FAILED;
-    p[0] = HEADER(T_FOREIGN, 0);
+    p[0] = HEADER(T_FOREIGN, arity);
     p[PROC_ENTRY] = (uint64_t)(uintptr_t)vm->program->foreign_stub;
     p[FOREIGN_DESC] = desc;
     p[FOREIGN_ADDRESS] = 0; /* found on the first call */
-    p[FOREIGN_ARITY] = arity;
     return tagged(p, TAG_PROC);
 }
 

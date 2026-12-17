@@ -103,6 +103,27 @@ static V install(const char *text)
     return *cell_function(vm, symbol_cell(name));
 }
 
+/* Even an empty argument list needs two slots. For an indirect call
+   the second holds a live input, including in tail position. */
+static void test_call_windows(void)
+{
+    V thunk = install("[defun answer [code answer 0 2 [42] [[return [const 0]]] []]]");
+    install("[defun invoke [code invoke 1 5 [] [[move 4 2] [call-value 2 3 0] [return 2]] []]]");
+    install("[defun forward [code forward 1 5 [] [[move 4 2] [tail-call-value 3 0]] []]]");
+    CHECK(call("invoke", 1, thunk) == fix(42));
+    CHECK(call("forward", 1, thunk) == fix(42));
+    CHECK(raised(call("forward", 1, fix(7)), "7 is not a function"));
+
+    const char *bad[] = {
+        "[code bad 0 4 [] [[call 2 3 answer 0] [return 2]] []]",
+        "[code bad 0 5 [] [[tail-call-value 3 1]] []]",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        Reader r = {vm, bad[i], bad[i] + strlen(bad[i]), NULL, false};
+        CHECK(raised(sj_install(vm, reader_read(&r)), "call window outside the frame"));
+    }
+}
+
 /* The loader accepts an ordinary jump back to a label. The first
    vector has room for two fields, the next only for field zero. */
 static void test_slot_facts(void)
@@ -322,6 +343,7 @@ int main(int argc, char **argv)
     correctness("normal");
     vm->stress = true;
     correctness("GC stress");
+    test_call_windows();
     test_slot_facts();
     test_late_global();
     test_reinstall();

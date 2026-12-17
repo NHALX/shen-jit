@@ -1059,30 +1059,18 @@ static bool fusable(const Emit *e, uint32_t prim)
     return prim == P_INLINEDP || (!e->slow_prims && (prim == P_ARITYP || value_test(prim)));
 }
 
-/* A tail call to the running code reuses the frame as it is, so it can skip
-   the entry checks: SEALED_SELF when sealed and bound, OPEN_SELF to the name
-   of code that is its current definition, which loops until the name is
-   redefined. A sealed call is still unbound when it calls the definition
-   being compiled, which is only installed afterwards. */
-enum { OTHER_CALLEE, SEALED_SELF, OPEN_SELF };
-
-static int self_tail_call(const Emit *e, const uint32_t *p)
+/* Open self calls loop until redefinition. A sealed call can still
+   name this definition while it is being compiled, before installation. */
+static bool self_tail_call(const Emit *e, CallSite site)
 {
-    uint32_t op = p[0], n = op == OP_TAIL_CALL_VALUE ? p[2] : p[3];
-    if (n != e->arity || op == OP_TAIL_CALL_VALUE)
-        return OTHER_CALLEE;
-    V self = op == OP_TAIL_CALL_SEALED ? *ra_at(&e->vm->program->consts, p[2]) : V_NIL;
-    if (is_proc(self) && hdr_type(ptr(self)[0]) == T_CLOSURE && ptr(self)[CLO_CODE] == e->code)
-        return SEALED_SELF;
-    if (op == OP_TAIL_CALL_SEALED && self == ptr(e->code)[CODE_NAME])
-        return SEALED_SELF; /* this definition, not installed yet when compiled */
-    if (op == OP_TAIL_CALL && p[2] == symbol_cell(ptr(e->code)[CODE_NAME])) {
-        /* Its name's definition, unless redefined before its first call. */
-        V f = *cell_function(e->vm, p[2]);
-        if (is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(f)[CLO_CODE] == e->code)
-            return OPEN_SELF;
-    }
-    return OTHER_CALLEE;
+    if (site.count != e->arity || site.kind == 'n')
+        return false;
+    V name = ptr(e->code)[CODE_NAME];
+    if (site.kind == 'f' && site.target != symbol_cell(name))
+        return false;
+    V f = *call_binding(e->vm, site);
+    return (site.kind == 'F' && f == name) ||
+           (is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(f)[CLO_CODE] == e->code);
 }
 
 /* The shape alone. Omitting the Boolean also requires proof that it dies. */
@@ -1131,16 +1119,16 @@ static Calls calls_in(const Emit *e, const uint32_t *words, size_t nwords)
         case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE:
             a.ordinary = true;
             break;
-        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED:
+        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED: case OP_TAIL_CALL_VALUE: {
+            CallSite site = call_at(p);
             a.tail = true;
-            if (self_tail_call(e, p) != OTHER_CALLEE) {
+            a.no_cache |= site.kind == 'n';
+            if (self_tail_call(e, site)) {
                 a.self = true;
-                a.copies_args |= p[1] != 0;
+                a.copies_args |= site.window != 0;
             }
             break;
-        case OP_TAIL_CALL_VALUE:
-            a.tail = a.no_cache = true;
-            break;
+        }
         case OP_PUSH_HANDLER: case OP_ENTRY:
             a.no_cache = true;
             break;
@@ -1478,16 +1466,12 @@ static void assign_places(Emit *e, const uint32_t *words, size_t nwords, bool ex
    from, or NONE. A loop into a body that does not expect it reads none. */
 static uint32_t first_argument(const Emit *e, const uint32_t *q)
 {
-    switch (q[0]) {
-    case OP_CALL: case OP_CALL_SEALED: return q[4] ? q[2] + 2 : NONE;
-    case OP_CALL_VALUE: return q[3] ? q[2] + 2 : NONE;
-    case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED: case OP_TAIL_CALL_VALUE: {
-        uint32_t n = q[0] == OP_TAIL_CALL_VALUE ? q[2] : q[3];
-        bool loop = self_tail_call(e, q) != OTHER_CALLEE && e->entry != 2;
-        return n && !loop ? q[1] + 2 : NONE;
-    }
-    default: return NONE;
-    }
+    if (!is_call(*q))
+        return NONE;
+    CallSite site = call_at(q);
+    if (!site.count || (op_info[*q].flow == FLOW_STOP && e->entry != 2 && self_tail_call(e, site)))
+        return NONE;
+    return site.window + 2;
 }
 
 /* CACHE looks four instructions ahead, including the first argument passed
@@ -1863,15 +1847,12 @@ static void check_proc(Emit *e, uint32_t target)
     s->words = target;
 }
 
-/* Loads the callee for a named call into R1, checking that it is a procedure
-   unless the call is sealed. */
-static void load_callee(Emit *e, uint32_t op, uint32_t target, uint32_t window)
+/* Load the procedure into R1. Only a sealed target can need resolution. */
+static void load_callee(Emit *e, CallSite site)
 {
     struct sljit_compiler *c = e->c;
-    if (op == OP_CALL || op == OP_TAIL_CALL)
-        sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)cell_function(e->vm, target));
-    else if (op == OP_CALL_SEALED || op == OP_TAIL_CALL_SEALED) {
-        V *slot = ra_at(&e->vm->program->consts, target);
+    if (site.kind == 'F') {
+        V *slot = call_binding(e->vm, site);
         if (is_symbol(*slot) && is_proc(*cell_function(e->vm, symbol_cell(*slot))))
             *slot = *cell_function(e->vm, symbol_cell(*slot)); /* defined since */
         sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)slot);
@@ -1880,17 +1861,19 @@ static void load_callee(Emit *e, uint32_t op, uint32_t target, uint32_t window)
             s->words = (uint64_t)(uintptr_t)slot;
             s->back = sljit_emit_label(c);
         }
-    } else
-        sljit_emit_op1(c, SLJIT_MOV, R1, SLOT(window + 1));
-    if (op != OP_CALL_SEALED && op != OP_TAIL_CALL_SEALED)
-        check_proc(e, target);
+        return;
+    }
+    if (site.kind == 'f')
+        sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)call_binding(e->vm, site));
+    else
+        sljit_emit_op1(c, SLJIT_MOV, R1, SLOT(site.window + 1));
+    check_proc(e, site.target);
 }
 
-static void emit_call(Emit *e, const uint32_t *p)
+static void emit_call(Emit *e, uint32_t dst, CallSite site)
 {
     struct sljit_compiler *c = e->c;
-    uint32_t op = p[0], dst = p[1], a = p[2];
-    uint32_t n = op == OP_CALL_VALUE ? p[3] : p[4];
+    uint32_t a = site.window, n = site.count;
     /* Slots kept in registers and memory kept for a loop, which only register code keeps
        across a call (home_count): the callee and a collection see the frame, and then what
        the slots and the memory are may have moved. A call is a jump that shares this native
@@ -1900,7 +1883,7 @@ static void emit_call(Emit *e, const uint32_t *p)
     bool kept = e->homes || e->nmemory;
     if (kept)
         spill(e);
-    load_callee(e, op, p[3], a);
+    load_callee(e, site);
     sljit_emit_op1(c, SLJIT_MOV, SLOT(a + 1), R1);
     struct sljit_jump *ret = sljit_emit_op_addr(c, SLJIT_MOV_ADDR, SLOT(a));
     sljit_emit_op2(c, SLJIT_ADD, FP, 0, FP, 0, IMM(a * sizeof(V)));
@@ -1935,22 +1918,20 @@ static void emit_loop_check(Emit *e)
     s->back = sljit_emit_label(e->c);
 }
 
-static void emit_tail_call(Emit *e, const uint32_t *p)
+static void emit_tail_call(Emit *e, CallSite site)
 {
     struct sljit_compiler *c = e->c;
-    uint32_t op = p[0], a = p[1];
-    uint32_t n = op == OP_TAIL_CALL_VALUE ? p[2] : p[3];
-    int self = self_tail_call(e, p);
-    bool sealed_self = self == SEALED_SELF, open_self = self == OPEN_SELF;
-    if (open_self && !PATCH_SELF) /* tested to be a procedure below, unless it is this one */
-        sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)cell_function(e->vm, p[2]));
-    else if (!sealed_self && !open_self)
-        load_callee(e, op, p[2], a);
+    uint32_t a = site.window, n = site.count;
+    bool self = self_tail_call(e, site);
+    if (self && site.kind == 'f' && !PATCH_SELF) /* tested to be a procedure below, unless it is this one */
+        sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)call_binding(e->vm, site));
+    else if (!self)
+        load_callee(e, site);
     /* Window 0 means the arguments are already in place. Otherwise the
        window is above slot 1, so ascending copies are safe. The first goes
        through CACHE, where callees expect it; this code's own body may not
        (e->entry), and then a loop does not load it. */
-    bool via_cache = n && (!(sealed_self || open_self) || e->entry == 2);
+    bool via_cache = n && (!self || e->entry == 2);
     if (via_cache && e->cache.slot != a + 2)
         sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, a + 2));
     for (uint32_t i = 0; a && i < n; i++) {
@@ -1959,22 +1940,21 @@ static void emit_tail_call(Emit *e, const uint32_t *p)
         else
             sljit_emit_op1(c, SLJIT_MOV, HOME(e, 2 + i), HOME(e, a + 2 + i));
     }
-    if (sealed_self) {
+    if (self && site.kind == 'F') {
         emit_loop_check(e);
         sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), e->body);
         return;
     }
-    if (open_self && PATCH_SELF) {
+    if (self && PATCH_SELF) {
         /* Straight back, until a redefinition of the name patches the jump
            to go on to the code after it, which calls the name's
            procedure. */
         emit_loop_check(e);
         struct sljit_jump *back = sljit_emit_jump(c, SLJIT_JUMP);
         sljit_set_label(back, e->body);
-        record_patch(e, (PendingPatch){.cell = p[2], .jump = back, .label = sljit_emit_label(c)});
-        sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)cell_function(e->vm, p[2]));
-        check_proc(e, p[2]);
-    } else if (open_self) {
+        record_patch(e, (PendingPatch){.cell = site.target, .jump = back, .label = sljit_emit_label(c)});
+        load_callee(e, site);
+    } else if (self) {
         /* A branch not taken, then the jump back: with the compare's own
            branch taken back instead, a loop whose = called C ran 1.5
            times as long at most code addresses. */
@@ -1982,7 +1962,7 @@ static void emit_tail_call(Emit *e, const uint32_t *p)
         emit_loop_check(e);
         sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), e->body);
         sljit_set_label(other, sljit_emit_label(c));
-        check_proc(e, p[2]);
+        check_proc(e, site.target);
     }
     if (n && !via_cache && (a || e->cache.slot != 2)) /* another callee, after all */
         sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, 2));
@@ -3728,12 +3708,11 @@ static bool reads_slot(const uint32_t *p, uint32_t s)
             if (p[4 + i] == s)
                 return true;
         return false;
-    case OP_CALL:
-    case OP_CALL_SEALED: return s >= p[2] + 2 && s < p[2] + 2 + p[4];
-    case OP_CALL_VALUE: return s >= p[2] + 1 && s < p[2] + 2 + p[3];
-    case OP_TAIL_CALL:
-    case OP_TAIL_CALL_SEALED: return s >= p[1] + 2 && s < p[1] + 2 + p[3];
-    case OP_TAIL_CALL_VALUE: return s >= p[1] + 1 && s < p[1] + 2 + p[2];
+    }
+    if (is_call(*p)) {
+        CallSite site = call_at(p);
+        uint32_t first = site.window + 2;
+        return s >= first - (site.kind == 'n') && s < first + site.count;
     }
     const char *roles = op_info[p[0]].roles;
     for (size_t i = 0; roles[i]; i++)
@@ -4458,15 +4437,11 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             s->catch_label = quiet_catch(&e);
             break;
         }
-        case OP_CALL:
-        case OP_CALL_SEALED:
-        case OP_CALL_VALUE:
-            emit_call(&e, p);
+        case OP_CALL: case OP_CALL_SEALED: case OP_CALL_VALUE:
+            emit_call(&e, p[1], call_at(p));
             break;
-        case OP_TAIL_CALL:
-        case OP_TAIL_CALL_SEALED:
-        case OP_TAIL_CALL_VALUE:
-            emit_tail_call(&e, p);
+        case OP_TAIL_CALL: case OP_TAIL_CALL_SEALED: case OP_TAIL_CALL_VALUE:
+            emit_tail_call(&e, call_at(p));
             break;
         case OP_RETURN:
             if (falls) {
@@ -4512,8 +4487,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         if (e.post.slot == NONE && pre.slot != NONE && keeps_cache(p) && !writes_slot(p, pre.slot))
             e.post.slot = pre.slot;
         const OpInfo *info = &op_info[*p];
-        if (!(info->flow & FLOW_NEXT) || *p == OP_PUSH_HANDLER || *p == OP_LOOP ||
-            *p == OP_CALL || *p == OP_CALL_SEALED || *p == OP_CALL_VALUE)
+        if (!(info->flow & FLOW_NEXT) || *p == OP_PUSH_HANDLER || *p == OP_LOOP || is_call(*p))
             e.facts = (SlotFacts){0};
         else if (info->roles[0] == 'd' && p[1] < FACT_SLOTS && words + i == p)
             e.facts.slot[p[1]] = result_fact(&e, p);

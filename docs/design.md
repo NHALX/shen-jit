@@ -404,6 +404,13 @@ which is also its closure environment, and the arguments follow in slots 2 to n+
 derivable: the slot span is fixed per function, the caller's frame is recovered by subtracting the window
 offset known at the return label, and no frame stores a pointer into the stack.
 
+The loader, JIT and closed-program builder read the six call instructions through
+`call_at` in `ops.h`. Only a returning call has a destination before the window
+offset `A`. The next operand names a function cell or a sealed constant slot
+for a named call. An indirect call omits the target operand and reads its
+procedure from slot `A+1`, even with no arguments. The count always comes last.
+The decoded fields are temporary and take no space in a code object.
+
 Calls use overlapping windows, as in Lua. For each call, the lowerer chooses a window offset `A` above every
 slot live across the call, and evaluates the arguments directly into the window, so an ordinary call copies no
 arguments. A function's frame covers its largest outgoing window, so a caller only ever writes inside its own

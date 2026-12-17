@@ -219,11 +219,9 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
             l->uses_proc = true;
     }
 
-    if (op >= OP_CALL && op <= OP_TAIL_CALL_VALUE) {
-        /* The window A, A+1 and A+2..A+1+N must lie inside the frame. */
-        int64_t a = fixval(nth(insn, op <= OP_CALL_VALUE ? 2 : 1));
-        int64_t count = fixval(nth(insn, n - 1));
-        if ((uint64_t)(a + 1 + count) >= frame)
+    if (is_call(op)) {
+        CallSite call = call_at(l->buf + l->len - required);
+        if (call.window + 2 + call.count > frame)
             return fail(l, "call window outside the frame");
     }
     if (counted_operands(op)) {
@@ -315,10 +313,13 @@ static bool reusable(Loader *l, V name, V body, size_t arity, size_t frame, size
         return false;
     for (size_t i = 0; i < l->len; i += insn_length(l->buf + i)) {
         unsigned op = l->buf[i];
-        if (op == OP_TAIL_CALL && is_symbol(name) && l->buf[i + 2] == symbol_cell(name) &&
-            l->buf[i + 3] == arity && !l->uses_proc && old[CODE_INLINE] == body)
-            continue;
-        if ((op >= OP_CALL && op <= OP_TAIL_CALL_VALUE) || op == OP_INLINE || op == OP_CAPTURE ||
+        if (is_call(op)) {
+            CallSite site = call_at(l->buf + i);
+            if (op != OP_TAIL_CALL || !is_symbol(name) || site.target != symbol_cell(name) ||
+                site.count != arity || l->uses_proc || old[CODE_INLINE] != body)
+                return false;
+        }
+        if (op == OP_INLINE || op == OP_CAPTURE ||
             (op == OP_PRIM && (l->buf[i + 2] == P_INLINEDP || l->buf[i + 2] == P_APPLY)))
             return false;
     }

@@ -6,6 +6,30 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Engine decisions
 
+- **Read the six call forms in one place** (2026-12-17, Apple M3 Max,
+  macOS arm64, after inline selection moved to the lowerer builder).
+  Compared a temporary call record with separate inline queries for the
+  window, target, kind and count. In 16 rotating rounds the record moved
+  bootstrap and typed compilation CPU by +0.01% and +0.47%, the queries
+  by +1.14% and −0.38%. Kept the record to share the operand positions,
+  including the indirect call with no arguments that still reads the
+  procedure. Knowing the target kind also made a separate classification
+  of open and sealed self calls unnecessary.
+  - Reading the first operand role to locate the window moved the C
+    primitive dispatcher by 64 bytes in this build. Two string prepend
+    rows and two exception rows slowed by 4–8% in isolation. Swapping
+    only the closed builder object between builds moved the slowdown
+    with it, even though these rows never run the builder. Reading the
+    existing flow field to skip the destination on returning calls kept
+    all four within 0.4% across 16 pairs. No padding or alignment change.
+  - With that version, over 36 pairs compilation CPU moved by −0.72%
+    on 1,559 bootstrap definitions and −0.45% on 3,089 typed and loop
+    definitions. All 49,256 allocation requests and 91,477,103 requested
+    bytes agreed. Packed bytecode and normalized SLJIT emission matched
+    throughout, including emission with primitives forced through C.
+    Across 20 pairs, two million calls of each of the six forms took
+    within 1.1% of the previous time. No consistent application change.
+
 - **One incoming state per bytecode edge** (2026-12-17, Apple M3 Max,
   macOS arm64, against the build after global slot recycling was removed).
   Two installed bodies read field zero

@@ -148,6 +148,32 @@ typedef struct {
 
 extern const OpInfo op_info[OP_COUNT];
 
+static inline bool is_call(unsigned op)
+{
+    return op >= OP_CALL && op <= OP_TAIL_CALL_VALUE;
+}
+
+/* After the optional destination comes the window. The next word
+   names a cell (f) or sealed slot (F), or is the count itself (n)
+   when the procedure is in slot window + 1. The count is always last. */
+typedef struct {
+    uint32_t window, target, count;
+    char kind;
+} CallSite;
+
+static inline CallSite call_at(const uint32_t *p)
+{
+    const OpInfo *info = &op_info[*p];
+    unsigned a = 1 + (info->flow == FLOW_NEXT);
+    return (CallSite){p[a], p[a + 1], p[info->fixed], info->roles[a]};
+}
+
+/* Named calls only. The open cell can change, a sealed slot binds once. */
+static inline V *call_binding(VM *vm, CallSite site)
+{
+    return site.kind == 'F' ? ra_at(&vm->program->consts, site.target) : cell_function(vm, site.target);
+}
+
 /* In these instructions p[3] counts the operands starting at p[4]. */
 static inline bool counted_operands(unsigned op)
 {

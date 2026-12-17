@@ -587,24 +587,21 @@ static void follow_primitive(const uint32_t *op, Fact first, Fact value)
     }
 }
 
-/* The window starts at slot x[0]. Named calls encode a target before the count. */
-static void follow_call(const uint32_t *x, char target_kind)
+static void follow_call(CallSite site)
 {
-    size_t window = x[0];
-    if (target_kind == 'n') {
-        for (size_t i = window + 1; i < window + 2 + x[1]; i++)
+    if (site.kind == 'n') {
+        for (size_t i = site.window + 1; i < site.window + 2 + site.count; i++)
             not_table(now[i]); /* the callee, then the arguments */
         return;
     }
-    bool sealed = target_kind == 'F';
-    size_t id = sealed ? constants + x[1] : cells + 2 * x[1];
-    V target = sealed ? *ra_at(&vm->program->consts, x[1]) : *cell_function(vm, x[1]);
+    size_t id = site.kind == 'F' ? constants + site.target : cells + 2 * site.target;
+    V target = *call_binding(vm, site);
     if (is_symbol(target)) { /* a sealed call that its first run would bind */
         keep(id);
         id = cell_id(target);
         target = binding(target);
     }
-    call(id, target, now + window + 2, x[2]);
+    call(id, target, now + site.window + 2, site.count);
 }
 
 /* A closure made by this instruction captures operands. One already in the
@@ -656,13 +653,11 @@ static void read_instruction(const uint32_t *op, bool follow)
     }
     case OP_CALL: case OP_TAIL_CALL: case OP_CALL_SEALED: case OP_TAIL_CALL_SEALED:
     case OP_CALL_VALUE: case OP_TAIL_CALL_VALUE: {
-        /* Skip the destination on returning calls. The role after the
-           window names a cell, a sealed slot or the argument count. */
-        size_t start = live ? 2 : 1;
+        CallSite site = call_at(op);
         if (follow)
-            follow_call(op + start, info->roles[start]);
+            follow_call(site);
         if (live) {
-            for (size_t i = op[start]; i < frame; i++)
+            for (size_t i = site.window; i < frame; i++)
                 put(i, ANY);
             put(op[1], ANY);
         }

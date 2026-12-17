@@ -993,18 +993,18 @@ static void test_promotion(void)
     *ra_at(&p->consts, start + 1) = s[2];
     const char *why = NULL;
     V *before = p->space.objects_next;
-    CHECK(program_promote(vm, s[0], &why) == V_CLEARED);
+    CHECK(program_promote(vm, s[0], 0, &why) == V_CLEARED);
     CHECK(!symbol_published(ptr(code)[CODE_NAME]) && p->space.objects_next == before);
     /* A byte buffer is still invalid as a constant, even if also reached as bytecode. */
     *ra_at(&p->consts, start + 1) = ptr(code)[CODE_BYTECODE];
-    CHECK(program_promote(vm, s[0], &why) == V_CLEARED);
+    CHECK(program_promote(vm, s[0], 0, &why) == V_CLEARED);
     *ra_at(&p->consts, start + 1) = ptr(s[1])[1];
     CHECK(program_publish(vm, ptr(code)[CODE_NAME]));
     CHECK(program_publish(vm, ptr(ptr(nested)[CLO_CODE])[CODE_NAME]));
     before = p->space.objects_next;
     V *end = p->space.end;
     p->space.end = before + 100;
-    CHECK(program_promote(vm, s[0], &why) == V_CLEARED && !strcmp(why, "out of memory"));
+    CHECK(program_promote(vm, s[0], 0, &why) == V_CLEARED && !strcmp(why, "out of memory"));
     p->space.end = end;
     CHECK(p->space.objects_next == before && p->owned[inner] == OWNED);
     CHECK(*ra_at(&p->consts, start) == s[1] && *ra_at(&p->consts, start + 2) == nested);
@@ -1024,7 +1024,7 @@ static void test_promotion(void)
     CHECK(p->owned[inner] == OWNED);
     CHECK(!memcmp(string_bytes(*ra_at(&p->consts, inner)), "keep", 4));
     V f = global_value(vm, intern_cstr(vm, "outer"));
-    CHECK(program_promote(vm, f, &why) != V_CLEARED);
+    CHECK(program_promote(vm, f, 0, &why) != V_CLEARED);
     CHECK(p->owned[inner] == PROGRAM && p->owned[start] == PROGRAM);
     V list = *ra_at(&p->consts, start);
     CHECK(in_program(vm, ptr(list)) && ptr(list)[1] == *ra_at(&p->consts, start + 1));

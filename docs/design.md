@@ -815,7 +815,10 @@ list. Each new object goes at the end, and the hash table holds positions
 in that order. Growing the table preserves the order. Shared tails and
 cycles get one copy and even a deeply nested list needs no recursion.
 Constant slots are part of the walk, except when a reinstalled leaf reuses permanent bytecode and
-its slots. Once the graph passes, the builder publishes any new symbols first, since their names also take space.
+its slots. The loader passes the accepted old code to promotion. A fresh inline body can
+require a new header even when the executable part stays the same. Promotion skips the
+borrowed slots and attaches the old native entry only after the copy succeeds.
+Once the graph passes, the builder publishes any new symbols first, since their names also take space.
 It then takes one block for the definition. From here nothing can fail or collect. It copies the objects, translates
 their references using the offsets and transfers the constant slots to the program. A failure to reserve the block
 leaves the original slots and their ownership intact. Symbols already published stay published.

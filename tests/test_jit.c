@@ -210,6 +210,25 @@ static void test_reinstall(void)
     }
     CHECK(vm->program->consts.count == count); /* reuse takes no slots */
 
+    /* A new inline body needs permanent space even when the executable
+       part is shared. Failed promotion must leave the old definition live. */
+    Program *p = vm->program;
+    V *cell = cell_function(vm, symbol_cell(old[CODE_NAME]));
+    V current = *cell;
+    Reader reader = {vm, leaf, leaf + strlen(leaf), NULL, false};
+    V form = reader_read(&reader);
+    V *end = p->space.end;
+    p->space.end = p->space.objects_next;
+    V failed = sj_install(vm, form);
+    p->space.end = end;
+    CHECK(raised(failed, "out of memory add3"));
+    CHECK(*cell == current && p->consts.count == count);
+    CHECK(vm_collect(vm, 0));
+    CHECK(p->owned[old[CODE_CBASE]] == PROGRAM && *ra_at(&p->consts, old[CODE_CBASE]) == fix(3));
+    CHECK(call("add3", 1, fix(6)) == fix(9));
+    V *retried = ptr(ptr(install(leaf))[CLO_CODE]);
+    CHECK(retried[CODE_NATIVE] == old[CODE_NATIVE] && retried[CODE_CBASE] == old[CODE_CBASE]);
+
     /* Nor do identical leaves of several sizes, reinstalled in turn. */
     const char *leaves[] = {
         "[defun lc1 [code lc1 1 4 [3] [[prim 3 + 2 [const 0]] [return 3]] []]]",

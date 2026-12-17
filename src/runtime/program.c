@@ -176,6 +176,7 @@ typedef struct {
     VM *vm;
     AddrMap *offsets;
     size_t words;
+    V borrowed; /* the one new code header borrowing permanent bytecode and slots, or zero */
     bool invalid;
 } Plan;
 
@@ -211,12 +212,6 @@ static bool plan_value(Plan *p, V v)
     return false;
 }
 
-static bool fresh_code(VM *vm, V v)
-{
-    /* A reinstalled leaf with permanent bytecode keeps its constant slots. */
-    return is_type(v, T_CODE) && !in_program(vm, ptr(ptr(v)[CODE_BYTECODE]));
-}
-
 static bool plan_children(Plan *p, V v)
 {
     V *s = ptr(v);
@@ -227,7 +222,7 @@ static bool plan_children(Plan *p, V v)
     if (is_type(v, T_CODE)) {
         if (!plan_value(p, s[CODE_NAME]) || !plan_value(p, s[CODE_INLINE]))
             return false;
-        if (!fresh_code(p->vm, v))
+        if (v == p->borrowed)
             return true;
         if (!plan_object(p, s[CODE_BYTECODE]))
             return false;
@@ -273,7 +268,7 @@ static size_t materialize(Plan *p, V *base, V *dst, V v)
     obj_values(*s, &first, &count);
     for (size_t i = first; i < first + count; i++)
         dst[i] = relocate(p, base, s[i]);
-    if (fresh_code(p->vm, v)) {
+    if (is_type(v, T_CODE) && v != p->borrowed) {
         Program *program = p->vm->program;
         size_t start = s[CODE_CBASE], n = s[CODE_NCONST] + s[CODE_NCODE];
         for (size_t i = 0; i < n; i++) {
@@ -333,11 +328,20 @@ static V promote(Plan *p, V root, bool foreign)
     return copy_plan(p, root, false);
 }
 
-static V promote_root(VM *vm, V root, bool foreign, const char **why)
+static V promote_root(VM *vm, V root, bool foreign, V reused, const char **why)
 {
     AddrMap offsets = ADDR_MAP_INIT(offsets);
     Plan p = {.vm = vm, .offsets = &offsets};
+    /* Reusing the entire code object needs no work. A new inline body
+       needs a new header, but the executable part still belongs to reused. */
+    if (reused && ptr(root)[CLO_CODE] != reused) {
+        p.borrowed = ptr(root)[CLO_CODE];
+        assert(ptr(p.borrowed)[CODE_BYTECODE] == ptr(reused)[CODE_BYTECODE]);
+        assert(ptr(p.borrowed)[CODE_CBASE] == ptr(reused)[CODE_CBASE]);
+    }
     V copy = promote(&p, root, foreign);
+    if (copy != V_CLEARED && p.borrowed)
+        ptr(ptr(copy)[CLO_CODE])[CODE_NATIVE] = ptr(reused)[CODE_NATIVE];
     if (copy == V_CLEARED) {
         if (!p.invalid)
             *why = "out of memory";
@@ -352,12 +356,12 @@ static V promote_root(VM *vm, V root, bool foreign, const char **why)
 
 V program_promote_foreign(VM *vm, V proc, const char **why)
 {
-    return promote_root(vm, proc, true, why);
+    return promote_root(vm, proc, true, 0, why);
 }
 
-V program_promote(VM *vm, V closure, const char **why)
+V program_promote(VM *vm, V closure, V reused, const char **why)
 {
-    return promote_root(vm, closure, false, why);
+    return promote_root(vm, closure, false, reused, why);
 }
 
 /* A definition gets a new permanent closure even when it reuses the

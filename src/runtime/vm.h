@@ -310,7 +310,8 @@ void program_release(Space *p);
 uint64_t *program_symbol_slot(VM *vm);
 void program_free_symbol(VM *vm, uint64_t *slot);
 bool program_reserve(VM *vm, size_t symbol_words, size_t object_words);
-V program_promote(VM *vm, V closure, const char **why);
+/* reused is permanent code accepted by the loader for this closure, or zero. */
+V program_promote(VM *vm, V closure, V reused, const char **why);
 V program_promote_foreign(VM *vm, V proc, const char **why);
 bool program_install(VM *vm, V name, V proc);
 bool program_define(VM *vm, V name, V proc);

@@ -15,7 +15,7 @@ typedef struct {
     VM *vm;
     LoadStats *stats;
     bool uses_proc; /* an explicit operand names the running procedure in slot 1 */
-    V previous; /* installed code in permanent space, or zero */
+    V previous; /* candidate on entry, retained only if the installed code can be reused */
     const char *error;
     uint32_t *buf; /* encoding buffer, outside the heap */
     size_t len, cap;
@@ -518,7 +518,7 @@ bool load_stage0_sealed(VM *vm, const char *text, size_t len, size_t seal_until,
         if (closure == V_CLEARED)
             break;
         const char *why = NULL;
-        closure = program_promote(vm, closure, &why);
+        closure = program_promote(vm, closure, 0, &why);
         if (closure == V_CLEARED) {
             fail(&l, why);
             break;
@@ -574,9 +574,7 @@ V sj_install(VM *vm, V form)
     finish_load(&l, true);
     const char *refused = NULL;
     if (!l.error && defun) {
-        result = program_promote(vm, result, &refused);
-        if (result != V_CLEARED && l.previous && ptr(result)[CLO_CODE] != l.previous)
-            ptr(ptr(result)[CLO_CODE])[CODE_NATIVE] = ptr(l.previous)[CODE_NATIVE];
+        result = program_promote(vm, result, l.previous, &refused);
         if (result != V_CLEARED && !program_install(vm, nth(form, 1), result))
             refused = "out of memory";
         result = nth(form, 1);

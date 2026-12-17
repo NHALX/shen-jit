@@ -1937,3 +1937,15 @@ and +0.03% on typed and loop code. Packed instructions, normalized SLJIT
 output and JIT allocation counts and bytes agreed for 4,650 definitions.
 Checked collection across first binding, failed table rebuild and retry,
 concurrent numbering, isolate growth and image reload.
+
+## Borrowed code on reinstallation (2026-12-17, Apple M3 Max)
+
+Against ee205f14, the loader now passes the code it approved for reuse to
+promotion. The plan identifies the new header borrowing the old range
+instead of inferring ownership from the address of its bytes. Promotion
+also attaches the native entry. Forced reservation failure with a new
+inline body left the old binding and slots intact through collection and
+retry. The common-ID image matched. Over ten pairs, changed definitions,
+repeated definitions, typed and sealed HTTP loads moved +0.5%, −0.8%,
+−0.2% and −0.9%, with all intervals including zero. The first workload
+used the same 6,777 KiB of permanent objects.

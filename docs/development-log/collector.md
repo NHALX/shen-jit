@@ -1841,3 +1841,56 @@ its pending cache entries so a retry cannot bind an earlier caller.
   gave 56.65 → 56.53 ms, a paired median of −0.03% in 48 pairs.
   Stage 1 took 35.66 → 35.61 ms. The geometric mean over 65 timed
   rows was 1.00, independent workloads 0.99–1.01.
+
+## Building whole definitions outside the heap (2026-12-17, Apple M3 Max, macOS arm64)
+
+Baseline after the loop argument scheduling change. The loader builds
+code, packed bytes and empty closures
+on the heap. Promotion finds them again alongside the literals and inline
+bodies, checks the graph, copies it and transfers the constant slots.
+Stage 1 installed 1,717 definitions including 222 with nested code. The
+three temporary object kinds accounted for 755,936 of the 872,224 bytes
+copied for definitions, excluding symbol names.
+
+Tried two alternatives for the whole tree, leaving expression closures on
+the heap. Both avoided temporary heap allocation during installation.
+Neither changed the space occupied by the installed definitions.
+
+- Stage objects in a small local buffer with overflow blocks. The existing
+  promotion pass still validates the graph and materialises the copy.
+  This needs a second allocator and explicit release of completed child
+  ranges on failure. The collector used to take care of those.
+- Build the objects at the end of program space. Walk that region to find
+  references to validate and relocate, skipping the graph map for the new
+  objects themselves. Rewind on failure. Before publishing any symbol,
+  reserve room for all names and copies and grow the symbol table. Once a
+  name is visible, rewinding past it would leave a dangling reference.
+  A new header reusing old bytecode must leave the old slots alone.
+
+Median CPU milliseconds for one installation of each pre-parsed definition,
+48 interleaved rounds. The last column gives the temporary heap bytes saved
+by either variant.
+
+| Input | Current | Buffer | Direct | Bytes saved |
+| --- | ---: | ---: | ---: | ---: |
+| 1,561 stage 0 definitions | 5.257 | 5.133 | 4.845 | 706,864 |
+| 3,089 typed and loop definitions | 9.636 | 9.386 | 9.033 | 1,005,432 |
+
+Direct construction saved about 7% of installation time. Across 12
+interleaved rounds the paired median changes for typed tests, HTTP and
+Datalog loads, the kernel suite and THORN were all within 1% for both
+variants. HTTP saved 375 KiB out of 101,900 KiB with collections disabled.
+Loading a file of 100 functions 100 times reused bytecode with new inline
+bodies 9,900 times. Direct construction took 0.35% longer over 18 pairs.
+
+The decoded graphs agreed, including nested bytecode, constants and sharing.
+Collection timing changed some slot numbers in HTTP. With room to avoid
+collection even the packed graphs matched. Normalised SLJIT traces and JIT
+allocation counts agreed over 4,650 definitions. Exercised failed builds
+with allocation failures and limited program space, then collected, saved
+and reloaded the previous definition and retried under collection stress.
+
+Kept the existing path. The prototypes added 81 and 110 lines respectively,
+including duplicated constructor code. Sharing initialisation would still
+leave two allocation lifetimes and a new rollback protocol. The generic
+graph walk remains necessary for literals, shared data and foreign objects.

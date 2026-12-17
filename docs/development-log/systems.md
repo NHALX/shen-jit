@@ -1136,3 +1136,16 @@ With collection at every allocation and an absent image override, the
 application evaluated source and its closed counterpart skipped that arm.
 Both received --stage1 as data. The stripped runner gave the same closed
 result. The closed suite also checks workers, callbacks and traces.
+
+## C11 declarations in configured source analysis (2026-12-17, M3 Max, macOS arm64)
+
+The C grammar treated a header's `_Static_assert` as a call in each of the three reference
+units. The full runtime scan had 17 unowned calls and lost a unit to `_Thread_local`.
+The configured parser now blanks assertions and the storage specifier in its own copy,
+preserving offsets. The compiler still sees both. The new profile counts each kind of
+edit, and the graph reader still accepts the previous profile.
+
+The reference check now requires zero unowned calls and rejects assertion calls even
+inside functions. All 14 units parsed on macOS, covering 154 compiler symbols. With GCC 14
+on Linux arm64 the three reference units passed, and the full scan reported four exclusions
+in system headers (NEON intrinsics and signed typedefs).

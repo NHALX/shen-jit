@@ -314,6 +314,10 @@
    "#define X c#92;c#10;__attribute__((x))c#10;int x;"
    "char c = 'c#92;''; char *s = c#34;c#92;c#34;_Nullablec#34;;"
    "int value = (^{ return 1; });"
+   "_Static_assert((unfinished)"
+   "/* _Thread_local */ // _Static_assert(x)c#10;int other_Thread_local;"
+   "char *s = c#34;_Thread_local _Static_assert(x)c#34;; _Static_assertion();"
+   "#define TLS _Thread_localc#10;int thread_local; int static_assert(void);"
    "__attribute__((unfinished"
    "int value = (x ^ y);"])
 

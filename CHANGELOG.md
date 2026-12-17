@@ -12,6 +12,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Configured C source analysis skips compile-time assertions and recognizes
+  thread-local declarations. The new `c-facts-v2` parser profile records both
+  counts. The dependency analyzer still reads earlier exports.
+
 - Exit statistics no longer race with collection, symbol publication or JIT
   compilation. A worker ending the program reports its own collections and
   shared native code totals. Only the builder reports its heap and roots.

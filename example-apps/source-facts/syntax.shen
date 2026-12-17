@@ -1,4 +1,4 @@
-\\ Parser-only C annotation compatibility. Keep every byte offset and line break unchanged.
+\\ Parser-only C syntax compatibility. Keep every byte offset and line break unchanged.
 \\ The compiler input is retained separately; this profile never edits compiler arguments.
 
 (shen.x.namespace source-syntax
@@ -60,19 +60,19 @@
               (next Data (line-end Data (+ At 2) End) End))
             (true At))))
 
-\\ An unfinished attribute is left intact for the grammar to diagnose.
-(define attribute-end
+\\ An unfinished group is left intact for the grammar to diagnose.
+(define group-end
   _ End End _ -> 0
   Data At End Depth ->
     (let Here (next Data At End)
          Byte (if (< Here End) (shen-jit.u8 Data Here) 0)
       (cond ((= Here End) 0)
             ((and (= Byte 41) (= Depth 1)) (+ Here 1))
-            ((= Byte 41) (attribute-end Data (+ Here 1) End (- Depth 1)))
-            ((= Byte 40) (attribute-end Data (+ Here 1) End (+ Depth 1)))
+            ((= Byte 41) (group-end Data (+ Here 1) End (- Depth 1)))
+            ((= Byte 40) (group-end Data (+ Here 1) End (+ Depth 1)))
             ((element? Byte [34 39])
-              (attribute-end Data (quote-end Data (+ Here 1) End Byte) End Depth))
-            (true (attribute-end Data (+ Here 1) End Depth)))))
+              (group-end Data (quote-end Data (+ Here 1) End Byte) End Depth))
+            (true (group-end Data (+ Here 1) End Depth)))))
 
 (define blank!
   _ End End -> true
@@ -80,11 +80,11 @@
     (do (if (element? (shen-jit.u8 Data At) [10 13]) true (shen-jit.u8! Data At 32))
         (blank! Data (+ At 1) End)))
 
-\\ Profile state: copied bytes, GNU attributes, nullability qualifiers, block-pointer types.
+\\ Profile state: copied bytes, attributes, nullability, block pointers, static assertions, thread storage.
 (define profile
   Input ->
     (let Data (buffer.bytes Input)
-         State (io.record [Data 0 0 0])
+         State (io.record [Data 0 0 0 0 0])
       (do (scan Data 0 (shen-jit.bytes-length Data) 0 State) State)))
 
 (define scan
@@ -109,19 +109,21 @@
 (define word
   Data Start Stop End State ->
     (let Length (- Stop Start)
-         Text (if (and (= (shen-jit.u8 Data Start) 95) (element? Length [9 11 13 16 17]))
+         Text (if (and (= (shen-jit.u8 Data Start) 95) (element? Length [9 11 13 14 16 17]))
                   (shen-jit.bytes->string Data Start Length) "")
-      (cond ((element? Text ["_Nullable" "_Nullable_result" "_Null_unspecified"])
-              (do (blank! Data Start Stop)
-                  (address-> State 2 (+ (<-address State 2) 1))
-                  (scan Data Stop End 0 State)))
-            ((element? Text ["__attribute__" "__attribute"])
-              (let Open (next Data Stop End)
+      (cond ((element? Text ["_Nullable" "_Nullable_result" "_Null_unspecified" "_Thread_local"])
+              (let K (if (= Text "_Thread_local") 5 2)
+                (do (blank! Data Start Stop)
+                    (address-> State K (+ (<-address State K) 1))
+                    (scan Data Stop End 0 State))))
+            ((element? Text ["__attribute__" "__attribute" "_Static_assert"])
+              (let K (if (= Text "_Static_assert") 4 1)
+                   Open (next Data Stop End)
                    Close (if (and (< Open End) (= (shen-jit.u8 Data Open) 40))
-                             (attribute-end Data (+ Open 1) End 1) 0)
+                             (group-end Data (+ Open 1) End 1) 0)
                 (if (= Close 0) (scan Data Stop End 0 State)
                     (do (blank! Data Start Close)
-                        (address-> State 1 (+ (<-address State 1) 1))
+                        (address-> State K (+ (<-address State K) 1))
                         (scan Data Close End 0 State)))))
             (true (scan Data Stop End 0 State)))))
 

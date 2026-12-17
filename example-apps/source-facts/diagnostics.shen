@@ -43,10 +43,13 @@
     (let Diagnostics (diagnostics T (<-address State 6))
          Captures (capture-stats T 1 (treesitter.capture-count T) (io.record [0 0]))
          Profile (<-address State 7)
-      [object ["profile" (if (= Profile []) "c" "c-facts-v1")]
+      [object ["profile" (if (= Profile []) "c" "c-facts-v2")]
               ["normalizations" [object ["attributes" (if (= Profile []) 0 (<-address Profile 1))]
                                         ["nullability" (if (= Profile []) 0 (<-address Profile 2))]
-                                        ["block_pointers" (if (= Profile []) 0 (<-address Profile 3))]]]
+                                        ["block_pointers" (if (= Profile []) 0 (<-address Profile 3))]
+                                        | (if (= Profile []) []
+                                              [["static_assertions" (<-address Profile 4)]
+                                               ["thread_locals" (<-address Profile 5)]])]]
               ["error_count" (<-address Diagnostics 0)] ["errors" (reverse (<-address Diagnostics 1))]
               ["ignored_captures" [object ["annotation" (<-address Captures 0)]
                                           ["preprocessor" (<-address Captures 1)]]]]))

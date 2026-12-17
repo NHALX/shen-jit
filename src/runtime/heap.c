@@ -370,7 +370,7 @@ void vm_destroy(VM *vm)
 #endif
     if (vm->space)
         release_pages(vm->space < vm->other ? vm->space : vm->other, HEAP_BYTES(vm->reserved_words));
-    free(vm->own.slots);
+    free(vm->own.current);
     for (size_t i = 0; i < vm->nlarge; i++)
         free(vm->large[i].object);
     free(vm->large);
@@ -395,10 +395,11 @@ void vm_destroy(VM *vm)
             free(p->origins);
         }
         program_release(&p->space);
-        free(p->published.slots);
-        for (size_t i = 0; i < p->published.nretired; i++)
-            free(p->published.retired[i]);
-        free(p->published.retired);
+        while (p->published.current) {
+            SymbolSlots *a = p->published.current;
+            p->published.current = a->previous;
+            free(a);
+        }
         ra_free(&p->cells);
         ra_free(&p->consts);
         free(p->owned);
@@ -845,10 +846,11 @@ static void trim_symbols(Program *program, size_t live)
    Symbols published since the last collection leave the table. */
 static void sweep_symbols(VM *vm, Copy *c)
 {
-    SymbolTable *old = &vm->own;
+    SymbolSlots *old = vm->own.current;
+    size_t cap = old ? old->cap : 0;
     Program *program = vm->program;
     size_t live = 0;
-    for (size_t i = 0; i < old->cap; i++) {
+    for (size_t i = 0; i < cap; i++) {
         V s = old->slots[i];
         if (s && !symbol_published(s) && keep_symbol(vm, s)) {
             ptr(s)[SYM_CELL] |= UINT64_C(1) << MARK_BIT;
@@ -858,7 +860,7 @@ static void sweep_symbols(VM *vm, Copy *c)
     SymbolTable t = {0};
     bool rebuild = symbol_table_reserve(&t, live);
     uint64_t *mark = c->next;
-    for (size_t i = 0; i < old->cap; i++) {
+    for (size_t i = 0; i < cap; i++) {
         V s = old->slots[i];
         if (!s || symbol_published(s))
             continue;
@@ -876,8 +878,8 @@ static void sweep_symbols(VM *vm, Copy *c)
     if (!rebuild) /* Keep the old table, with every name forwarded. */
         return;
     trim_symbols(program, t.count + program->published.count);
-    free(old->slots);
-    *old = t;
+    free(old);
+    vm->own = t;
 }
 
 

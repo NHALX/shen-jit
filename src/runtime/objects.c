@@ -239,10 +239,11 @@ static uint64_t name_kind(const unsigned char *s, size_t n)
    a symbol: a reader that finds it must see its permanent name and flags. */
 void symbol_table_put(SymbolTable *t, V sym)
 {
-    size_t i = ptr(sym)[SYM_HASH] & (t->cap - 1);
-    while (t->slots[i])
-        i = (i + 1) & (t->cap - 1);
-    __atomic_store_n(&t->slots[i], sym, __ATOMIC_RELEASE);
+    SymbolSlots *a = t->current;
+    size_t i = ptr(sym)[SYM_HASH] & (a->cap - 1);
+    while (a->slots[i])
+        i = (i + 1) & (a->cap - 1);
+    __atomic_store_n(&a->slots[i], sym, __ATOMIC_RELEASE);
     t->count++;
 }
 
@@ -250,46 +251,43 @@ void symbol_table_put(SymbolTable *t, V sym)
    table keeps its old arrays for readers already probing them. */
 bool symbol_table_reserve(SymbolTable *t, size_t count)
 {
-    if (2 * count <= t->cap)
+    SymbolSlots *old = t->current;
+    size_t cap = old ? old->cap : 0;
+    if (2 * count <= cap)
         return true;
-    size_t cap = t->cap ? t->cap : 1024;
+    if (!cap)
+        cap = 1024;
     while (2 * count > cap)
         cap *= 2;
-    if (t->shared) {
-        V **retired = realloc(t->retired, (t->nretired + 1) * sizeof *retired);
-        if (!retired)
-            return false;
-        t->retired = retired;
-    }
-    SymbolTable grown = {.slots = calloc(cap, sizeof(V)), .cap = cap};
-    if (!grown.slots)
+    SymbolSlots *a = calloc(1, sizeof *a + cap * sizeof(V));
+    if (!a)
         return false;
-    for (size_t i = 0; i < t->cap; i++)
-        if (t->slots[i])
-            symbol_table_put(&grown, t->slots[i]);
-    if (t->shared)
-        t->retired[t->nretired++] = t->slots;
-    else
-        free(t->slots);
-    __atomic_store_n(&t->slots, grown.slots, __ATOMIC_RELEASE);
-    __atomic_store_n(&t->cap, cap, __ATOMIC_RELEASE);
+    a->cap = cap;
+    SymbolTable grown = {.current = a};
+    if (old) {
+        for (size_t i = 0; i < old->cap; i++)
+            if (old->slots[i])
+                symbol_table_put(&grown, old->slots[i]);
+        if (t->shared)
+            a->previous = old;
+        else
+            free(old);
+    }
+    __atomic_store_n(&t->current, a, __ATOMIC_RELEASE);
     return true;
 }
 
-/* The symbol of that name in the table, or 0: what the probe read, as the empty entry where it
-   stopped may meanwhile take another name's symbol. Once isolates exist, the published table is
-   read without a lock while another isolate adds to it: the capacity is read first, then the
-   array, which a growth stores in the other order, and an entry is stored only once its symbol is
-   whole. A reader that sees the new array with the old capacity may miss a symbol, which interning
-   then finds under the lock. */
+/* A reader probes one array with its own capacity. A replacement contains
+   every entry in its predecessor. Only a concurrent insertion can be missed,
+   so only writers need to check again under the lock. */
 static V table_find(SymbolTable *t, uint64_t hash, const char *bytes, size_t len)
 {
-    size_t cap = __atomic_load_n(&t->cap, __ATOMIC_ACQUIRE);
-    V *slots = __atomic_load_n(&t->slots, __ATOMIC_ACQUIRE);
-    if (!cap)
+    SymbolSlots *a = __atomic_load_n(&t->current, __ATOMIC_ACQUIRE);
+    if (!a)
         return 0;
+    size_t cap = a->cap;
     for (size_t i = hash & (cap - 1);; i = (i + 1) & (cap - 1)) {
-        V s = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
+        V s = __atomic_load_n(&a->slots[i], __ATOMIC_ACQUIRE);
         if (!s)
             return 0;
         V name = ptr(s)[SYM_NAME];
@@ -322,22 +320,10 @@ static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
 void program_shared_lock(void) { pthread_mutex_lock(&shared_lock); }
 void program_shared_unlock(void) { pthread_mutex_unlock(&shared_lock); }
 
-/* For a lookup that makes nothing and must not miss: a miss while another isolate grows the
-   published table is looked up again under the lock that growth takes. */
-static V published_sure(VM *vm, V found, uint64_t hash, const char *bytes, size_t len)
-{
-    if (found || !vm->program->isolates)
-        return found;
-    pthread_mutex_lock(&shared_lock);
-    found = table_find(&vm->program->published, hash, bytes, len);
-    pthread_mutex_unlock(&shared_lock);
-    return found;
-}
-
 V published_find(VM *vm, const char *bytes, size_t len)
 {
     uint64_t hash = hash_bytes(bytes, len);
-    return published_sure(vm, table_find(&vm->program->published, hash, bytes, len), hash, bytes, len);
+    return table_find(&vm->program->published, hash, bytes, len);
 }
 
 /* Promote an existing private symbol. Reserve first so a failed
@@ -367,10 +353,11 @@ bool program_publish_all(VM *vm)
     SymbolTable *table = &vm->program->published;
     if (!symbol_table_reserve(table, table->count + own->count))
         return false;
-    for (size_t i = 0; i < own->cap; i++)
-        if (own->slots[i] && !program_publish(vm, own->slots[i]))
+    SymbolSlots *a = own->current;
+    for (size_t i = 0; a && i < a->cap; i++)
+        if (a->slots[i] && !program_publish(vm, a->slots[i]))
             return false;
-    free(own->slots);
+    free(a);
     *own = (SymbolTable){0};
     table->shared = true;
     return true;
@@ -468,7 +455,7 @@ V intern_string(VM *vm, V string)
 V symbol_find(VM *vm, const char *bytes, size_t len)
 {
     uint64_t hash = hash_bytes(bytes, len);
-    V s = published_sure(vm, find(vm, hash, bytes, len), hash, bytes, len);
+    V s = find(vm, hash, bytes, len);
     return s ? s : V_NIL;
 }
 

@@ -1052,3 +1052,30 @@ Against plain reads, twelve rotating trials with relaxed / acquire loads moved t
 isolate suite by +0.1% / −0.1%, parallel by −0.2% / 0.0%, typed compilation by
 −0.6% / −0.1% and loading HTTP response with sealing by −0.4% / −0.8%. No clear
 speed difference. Stage 1 images matched with a common build ID.
+
+## Publishing a symbol table in one step (2026-12-17, Apple M3 Max, macOS arm64)
+
+A reader could combine the old capacity with a new array and miss an existing name.
+Read-only misses therefore had to retry under the writer lock. Put the capacity and
+slots in the same allocation and publish one pointer. Linking each shared array to
+the last also removes a separate allocation that could fail during growth. Only
+insertion needs the locked recheck, since two writers could have missed the same name.
+Private arrays still go away as soon as they are replaced.
+
+Compared the split publication, one pointer and locking every shared probe. In nine
+rotations, four VM contexts each interning an existing name 150,000 times took
+1.18 / 1.18 / 22.39 ms. Missing functions through the C API took 54.74 / 1.21 /
+18.62 ms. After inserting 100,000 names, the arrays including eight retired ones
+and the old retirement list took 4,186,176 / 4,186,256 bytes. Locking allowed immediate
+freeing and needed 2,097,152 bytes. Peak RSS was 12.23 / 12.39 / 12.17 MiB.
+
+With one pointer, twelve rotations against split publication gave −0.3% on startup
+from the image, −0.7% on typed tests, 0.0% loading HTTP response, −0.1% on the C
+FFI tests, +0.1% on isolates and −0.3% on parallel. Ten rounds interning 20,000
+private names and collecting moved −0.3%. No clear workload gain. Kept the single
+publication for the simpler read and growth rules. Stage 1 images with the same
+build ID matched across all three.
+
+With a reader paused across three resizes, the split lookup missed an existing
+symbol on its first probe. The single pointer found it. Both passed duplicate
+insertion and failed growth followed by retry under ASan and TSan.

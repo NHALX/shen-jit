@@ -1008,9 +1008,10 @@ already published.
 
 After that, an isolate interning a new name checks again under the writer lock and
 constructs the symbol with a permanent name. Every isolate sees one symbol for that name,
-so symbols cross by pointer. The table of published symbols is read without the lock. A lookup reads the
-capacity before the array, which growing stores in the other order, keeps the arrays it
-replaces, and returns the symbol its probe read, so a miss is found again under the lock. No
+so symbols cross by pointer. The table of published symbols is read without the lock. A lookup
+takes one pointer to an array with its own capacity. Growth copies every entry before
+replacing that pointer and keeps the old array for readers until shutdown. A lookup can
+miss a concurrent insertion, so only writers need to check again under the lock. No
 symbol is freed once isolates exist, so names that come from outside belong in strings. Any
 isolate may number a global under the same writer lock. Each VM has slots for the published
 count rounded up to a batch of 256. A worker joins the table with room for that count. Starting

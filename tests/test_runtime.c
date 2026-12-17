@@ -808,9 +808,17 @@ static void test_symbol_publication(void)
     CHECK(!in_program(vm, ptr(ptr(next)[SYM_NAME])));
     p->space.end = end;
     vm_collect(vm, 0);
-    CHECK(program_publish_all(vm) && p->published.shared && !vm->own.slots);
+    CHECK(program_publish_all(vm) && p->published.shared && !vm->own.current);
     CHECK(published_find(vm, "next", 4) == next && in_program(vm, ptr(ptr(next)[SYM_NAME])));
     CHECK(global_value(vm, next) == fix(17) && global_value(vm, kept) == fix(42));
+
+    /* A reader paused after loading the table can still finish after two resizes.
+       The first published symbol, kept, occupies its initial bucket. */
+    SymbolSlots *old = p->published.current;
+    CHECK(symbol_table_reserve(&p->published, old->cap));
+    CHECK(symbol_table_reserve(&p->published, p->published.current->cap));
+    CHECK(old->slots[hash_bytes("kept", 4) & (old->cap - 1)] == kept);
+    CHECK(published_find(vm, "kept", 4) == kept && published_find(vm, "missing", 7) == 0);
     vm_destroy(vm);
 }
 

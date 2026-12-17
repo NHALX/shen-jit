@@ -70,14 +70,16 @@ typedef struct Space {
 } Space;
 
 /* An open-addressing hash set of symbols, outside the heap: 0 marks an empty entry. */
+typedef struct SymbolSlots {
+    struct SymbolSlots *previous; /* shared readers may still be probing it */
+    size_t cap;
+    V slots[];
+} SymbolSlots;
+
 typedef struct SymbolTable {
-    V *slots;
-    size_t cap, count;
-    /* Once isolates exist, the published table is read without a lock while it grows, so an
-       array it replaces is kept until the program ends (objects.c). */
+    SymbolSlots *current;
+    size_t count;
     bool shared;
-    V **retired;
-    size_t nretired;
 } SymbolTable;
 
 struct VM;

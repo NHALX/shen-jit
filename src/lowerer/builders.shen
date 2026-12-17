@@ -22,19 +22,24 @@
            (address-> B 12 false) (address-> B 13 []) (address-> B 14 0)
            (address-> B 15 0) (address-> B 16 []))))
 
-\\ Lower Body with Params in slots 2.. and return the finished code object.
-(define shen-jit.lower.code
+\\ Lower Body with Params in slots 2.. and keep the builder for inline selection.
+(define boxed-builder
   Name Params Body Sealed
-  -> (finish (builder Name (length Params) Sealed) Params Body))
+  -> (emit-body (builder Name (length Params) Sealed) Params Body))
 
-(define finish
+(define emit-body
   B Params Body
   -> (do (expr B (shen-jit.lower.bind Params 2) Body tail (<-address B 7))
-         (code-form B)))
+         B))
 
 (define code-form
-  B -> [code (<-address B 0) (<-address B 1) (<-address B 7) (reverse (<-address B 5))
-             (reverse (<-address B 3)) (reverse (<-address B 10))])
+  B -> (finish-code B []))
+
+\\ Only a definition adds a final field for its inline form.
+(define finish-code
+  B Extra
+  -> [code (<-address B 0) (<-address B 1) (<-address B 7) (reverse (<-address B 5))
+           (reverse (<-address B 3)) (reverse (<-address B 10)) | Extra])
 
 (define shen-jit.lower.bind
   [] _ -> []

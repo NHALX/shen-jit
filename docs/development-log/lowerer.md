@@ -10,6 +10,30 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Choose the inline form before closing the builder** (2026-12-17, Apple M3 Max,
+  macOS arm64, baseline after the JIT slot fact changes). A successful register
+  builder already passed the computation test. Read that decision from the
+  builder and check calls on its reversed instructions. This avoids extracting
+  the instructions again, reversing them for containment and copying the code
+  list to append the inline form. The backward walk now rejects a tail call
+  directly when checking containment. Keep the one-argument code constructor
+  used by native assembly.
+  - Combining computation detection with the backward walk added an accumulator
+    to both uses with no consistent application gain. Recording loop emission
+    in the builder cost a field on every attempt to save an infrequent scan.
+    Kept these two questions separate from call safety.
+  - Twenty paired rounds, five passes per batch over 340 definitions each,
+    sealed with numbers loaded. Paired median lowering time fell 3.5% on the
+    recursive sample, 5.4% on the nonrecursive sample and 4.0% on the mixed
+    sample. Occupied heap growth without collection fell by about 38, 50 and
+    49 kB per pass. Across fourteen pairs the typed suite, HTTP, Datalog,
+    kernel tests, THORN, reachability, eval and definition loading all moved
+    within 1.1%. The tracking workload took 3.1% less time.
+  - Both hosts produced identical bootstrap files. Across 4,635 shared
+    definitions symbolic bytecode and normalized SLJIT traces agreed, including
+    forced C emission. The image shrank by 900 bytes. Compiling the bootstrap
+    definitions requested 18 fewer allocations and 26,396 fewer bytes.
+
 - **One use check for frozen variables** (2026-12-17, Apple M3 Max,
   macOS arm64, against the build after reserving stable root arrays).
   The old check counted thaws in the first three arguments of `shen.bind!`

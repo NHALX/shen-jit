@@ -73,25 +73,22 @@
 
 \\ Norm, frozen, normalises the body. Code that keeps no values in registers normalises it again
 \\ without the typed bodies and loops it inlined for registers, which would only box their values.
-(define defun-code
+(define defun-builder
   F Params Norm Sealed Kinds
   -> (let Body (thaw Norm)
           Unboxed (if (or (value *registers*) (and (cons? Kinds) (float-source? Body)))
-                      (trap-error (unboxed F Params Body Sealed Kinds) (/. E (out-of-registers E)))
+                      (trap-error (unboxed-ahead F Params Body Sealed Kinds true) (/. E (out-of-registers E)))
                       [])
-       (cond ((cons? Unboxed) Unboxed)
+       (cond ((not (empty? Unboxed)) Unboxed)
              ((value *registers*)
               (do (set *registers* false)
-                  (shen-jit.lower.code F Params (thaw Norm) Sealed)))
-             (true (shen-jit.lower.code F Params Body Sealed)))))
+                  (boxed-builder F Params (thaw Norm) Sealed)))
+             (true (boxed-builder F Params Body Sealed)))))
 
-\\ The code with values in registers, or [] if it calls a function or has a handler, or
+\\ The builder with values in registers, or [] if it calls a function or has a handler, or
 \\ computes nothing in a register, which would only box what it read again. What a loop computes
 \\ before it (Invariants, hoisted-branch) keeps registers for the whole loop: a loop left without
 \\ enough for its body is made again computing nothing before it, rather than boxed.
-(define unboxed
-  F Params Body Sealed Kinds -> (unboxed-ahead F Params Body Sealed Kinds true))
-
 (define unboxed-ahead
   F Params Body Sealed Kinds Invariants
   -> (let N (length Params)
@@ -126,7 +123,7 @@
                    skip)
           Done (expr B Within (if (cons? Hoisted) (second Hoisted) Body) tail (second Ahead))
        (if (and (keeps-nothing-across? (<-address B 3)) (computes? (<-address B 3)))
-           (code-form B)
+           B
            [])))
 
 \\ A check hoisted out of F's own loop (docs/bytecode.md): where the test at the head of Body cannot
@@ -720,12 +717,7 @@
 \\ error's message is made: inlined, it calls nothing either but there, and a message inlines no
 \\ calling body.
 (define calls-only-to-raise?
-  Is -> (and (not (tail-calls? Is)) (calls-safe-back? (reverse Is) [] false [])))
-
-(define tail-calls?
-  [] -> false
-  [[Op | _] | _] -> true where (element? Op [tail-call tail-call-sealed tail-call-value])
-  [_ | Is] -> (tail-calls? Is))
+  Back -> (calls-safe-back? Back false false []))
 
 \\ Whether code calls nothing but, in tail position, sealed functions made already, or a value. One made
 \\ later can call back what this code is of: each would then inline the other, and code would be made for
@@ -744,29 +736,34 @@
 \\ an error's message, made by calls, does. A handler keeps nothing of them, so none is allowed.
 \\ The builder holds its instructions last first.
 (define keeps-nothing-across?
-  Backwards -> (calls-safe-back? Backwards [return tail-call tail-call-sealed tail-call-value] false []))
+  Backwards -> (calls-safe-back? Backwards true false []))
 
 \\ Single backward pass over reversed instructions: every call is followed on every path by a
-\\ raise or one of Exits before any register instruction, handler, or loop.
+\\ raise before any register instruction, handler, or loop. Register selection also
+\\ allows returns and tail calls as exits. For containment a return ends a safe
+\\ stretch and a tail call disqualifies the whole body.
 (define calls-safe-back?
   [] _ _ _ -> true
   [[push-handler | _] | _] _ _ _ -> false
-  [[Op | _] | Is] Exits _ SafeLabels -> (calls-safe-back? Is Exits true SafeLabels)
-      where (element? Op Exits)
-  [[prim _ simple-error | _] | Is] Exits _ SafeLabels -> (calls-safe-back? Is Exits true SafeLabels)
-  [[jump L] | Is] Exits _ SafeLabels -> (calls-safe-back? Is Exits (element? L SafeLabels) SafeLabels)
-  [[jump-if-false _ L] | Is] Exits Safe SafeLabels
-  -> (calls-safe-back? Is Exits (and Safe (element? L SafeLabels)) SafeLabels)
-  [[jump-unless-entry _ _ L] | Is] Exits Safe SafeLabels
-  -> (calls-safe-back? Is Exits (and Safe (element? L SafeLabels)) SafeLabels)
-  [[label L] | Is] Exits Safe SafeLabels
-  -> (calls-safe-back? Is Exits Safe (if Safe [L | SafeLabels] SafeLabels))
-  [[Op | _] | Is] Exits Safe SafeLabels
-  -> (if Safe (calls-safe-back? Is Exits true SafeLabels) false)
+  [[return | _] | Is] AllowExit _ SafeLabels
+  -> (calls-safe-back? Is AllowExit AllowExit SafeLabels)
+  [[Op | _] | Is] AllowExit _ SafeLabels
+  -> (and AllowExit (calls-safe-back? Is true true SafeLabels))
+      where (element? Op [tail-call tail-call-sealed tail-call-value])
+  [[prim _ simple-error | _] | Is] AllowExit _ SafeLabels -> (calls-safe-back? Is AllowExit true SafeLabels)
+  [[jump L] | Is] AllowExit _ SafeLabels -> (calls-safe-back? Is AllowExit (element? L SafeLabels) SafeLabels)
+  [[jump-if-false _ L] | Is] AllowExit Safe SafeLabels
+  -> (calls-safe-back? Is AllowExit (and Safe (element? L SafeLabels)) SafeLabels)
+  [[jump-unless-entry _ _ L] | Is] AllowExit Safe SafeLabels
+  -> (calls-safe-back? Is AllowExit (and Safe (element? L SafeLabels)) SafeLabels)
+  [[label L] | Is] AllowExit Safe SafeLabels
+  -> (calls-safe-back? Is AllowExit Safe (if Safe [L | SafeLabels] SafeLabels))
+  [[Op | _] | Is] AllowExit Safe SafeLabels
+  -> (if Safe (calls-safe-back? Is AllowExit true SafeLabels) false)
       where (element? Op [call call-sealed call-value])
-  [[Op | _] | Is] Exits Safe SafeLabels -> (calls-safe-back? Is Exits Safe SafeLabels)
+  [[Op | _] | Is] AllowExit Safe SafeLabels -> (calls-safe-back? Is AllowExit Safe SafeLabels)
       where (element? Op [const move prim closure capture inline])
-  [_ | Is] Exits _ SafeLabels -> (calls-safe-back? Is Exits false SafeLabels))
+  [_ | Is] AllowExit _ SafeLabels -> (calls-safe-back? Is AllowExit false SafeLabels))
 
 (define computes?
   [] -> false
@@ -1755,7 +1752,7 @@
 \\ inlined into a caller that does too, though larger than inlining otherwise allows, and one that
 \\ is a loop becomes a loop of the caller's: inline-form and call (inline.shen) come here for them.
 
-\\ The inline form of F, whose Code is made: a small body, marked contained when that code calls
+\\ The inline form of F, after emission: a small body, marked contained when that code calls
 \\ nothing but on its way to a raise; else, when Code keeps values in registers, which it does only
 \\ when it calls nothing but on its way out, a body of up to 800 nodes, marked typed when it calls
 \\ nothing but, in tail position, what was made before it (calls-only-made?), or calling when it
@@ -1764,25 +1761,23 @@
 \\ values in registers round it. A body that calls F, which such code does only in tail position, as
 \\ its loop, is marked loop, with where each parameter goes (param-kinds), and such a definition
 \\ inlines it as a loop of its own.
+\\ The builder still holds instructions last first. A register builder has
+\\ already passed computes?, including when a retry was needed.
 (define inline-of
-  F Params Body Sealed Code Kinds
-  -> (let Inline (inline-form F Params Body (cons? Sealed))
+  F Params Body Sealed B Kinds
+  -> (let Back (<-address B 3)
+          Inline (inline-form F Params Body (cons? Sealed))
        (cond ((cons? Inline)
-              (if (calls-only-to-raise? (instructions Code)) (append Inline [contained]) Inline))
-             ((or (not (value *typed*)) (not (computes? (instructions Code)))
-                  (> (size Body) 800))
-              Inline)
+              (if (calls-only-to-raise? Back) (append Inline [contained]) Inline))
+             ((or (not (value *typed*)) (not (registers? B)) (> (size Body) 800)) Inline)
              ((inlinable? F Body false)
-              [Params Body (if (or (calls-only-made? (instructions Code)) (calls-only-to-raise? (instructions Code))) typed calling)])
+              [Params Body (if (or (calls-only-made? Back) (calls-only-to-raise? Back)) typed calling)])
              \\ inlinable? with a name no body has, as Body calls F
              ((and (inlinable? shen-jit.lower.loop Body false)
-                   (loops-in? (instructions Code))
+                   (loops-in? Back)
                    (not (or (element? let Params) (element? lambda Params))))
               [Params Body loop Kinds])
              (true []))))
-
-(define instructions
-  [code _ _ _ _ Is | _] -> Is)
 
 (define loops-in?
   [] -> false

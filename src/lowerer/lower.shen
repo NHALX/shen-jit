@@ -64,9 +64,9 @@
          (let Kinds (param-kinds Params Typed Annotated)
               Body (untyped Params Typed)
               Shared (share Body)
-              Code (defun-code F Params (freeze (norm Params Shared))
-                                              Sealed Kinds)
-           [defun F (append Code [(inline-of F Params Body Sealed Code Kinds)])])))
+              B (defun-builder F Params (freeze (norm Params Shared)) Sealed Kinds)
+              Inline (inline-of F Params Body Sealed B Kinds)
+           [defun F (finish-code B [Inline])])))
 
 \\ X without its (type E T) forms, which typed code has wherever the kernel's annotator
 \\ (shen.x.type-annotations) put them: each is E, so the rest of the lowerer sees the code it
@@ -158,8 +158,9 @@
   T Then G -> [if T Then [thaw G]])
 
 (define expression
-  X Sealed -> (do (start-lowering Sealed [] false false)
-                  (shen-jit.lower.code eval-kl [] (norm [] (untyped [] X)) Sealed)))
+  X Sealed
+  -> (do (start-lowering Sealed [] false false)
+         (code-form (boxed-builder eval-kl [] (norm [] (untyped [] X)) Sealed))))
 
 \\ A variable of the lowerer's own, fresh within the definition being lowered.
 \\ The count restarts with each definition, so the same few names come back:

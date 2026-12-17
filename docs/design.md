@@ -146,8 +146,12 @@ mechanically.
 
 Each emission attempt has its own builder. A register retry starts with an empty builder, as
 does each nested function. Instructions, constants, captures and nested code are numbered
-as they arrive and accumulated in reverse order. Finishing the function reverses each list once.
-The first shareable constant creates the index for that function.
+as they arrive and accumulated in reverse order. The first shareable constant creates the index
+for that function. The lowerer chooses the inline form from the successful builder while the
+instructions are still in reverse order. That is the order in which it checks what can follow a
+call. Register code allows a return or tail call as an exit. A contained body allows calls only
+on the way to a raise and cannot have a tail call. Finishing the function reverses each list
+once and includes the inline form for a definition.
 
 The emitter passes a destination through bindings, sequences and conditionals. It can return in tail
 position, write a frame slot, discard the result in register code, or leave an inlined loop or frozen

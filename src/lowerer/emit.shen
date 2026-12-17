@@ -546,7 +546,7 @@
            (code-form B)))
       where (and (empty? (<-address B 2)) (<= (size (lambda-body Body)) 400))
   B [P] [lambda X Body] _ -> (do (plain-return B P X Body) (code-form B))
-  B Params Body _ -> (finish B Params Body))
+  B Params Body _ -> (code-form (emit-body B Params Body)))
 
 (define plain-return
   B P X Body -> (let Top (<-address B 7)

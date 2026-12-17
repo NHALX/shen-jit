@@ -260,16 +260,25 @@ static void keep_function(V name)
 /* ---------------------------------------------------------------------------------------------
    Reading code. */
 
-static size_t reading, root;     /* the places of the code being read, and of the function it is nested in */
+/* The current source location, also used by --dispatch and diagnostics. */
+static size_t reading, root; /* places in codes, which may move as dependencies are followed */
 static const uint64_t *code;
-static size_t frame;
-static Fact *now, *at_labels;    /* what each slot may hold here, and at each label */
-static bool *reached;
-static bool live, again;        /* code comes here, a label gained facts */
-static size_t nhandlers, ninlined;
-static uint32_t *handlers;       /* the labels of those that may be in place */
 typedef struct { V name; size_t end; } Inline;
-static Inline *inlined; /* outermost first, for --dispatch and diagnostics */
+static size_t ninlined;
+static Inline *inlined; /* outermost first */
+
+/* Shared scratch storage. read_code clears reachability for a new body.
+   Slot facts at a label are valid only once that label has been reached. */
+static Fact *now;          /* the current frame, then one frame per label */
+static bool *reached;
+static uint32_t *handlers; /* labels of the handlers that may be in place */
+
+typedef struct {
+    size_t frame;
+    Fact *at_labels;
+    size_t nhandlers;
+    bool live, again; /* code comes here, a label gained facts */
+} Flow;
 
 static const char *const worker_hooks[2][2] = {
     {"shen-jit.*at-end*", "shen-jit.isolate-ending"}, {"shen-jit.*guards-dead*", "shen-jit.run-at-end"}
@@ -435,24 +444,24 @@ static Fact operand(uint32_t x)
     return x & OPERAND_CONST ? known(*ra_at(&vm->program->consts, code[CODE_CBASE] + (x & ~OPERAND_CONST))) : now[x];
 }
 
-static void reach(uint32_t label)
+static void reach(Flow *flow, uint32_t label)
 {
-    Fact *there = at_labels + label * frame;
+    Fact *there = flow->at_labels + label * flow->frame;
     if (!reached[label]) {
-        memcpy(there, now, frame * sizeof *there);
-        reached[label] = again = true;
+        memcpy(there, now, flow->frame * sizeof *there);
+        reached[label] = flow->again = true;
         return;
     }
-    for (size_t i = 0; i < frame; i++)
-        merge_into(&there[i], now[i], &again);
+    for (size_t i = 0; i < flow->frame; i++)
+        merge_into(&there[i], now[i], &flow->again);
 }
 
 /* A slot's new value, which the handlers in place may find there. */
-static void put(size_t slot, Fact value)
+static void put(Flow *flow, size_t slot, Fact value)
 {
     now[slot] = value;
-    for (size_t i = 0; i < nhandlers; i++)
-        merge_into(&at_labels[handlers[i] * frame + slot], value, &again);
+    for (size_t i = 0; i < flow->nhandlers; i++)
+        merge_into(&flow->at_labels[handlers[i] * flow->frame + slot], value, &flow->again);
 }
 
 /* The property table goes only to get, put and unput. */
@@ -623,32 +632,34 @@ static void captures(Code *c, size_t n, const uint32_t *args, const V *saved)
     }
 }
 
-static void read_instruction(const uint32_t *op, bool follow)
+static void read_instruction(Flow *flow, const uint32_t *op, bool follow)
 {
     const OpInfo *info = &op_info[op[0]];
-    live = info->flow & FLOW_NEXT;
+    flow->live = info->flow & FLOW_NEXT;
     /* The entire counted list must be safe, even when only its first
        argument contributes to the result. */
     if (follow && counted_operands(op[0]))
         for (uint32_t i = 0; i < op[3]; i++)
             not_table(operand(op[4 + i]));
     switch (op[0]) {
-    case OP_CONST: put(op[1], operand(op[2] | OPERAND_CONST)); break;
-    case OP_MOVE: put(op[1], now[op[2]]); break;
-    case OP_CAPTURE: put(op[1], op[2] < codes[reading].ncaptures ? codes[reading].captures[op[2]] : ANY); break;
+    case OP_CONST: put(flow, op[1], operand(op[2] | OPERAND_CONST)); break;
+    case OP_MOVE: put(flow, op[1], now[op[2]]); break;
+    case OP_CAPTURE:
+        put(flow, op[1], op[2] < codes[reading].ncaptures ? codes[reading].captures[op[2]] : ANY);
+        break;
     case OP_CLOSURE:
         if (follow) {
             V nested = *ra_at(&vm->program->consts, code[CODE_CBASE] + code[CODE_NCONST] + op[2]);
             captures(code_of(is_proc(nested) ? ptr(nested)[CLO_CODE] : nested), op[3], op + 4, NULL);
         }
-        put(op[1], PROCEDURE);
+        put(flow, op[1], PROCEDURE);
         break;
     case OP_PRIM: {
         Fact first = op[3] ? operand(op[4]) : ANY;
         Fact value = result(op[2], first);
         if (follow)
             follow_primitive(op, first, value);
-        put(op[1], value);
+        put(flow, op[1], value);
         break;
     }
     case OP_CALL: case OP_TAIL_CALL: case OP_CALL_SEALED: case OP_TAIL_CALL_SEALED:
@@ -656,10 +667,10 @@ static void read_instruction(const uint32_t *op, bool follow)
         CallSite site = call_at(op);
         if (follow)
             follow_call(site);
-        if (live) {
-            for (size_t i = site.window; i < frame; i++)
-                put(i, ANY);
-            put(op[1], ANY);
+        if (flow->live) {
+            for (size_t i = site.window; i < flow->frame; i++)
+                put(flow, i, ANY);
+            put(flow, op[1], ANY);
         }
         break;
     }
@@ -668,13 +679,13 @@ static void read_instruction(const uint32_t *op, bool follow)
         if (follow)
             not_table(test);
         if (test != V_TRUE)
-            reach(op[2]);
-        live = test != V_FALSE;
+            reach(flow, op[2]);
+        flow->live = test != V_FALSE;
         break;
     }
     case OP_PUSH_HANDLER:
-        reach(op[1]);
-        handlers[nhandlers++] = op[1];
+        reach(flow, op[1]);
+        handlers[flow->nhandlers++] = op[1];
         break;
     case OP_INLINE:
         if (follow) {
@@ -687,12 +698,12 @@ static void read_instruction(const uint32_t *op, bool follow)
         for (size_t i = 0; info->roles[i]; i++) {
             uint32_t x = op[1 + i];
             switch (info->roles[i]) {
-            case 'd': put(x, ANY); break;
+            case 'd': put(flow, x, ANY); break;
             case 'o':
                 if (follow)
                     not_table(operand(x));
                 break;
-            case 'l': case 'b': reach(x); break;
+            case 'l': case 'b': reach(flow, x); break;
             case 'f':
                 if (follow)
                     keep(cells + 2 * x);
@@ -701,12 +712,14 @@ static void read_instruction(const uint32_t *op, bool follow)
     }
 }
 
-/* Once through the code, in order. A handler is in place, as far as this can tell, up to its label. */
-static void read_through(const uint32_t *words, size_t length, bool follow)
+/* One pass returns whether a label gained facts. Only the final pass
+   follows dependencies, which may change the graph. A handler stays in
+   place, as far as this can tell, up to its label. */
+static bool read_through(const uint32_t *words, size_t length, bool follow)
 {
-    again = false;
-    live = true;
-    nhandlers = ninlined = 0;
+    size_t frame = code[CODE_FRAME];
+    Flow flow = {.frame = frame, .at_labels = now + frame, .live = true};
+    ninlined = 0;
     for (size_t i = 0; i < frame; i++)
         now[i] = ANY;
     if (reading == root && !codes[reading].escapes)
@@ -718,22 +731,23 @@ static void read_through(const uint32_t *words, size_t length, bool follow)
             ninlined--;
         if (op[0] == OP_LABEL || op[0] == OP_LOOP) {
             size_t others = 0;
-            for (size_t h = 0; h < nhandlers; h++)
+            for (size_t h = 0; h < flow.nhandlers; h++)
                 if (handlers[h] != op[1])
                     handlers[others++] = handlers[h];
-            nhandlers = others;
-            if (live)
-                reach(op[1]);
-            live = reached[op[1]];
-            if (live)
-                memcpy(now, at_labels + op[1] * frame, frame * sizeof *now);
-        } else if (live) {
-            read_instruction(op, follow);
+            flow.nhandlers = others;
+            if (flow.live)
+                reach(&flow, op[1]);
+            flow.live = reached[op[1]];
+            if (flow.live)
+                memcpy(now, flow.at_labels + op[1] * frame, frame * sizeof *now);
+        } else if (flow.live) {
+            read_instruction(&flow, op, follow);
         }
         if (follow && op[0] == OP_INLINE)
             inlined[ninlined++] = (Inline){cell_symbol(vm, op[1]), pc + 1 + op[2]};
     }
     ninlined = 0;
+    return flow.again;
 }
 
 /* Decode each kept body once. The tables for reading it are shared across
@@ -772,13 +786,12 @@ static void read_code(size_t place)
     Code *c = &codes[place];
     node = c->node;
     code = ptr(object(node)->value);
-    frame = code[CODE_FRAME];
+    size_t frame = code[CODE_FRAME];
     GROW(now, (c->labels + 1) * frame);
-    at_labels = now + frame;
     memset(reached, 0, c->labels * sizeof *reached);
-    again = c->backward;
-    while (again)
-        read_through(c->words, c->length, false);
+    if (c->backward)
+        while (read_through(c->words, c->length, false))
+            continue;
     read_through(c->words, c->length, true); /* may move codes */
 }
 

@@ -1949,3 +1949,17 @@ retry. The common-ID image matched. Over ten pairs, changed definitions,
 repeated definitions, typed and sealed HTTP loads moved +0.5%, −0.8%,
 −0.2% and −0.9%, with all intervals including zero. The first workload
 used the same 6,777 KiB of permanent objects.
+
+## One pass of the closed builder (2026-12-17, Apple M3 Max)
+
+Against 083fd34a, tried a control-flow context per code body and one per
+pass. Kept the latter. Each scan starts live with no handlers and returns
+whether a label gained facts. Graph discovery has its own progress flag.
+The one-shot builder still owns the scratch arrays. No new allocation
+or dependency worklist is needed.
+
+Six rotating rounds building depends, shen-git, source-deps and the guide
+gave median times in ms of 121/153/186/115 before, 123/150/183/115 per
+pass and 123/151/185/117 per body. All four embedded images matched byte
+for byte across the three builds with a common build ID. Running depends
+on the kernel gave the same output.

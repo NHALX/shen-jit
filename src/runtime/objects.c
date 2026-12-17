@@ -201,7 +201,16 @@ bool symbol_sealed(V sym) { return (ptr(sym)[SYM_CELL] >> SEALED_BIT) & 1; }
 
 void symbol_seal(V sym) { __atomic_fetch_or(&ptr(sym)[SYM_CELL], UINT64_C(1) << SEALED_BIT, __ATOMIC_RELAXED); }
 
-void symbol_unseal(V sym) { __atomic_fetch_and(&ptr(sym)[SYM_CELL], ~(UINT64_C(1) << SEALED_BIT), __ATOMIC_RELAXED); }
+void symbol_set_sealed_slot(V sym, size_t slot)
+{
+    __atomic_store_n(ptr(sym), HEADER(T_SYMBOL, slot + 1), __ATOMIC_RELAXED);
+}
+
+void symbol_unseal(V sym)
+{
+    __atomic_fetch_and(&ptr(sym)[SYM_CELL], ~(UINT64_C(1) << SEALED_BIT), __ATOMIC_RELAXED);
+    symbol_set_sealed_slot(sym, SIZE_MAX);
+}
 
 void symbol_mark_called(V sym) { __atomic_fetch_or(&ptr(sym)[SYM_CELL], UINT64_C(1) << CALLED_BIT, __ATOMIC_RELAXED); }
 
@@ -304,7 +313,7 @@ V cell_symbol(VM *vm, size_t cell)
     if (!cell)
         return V_NIL;
     V *s = vm->program->space.base + (cell - 1) * SYM_WORDS;
-    return s[0] ? tagged(s, TAG_SYMBOL) : V_NIL;
+    return __atomic_load_n(s, __ATOMIC_RELAXED) ? tagged(s, TAG_SYMBOL) : V_NIL;
 }
 
 /* New symbols and global numbers, once isolates exist: any isolate makes them. */

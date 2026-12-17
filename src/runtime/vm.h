@@ -117,9 +117,6 @@ typedef struct Program {
     size_t owned_cap;
     ConstRange *free_consts;
     size_t nfree_consts, free_consts_cap;
-    /* Sealed-call constant slot for each target cell, or SIZE_MAX (loader.c). */
-    size_t *sealed_slot;
-    size_t sealed_cap;
     /* Process-specific addresses restored when an image loads. */
     void *compile_stub;
     void *foreign_stub;
@@ -304,13 +301,6 @@ static inline V *cell_function(VM *vm, size_t cell) { return ra_at(&vm->program-
 /* A name's arity, a fixnum, or V_CLEARED for none: program, as functions are. */
 static inline V *cell_arity(VM *vm, size_t cell) { return ra_at(&vm->program->cells, 2 * cell + 1); }
 
-static inline void program_clear_sealed_slot(Program *p, size_t cell, bool only_bound)
-{
-    if (cell < p->sealed_cap && p->sealed_slot[cell] != SIZE_MAX &&
-        (!only_bound || is_proc(*ra_at(&p->consts, p->sealed_slot[cell]))))
-        p->sealed_slot[cell] = SIZE_MAX;
-}
-
 /* program.c */
 static inline bool in_program(const VM *vm, const void *at)
 {
@@ -329,7 +319,7 @@ bool program_reserve(VM *vm, size_t symbol_words, size_t object_words);
 V program_promote(VM *vm, V closure, const char **why);
 V program_promote_foreign(VM *vm, V proc, const char **why);
 bool program_install(VM *vm, V name, V proc);
-bool program_define(VM *vm, size_t cell, V proc);
+bool program_define(VM *vm, V name, V proc);
 
 /* From an address to its copy or offset, in insertion order. Initialize
    with ADDR_MAP_INIT in place: the first slots and entries live in the map.
@@ -447,6 +437,17 @@ bool symbol_sealed(V sym);
 void symbol_seal(V sym);
 void symbol_unseal(V sym);
 void symbol_mark_called(V sym);
+
+/* The builder caches a sealed-call slot in the symbol header. Constant
+   indices fit in 32 bits. Adding one maps SIZE_MAX (no slot) to zero.
+   Other isolates may read the header to check for a free symbol. */
+static inline size_t symbol_sealed_slot(V sym)
+{
+    return hdr_size(__atomic_load_n(ptr(sym), __ATOMIC_RELAXED)) - 1;
+}
+
+void symbol_set_sealed_slot(V sym, size_t slot);
+
 /* The word at SYM_CELL holds the function cell's index in its low CELL_BITS, the global's
    number above that, and flags from bit 56 (objects.c). A published symbol is never dropped, and
    its name is in the program space; a collection marks the others it reaches. */

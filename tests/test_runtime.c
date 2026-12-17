@@ -1045,6 +1045,49 @@ static void test_address_map(void)
     addr_map_free(&map);
 }
 
+static void test_sealed_slots(void)
+{
+    static char stub;
+    VM *vm = vm_create(256, 64);
+    vm->program->compile_stub = vm->program->foreign_stub = &stub;
+    vm->stress = true;
+    LoadStats stats = {0};
+    const char *error = NULL;
+    const char target[] = "[defun g [code g 0 2 [] [[return 1]] []]]";
+    const char caller[] = "[defun f [code f 0 5 [] [[call-sealed 2 3 g 0] [return 2]] []]]";
+    CHECK(load_stage0(vm, target, sizeof target - 1, &stats, &error));
+    V g = intern_cstr(vm, "g");
+    V first = *cell_function(vm, symbol_cell(g));
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(symbol_sealed_slot(g) == 0 && vm->program->consts.count == 1);
+
+    /* Replacing the definition leaves the first callers bound. */
+    CHECK(load_stage0(vm, target, sizeof target - 1, &stats, &error));
+    V second = *cell_function(vm, symbol_cell(g));
+    CHECK(second != first && symbol_sealed_slot(g) == SIZE_MAX);
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(symbol_sealed_slot(g) == 1 && *ra_at(&vm->program->consts, 0) == first);
+    CHECK(*ra_at(&vm->program->consts, 1) == second);
+
+    /* The slot survives an image round trip, the cache does not. */
+    CHECK(image_dump(vm, "test-sealed.img"));
+    vm_destroy(vm);
+    vm = image_load("test-sealed.img", 1024, 64, &stub, &stub);
+    remove("test-sealed.img");
+    CHECK(vm != NULL);
+    if (!vm)
+        return;
+    g = intern_cstr(vm, "g");
+    CHECK(symbol_sealed_slot(g) == SIZE_MAX);
+    CHECK(*ra_at(&vm->program->consts, 1) == *cell_function(vm, symbol_cell(g)));
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(symbol_sealed_slot(g) == 2);
+    symbol_unseal(g);
+    CHECK(symbol_sealed_slot(g) == SIZE_MAX);
+    vm_destroy(vm);
+}
+
 static void test_loader(void)
 {
     VM *vm = vm_create(256, 64);
@@ -1202,6 +1245,7 @@ int main(void)
     test_file_sweep();
     test_op_info();
     test_address_map();
+    test_sealed_slots();
     test_loader();
     test_promotion();
     test_list_tails();

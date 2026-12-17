@@ -19,7 +19,7 @@ typedef struct {
     const char *error;
     uint32_t *buf; /* encoding buffer, outside the heap */
     size_t len, cap;
-    size_t *pending; /* cells whose sealed slots need binding after this load */
+    size_t *pending; /* sealed slots to bind after this load */
     size_t npending, pending_cap;
 } Loader;
 
@@ -131,33 +131,22 @@ static bool operand(V v, uint64_t frame, uint64_t nconst, uint64_t *out)
     return small_int(v, frame, out);
 }
 
-/* The constant slot of sealed calls to sym, cached on the program by cell index.
-   It holds sym until finish_load (or the first call) puts the procedure there. */
+/* Calls to the same definition share one constant slot across loads. */
 static bool sealed_slot(Loader *l, V sym, size_t *slot)
 {
-    Program *p = l->vm->program;
-    size_t cell = symbol_cell(sym);
-    if (cell >= p->sealed_cap) {
-        size_t had = p->sealed_cap;
-        size_t *s = grow_to(p->sealed_slot, &p->sealed_cap, cell + 1, sizeof *s, 256);
-        if (!s)
-            return fail(l, "out of memory");
-        for (size_t i = had; i < p->sealed_cap; i++)
-            s[i] = SIZE_MAX;
-        p->sealed_slot = s;
-    }
+    *slot = symbol_sealed_slot(sym);
+    if (*slot != SIZE_MAX)
+        return true;
     /* Only a new slot needs binding. Reserve its record before making
        the slot visible, so failure cannot leave an unrecorded entry. */
-    if (p->sealed_slot[cell] == SIZE_MAX) {
-        size_t *t = grow_array(l->pending, &l->pending_cap, l->npending, sizeof *t, 32);
-        if (!t)
-            return fail(l, "out of memory");
-        l->pending = t;
-        if (!ra_push(&p->consts, sym, &p->sealed_slot[cell]))
-            return fail(l, "out of memory");
-        l->pending[l->npending++] = cell;
-    }
-    *slot = p->sealed_slot[cell];
+    size_t *t = grow_array(l->pending, &l->pending_cap, l->npending, sizeof *t, 32);
+    if (!t)
+        return fail(l, "out of memory");
+    l->pending = t;
+    if (!ra_push(&l->vm->program->consts, sym, slot))
+        return fail(l, "out of memory");
+    symbol_set_sealed_slot(sym, *slot);
+    l->pending[l->npending++] = *slot;
     return true;
 }
 
@@ -475,26 +464,22 @@ static bool is_defun_form(V form)
     return list_length(form) == 3 && symbol_named(nth(form, 0), "defun") && is_symbol(nth(form, 1));
 }
 
-/* Binds sealed calls added by this load to the current function bindings of
-   their targets. A target not defined yet keeps its symbol in the slot when
-   forward is true: the first call binds it (jit.c); at stage 0 every target
-   must exist. A slot left unbound, or added by a load that failed, leaves the
-   program's cache and stays this load's: a later load would otherwise bind it
-   under callers whose first call would find another definition. So a slot that
-   loads share is always bound to its target's current definition, and a
-   redefinition takes it out of the cache (program_install). */
+/* Each pending slot holds its target symbol until the load succeeds.
+   Drop the cache entry on failure or if the target is still undefined.
+   A later load must not bind an earlier forward call: the first call
+   binds its own slot (jit.c). Stage 0 allows no unresolved targets. */
 static void finish_load(Loader *l, bool forward)
 {
     Program *p = l->vm->program;
     for (size_t i = 0; i < l->npending; i++) {
-        size_t cell = l->pending[i];
-        V target = *cell_function(l->vm, cell);
+        V *slot = ra_at(&p->consts, l->pending[i]);
+        V target = *cell_function(l->vm, symbol_cell(*slot));
         if (!l->error && is_proc(target))
-            *ra_at(&p->consts, p->sealed_slot[cell]) = target;
+            *slot = target;
         else {
             if (!forward)
                 fail(l, "sealed call to a function that is not defined");
-            p->sealed_slot[cell] = SIZE_MAX;
+            symbol_set_sealed_slot(*slot, SIZE_MAX);
         }
     }
     free(l->buf);
@@ -537,7 +522,7 @@ bool load_stage0_sealed(VM *vm, const char *text, size_t len, size_t seal_until,
             fail(&l, why);
             break;
         }
-        if (!program_define(vm, symbol_cell(nth(form, 1)), closure)) {
+        if (!program_define(vm, nth(form, 1), closure)) {
             fail(&l, "out of memory");
             break;
         }

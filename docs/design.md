@@ -438,12 +438,20 @@ tail call:     load and check P; move P and the arguments into
                slots 1..n+1; COUNT = n; jump to P's entry
 ```
 
-A sealed call loads P from a constant slot instead, with no test: it was bound at install, in a slot the program keeps
-for that definition and every load shares, or, for a definition not there yet, in a slot of its load's own, bound once
-at its first call. The loader records each new slot once, even when several
-calls use it. At the end of the load it binds the slots and removes any
-unresolved entries from the shared cache. Stage 0 requires every target to
-be defined. A stage 0 definition is sealed, and with `--seal` a user's too.
+A sealed call loads P from a constant slot. The target symbol caches the
+slot index plus one in its header, with zero for no slot. Calls to the
+same definition share the slot across loads. Redefinition clears the
+cache entry once bound, leaving a pending slot for the loader to bind.
+Unsealing always clears the entry. Bound callers keep their slot and
+its procedure. Images store the slots and omit the cache.
+
+The loader records each new slot once. It initially holds the target
+symbol. At the end of a successful load the loader replaces that symbol
+with its procedure. On failure or for an unresolved target it clears
+the cache entry so a later load cannot bind this load's forward call.
+The first call can still bind its own slot. Stage 0 requires every
+target to be defined. A stage 0 definition is sealed, and with
+`--seal` a user's too.
 
 The loader, closed-program analysis and JIT count labels in the same pass
 over the unpacked instructions. An inline marker counts the instructions

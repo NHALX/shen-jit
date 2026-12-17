@@ -275,7 +275,7 @@ static bool write_slots(FILE *f, const V *slots, size_t count, uint64_t *bytes)
     return fwrite(buf, sizeof *buf, used, f) == used;
 }
 
-/* Omit the constant header. A zero name denotes a free slot, whose
+/* Omit the header and its transient sealed-call cache. A zero name denotes a free slot, whose
    free-list link takes the hash's place. Fields can be unaligned. */
 static bool write_symbols(FILE *f, const V *p, size_t words, size_t stride)
 {

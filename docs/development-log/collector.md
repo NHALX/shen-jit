@@ -1796,3 +1796,48 @@ numbers just returned for reuse.
   was 1.00 over 66 timed rows. In 16 pairs the application and compiler
   workloads moved by at most 1% in either direction. Peak occupied
   heap matched to within 1 KiB on nine workloads.
+
+## Sealed-call slots on symbols (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the cell-indexed cache after the symbol publication changes.
+Each symbol has a fixed size and the image writer already omits its header.
+Using the header's size field for the cached slot removes the array that
+grew to reach the highest cell used for a sealed call. A pending entry
+now identifies the slot directly. The slot itself holds the name until
+binding. Redefinition keeps pending slots, while a failed load drops
+its pending cache entries so a retry cannot bind an earlier caller.
+
+- Tried a fifth word on every symbol. It took symbol storage from 116 to
+  145 KiB after 20,000 evaluations calling append and reverse, and
+  changed symbol offsets in images. The header kept the original 116 KiB
+  and produced an identical default image with the same build identifier.
+  All three ended with 12,418 constant slots and the same answer.
+- Counting cumulative realloc requests in the loader, stage 1 went from
+  297 requests for 951,808 bytes to 292 for 888,320, typed tests from
+  1,312 for 1,712,640 to 1,308 for 1,589,760, and loading HTTP response
+  with sealing from 3,002 for 5,357,824 to 2,997 for 5,116,160. Both
+  alternatives saved the same requests. In 12 rotating rounds the median
+  paired changes on nine application and compiler workloads were within
+  1.3% of baseline.
+- On 16,000 targets the inline setter cut 4.8 million isolated cache
+  hits from 9.16 ms to 6.53, against 5.27 for the fifth word. In the
+  same probe a cold load took 3.25% longer with the inline setter,
+  or under 1% longer linking the loader separately in either order.
+  Prepending 26 bytes to a short string also took 7–8% longer even
+  after shifting guest code. Relinking with the JIT first or with
+  the same address for sj_cn_bytes removed that difference.
+- Kept the setter beside symbol_seal and symbol_unseal in objects.c.
+  It runs on cache changes only. In 16 pairs creation of 16,000 targets
+  and their callers took 21.58 → 21.53 ms, repeated hits 9.08 → 6.46
+  and reloading 19.29 → 19.49. In 12 pairs ten million prepends took
+  0.9% longer with the interval spanning zero. The improvement over
+  the inline setter depends on the C code layout.
+- The default image, packed bytecode and normalised native instruction
+  traces matched across 4,724 definitions, including forced C primitives.
+  The JIT made the same 57,832 allocation requests for 127,681,880 bytes.
+  Compilation with the timing driver linked first slowed 2.02% in 48
+  pairs. Moving SLJIT first gave +0.35%. Ordering the timing build to
+  match each executable's compile_code and sljit_generate_code addresses
+  gave 56.65 → 56.53 ms, a paired median of −0.03% in 48 pairs.
+  Stage 1 took 35.66 → 35.61 ms. The geometric mean over 65 timed
+  rows was 1.00, independent workloads 0.99–1.01.

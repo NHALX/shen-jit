@@ -401,7 +401,7 @@ bool program_install(VM *vm, V name, V proc)
             *slot = entry;
         }
     }
-    if (!program_define(vm, symbol_cell(name), proc))
+    if (!program_define(vm, name, proc))
         return false;
     if (vm->program->origins)
         record_origin(vm, name, proc);
@@ -410,13 +410,17 @@ bool program_install(VM *vm, V name, V proc)
     return true;
 }
 
-/* The function of the symbol with this cell is proc from now on, for the JIT and for sealed calls. */
-bool program_define(VM *vm, size_t cell, V proc)
+/* Keep a pending slot until the load binds it. For a bound slot, forget
+   only the cache entry so existing callers keep their old target. */
+bool program_define(VM *vm, V name, V proc)
 {
+    size_t cell = symbol_cell(name);
     if (vm->program->jit && !jit_redefine(vm, cell, proc))
         return false;
     *cell_function(vm, cell) = proc;
-    program_clear_sealed_slot(vm->program, cell, true);
+    size_t slot = symbol_sealed_slot(name);
+    if (slot != SIZE_MAX && is_proc(*ra_at(&vm->program->consts, slot)))
+        symbol_set_sealed_slot(name, SIZE_MAX);
     return true;
 }
 

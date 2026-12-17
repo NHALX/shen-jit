@@ -10,6 +10,7 @@ flag isolate.c release_rounds run: a procedure read from a function cell, in the
 flag jit.c jit_call_nested proc: h_push_handler collects only when it fails, and then the caller returns
 flag jit.c jit_redefine proc: program_define receives a promoted procedure in program space
 flag main.c run entry: read only where it has a global value, which keeps it
+flag program.c program_define name: a nonmoving symbol, and stop_tracking can collect only for an existing binding that keeps the symbol live
 flag program.c program_define proc: the loader and foreign installer promote the procedure to nonmoving program space before publication
 flag program.c program_install name: rooted by make_pair, and jit_redefine allocates only for a tracked name, already published
 flag program.c program_install proc: a promoted procedure, in the program space

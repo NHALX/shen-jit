@@ -68,7 +68,7 @@ static inline V tagged(const uint64_t *p, unsigned tag) { return (V)(uintptr_t)p
 enum {
     T_STRING = 1, /* size: byte length; bytes follow */
     T_BYTES,      /* size: byte length; raw bytes (bytecode, and byte buffers) */
-    T_SYMBOL,     /* [name][hash raw][cell raw] */
+    T_SYMBOL,     /* size: sealed-call slot + 1 or 0; [name][hash raw][cell raw] */
     T_FLOAT,       /* [double raw] */
     T_VECTOR,     /* size: length; values follow */
     T_CLOSURE,    /* size: capture count; [entry raw][code][captures...] */

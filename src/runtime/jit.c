@@ -2933,6 +2933,24 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
     return slow;
 }
 
+/* R2 holds the result header. Allocate a small string at R4, keeping
+   the sources in R0 and R1. The caller has used slow exits 0 and 1. */
+static void emit_string_alloc(struct sljit_compiler *c, Slow *slow)
+{
+    sljit_emit_op2(c, SLJIT_LSHR, R3, R2, IMM(8));
+    sljit_emit_op2(c, SLJIT_ADD, R3, R3, IMM(15));
+    sljit_emit_op2(c, SLJIT_AND, R3, R3, IMM(~(sljit_sw)7)); /* bytes with the header */
+    struct sljit_jump *two = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(2 * sizeof(V)));
+    sljit_emit_op1(c, SLJIT_MOV, R3, IMM(2 * sizeof(V))); /* at least two words */
+    sljit_set_label(two, sljit_emit_label(c));
+    slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(LARGE_WORDS * sizeof(V)));
+    sljit_emit_op1(c, SLJIT_MOV, R4, HP);
+    sljit_emit_op2(c, SLJIT_ADD, R3, R3, HP);
+    slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER, R3, VMF(hlimit));
+    sljit_emit_op1(c, SLJIT_MOV, HP, R3);
+    sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R4), 0, R2);
+}
+
 /* Primitives with inline fast paths; everything else, and every slow path,
    goes through sj_primitive. */
 static void emit_prim(Emit *e, const uint32_t *p)
@@ -3001,18 +3019,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         slow->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
         sljit_emit_op2(c, SLJIT_AND, R3, R3, IMM(~(sljit_sw)0xFF));
         sljit_emit_op2(c, SLJIT_ADD, R2, R2, R3); /* the result's header */
-        sljit_emit_op2(c, SLJIT_LSHR, R3, R2, IMM(8));
-        sljit_emit_op2(c, SLJIT_ADD, R3, R3, IMM(15));
-        sljit_emit_op2(c, SLJIT_AND, R3, R3, IMM(~(sljit_sw)7)); /* bytes with the header */
-        struct sljit_jump *two = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(2 * sizeof(V)));
-        sljit_emit_op1(c, SLJIT_MOV, R3, IMM(2 * sizeof(V))); /* at least two words */
-        sljit_set_label(two, sljit_emit_label(c));
-        slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(LARGE_WORDS * sizeof(V)));
-        sljit_emit_op1(c, SLJIT_MOV, R4, HP);
-        sljit_emit_op2(c, SLJIT_ADD, R3, R3, HP);
-        slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER, R3, VMF(hlimit));
-        sljit_emit_op1(c, SLJIT_MOV, HP, R3);
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R4), 0, R2);
+        emit_string_alloc(c, slow);
         sljit_emit_op1(c, SLJIT_MOV, R2, R1);
         sljit_emit_op1(c, SLJIT_MOV, R1, R0);
         sljit_emit_op1(c, SLJIT_MOV, R0, R4);
@@ -3682,25 +3689,10 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
         sljit_emit_op2(c, SLJIT_AND, R1, R2, IMM(0xFF));
         slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_STRING << 3 | TAG_HEADER));
-        sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
-        slow->from[2] = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0));
-        sljit_emit_op2(c, SLJIT_SUB, R2, R2, IMM(1)); /* m */
-        /* The object's size: a header and max(1, ceil(m / 8)) words. */
-        sljit_emit_op2(c, SLJIT_ADD, R3, R2, IMM(7));
-        sljit_emit_op2(c, SLJIT_LSHR, R3, R3, IMM(3));
-        struct sljit_jump *nonempty = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(0));
-        sljit_emit_op1(c, SLJIT_MOV, R3, IMM(1));
-        sljit_set_label(nonempty, sljit_emit_label(c));
-        sljit_emit_op2(c, SLJIT_SHL, R3, R3, IMM(3));
-        slow->from[4] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM((LARGE_WORDS - 1) * sizeof(V)));
-        sljit_emit_op1(c, SLJIT_MOV, R4, HP);
-        sljit_emit_op2(c, SLJIT_ADD, R1, R4, R3);
-        sljit_emit_op2(c, SLJIT_ADD, R1, R1, IMM(sizeof(V)));
-        slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER, R1, VMF(hlimit));
-        sljit_emit_op1(c, SLJIT_MOV, HP, R1);
-        sljit_emit_op2(c, SLJIT_SHL, R3, R2, IMM(8));
-        sljit_emit_op2(c, SLJIT_OR, R3, R3, IMM(T_STRING << 3 | TAG_HEADER));
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R4), 0, R3);
+        slow->from[4] = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(HEADER(T_STRING, 0)));
+        sljit_emit_op2(c, SLJIT_SUB, R2, R2, IMM(1 << 8)); /* shorten the string by one byte */
+        emit_string_alloc(c, slow);
+        sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8)); /* m */
         sljit_emit_op2(c, SLJIT_ADD, HOME(e, dst), R4, IMM(TAG_OBJECT)); /* R0 keeps the source */
         sljit_emit_op2(c, SLJIT_ADD, R0, R0, IMM(sizeof(V) - TAG_OBJECT));
         sljit_emit_op2(c, SLJIT_ADD, R1, R4, IMM(sizeof(V)));
@@ -3931,10 +3923,8 @@ static void emit_slow_paths(Emit *e)
             } else if (!e->slow_prims && p[2] == P_EQ) {
                 /* Before calling C: two objects with different headers
                    (types or lengths), or a fixnum and an object that is not
-                   a float, are not equal. Here the values are two pairs, two
-                   objects, or a fixnum and an object. */
-                sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, p[4]));
-                sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, p[5]));
+                   a float, are not equal. eq_needs_c leaves both operands
+                   in R0 and R1. */
                 sljit_emit_op2(c, SLJIT_AND, R2, R0, IMM(7));
                 struct sljit_jump *pairs = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(TAG_PAIR));
                 struct sljit_jump *object = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(TAG_OBJECT));

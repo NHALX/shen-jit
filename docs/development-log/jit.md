@@ -284,6 +284,19 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Equality
 
+- **Which specializations pay for themselves** (2026-12-16, Apple M3 Max, macOS arm64, against
+  the preceding build, rotating order). After identity and tag tests, calling the primitive
+  dispatcher for structural equality added 35% to parsing this project's design document as
+  Markdown. Calling the equality helper directly still added 2.5% there and 1.9% to JSON
+  decoding (seven pairs). Dropping just the string loop cost 2.1% on Markdown. Dropping the
+  pair loop cost 28% on list equality. Keep both. Keep the early false result against a
+  fixnum constant too. Sharing its exit with general equality cost 33% on a nonnumeric object.
+  General equality can use the two operands left by the tag test, saving two loads or moves
+  at each of 429 sites in 4,659 compiled bodies.
+  Outside equality, dispatching byte copies added 19% to JSON encoding, dispatching boxed
+  bit operations doubled TCP window time and dispatching Prolog reservation and release
+  added 3.8% to the kernel suite. Removing the floating-point paths from boxed arithmetic
+  and comparisons took 2.4 to 4.9 times as long on five numeric programs.
 - **Inline `=` by tag pair** (2026-11-01, M3 Max). `=` calling C was 54% of samples in the realistic benchmarks. A
   64-bit mask indexed by the two tags leaves only two pairs, two objects, or a fixnum and an object for C.
 - **Structural `=`** (2026-11-01, M3 Max, campaign). Identical heads and same-header strings settle inline by
@@ -406,6 +419,15 @@ Lowering rules, the collector and the kernel port have their own sections.
   `SHEN_JIT_MAX_HEAP`, in the reserve a caught "out of memory" opens, it could take what C refuses. One comparison.
   The test of it in `tests/cli.sh` failed only about one run in 15 before, as whether the reserve is open when `tlstr`
   runs varied from run to run.
+- **One allocator for inline `cn` and `tlstr`** (2026-12-16, Apple M3 Max, macOS arm64,
+  against the preceding build). Both have the result header before copying. Use it for the
+  same rounding, two-word minimum, large-object cutoff and space check. This keeps the
+  two paths together where they diverged in the bug above. Direct C helpers cost 34% on
+  short concatenation and 193% on taking a tail. Dispatching `tlstr` cost 2.7% on the kernel
+  suite. With shared allocation and the equality change, 14 alternating pairs were within
+  1% on Markdown, Datalog, JSON, TCP windows, typed tests, HTTP loading, the kernel suite
+  and THORN. All eight occupied the same heap to the KiB without collection. Compilation
+  time stayed within 1% for both typed and bootstrap code.
 - **One test for a vector and its length** (2026-11-14, Apple M3 Max, against the build before, three alternating
   rounds, best of 5). At a constant index i, `<-address` and `address->` tested the header's type and then its length.
   The header less that of a vector of length i + 1 has its low bits clear only for a vector and its top bit clear only

@@ -613,7 +613,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
     otherwise exits: the value goes into a register, a slot, or nowhere, for its effect, and the code
     jumps past the loop. An exit that calls `shen.f-error`, which raises, stays a tail call. What the loop
     gives, a float, a fixnum or neither, is what its exits give.
-  - Registers keep nothing across a call of a function or into a handler, so if some way on from a
+  - A guest call jumps within the same native frame. The callee may overwrite every raw register
+    and its spill slot. The JIT relies on the producer to establish that none is needed on return.
+    The checker for handwritten register code rules out returning guest calls altogether.
+    The lowerer allows a boxed continuation ending in an exit. If some way on from a
     `call`, `call-sealed` or `call-value` reads or writes a register or goes back to a loop before it
     leaves the definition, by a return, a tail call or `simple-error`, as the calls that make an error's
     message do not, or the code has a `push-handler`, or computes nothing in a register, which would only
@@ -959,8 +962,9 @@ that runs.
 
 ### Vector registers
 
-16 vector registers each hold 16 bytes, under the same rules as float and word registers: code using them calls
-nothing and has no handlers, the JIT saves them around calls to C, and the collector never sees them. They are the
+16 vector registers each hold 16 bytes, under the same rules as float and word registers.
+Handwritten code using them may tail call but cannot call and return or install handlers.
+The JIT saves them around calls to C, and the collector never sees them. They are the
 machine's float registers, which code using vectors shares between the two: the vectors used most take up to half of
 them, 13 on arm64 and 6 on x86-64, and the rest live in 16 bytes each of the native frame. Each operation means the
 same on both targets: SLJIT emits some of them, and byte equality, maximum, minimum, sum, difference, and-not and

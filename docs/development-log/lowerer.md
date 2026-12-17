@@ -744,3 +744,20 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 - **Rejected: testing shared clause tests once before the chain** (2026-11-03, Apple M3 Max, trial build). A
   12-element pattern went from 22 compares to 12, and `match list (multiple clauses, matching)` stayed at 5.1 ns
   (earlier prototype 4), as the compares are predicted.
+
+## Returning guest calls and whole-loop inlining (2026-12-17, Apple M3 Max)
+
+Against cb29182b, checked both backward proofs on 108 branch shapes.
+The lowerer permits a boxed continuation after a guest call in register
+code. Handwritten code has a stricter rule. The callee can overwrite the
+raw registers and their native spill slots in either case.
+
+The dense merge experiment suggested suppressing whole-loop inlining.
+Tried disabling it, limiting it to one level, and requiring an invariant
+boolean argument. Median typed numeric build times over five rotating
+rounds were 27.47 ms with the current policy, then 25.24, 26.65 and
+25.37 ms. Peak occupied heap fell from 10,386 KiB to 8,744, 9,574 and
+8,745 KiB. But spectral went from 11.45 ms to 14.29, 12.60 and 14.26 ms.
+All five numeric answers agreed. Keep the current policy. The earlier
+problem in an experimental kernel gives little reason to add a second
+source of cache information to the bytecode.

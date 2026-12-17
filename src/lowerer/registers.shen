@@ -7,7 +7,9 @@
 \\ carrying their values there. Reading a value from a slot checks it, as a primitive
 \\ would, so a parameter that is not what its type says raises, or, for a float, is
 \\ converted if it is an integer. Registers keep nothing across a call of a function or
-\\ into a handler, so a definition whose code has either is made again as usual.
+\\ into a handler. A guest call may return to boxed instructions on the way to an
+\\ exit (keeps-nothing-across?). The JIT's emit_call relies on this check.
+\\ A handler or any other continuation requires the boxed fallback.
 \\
 \\ The builder counts registers as a stack: those of the parameters first, then those of
 \\ the variables in scope, then temporaries, which go back once their expression is done.

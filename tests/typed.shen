@@ -11,6 +11,29 @@
                            (do (output "FAIL ~A: expected ~S, got ~S~%" Name Expected Got)
                                (set typed.failed (+ 1 (value typed.failed))))))
 
+\\ emit_call clobbers raw registers. Generate the two continuations in
+\\ execution order and check both proofs against the exits we put there.
+\\ These are instruction shapes for the lowerer, never installed.
+(define typed.call-paths
+  Call Arms [SafeA RaisesA A]
+  -> (map (/. Arm (typed.call-join Call SafeA RaisesA A Arm)) Arms))
+
+(define typed.call-join
+  Call SafeA RaisesA A [SafeB RaisesB B]
+  -> (let Back (reverse (append [[word-number 0 2] Call [jump-if-false 2 1]]
+                                (append A [[label 1] | B])))
+       (typed.check [Call A B] [(and SafeA SafeB) (and RaisesA RaisesB)]
+         [(shen-jit.lower.keeps-nothing-across? Back) (shen-jit.lower.calls-only-to-raise? Back)])))
+
+(let Arms [[true true [[prim 3 simple-error 2] [return 3]]]
+           [true false [[return 2]]]
+           [true false [[tail-call 0 f 1]]]
+           [false false [[word-box 2 0] [return 2]]]
+           [false false [[word-number 0 2] [return 2]]]
+           [false false [[again 0]]]]
+  (map (/. Call (map (/. A (typed.call-paths Call Arms A)) Arms))
+       [[call 2 3 f 0] [call-sealed 2 3 f 0] [call-value 2 3 0]]))
+
 \\ A failed match on the outer operation still visits its operands. A call in
 \\ the last operand blocks later substitutions in the enclosing expression.
 (define typed.replace-invariant

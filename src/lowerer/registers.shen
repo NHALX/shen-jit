@@ -268,9 +268,14 @@
   As [different [const E] [var I]] -> (floor-at As I E 1)
   _ _ -> [])
 
+\\ A lower bound E, increased by one for a strict inequality, must itself
+\\ fit a fixnum before either narrowing or branch analysis computes it.
+(define valid-floor?
+  E D -> (and (integer? E) (shen-jit.fixnum? E) (or (= D 0) (< E 2305843009213693951))))
+
 (define floor-at
   As I E D -> [(alias-root I As) (if (> (+ E D) 0) (+ E D) 0) [const 2305843009213693951]]
-      where (and (integer? E) (shen-jit.fixnum? E) (or (= D 0) (< E 2305843009213693951)))
+      where (valid-floor? E D)
   _ _ _ _ -> [])
 
 \\ Index is the exact alias root (I or [less I C]) required by the
@@ -564,7 +569,7 @@
 \\ the loop checks too where it first meets it, raising there and nowhere later: not the sum or
 \\ difference an index of bytes ends with, which the access computes unchecked (index-of) and its
 \\ own test raises for, after the value a store stores, nor a sum among the own call's arguments,
-\\ which word-op-of may leave unchecked there (indexed, stepping) until the head's test. The walk
+\\ which unchecked-sum? may leave unchecked there (indexed, stepping) until the head's test. The walk
 \\ stops at them, and at an access after its index.
 (define pure-prefix
   _ _ _ _ _ State [var _] -> [pure none State]
@@ -1294,11 +1299,16 @@
 \\ float-from-word do, and is checked. The other fixnum, and what an indexed one is added to, must be
 \\ exact (exact?), not such a sum, or sums of sums could pass 64 bits. A fixnum less a constant that
 \\ its floor allows (floored) is a fixnum, so word-.
+\\ Permission to omit the check on this addition. This alone does not prove
+\\ the sum fits a fixnum. Scheduling needs the former, exact-in? the latter.
+(define unchecked-sum?
+  Env X [const K] -> true where (and (>= K 0) (known? below Env X) (or (<= K 1) (stepping? Env)))
+  Env [const K] Y -> true where (and (>= K 0) (known? below Env Y) (or (<= K 1) (stepping? Env)))
+  Env X Y -> (or (and (known? indexed Env X) (exact? Env Y))
+                 (and (known? indexed Env Y) (exact? Env X))))
+
 (define word-op-of
-  Env + X [const K] -> word+ where (and (>= K 0) (known? below Env X) (or (<= K 1) (stepping? Env)))
-  Env + [const K] Y -> word+ where (and (>= K 0) (known? below Env Y) (or (<= K 1) (stepping? Env)))
-  Env + X Y -> word+ where (or (and (known? indexed Env X) (exact? Env Y))
-                               (and (known? indexed Env Y) (exact? Env X)))
+  Env + X Y -> word+ where (unchecked-sum? Env X Y)
   Env - X [const K] -> word- where (floor-step? Env X K)
   _ Op _ _ -> (word-op Op))
 
@@ -1564,7 +1574,7 @@
 
 \\ Whether computing X into Place cannot raise or write: X is a variable already in that slot, or,
 \\ for a register, a variable in a register of its kind, a constant, or a sum, difference or
-\\ product of floats, or a sum of fixnums that is unchecked (word-op-of, step-env), over those, as
+\\ product of floats, or a sum of fixnums that is unchecked (unchecked-sum?, step-env), over those, as
 \\ inlining leaves them, in lets that rename.
 (define effect-free?
   Env [[var V] S] -> true where (= (shen-jit.lower.slot V Env) S)
@@ -1580,7 +1590,7 @@
   Env float [prim Op [X Y]] -> (and (computes-purely? Env float X) (computes-purely? Env float Y))
       where (and (not (= Op /)) (= float (arithmetic-kind Env Op X Y)))
   Env word [prim + [X Y]] -> (and (computes-purely? Env word X) (computes-purely? Env word Y))
-      where (and (= word (arithmetic-kind Env + X Y)) (= (word-op-of Env + X Y) word+))
+      where (and (= word (arithmetic-kind Env + X Y)) (unchecked-sum? Env X Y))
   _ _ _ -> false)
 
 \\ A named tail call takes expressions in source order, with the next slot
@@ -1652,7 +1662,7 @@
 
 \\ Env for computing X, an argument of a loop's own call, into its parameter's word register W:
 \\ with the fact stepping when X is a variable plus a constant, through the lets of inlining, and the
-\\ test at the loop's head finds W below a fixnum (headed), so that word-op-of leaves that sum
+\\ test at the loop's head finds W below a fixnum (headed), so that unchecked-sum? leaves that sum
 \\ unchecked. X has no other sum for the fact to reach.
 (define step-env
   Env word X W -> [[[stepping] | true] | Env] where (and (cons? (assoc [headed W] Env)) (step-shape? X))
@@ -1927,7 +1937,7 @@
 \\ Check a step past the greatest fixnum on the way into the branch that does not
 \\ bound it. Where the test finds W below a fixnum, W + 1 is a fixnum too. Test
 \\ again for the floor only then, since below can make a let's sum unchecked
-\\ (word-op-of), changing what tested knows to be exact.
+\\ (unchecked-sum?), changing what tested knows to be exact.
 (define enter-branch
   B Env C Truth -> Env where (not (registers? B))
   B Env C Truth
@@ -1960,7 +1970,7 @@
 
 (define lowest-of
   Env [var P] [const E] D -> (let Ws (word-of Env P)
-                               (if (and (cons? Ws) (integer? E) (shen-jit.fixnum? E) (or (= D 0) (< E 2305843009213693951)))
+                               (if (and (cons? Ws) (valid-floor? E D))
                                    [(hd Ws) (+ E D)]
                                    []))
   Env [var P] E 1 -> (let Ws (word-of Env P)
@@ -1981,7 +1991,7 @@
   Low K -> (and (shen-jit.fixnum? K) (>= Low (+ (- -2305843009213693951 1) K))))
 
 \\ The word register that C being Truth leaves unknown and C being the other finds below a fixnum,
-\\ when it may be past the greatest one, as a parameter stepped unchecked may be (word-op-of); else
+\\ when it may be past the greatest one, as a parameter stepped unchecked may be (unchecked-sum?); else
 \\ none. Where C is Truth it is checked (enter-branch), as fix+ checks a sum, and raises "integer
 \\ overflow" if it is past.
 (define past-unbounded
@@ -2073,7 +2083,7 @@
 \\ result, a variable in a slot or in a word register with no fact that it may be past the
 \\ greatest fixnum, or a primitive's. A checked one's value is a fixnum whatever it read, as such a
 \\ sum is below 2^62, so that nothing computed from it passes 64 bits unseen; + is checked unless
-\\ word-op-of finds it a step, and a bit operation or a shift passes on what it reads. Under an if
+\\ unchecked-sum? finds it a step, and a bit operation or a shift passes on what it reads. Under an if
 \\ within X, whose test may find a variable below another and make a + a step, no + is checked.
 (define exact?
   Env X -> (exact-in? Env X false))
@@ -2082,7 +2092,7 @@
   _ [const _] _ -> true
   Env [var X] _ -> (exact-binding? Env (assoc X Env))
   _ [call _ _] _ -> true
-  Env [prim + [X Y]] Branch -> (and (not Branch) (= fix+ (word-op-of Env + X Y)))
+  Env [prim + [X Y]] Branch -> (and (not Branch) (not (unchecked-sum? Env X Y)))
   Env [prim Op Args] Branch -> (exact-each? Env Args Branch)
       where (passes-bits? Op)
   _ [prim _ _] _ -> true

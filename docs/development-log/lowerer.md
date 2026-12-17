@@ -774,3 +774,18 @@ definition in batches without collection. With both changes the loop,
 named and mixed lowering batches moved −2.6%, −0.6% and −0.4%. Typed,
 sealed HTTP and Datalog load medians moved within 1.1%. The captured
 typed bytecode matched and both hosts regenerated the same files.
+
+## Proofs before opcode selection (2026-12-17, Apple M3 Max)
+
+Against aa5853b1, separated permission to emit an unchecked addition from
+the fact that a sum fits. Scheduling and exactness no longer inspect the
+opcode chosen by the emitter. Also shared the check on forming a strict
+lower bound. Added solver checks for a unit step, a larger step that can
+overflow, and subtraction with a known floor.
+
+Compared the sum change alone and both changes. Both kept estimated
+allocation unchanged across ten lowering batches. The sum alone had
+a 2.8% slower typed load in ten pairs. With both changes an initial
+4.5% difference in named calls fell to 0.5% over 24 fresh pairs and
+all ten batches were within 0.9%. Typed load moved +0.5% over 12 fresh
+pairs (interval −0.1 to +1.0%). Captured typed bytecode matched.

@@ -174,8 +174,8 @@
 \\ name the lambda uses. Making a closure has no effects, so it may move.
 (define inline-frozen
   F [P | Ps] [[freeze E] | As] Normal Qs Bs
-  -> (inline-frozen F Ps As (thaw-in P E Normal) Qs Bs)
-      where (and (= (thaw-count P Normal) 1)
+  -> (inline-frozen F Ps As (frozen-in P E Normal) Qs Bs)
+      where (and (single-thaw? P Normal)
                  (empty? (intersection (free E)
                                        (union [P | (append Ps Qs)] (binders Normal)))))
   F [P | Ps] [[lambda X E] | As] Normal Qs Bs

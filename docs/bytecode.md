@@ -400,7 +400,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   the outer value only. What is below it is neither copied nor visited, so a variable there that is outside B, which the
   Prolog compiler never makes, raises no error.
 - `(let G (freeze E) Body)`, where Body uses G only in `(thaw G)` and as the last argument
-  of `shen.bind!`: each use takes a copy of E, within a limit of 100 nodes for the copies.
+  of `shen.bind!`, with at least one such binding and no risk of capture, each use takes
+  a copy of E. The extra copies may add at most 100 nodes. Thaws in the first three
+  arguments of `shen.bind!` run in argument order before the binding takes effect.
+  The continuation runs with the binding in effect.
   The Prolog compiler emits these for atom patterns, a closure made before the test. When E
   is too large to copy and Body is `(if C1 U1 (if C2 U2 false))` with simple tests, the
   tests run first and the closure is made only if one passes.

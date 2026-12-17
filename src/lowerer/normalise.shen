@@ -328,10 +328,9 @@
 \\ code at every level. The limit is low: at 1500 nodes, as for lambdas, compiling
 \\ cost more than it gained.
 (define let-frozen
-  X E Body -> (let Uses (frozen-uses X Body)
-                (if (and (> Uses 0)
-                         (frozen-binds? X Body)
-                         (<= (* (- Uses 1) (size E)) 100)
+  X E Body -> (let Uses (frozen-uses X Body [0 | false])
+                (if (and (cons? Uses) (tl Uses)
+                         (<= (* (- (hd Uses) 1) (size E)) 100)
                          (empty? (intersection (free E) (binders Body))))
                     (frozen-in X E Body)
                     (frozen-late X E Body))))
@@ -357,36 +356,35 @@
   [] -> true
   [X | Xs] -> (and (simple-test? X) (simple-tests? Xs)))
 
-(define frozen-binds?
-  X [call shen.bind! [_ _ _ [var X]]] -> true
-  _ [const _] -> false
-  X [Y | Ys] -> (or (frozen-binds? X Y) (frozen-binds-each? X Ys))
-  _ _ -> false)
-
-(define frozen-binds-each?
-  X [Y | Ys] -> (or (frozen-binds? X Y) (frozen-binds-each? X Ys))
-  _ _ -> false)
-
+\\ Carry [Count | Bind?] through the body. Count both thaws and uses as
+\\ the continuation of shen.bind!, setting the flag for the latter.
+\\ Escape or shadowing rules out substitution and returns [].
 (define frozen-uses
-  X [apply [var X]] -> 1
-  X [call shen.bind! [A B C [var X]]] -> (let N (frozen-uses X [A B C])
-                                           (if (< N 0) N (+ N 1)))
-  X [var X] -> -1000000
-  _ [const _] -> 0
-  X Y -> -1000000 where (binds? X Y)
-  X Y -> (frozen-uses-each X Y 0) where (cons? Y)
-  _ _ -> 0)
+  X [apply [var X]] [N | Bind] -> [(+ N 1) | Bind]
+  X [call shen.bind! [A B C [var X]]] [N | _]
+  -> (frozen-uses-each X [A B C] [(+ N 1) | true])
+  X [var X] _ -> []
+  _ [var _] Uses -> Uses
+  _ [const _] Uses -> Uses
+  X Y Uses -> (if (binds? X Y) [] (frozen-uses-each X Y Uses)) where (cons? Y)
+  _ _ Uses -> Uses)
 
 (define frozen-uses-each
-  _ [] N -> N
-  X [Y | Ys] N -> (let K (frozen-uses X Y)
-                       (if (< K 0) K (frozen-uses-each X Ys (+ N K)))))
+  _ [] Uses -> Uses
+  X [Y | Ys] Uses -> (let Next (frozen-uses X Y Uses)
+                       (if (empty? Next) [] (frozen-uses-each X Ys Next))))
 
+(define single-thaw?
+  G Body -> (= (frozen-uses G Body [0 | false]) [1 | false]))
+
+\\ Substitute in the first three arguments too. They run before the
+\\ binding and can themselves thaw the same variable.
 (define frozen-in
   X E [apply [var X]] -> E
-  X E [call shen.bind! [A B C [var X]]] -> (bound-now A B C E)
-  _ _ [const C] -> [const C]
-  X E [Y | Ys] -> (map (/. Z (frozen-in X E Z)) [Y | Ys])
+  X E [call shen.bind! [A B C [var X]]]
+  -> (bound-now (frozen-in X E A) (frozen-in X E B) (frozen-in X E C) E)
+  X E Y -> (map (/. Z (frozen-in X E Z)) Y)
+            where (and (cons? Y) (not (= (hd Y) const)) (not (= (hd Y) var)))
   _ _ Y -> Y)
 
 \\ (let X (lambda P1 ... (lambda Pn Inner)) Body), where Body uses X only

@@ -24,7 +24,7 @@
   B Env [let G [freeze E] Body] Target Top -> (shen-jit.lower.goto B Env G E Body Target Top)
       where (and (final? Target) (> (thaws G Body true) 0))
   B Env [let G [freeze E] Body] Target Top
-  -> (expr B Env (thaw-in G E Body) Target Top)
+  -> (expr B Env (frozen-in G E Body) Target Top)
       where (and (not (= Target effect)) (inline-thaw? G E Body))
   B Env [let G [freeze E] Body] D Top -> (frozen-value B Env G E Body slot D Top)
       where (and (number? D) (> (thaws G Body true) 0))
@@ -182,32 +182,9 @@
 \\ exactly when the thaw would have, with the same values, provided Body
 \\ binds no variable of E.
 (define inline-thaw?
-  G E Body -> (and (= 1 (thaw-count G Body))
+  G E Body -> (and (single-thaw? G Body)
                    (empty? (intersection (vars-of E)
                                          (binders Body)))))
-
-\\ The number of (thaw G) anywhere in X, or -1 if X uses G in any other way
-\\ or binds it again.
-(define thaw-count
-  G [apply [var G]] -> 1
-  G [var G] -> -1
-  _ [const _] -> 0
-  G [let G _ _] -> -1
-  G [lambda G _] -> -1
-  G [trap _ G _] -> -1
-  G X -> (thaw-count-each G X 0) where (cons? X)
-  _ _ -> 0)
-
-(define thaw-count-each
-  _ [] N -> N
-  G [X | Xs] N -> (let K (thaw-count G X)
-                       (if (< K 0) K (thaw-count-each G Xs (+ N K)))))
-
-(define thaw-in
-  G E [apply [var G]] -> E
-  _ _ [const C] -> [const C]
-  G E [X | Xs] -> (map (/. Y (thaw-in G E Y)) [X | Xs])
-  _ _ X -> X)
 
 (define vars-of
   [var X] -> [X]

@@ -115,10 +115,11 @@
                         (spine S [[X | (canon E Bs)] | Bs]))
   _ Bs -> Bs)
 
-\\ Whether X names a variable the chain binds, which X, once inside those
-\\ bindings, would then mean instead of what it meant outside.
+\\ Look each symbol up in the chain in one walk of X. A name the chain
+\\ binds would mean something different inside it.
 (define captures?
-  [[V | _] | Bs] X -> (or (shen-jit.lower.occurs? V X) (captures? Bs X))
+  Bs [Y | Ys] -> (or (captures? Bs Y) (captures? Bs Ys))
+  Bs X -> (cons? (assoc X Bs)) where (symbol? X)
   _ _ -> false)
 
 (define canon

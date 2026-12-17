@@ -1051,6 +1051,12 @@ compiled, it read and wrote the word after them, here the head of the pair made 
 (value true (shen.pvar? (shen.make-prolog-variable 2)))
 (value t.pvar-prolog (defun t.pvar-prolog () (let B (shen.prolog-vector) (let X (shen.newpv B) (let Before (shen.lazyderef X B) (let Bound (shen.bindv X a B) (let After (shen.lazyderef X B) (let Undone (shen.unwind X B ok) (cons (= Before X) (cons After (cons Undone (cons (= (shen.lazyderef X B) X) (cons (shen.ticket-number B) ())))))))))))))
 (value (true a ok true 3) (t.pvar-prolog))
+"A frozen continuation may also be thawed before the binding, in any argument."
+(value 42 (let B (shen.prolog-vector) (let X (shen.newpv B)
+  (let G (freeze (shen.lazyderef X B)) (shen.bind! (thaw G) 42 B G)))))
+(value (3 1) (let B (shen.prolog-vector) (let X (shen.newpv B)
+  (let I (set t.thaws 0) (let G (freeze (set t.thaws (+ 1 (value t.thaws))))
+    (let R (shen.bind! X (thaw G) (do (thaw G) B) G) (cons R (cons (shen.deref X B) ()))))))))
 "A query's vector goes back when it ends, for the next query: each starts at offset 2,
 nested queries have their own, and one that makes a lambda keeps its vector."
 (value t.pool-q (defun t.pool-q () (((((lambda B (lambda L (lambda K (lambda C (let X (shen.newpv B) (do (address-> B 3 junk) (shen.ticket-number B))))))) (shen.prolog-vector)) (@v true (@v 0 (vector 0)))) 0) (freeze true))))

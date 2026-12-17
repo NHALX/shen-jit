@@ -10,6 +10,41 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **One use check for frozen variables** (2026-12-17, Apple M3 Max,
+  macOS arm64, against the build after reserving stable root arrays).
+  The old check counted thaws in the first three arguments of `shen.bind!`
+  but substitution skipped those arguments. Dropping the binding could then
+  leave a reference to the missing closure. Substitute in all three before
+  expanding the continuation. Tests observe both the value before binding
+  and the order of effects.
+
+  Revisited two [earlier trials](kernel.md). The use count and a flag for
+  a binding now serve both ordinary thaws and Prolog continuations. An empty
+  result stops the walk on escape or shadowing. This also removes a second
+  substitution walker's rules. Kept tail position separate because it decides
+  when a thaw can jump. Encoding the flag in the sign of the count or mixing
+  numbers and lists saved some pairs but made the rules harder to follow.
+  Reusing variable and constant nodes more than paid for the pair in the
+  mixed binding case (6,088 → 5,992 bytes). A single ordinary thaw still
+  cost 32 extra bytes.
+
+  Median paired times over 22 rounds, reading the forms once, fell 2.4%
+  for normalisation and 1.6% for full lowering of 59 definitions containing
+  freezes. Full lowering allocated 7,696,725 → 7,698,603 bytes per pass.
+  Looking up each symbol in the pattern bindings cut sharing time by 12.7%
+  over 74 definitions. Checking all three types in one walk per parameter
+  cut classification time by 58.9% over 240 annotated definitions and
+  allocation from 49,818 to 32,102 bytes. A table for all parameters
+  cut that time by 83% in a separate trial but took 39,322 bytes and
+  had no consistent advantage loading HTTP, typed code or Datalog or
+  building the closed `depends` program. Kept the simpler per-parameter walk.
+
+  In 14 pairs the eight application timings ranged from −2.3% to +1.1%.
+  Peak occupied heap rose by at most 49 KiB. The same 4,710 definitions
+  produced identical bytecode and SLJIT operations after addresses were
+  normalised, also with primitives forced to C. The lowerer itself lost
+  five definitions and the executable shrank by 2,188 bytes.
+
 - **Builder state and temporary lifetimes** (2026-12-16, Apple M3 Max,
   macOS arm64, against the build after ordered promotion). Number each
   instruction, constant, capture and nested function on insertion. Keep

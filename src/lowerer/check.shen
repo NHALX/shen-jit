@@ -356,6 +356,7 @@
   -> (do (map (/. U (shen-jit.check.unit U)) (shen-jit.check.units))
          (shen-jit.check.inline-units)
          (shen-jit.check.thaw-units)
+         (shen-jit.check.frozen-units)
          (map (/. M (shen-jit.check.must-fail M)) (shen-jit.check.malformed))
          (map (/. C (shen-jit.check.must-reject C)) (shen-jit.check.broken))
          (output "unit cases: ~A, malformed cases: ~A, broken codes: ~A~%"
@@ -371,6 +372,24 @@
             [[2 [if C T T]] [-1 [if T T T]] [1 [do C T]] [-1 [do T C]]
              [-1 [call f [C T]]] [-1 [apply T C]] [-1 [apply [var f] T]]
              [0 [call f [C C]]] [-1 [trap C e T]] [-1 [let g C T]]])))
+
+(define shen-jit.check.frozen-units
+  -> (let T [apply [var g]]
+          B [call shen.bind! [T [var y] [var b] [var g]]]
+       (do (map (/. Case (let Body (hd (tl Case))
+                           (shen-jit.check.assert
+                            (= (hd Case) (stage0.lower.frozen-uses g Body [0 | false]))
+                            "unit" "wrong frozen uses" Body)))
+                [[[0 | false] [const B]] [[1 | false] T] [[2 | true] B]
+                 [[3 | true] [if [var x] B T]] [[] [var g]] [[] [lambda g T]]
+                 [[] [let g T B]] [[] [trap T g B]] [[] [do B [var g]]]])
+           (shen-jit.check.assert
+            (= [word float stage0.lower.bits slot]
+               (stage0.lower.param-kinds [w f b x]
+                [do [let w [type w fixnum] [type w float]]
+                    [f1 [type f word.t] [type f float] [type b word.t]
+                        [lambda type [type b float]] [lambda x [type x fixnum]]]] true))
+            "unit" "wrong parameter kinds" []))))
 
 (define shen-jit.check.unit
   [Form Sealed Expected]

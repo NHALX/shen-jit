@@ -51,25 +51,25 @@
 (define param-kinds
   Params Typed Annotated -> (if (or (not Annotated) (element? type Params))
                                 []
-                                (map (/. P (param-kind P Typed)) Params)))
+                                (map (/. P (param-kind P Typed slot)) Params)))
 
+\\ Walk once per parameter. Keep the previous priority of float over
+\\ fixnum over word.t, so only float lets the search finish early.
 (define param-kind
-  P Typed -> (cond ((typed-as? P float Typed) float)
-                   ((typed-as? P fixnum Typed) word)
-                   ((typed-as? P word.t Typed) bits)
-                   (true slot)))
+  _ _ float -> float
+  P [type P float] _ -> float
+  P [type P fixnum] _ -> word
+  P [type P word.t] Kind -> (if (= Kind word) word bits)
+  P [let X V Body] Kind -> (let K (param-kind P V Kind)
+                             (if (or (= X P) (= X type)) K (param-kind P Body K)))
+  P [lambda X Body] Kind -> (if (or (= X P) (= X type)) Kind (param-kind P Body Kind))
+  P [X | Xs] Kind -> (param-kind-each P Xs (param-kind P X Kind))
+  _ _ Kind -> Kind)
 
-(define typed-as?
-  P T [type P T] -> true
-  P T [let X V Body] -> (or (typed-as? P T V)
-                            (and (not (element? X [P type])) (typed-as? P T Body)))
-  P T [lambda X Body] -> (and (not (element? X [P type])) (typed-as? P T Body))
-  P T [X | Xs] -> (or (typed-as? P T X) (typed-as-each? P T Xs))
-  _ _ _ -> false)
-
-(define typed-as-each?
-  P T [X | Xs] -> (or (typed-as? P T X) (typed-as-each? P T Xs))
-  _ _ _ -> false)
+(define param-kind-each
+  _ _ float -> float
+  P [X | Xs] Kind -> (param-kind-each P Xs (param-kind P X Kind))
+  _ _ Kind -> Kind)
 
 \\ Norm, frozen, normalises the body. Code that keeps no values in registers normalises it again
 \\ without the typed bodies and loops it inlined for registers, which would only box their values.
@@ -1181,7 +1181,7 @@
        (do (loop-value B Env Info Body Kind R Top) R))
       where (= (loop-result Info) Kind)
   B Kind Env [let shen-jit.lower.loop C Body] Top -> (converted B Kind Env [let shen-jit.lower.loop C Body] Top)
-  B Kind Env [let G [freeze E] Body] Top -> (register-of B Kind Env (thaw-in G E Body) Top)
+  B Kind Env [let G [freeze E] Body] Top -> (register-of B Kind Env (frozen-in G E Body) Top)
       where (inline-thaw? G E Body)
   B Kind Env [let G [freeze E] Body] Top
   -> (let R (result-register B Kind new)
@@ -1685,7 +1685,7 @@
       where (= word (arithmetic-kind Env Op X Y))
   B Env Kind [let inlining [const F] Body] R Top
   -> (mark B F (freeze (into-h B Env Kind Body R Top)))
-  B Env Kind [let G [freeze E] Body] R Top -> (into-h B Env Kind (thaw-in G E Body) R Top)
+  B Env Kind [let G [freeze E] Body] R Top -> (into-h B Env Kind (frozen-in G E Body) R Top)
       where (inline-thaw? G E Body)
   B Env Kind [let G [freeze E] Body] R Top -> (frozen-value B Env G E Body Kind R Top)
       where (> (thaws G Body true) 0)

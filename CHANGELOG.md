@@ -5,6 +5,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- The compiler could leave a variable unbound when an earlier argument of
+  `shen.bind!` thawed the same frozen continuation passed as its last argument.
+
 ## [0.20] - 2026-12-15
 
 ### Changed

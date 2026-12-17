@@ -80,16 +80,17 @@ is published as it is made, and none is dropped. `(intern "true")` and `(intern 
 return the Boolean specials.
 
 Function cells, with the function's arity beside each, two entries per symbol,
-and constant slots live in root arrays outside the heap. The arrays grow by adding fixed-size chunks, so no cell moves. The heap
-refers to cells only by index; emitted code embeds cell addresses. A code object
+and constant slots live in root arrays outside the heap. The arrays grow in place
+by committing pages in reserved address ranges. The heap refers to cells
+by index. Emitted code can embed their addresses. A code object
 owns its range of constant slots: the collector copies them with it, and reuses
 them once it is dead (heap.c).
 
-A global's value is in a slot of the VM's own, by a number that a symbol gets
-once code names it as a global or it is `set`: a symbol never set and never named
-so takes none, and reads as unbound. The slots follow the VM in one block of
-address space, committed as numbers grow, so emitted code reads one at a fixed
-offset from the VM's register. A dropped symbol's number is reused.
+A global has one number for the life of the program and a separate value slot in
+each VM. An unnumbered symbol reads as unbound. Its first `set` assigns a number
+unless the host already reserved one or the JIT assigned one to a published name.
+Compiling a reference to a private name leaves it unnumbered until then.
+The slots follow the VM in one block of address space, committed as numbers grow.
 
 ## 3. Numbers
 
@@ -400,13 +401,15 @@ come before those arguments.
 
 ## 15. Image format
 
-Image format 7 uses a header followed by sections and a trailer, all little-endian.
+Image format 8 uses a header followed by sections and a trailer, all little-endian.
+It stores `float-load` and `float-store` in their four-word form before byte packing.
 
 - **Header:** magic `SJHI`, format version, the executable's build identifier
   (an image loads only into the build that wrote it), word size, the sizes of the
   program space's symbol slots and objects, of the heap and of the root sections,
-  the program space's first free symbol slot, and the primitive table's size and a
-  checksum of its names, so an image cannot load against a different primitive table.
+  the program space's first free symbol slot, and the count and name checksum of
+  the ordinary primitives. The count and checksum exclude the two trailing entries
+  `raise-cond` and `shen-jit.field` from both.
 - **Symbols** come first. The header counts the four 64-bit words each symbol occupies
   in memory. On disk a symbol takes 20 bytes, consisting of a packed name reference
   (below), a 64-bit hash and the 64-bit cell word. A free slot has a zero name and stores

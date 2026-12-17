@@ -204,6 +204,16 @@ contains type-error-input-next "$dir/type-error-input.out" "3 : number"
     > "$dir/sealed.out" 2>&1
 check sealed-chain "$dir/sealed.out" "  in g"
 check sealed-chain-outer "$dir/sealed.out" "  in f"
+# The predicate and branch may fuse. An inline span ending between them
+# must be gone at the error, while both enclosing spans remain.
+"$SHEN" eval -e '(shen-jit.install [defun span-test
+    [code span-test 1 4 []
+      [[inline span-outer 7] [inline span-inner 4] [inline span-test-only 1]
+       [prim 3 number? 2] [jump-if-false 3 0] [prim 3 hd 2]
+       [label 0] [return 2]] []]])' -e '(span-test 1)' > "$dir/spans" 2>&1
+check span-inner "$dir/spans" "  in span-inner"
+check span-outer "$dir/spans" "  in span-outer"
+absent span-ended "$dir/spans" "  in span-test-only"
 # Live origins require neither a source index nor a parser installation.
 echo '(define origin-inner X -> (hd X))' > "$dir/inner.shen"
 echo '(define origin-outer X -> (+ 1 (origin-inner X)))' > "$dir/outer.shen"
@@ -1049,9 +1059,27 @@ contains track-abort "$dir/calls" '==>0'
 contains track-worker "$dir/calls" ' normal]'
 grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
 check track-builder-only "$dir/count" 1
+# Compile the caller while its target is tracked. Keep the caller tracked
+# across changes to the target, then use both ordinary entries again.
+"$SHEN" eval -e "$show $caller (track show) (track caller) (caller [1])
+    (untrack show) (caller [2]) (shen-jit.collect) (track show) (caller [3])
+    (untrack caller) (untrack show) (caller [4])" > "$dir/calls"
+check track-restored "$dir/calls" 5
+grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
+check track-new-sites "$dir/count" 2
+grep -c 'Inputs to caller' "$dir/calls" > "$dir/count"
+check track-partial "$dir/count" 3
 "$SHEN" eval -e "$show $caller (track show) (track caller) (set old (tracked))
     $show [(tracked) (value old)]" > "$dir/calls"
 check track-retire-same "$dir/calls" '[[caller] [caller show]]'
+# An identical replacement ends tracking but keeps the caller's patch
+# available for the next replacement, which changes the code.
+"$SHEN" eval -e "$show $caller (caller [1]) (track show) (caller [2])
+    $show (set same (caller [3])) (define show X -> (hd (tl X)))
+    [(tracked) (value same) (caller [4 5])]" > "$dir/calls"
+check track-retire-patch "$dir/calls" '[[] 4 6]'
+grep -c 'Inputs to show' "$dir/calls" > "$dir/count"
+check track-retire-once "$dir/count" 1
 
 # A save can happen while the tracing wrapper is still on the stack.
 "$SHEN" eval -e "$show (track show)
@@ -1100,6 +1128,13 @@ check site-warm "$dir/sites.out" "warm 6"
 check site-patched "$dir/sites.out" "patched 15"
 check site-callee "$dir/sites.out" "  in site-inc"
 check site-caller "$dir/sites.out" "  in site-live"
+
+# The builder must follow the same temporary body across successive
+# collections, even as other temporary bodies are reclaimed.
+"$SHEN" eval -e '(set kept (eval-kl [lambda x [+ x 1]]))
+    ((value kept) 1) (shen-jit.collect) (eval-kl [[lambda y [+ y 1]] 2])
+    (shen-jit.collect) ((value kept) 41)' > "$dir/kept.out"
+check native-forwarded "$dir/kept.out" 42
 
 # The native code of code objects that died goes back to the JIT: evaluating
 # 2000 expressions, each calling a lambda of its own, compiles 2000 of them,
@@ -1251,6 +1286,19 @@ check save-exe-deep "$dir/deep.out" "deep ok"
 echo "status $?" >> "$dir/err.out"
 check save-exe-error "$dir/err.out" "shen-jit: uncaught error: boom"
 check save-exe-error-status "$dir/err.out" "status 1"
+# The first error stops at the user trap. The second crosses both apply
+# and cleanup, and must keep the trace of its origin despite cleanup raising.
+"$SHEN" eval -q -e '(define caught.first X -> (hd X))
+    (define escaped.second X -> (tl X))
+    (define protected.call F -> (shen-jit.finally
+        (freeze (shen-jit.apply F [1])) (freeze (simple-error "cleanup"))))
+    (define through.main -> (do (trap-error (protected.call caught.first) (/. E 0))
+                                (protected.call escaped.second)))' \
+    -e "(shen-jit.save-executable \"$dir/through\" through.main)" > /dev/null 2>&1
+"$dir/through" > "$dir/through.out" 2>&1
+contains save-exe-cleanup "$dir/through.out" "tl: 1 is not a pair; cleanup: cleanup"
+check save-exe-through "$dir/through.out" "  in escaped.second"
+absent save-exe-caught "$dir/through.out" "  in caught.first"
 "$SHEN" eval -q -e '(define st.main -> (shen-jit.exit 3))' \
     -e "(shen-jit.save-executable \"$dir/st\" st.main)" > /dev/null 2>&1
 "$dir/st" > /dev/null 2>&1
@@ -1313,6 +1361,19 @@ check save-exe-undefined "$dir/bad.out" "nosuch is not a function of no argument
 check save-exe-arity "$dir/bad.out" "two.f is not a function of no arguments"
 check save-exe-unwritable "$dir/bad.out" 'save-executable: cannot write "none/x"'
 check save-exe-goes-on "$dir/bad.out" "still here"
+# Failure after the launch state has changed ends the process. An existing
+# directory cannot be replaced by the new executable.
+mkdir "$dir/existing"
+(cd "$dir" && "$SHEN" eval -e '(shen-jit.save-executable "existing" [])') > "$dir/replace.out" 2>&1
+echo "status $?" >> "$dir/replace.out"
+check save-replace-failed "$dir/replace.out" "status 1"
+contains save-replace-message "$dir/replace.out" "shen-jit: cannot write"
+if [ -d "$dir/existing" ] && [ ! -e "$dir/existing.tmp" ]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    echo "FAIL save-replace-cleanup"
+fi
 
 # Isolates beside the program (tests/isolates.shen has the rest).
 # An isolate that ends the program while the REPL waits for input.
@@ -1344,6 +1405,10 @@ check saved-endpoint-stale "$dir/ends.out" "channel closed x"
 # An isolate that ends the program reports statistics without counting the builder's heap.
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(define ex X -> (shen-jit.exit 0))' -e '(isolate.spawn ex 0)' -e '(channel.receive (channel.new 1))' > "$dir/exstats.out" 2>&1 < /dev/null
 contains isolate-exit-statistics "$dir/exstats.out" "live heap not counted, as an isolate ended the program"
+contains isolate-exit-collections "$dir/exstats.out" "shen-jit: exiting isolate: "
+absent isolate-exit-roots "$dir/exstats.out" "shen-jit: roots:"
+absent isolate-exit-space "$dir/exstats.out" "shen-jit: program space:"
+contains isolate-exit-native "$dir/exstats.out" "shen-jit: native code generated:"
 # Isolates ending the program at once: the first reports, once, and the others wait for the end. Two
 # once ran the reports together, which printed them twice or not at all in about one run in ten.
 printf '(define quit X -> (shen-jit.exit 3))\n(map (/. X (isolate.spawn quit X)) [1 2 3 4 5 6 7 8])\n(channel.receive (channel.new 1))\n' > "$dir/exits.shen"
@@ -1529,6 +1594,22 @@ for seal in "" --seal; do
     check "interrupt-compiled-early$seal" "$dir/early.out" "(0-) interrupted"
     check "interrupt-compiled-early-continues$seal" "$dir/early.out" "(1-) 3"
 done
+
+# A tail call through a value has no jump back into its own body. It
+# needs an entry check even in a small frame with no ordinary calls.
+# Compile the closure before the REPL, then pass it to itself.
+cat > "$dir/indirect.shen" <<'EOF'
+(set early.loop (/. X (X X)))
+((value early.loop) (/. Y done))
+EOF
+printf '((value early.loop) (value early.loop))\n(+ 1 2)\n' > "$dir/indirect.in"
+"$SHEN" eval -l "$dir/indirect.shen" --repl after < "$dir/indirect.in" > "$dir/indirect.out" 2>&1 &
+pid=$!
+wait_for "(0-) " "$dir/indirect.out"
+interrupts_to 1 "$dir/indirect.out"
+ends
+check interrupt-indirect "$dir/indirect.out" "(0-) interrupted"
+check interrupt-indirect-continues "$dir/indirect.out" "(1-) 3"
 
 # Ctrl-C after Ctrl-C, some landing while the REPL prints its prompt or the last
 # error, outside its handler, where one must not end the session.
@@ -1736,6 +1817,22 @@ EOF
     misuse returns_stale "it returned a value from before a collection" 1000
     misuse reads_stale "shen_is_string was given a value from before a collection" 1000
 
+    # Arguments and the enclosing procedure's roots both belong below
+    # the innermost procedure's locals, even if it takes no arguments.
+    for arity in 1 0; do
+        if [ "$arity" = 1 ]; then call='(c.pop 1)'; else call='(c.outer (/. X (c.pop)) 1)'; fi
+        cat > "$dir/pop.shen" <<EOF
+(shen-jit.library c.lib ["$ffi_test"])
+(define-foreign-procedure c.pop c.lib "pop_root" $arity)
+(define-foreign-procedure c.outer c.lib "call_in_c" 2)
+$call
+EOF
+        "$SHEN" eval -m ffi -l "$dir/pop.shen" > "$dir/pop.out" 2>&1 < /dev/null
+        echo "$?" > "$dir/pop.status"
+        check "misuse-pop-status-$arity" "$dir/pop.status" 70
+        contains "misuse-pop-$arity" "$dir/pop.out" "shen-jit: foreign function c.pop: shen_unroot was given"
+    done
+
     # Sockets in a saved program, which on Windows has to start Winsock again in its own process.
     cat > "$dir/net.shen" <<EOF
 (define net.main
@@ -1792,7 +1889,8 @@ EOF
 "$SHEN" script "$dir/isolate-traces.shen" > "$dir/isolate-traces.out" 2>&1
 contains isolate-own-backtrace "$dir/isolate-traces.out" "  in trace-second"
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(define one X -> X)' -e '(isolate.spawn one 1)' > "$dir/isolate-stats.out" 2>&1
-contains isolate-statistics "$dir/isolate-stats.out" "shen-jit: live heap"
+contains isolate-statistics "$dir/isolate-stats.out" "shen-jit: live heap "
+contains isolate-root-count "$dir/isolate-stats.out" "shen-jit: roots:"
 if [ "$posix" = yes ]; then
     SHEN_JIT_PROFILE=1 "$SHEN" eval -e '(define one X -> X)' -e '(isolate.spawn one 1)' > "$dir/isolate-profile.out" 2>&1
     contains isolate-profile "$dir/isolate-profile.out" "shen-jit: profile of"

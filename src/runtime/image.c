@@ -5,7 +5,7 @@
    bases to every pointer and then rebuilds what is specific to the process. */
 #include "delta.h"
 #include "file.h"
-#include "vm.h"
+#include "ops.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -15,7 +15,8 @@
 #define SJ_BUILD_ID "development"
 #endif
 
-enum { IMAGE_VERSION = 7 };
+/* Version 8 stores float-load and float-store in four words each. */
+enum { IMAGE_VERSION = 8, IMAGE_PRIMITIVES = PRIM_RAISE_COND };
 
 typedef struct {
     char magic[4];
@@ -97,7 +98,7 @@ bool image_is_program(const char *path)
 static uint64_t primitive_checksum(void)
 {
     uint64_t h = 0;
-    for (size_t i = 0; i < primitive_count; i++)
+    for (size_t i = 0; i < IMAGE_PRIMITIVES; i++)
         h = h * 31 + hash_bytes(primitive_table[i].name, strlen(primitive_table[i].name));
     return h;
 }
@@ -161,11 +162,8 @@ static void restore_raw(VM *vm, uint64_t *o, bool in_prog)
     case T_FOREIGN: o[PROC_ENTRY] = (uint64_t)(uintptr_t)vm->program->foreign_stub; break;
     case T_CODE:
         o[CODE_NATIVE] = 0;
-        if (o[CODE_FRAME] > vm->program->max_frame)
-            vm->program->max_frame = o[CODE_FRAME];
         /* Code objects take their constant slots again (heap.c), those of the program for good. */
-        if (vm_track_code(vm, tagged(o, TAG_OBJECT)) && in_prog && o[CODE_NCONST] + o[CODE_NCODE])
-            memset(vm->program->owned + o[CODE_CBASE], PROGRAM, o[CODE_NCONST] + o[CODE_NCODE]);
+        vm_track_code(vm->program, o, in_prog ? PROGRAM : OWNED);
         break;
     case T_STREAM: {
         uint64_t kind = o[STREAM_FLAGS] & STREAM_KIND_MASK;
@@ -181,44 +179,42 @@ static void restore_raw(VM *vm, uint64_t *o, bool in_prog)
     }
 }
 
-static void rebase_save_objects(const VM *vm, uint64_t *at, size_t words)
+typedef enum { SAVE_IMAGE, LOAD_HEAP, LOAD_PROGRAM } ImagePass;
+
+/* Specialize the walk once in each direction. Pairs have no header
+   and both words are values. Only the loader restores code ownership. */
+static inline __attribute__((always_inline)) void rebase_objects(VM *vm, V *at, size_t words, ImagePass pass)
 {
-    uint64_t *s = at;
+    V (*convert)(const VM *, V) = pass == SAVE_IMAGE ? to_image : from_image;
+    V *s = at;
     while (s < at + words) {
         uint64_t w = *s;
         if (is_header(w)) {
             size_t first, count;
             obj_values(w, &first, &count);
             for (size_t i = 0; i < count; i++)
-                s[first + i] = to_image(vm, s[first + i]);
-            image_clear_raw(s);
+                s[first + i] = convert(vm, s[first + i]);
+            if (pass == SAVE_IMAGE)
+                image_clear_raw(s);
+            else
+                restore_raw(vm, s, pass == LOAD_PROGRAM);
             s += obj_words(w);
         } else {
-            s[0] = to_image(vm, s[0]);
-            s[1] = to_image(vm, s[1]);
+            s[0] = convert(vm, s[0]);
+            s[1] = convert(vm, s[1]);
             s += 2;
         }
     }
 }
 
-static void restore_objects(VM *vm, uint64_t *at, size_t words, bool in_prog)
+static void rebase_save_objects(VM *vm, V *at, size_t words)
 {
-    uint64_t *s = at;
-    while (s < at + words) {
-        uint64_t w = *s;
-        if (is_header(w)) {
-            size_t first, count;
-            obj_values(w, &first, &count);
-            for (size_t i = 0; i < count; i++)
-                s[first + i] = from_image(vm, s[first + i]);
-            restore_raw(vm, s, in_prog);
-            s += obj_words(w);
-        } else {
-            s[0] = from_image(vm, s[0]);
-            s[1] = from_image(vm, s[1]);
-            s += 2;
-        }
-    }
+    rebase_objects(vm, at, words, SAVE_IMAGE);
+}
+
+static void restore_objects(VM *vm, V *at, size_t words, bool in_prog)
+{
+    rebase_objects(vm, at, words, in_prog ? LOAD_PROGRAM : LOAD_HEAP);
 }
 
 /* Symbol slots: a free one holds 0 first. */
@@ -277,7 +273,7 @@ static bool write_slots(FILE *f, const V *slots, size_t count, uint64_t *bytes)
     return fwrite(buf, sizeof *buf, used, f) == used;
 }
 
-/* Omit the constant header. A zero name denotes a free slot, whose
+/* Omit the header and its transient sealed-call cache. A zero name denotes a free slot, whose
    free-list link takes the hash's place. Fields can be unaligned. */
 static bool write_symbols(FILE *f, const V *p, size_t words, size_t stride)
 {
@@ -310,7 +306,7 @@ static uint64_t write_contents(const char *path, const char *mode, const ImageCo
     ImageHeader h = {{'S', 'J', 'H', 'I'}, IMAGE_VERSION, {0}, sizeof(V), c->words[IMAGE_SYMBOLS],
                      c->words[IMAGE_PROGRAM], c->words[IMAGE_HEAP], c->words[IMAGE_CELLS],
                      c->words[IMAGE_CONSTS], c->words[IMAGE_GLOBALS], c->free_symbol,
-                     primitive_count, primitive_checksum()};
+                     IMAGE_PRIMITIVES, primitive_checksum()};
     strncpy(h.build, SJ_BUILD_ID, sizeof h.build - 1);
     FILE *f = sj_fopen(path, mode);
     bool ok = f && h.symbol_words % SYM_WORDS == 0 && fwrite(&h, sizeof h, 1, f) == 1;
@@ -337,14 +333,12 @@ uint64_t image_append_contents(const char *path, const ImageContents *image, boo
     return write_contents(path, "ab", image, program);
 }
 
-/* The root array, or the globals without one, rebased. */
-static void copy_slots(const VM *vm, RootArray *ra, V *out, size_t count)
+/* Rebase a range of cells, constants or globals. */
+static void copy_slots(const VM *vm, const V *slots, V *out, size_t count)
 {
     for (size_t i = 0; i < count; i++)
-        out[i] = to_image(vm, ra ? *ra_at(ra, i) : vm->globals[i]);
+        out[i] = to_image(vm, __atomic_load_n(&slots[i], __ATOMIC_RELAXED));
 }
-
-static bool write_copy(VM *vm, const char *path, const char *mode, bool program);
 
 /* An image holds what the cells, constants and symbol table reach. Drop
    the transient roots, which it does not save, so that a reloaded image
@@ -357,8 +351,7 @@ bool image_collect(VM *vm)
     if (!jit_end_tracking(vm))
         return false;
 #endif
-    for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
-        vm->args[i] = V_NIL;
+    vm->nargs_active = 0;
     vm->exception = V_NIL;
     vm->fail = V_NIL; /* found again when needed */
     vm->chars = V_NIL;
@@ -383,24 +376,9 @@ bool image_collect(VM *vm)
     return true;
 }
 
-static bool write_image(VM *vm, const char *path, const char *mode, bool program)
-{
-    if (!image_collect(vm))
-        return false;
-    /* Isolates still running, as they may be when --save writes the builder's image, add symbols,
-       cells and shared data to the program space under this lock: held while it is copied and
-       written, the image is whole. */
-    bool shared = vm->program->isolates != NULL;
-    if (shared)
-        program_shared_lock();
-    bool ok = write_copy(vm, path, mode, program);
-    if (shared)
-        program_shared_unlock();
-    return ok;
-}
-
-/* The program space and the collected heap, rebased, with the root arrays. */
-static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
+/* Copy all six parts into one allocation. Once rebased, the image holds
+   no reference to the running program. Return the allocation to its writer. */
+static V *snapshot(VM *vm, ImageContents *image)
 {
     Space *p = &vm->program->space;
     ImageContents c = {.words = {[IMAGE_SYMBOLS] = (size_t)(p->symbols_next - p->base),
@@ -415,20 +393,44 @@ static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
         all += c.words[part];
     V *copy = malloc((all ? all : 1) * sizeof *copy);
     if (!copy)
-        return false;
+        return NULL;
     V *next = copy;
     for (size_t part = 0; part < IMAGE_PARTS; next += c.words[part++])
         c.parts[part] = next;
     memcpy(c.parts[IMAGE_SYMBOLS], p->base, c.words[IMAGE_SYMBOLS] * sizeof(V));
-    memcpy(c.parts[IMAGE_PROGRAM], p->objects, c.words[IMAGE_PROGRAM] * sizeof(V));
+    /* Workers can publish native and foreign entry addresses concurrently.
+       These process-local words are discarded during rebasing. */
+    if (vm->program->isolates) {
+        for (size_t i = 0; i < c.words[IMAGE_PROGRAM]; i++)
+            c.parts[IMAGE_PROGRAM][i] = __atomic_load_n(p->objects + i, __ATOMIC_RELAXED);
+    } else
+        memcpy(c.parts[IMAGE_PROGRAM], p->objects, c.words[IMAGE_PROGRAM] * sizeof(V));
     memcpy(c.parts[IMAGE_HEAP], vm->space, c.words[IMAGE_HEAP] * sizeof(V));
     rebase_save_symbols(vm, c.parts[IMAGE_SYMBOLS], c.words[IMAGE_SYMBOLS]);
     rebase_save_objects(vm, c.parts[IMAGE_PROGRAM], c.words[IMAGE_PROGRAM]);
     rebase_save_objects(vm, c.parts[IMAGE_HEAP], c.words[IMAGE_HEAP]);
-    copy_slots(vm, &vm->program->cells, c.parts[IMAGE_CELLS], c.words[IMAGE_CELLS]);
-    copy_slots(vm, &vm->program->consts, c.parts[IMAGE_CONSTS], c.words[IMAGE_CONSTS]);
-    copy_slots(vm, NULL, c.parts[IMAGE_GLOBALS], c.words[IMAGE_GLOBALS]);
-    bool ok = write_contents(path, mode, &c, program);
+    copy_slots(vm, vm->program->cells.base, c.parts[IMAGE_CELLS], c.words[IMAGE_CELLS]);
+    copy_slots(vm, vm->program->consts.base, c.parts[IMAGE_CONSTS], c.words[IMAGE_CONSTS]);
+    copy_slots(vm, vm->globals, c.parts[IMAGE_GLOBALS], c.words[IMAGE_GLOBALS]);
+    *image = c;
+    return copy;
+}
+
+static bool write_image(VM *vm, const char *path, const char *mode, bool program)
+{
+    if (!image_collect(vm))
+        return false;
+    /* During --save workers can still publish symbols and shared data.
+       Exclude those changes during the snapshot, then let them continue
+       even if opening or writing the file blocks. */
+    ImageContents image;
+    bool shared = vm->program->isolates != NULL;
+    if (shared)
+        program_shared_lock();
+    V *copy = snapshot(vm, &image);
+    if (shared)
+        program_shared_unlock();
+    bool ok = copy && write_contents(path, mode, &image, program);
     free(copy);
     return ok;
 }
@@ -527,9 +529,8 @@ static bool unpack_wide(const Roots *r, V v, V *out)
     return unpack(r, image_base(v), v & ~(IMAGE_IN_SYMBOLS | IMAGE_IN_OBJECTS), out);
 }
 
-/* A range can cross chunks. Check for the escape's extra words at the
-   value itself, since they are not included in the range's slot count. */
-static bool read_slots(Roots *r, VM *vm, RootArray *ra, size_t count)
+/* Check the extra words of an escape as it is read. The range counts slots. */
+static bool read_slots(Roots *r, V *out, size_t count)
 {
     const uint32_t *p = r->next;
     for (size_t at = 0;;) {
@@ -542,68 +543,23 @@ static bool read_slots(Roots *r, VM *vm, RootArray *ra, size_t count)
         }
         if (start < at || start > count || n > count - start)
             return false;
-        at = start;
-        while (n) {
-            size_t chunk = RA_CHUNK - (at & (RA_CHUNK - 1));
-            size_t take = ra && chunk < n ? chunk : n;
-            V *out = ra ? ra_at(ra, at) : vm->globals + at;
-            for (size_t i = 0; i < take; i++) {
-                if (p == r->end)
+        at = start + n;
+        for (size_t i = start; i < at; i++) {
+            if (p == r->end)
+                return false;
+            uint32_t x = *p++;
+            if (x == ESCAPE) {
+                if (r->end - p < 2)
                     return false;
-                uint32_t x = *p++;
-                if (x == ESCAPE) {
-                    if (r->end - p < 2)
-                        return false;
-                    V v;
-                    memcpy(&v, p, sizeof v);
-                    p += 2;
-                    if (!unpack_wide(r, v, &out[i]))
-                        return false;
-                } else if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &out[i]))
+                V v;
+                memcpy(&v, p, sizeof v);
+                p += 2;
+                if (!unpack_wide(r, v, &out[i]))
                     return false;
-            }
-            n -= take;
-            at += take;
+            } else if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &out[i]))
+                return false;
         }
     }
-}
-
-static bool read_root_array(Roots *r, VM *vm, RootArray *ra, size_t count)
-{
-    size_t nchunks = (count + RA_CHUNK - 1) / RA_CHUNK;
-    size_t cap = 8;
-    while (cap < nchunks)
-        cap *= 2;
-    V **chunks = count ? malloc(cap * sizeof *chunks) : NULL;
-    if (count && !chunks)
-        return false;
-    ra->chunks = chunks;
-    ra->chunks_cap = count ? cap : 0;
-    for (size_t c = 0; c < nchunks; c++) {
-        V *chunk = malloc(RA_CHUNK * sizeof *chunk);
-        if (!chunk)
-            return false;
-        for (size_t i = 0; i < RA_CHUNK; i++)
-            chunk[i] = V_CLEARED;
-        ra->chunks[ra->nchunks++] = chunk;
-    }
-    ra->count = count;
-    return read_slots(r, vm, ra, count);
-}
-
-static bool symbol_table_reserve(SymbolTable *t, size_t count)
-{
-    if (!count)
-        return true;
-    size_t cap = 1024;
-    while (2 * count > cap)
-        cap *= 2;
-    V *slots = calloc(cap, sizeof *slots);
-    if (!slots)
-        return false;
-    t->slots = slots;
-    t->cap = cap;
-    return true;
 }
 
 static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t stride)
@@ -636,6 +592,8 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
         s[SYM_HASH] = name ? hash : 0;
         s[SYM_CELL] = cell & ~(UINT64_C(1) << MARK_BIT);
         if (name) {
+            if ((cell & CELL_MASK) != i + 1)
+                return false;
             if (symbol_published(tagged(s, TAG_SYMBOL)))
                 npub++;
             else
@@ -650,12 +608,7 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
             continue;
         V sym = tagged(s, TAG_SYMBOL);
         bool pub = symbol_published(sym);
-        if (!symbol_table_put(pub ? &vm->program->published : &vm->own, sym))
-            return false;
-        if (pub && symbol_cell(sym) >= vm->program->published_top)
-            vm->program->published_top = symbol_cell(sym) + 1;
-        if (pub && symbol_global(sym) >= vm->program->published_global_top)
-            vm->program->published_global_top = symbol_global(sym) + 1;
+        symbol_table_put(pub ? &vm->program->published : &vm->own, sym);
     }
     return true;
 }
@@ -678,13 +631,14 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
         fseek(f, end - (long)t.length, SEEK_SET) != 0 ||
         fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "SJHI", 4) != 0 ||
         h.version != IMAGE_VERSION || memcmp(h.build, build, sizeof build) != 0 ||
-        h.word_size != sizeof(V) || h.primitive_count != primitive_count ||
+        h.word_size != sizeof(V) || h.primitive_count != IMAGE_PRIMITIVES ||
         h.primitive_checksum != primitive_checksum())
         goto fail;
     size_t stride = image_symbol_bytes(h.program_words, h.heap_words);
     uint64_t left = t.length - sizeof h - sizeof t;
     if (h.symbol_words % SYM_WORDS || h.symbol_words / SYM_WORDS > left / stride ||
-        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK || h.cell_entries % 2 ||
+        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK ||
+        ((h.symbol_words || h.cell_entries) && h.cell_entries != 2 * (h.symbol_words / SYM_WORDS + 1)) ||
         h.const_entries > UINT32_MAX || h.global_entries < 1 || h.global_entries > CELL_MASK)
         goto fail;
     left -= h.symbol_words / SYM_WORDS * stride;
@@ -718,9 +672,11 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     Roots r = {buf, buf + left / sizeof *buf,
                {0, (V)(uintptr_t)vm->space, (V)(uintptr_t)p->objects, (V)(uintptr_t)p->base},
                {ESCAPE, h.heap_words * sizeof(V), h.program_words * sizeof(V), h.symbol_words * sizeof(V)}};
-    if (!read_root_array(&r, vm, &vm->program->cells, h.cell_entries) ||
-        !read_root_array(&r, vm, &vm->program->consts, h.const_entries) ||
-        !read_slots(&r, vm, NULL, h.global_entries) || r.next != r.end ||
+    if (!ra_extend(&vm->program->cells, h.cell_entries) ||
+        !ra_extend(&vm->program->consts, h.const_entries) ||
+        !read_slots(&r, vm->program->cells.base, h.cell_entries) ||
+        !read_slots(&r, vm->program->consts.base, h.const_entries) ||
+        !read_slots(&r, vm->globals, h.global_entries) || r.next != r.end ||
         !restore_symbols(vm, &h, &r, stride))
         goto fail;
     free(buf);
@@ -729,11 +685,12 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     vm_fresh_area(vm);
     vm->program->nglobals = h.global_entries;
 
+    vm_reserve_owners(vm->program, vm->program->consts.count);
     /* The heap first: a promoted copy shares its original's constant slots (program.c), and those
        of the program are its for good. */
     restore_objects(vm, vm->space, h.heap_words, false);
     restore_objects(vm, p->objects, h.program_words, true);
-    vm_find_free_consts(vm);
+    vm_find_free_consts(vm->program);
     fclose(f);
     return vm;
 

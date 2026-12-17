@@ -117,10 +117,12 @@ source file.** Each translation unit owns its included definitions, so a static 
 function in two units has two distinct identities. No source map or preprocessed-text artifact is
 published. Reproduce the recorded command to obtain the text for these coordinates.
 
-Configured parsing uses the recorded `c-facts-v1` syntax profile to accommodate SDK annotations
-that the C grammar does not recognize. A bounded Shen scanner blanks GNU `__attribute__` groups
-and `_Nullable`, `_Nullable_result` and `_Null_unspecified` qualifiers, and treats block-pointer
-declarator `^` as pointer `*`. Every byte position and line break stays unchanged. String/character
+Configured parsing uses the `c-facts-v2` syntax profile. On the parser's copy of the source,
+a bounded Shen scanner blanks balanced C11 `_Static_assert` groups, including any unevaluated
+calls inside them, and the `_Thread_local` storage specifier. The `static_assertions` and
+`thread_locals` counts record these changes. As in `c-facts-v1`, the scanner also blanks GNU
+`__attribute__` groups and `_Nullable`, `_Nullable_result` and `_Null_unspecified` qualifiers,
+and treats block-pointer declarator `^` as pointer `*`. Every byte position and line break stays unchanged. String/character
 literals, comments, preprocessor directives, XOR expressions and block literals stay intact.
 The compiler runs on the original source; only the parser's private copy is transformed, and each
 normalization category is counted in the export/report. The profile extracts structural facts;

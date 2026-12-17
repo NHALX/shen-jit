@@ -1165,11 +1165,12 @@
          _ (write-primitives (primitive-names Trees) Stream)
        (close Stream)))
 
-\\ Primitives: the labels of enum Prim, in order, each with the name primitive_table gives in the same
-\\ place, as prims.c says the two agree; written last, as (primitives ((Label Name) ...)).
+\\ Read the table by designator. Earlier revisions paired rows with enum Prim in order.
 (define primitive-names
-  Trees -> (zip-short (mapcan (/. T (do (in-tree T) (enum-labels "Prim"))) Trees)
-                      (mapcan (/. T (do (in-tree T) (table-names "primitive_table"))) Trees)))
+  Trees -> (let Rows (mapcan (/. T (do (in-tree T) (table-names "primitive_table"))) Trees)
+             (if (or (empty? Rows) (cons? (hd Rows)))
+                 Rows
+                 (zip-short (mapcan (/. T (do (in-tree T) (enum-labels "Prim"))) Trees) Rows))))
 
 (define zip-short
   [X | Xs] [Y | Ys] -> [[X Y] | (zip-short Xs Ys)]
@@ -1187,9 +1188,16 @@
   Name -> (mapcan (/. D (let Decl (node-field D "declarator")
                           (if (and (= (node-kind Decl) "init_declarator")
                                    (= (hd (declarator-name (node-field Decl "declarator"))) Name))
-                              (mapcan (fn first-string) (filter-kind "initializer_list" (named-children (node-field Decl "value"))))
+                              (mapcan (fn primitive-row) (named-children (node-field Decl "value")))
                               [])))
                   (nodes-of-kind "declaration")))
+
+(define primitive-row
+  P -> (let Id (hd (named-children (node-field P "designator")))
+            Name (hd (first-string (node-field P "value")))
+         [[(node-text Id) Name]]) where (= (node-kind P) "initializer_pair")
+  L -> (first-string L) where (= (node-kind L) "initializer_list")
+  _ -> [])
 
 (define first-string
   L -> (let S (filter-kind "string_literal" (named-children L))

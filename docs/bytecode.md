@@ -11,8 +11,27 @@ C encodes each instruction as 32-bit words: the opcode, then its operands
 (`ops.h`). A code object keeps them packed (`bytecode_pack`): each word
 rotated left by one bit, so that the constant-operand flag (bit 31) becomes
 bit 0, then written as a variable-length integer, seven bits per byte. Nearly
-every word takes one byte. The JIT unpacks a function's words when it
-compiles it, which is the only time they are read.
+every word takes one byte. The JIT unpacks the words when it compiles a
+function. A closed build also reads them to find dependencies and renumber
+references to function cells and sealed-call slots.
+
+Each row of `SJ_OPCODES` in `src/runtime/ops.h` gives the name, operand
+roles and local control flow. The number of roles gives the fixed operand
+count at C compile time. A frame destination
+comes first and a branch target comes last. The loader checks the operands
+and targets, the JIT uses the same roles and successors to check when a
+slot is dead, and the closed builder relocates the absolute references.
+Calls also read a window of slots, and `capture` reads the procedure in
+slot 1. The counted operands of `prim` and `closure` follow their fixed
+operands. All other instructions keep their operands in symbolic order.
+In particular, `float-load F M I` and `float-store M I F` each take four
+words including the opcode. Both check the memory and tagged byte index.
+The store then checks write permission.
+
+During normalisation, source bindings keep their symbols. Compiler temporaries
+use integer identities local to the definition, distinct from numeric literals
+in constant nodes. The markers for inlining and loops use strings in the binder
+position. These identities disappear when the lowerer assigns slots.
 
 ## Frames
 
@@ -83,7 +102,7 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(capture D I)` | D := capture I of the running closure (slot 1). I is zero-based and at most 4095. |
 | `(closure D C S1 ... Sn)` | D := a new closure of code C capturing up to 4096 slots S1..Sn, in that order. With no slots, D := the one closure of C, which the loader made as it built the code, so that it allocates nothing and gives the same closure each time. |
 | `(prim D Op O1 ... On)` | D := primitive Op (a KLambda primitive name) applied to O1..On. N must equal Op's arity. |
-| `(label L)` | Marks L. |
+| `(label L)` | Marks L. Ordinary jumps can reach it from either direction. |
 | `(jump L)` | Continue at L. |
 | `(jump-if-false O L)` | If O is `false`, continue at L; if `true`, fall through; otherwise raise "X is not a boolean". |
 | `(call D A F N)` | Open named call: the callee is F's function binding, the arguments are in A+2..A+1+N, the result goes to D. |
@@ -99,6 +118,12 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(entry N L)` | First, in a `lambda` that returns lambdas: a call with N arguments, more than the arity, continues at L with them in slots 2..N+1. |
 | `(jump-unless-entry S N L)` | Continue at L unless slot S holds a procedure that takes N arguments at once: a closure whose code has `(entry N _)` or takes exactly N, which only a definition's does, or a foreign function of N. Applied one argument at a time, the last two would fail. |
 | `(inline F N)` | The next N instructions are a body of F inlined here: no code, but backtraces name F for errors raised in them. Not in stage 0 code. |
+
+The operand of `prim` names an entry in `primitive_table` in `prims.c`.
+The loader checks its arity and encodes its index, the corresponding
+`enum Prim` value in `ops.h`. Opcode names and primitive names have
+separate lookups. The lowerer's own arity table also runs on bootstrap
+hosts and includes only primitives callable by name.
 
 Primitive names are the 39 KLambda primitives, except `eval-kl` (see below),
 plus:
@@ -382,7 +407,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   the outer value only. What is below it is neither copied nor visited, so a variable there that is outside B, which the
   Prolog compiler never makes, raises no error.
 - `(let G (freeze E) Body)`, where Body uses G only in `(thaw G)` and as the last argument
-  of `shen.bind!`: each use takes a copy of E, within a limit of 100 nodes for the copies.
+  of `shen.bind!`, with at least one such binding and no risk of capture, each use takes
+  a copy of E. The extra copies may add at most 100 nodes. Thaws in the first three
+  arguments of `shen.bind!` run in argument order before the binding takes effect.
+  The continuation runs with the binding in effect.
   The Prolog compiler emits these for atom patterns, a closure made before the test. When E
   is too large to copy and Body is `(if C1 U1 (if C2 U2 false))` with simple tests, the
   tests run first and the closure is made only if one passes.
@@ -513,7 +541,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
     their slots as for any named tail call. An argument that cannot raise or write, a variable, a
     constant, a sum, difference or product of floats, or a sum of fixnums left unchecked, waits until
     no other argument reads its register: a dot product's indices step in place after the sum that
-    reads them. The others keep their order, left to right.
+    reads them. The others keep their order, left to right. At each step the lowerer
+    takes the first argument allowed by that order whose destination no other pending
+    argument reads. If there is none, it takes the first pending argument and saves
+    its result until the moves at the end, unless it is already in place.
   - In a loop, an `if` in tail position whose test is `<`, `>`, `<=`, `>=`, `w<` or `w<=` of two fixnums
     or words in registers, past the `let`s of one variable to another that an inlined call makes, and
     whose else branch may go round again while its then branch cannot, is turned round: the test jumps to
@@ -587,7 +618,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
     otherwise exits: the value goes into a register, a slot, or nowhere, for its effect, and the code
     jumps past the loop. An exit that calls `shen.f-error`, which raises, stays a tail call. What the loop
     gives, a float, a fixnum or neither, is what its exits give.
-  - Registers keep nothing across a call of a function or into a handler, so if some way on from a
+  - A guest call jumps within the same native frame. The callee may overwrite every raw register
+    and its spill slot. The JIT relies on the producer to establish that none is needed on return.
+    The checker for handwritten register code rules out returning guest calls altogether.
+    The lowerer allows a boxed continuation ending in an exit. If some way on from a
     `call`, `call-sealed` or `call-value` reads or writes a register or goes back to a loop before it
     leaves the definition, by a return, a tail call or `simple-error`, as the calls that make an error's
     message do not, or the code has a `push-handler`, or computes nothing in a register, which would only
@@ -616,6 +650,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   as above: it jumps to X where P is false and falls through to Y where it is true. Y is neither copied
   nor jumped over. Where Y is a jump to a label, the `and` is tested as any other, its jumps going to
   that label.
+- When an `if` writes a slot or runs for effect, the first arm emitted normally ends with a jump
+  past the second. If the first arm always raises, the lowerer omits both that jump and its label.
+  In the reordered `and` case above it checks Y, the arm emitted first. An error in the second arm
+  still needs a jump over it when the first returns a value.
 - `(trap-error X H)`: push a handler, evaluate X (never in tail position), pop
   the handler and continue. At the handler label, `exception` loads the error,
   H is evaluated and applied to it. When H is a literal `(lambda E Body)`, the
@@ -929,8 +967,9 @@ that runs.
 
 ### Vector registers
 
-16 vector registers each hold 16 bytes, under the same rules as float and word registers: code using them calls
-nothing and has no handlers, the JIT saves them around calls to C, and the collector never sees them. They are the
+16 vector registers each hold 16 bytes, under the same rules as float and word registers.
+Handwritten code using them may tail call but cannot call and return or install handlers.
+The JIT saves them around calls to C, and the collector never sees them. They are the
 machine's float registers, which code using vectors shares between the two: the vectors used most take up to half of
 them, 13 on arm64 and 6 on x86-64, and the rest live in 16 bytes each of the native frame. Each operation means the
 same on both targets: SLJIT emits some of them, and byte equality, maximum, minimum, sum, difference, and-not and

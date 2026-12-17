@@ -84,6 +84,18 @@
 (opt-test.check "in-range" proved (opt.in-range [[<= 0 "a"] [<= "a" 10] [<= 0 "b"] [<= "b" 20]] [+ "a" "b"] 0 30))
 (opt-test.check "fixnum-safe" proved (opt.fixnum-safe [[>= "m" 10] [<= 0 "x"] [< "x" "m"]] "x" "m"))
 
+\\ Lowerer's unchecked-sum? and floor-allows?. Model fixnums as [-m,m).
+\\ A unit step below a fixnum fits. A larger loop step can need a later check.
+(let Bounds [[>= "m" 3] [<= [- "m"] "x"] [< "x" "limit"] [< "limit" "m"]]
+  (do (opt-test.check "unit step below an exact limit" proved
+        (opt.fixnum-safe Bounds [+ "x" 1] "m"))
+      (opt-test.check "a larger step may leave the fixnums" counterexample
+        (hd (opt.fixnum-safe Bounds [+ "x" 2] "m")))))
+(opt-test.check "subtracting within a known floor" proved
+  (opt.fixnum-safe [[>= "m" 2] [<= 0 "k"] [<= [+ [- "m"] "k"] "low"]
+                    [<= "low" "x"] [< "x" "m"]]
+                   [- "x" "k"] "m"))
+
 \\ 4. max-valid and min-valid (monotone positive/negative/empty ranges, unknown propagation, extreme fixnum boundaries).
 (opt-test.check "max-valid positive" 7 (opt.max-valid [[<= "i" [- "n" 8]]] (/. K [< [+ "i" K] "n"]) 0 64))
 (opt-test.check "max-valid negative" -3 (opt.max-valid [[>= "x" -3]] (/. K [<= K "x"]) -10 -1))

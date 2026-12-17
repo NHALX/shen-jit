@@ -145,6 +145,10 @@
 (memory-test.raises "a copy into it" "bytes: " (freeze (shen-jit.copy-bytes (value ro) 0 (value fixed) 0 1)))
 (memory-test.raises "a pointer field" "shen-jit.pointer!: " (freeze (shen-jit.pointer! (value ro) 0 [])))
 (memory-test.raises "and says so" (make-string "bytes: ~S is read only" (value ro)) (freeze (memory-test.store-u8 (value ro) 0 1)))
+(memory-test.raises "a primitive checks the index before write permission" "bytes: 16 is not a valid index"
+                    (freeze (memory-test.store-u8 (value ro) 16 256)))
+(memory-test.raises "a wide store checks write permission before the value" (make-string "bytes: ~S is read only" (value ro))
+                    (freeze (shen-jit.s32! (value ro) 0 2147483648)))
 (memory-test.check "copying out of it is fine" 88 (freeze (shen-jit.u8 (shen-jit.copy-bytes (shen-jit.bytes 4) 0 (value ro) 0 4) 0)))
 (memory-test.raises "a sized copy is too" "bytes: " (freeze (memory-test.store-u8 (shen-jit.pointer-sized (value ro) 8) 0 1)))
 (memory-test.raises "and a guarded one" "bytes: " (freeze (memory-test.store-u8 (shen-jit.pointer-guard (value ro) r) 0 1)))
@@ -201,6 +205,8 @@
 (memory-test.raises "and not one past it" "bytes: 9" (freeze (memory-test.limit-store (value doubled) 9 2)))
 (memory-test.check "read only reads" 0 (freeze (memory-test.limit-load (value ro) 8 2)))
 (memory-test.raises "and does not store" (make-string "bytes: ~S is read only" (value ro)) (freeze (memory-test.limit-store (value ro) 0 1)))
+(memory-test.raises "a raw store reports read-only memory even past the end" (make-string "bytes: ~S is read only" (value ro))
+                    (freeze (memory-test.limit-store (value ro) 16 1)))
 
 (memory.free (value doubled))
 (memory-test.raises "as a dead pointer does" "bytes: 0" (freeze (memory-test.float-double (value fixed) (value doubled) 0 8)))

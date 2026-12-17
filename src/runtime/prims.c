@@ -21,140 +21,159 @@
 #include <time.h>
 #include <unistd.h>
 
-/* The order matches enum Prim in ops.h. Images record a checksum of the
-   names, so an image cannot load into a build with a different table. */
+/* The loader and GC both use this arity. Index by the bytecode identity. */
 const Primitive primitive_table[] = {
-    {"+", 2, NULL},           {"-", 2, NULL},
-    {"*", 2, NULL},           {"/", 2, NULL},
-    {"<", 2, NULL},           {">", 2, NULL},
-    {"<=", 2, NULL},          {">=", 2, NULL},
-    {"=", 2, NULL},           {"number?", 1, NULL},
-    {"cons", 2, NULL},        {"hd", 1, NULL},
-    {"tl", 1, NULL},          {"cons?", 1, NULL},
-    {"cn", 2, NULL},          {"pos", 2, NULL},
-    {"tlstr", 1, NULL},       {"str", 1, NULL},
-    {"string?", 1, NULL},     {"n->string", 1, NULL},
-    {"string->n", 1, NULL},   {"intern", 1, NULL},
-    {"absvector", 1, NULL},   {"absvector?", 1, NULL},
-    {"<-address", 2, NULL},   {"address->", 3, NULL},
-    {"set", 2, NULL},         {"value", 1, NULL},
-    {"simple-error", 1, NULL}, {"error-to-string", 1, NULL},
-    {"eval-kl", 1, NULL},     {"get-time", 1, NULL},
-    {"open", 2, NULL},        {"close", 1, NULL},
-    {"read-byte", 1, NULL},   {"write-byte", 2, NULL},
-    {"char-stream?", 1, NULL}, {"read-unit-string", 1, NULL},
-    {"write-string", 2, NULL},
-    {"shen-jit.install", 1, NULL},
-    {"shen-jit.fixnum?", 1, NULL},
-    {"shen-jit.symbol?", 1, NULL},
-    {"shen-jit.hash", 2, NULL},
-    {"shen-jit.exit", 1, NULL},
-    {"shen-jit.symbol-kind", 1, NULL},
-    {"shen-jit.filled-vector", 2, NULL},
-    {"shen-jit.dict-find", 2, NULL},
-    {"shen-jit.dict-put", 3, NULL},
-    {"shen-jit.dict-remove", 2, NULL},
-    {"shen-jit.dict-entries", 1, NULL},
-    {"shen-jit.tagged?", 2, NULL},
-    {"shen-jit.sealed?", 1, NULL},
-    {"shen-jit.sealing", 1, NULL},
-    {"shen-jit.inline-body", 1, NULL},
-    {"shen-jit.vector?", 1, NULL},
-    {"shen-jit.absvector3", 3, NULL},
-    {"shen-jit.quiet?", 0, NULL},
-    {"shen-jit.mark-toplevel", 0, NULL},
-    {"shen-jit.trace-text", 1, NULL},
-    {"shen-jit.backtrace", 0, NULL},
-    {"shen-jit.read-file", 2, NULL},
-    {"shen-jit.integer?", 1, NULL},
-    {"shen-jit.append", 2, NULL},
-    {"shen-jit.arity?", 2, NULL},
-    {"shen-jit.inlined?", 2, NULL},
-    {"shen-jit.save-executable", 2, NULL},
-    {"shen-jit.bytes", 1, NULL},
-    {"shen-jit.bytes?", 1, NULL},
-    {"shen-jit.bytes-length", 1, NULL},
-    {"shen-jit.u8", 2, NULL},
-    {"shen-jit.u16", 2, NULL},
-    {"shen-jit.u32", 2, NULL},
-    {"shen-jit.u8!", 3, NULL},
-    {"shen-jit.u16!", 3, NULL},
-    {"shen-jit.u32!", 3, NULL},
-    {"shen-jit.s32", 2, NULL},
-    {"shen-jit.s64", 2, NULL},
-    {"shen-jit.f32", 2, NULL},
-    {"shen-jit.f64", 2, NULL},
-    {"shen-jit.s32!", 3, NULL},
-    {"shen-jit.s64!", 3, NULL},
-    {"shen-jit.f32!", 3, NULL},
-    {"shen-jit.f64!", 3, NULL},
-    {"shen-jit.string->bytes", 1, NULL},
-    {"shen-jit.bytes->string", 3, NULL},
-    {"shen-jit.copy-bytes", 5, NULL},
-    {"shen-jit.bit-and", 2, NULL},
-    {"shen-jit.bit-or", 2, NULL},
-    {"shen-jit.bit-xor", 2, NULL},
-    {"shen-jit.bit-not", 1, NULL},
-    {"shen-jit.shift-left", 2, NULL},
-    {"shen-jit.shift-right", 2, NULL},
-    {"shen-jit.rotate32", 2, NULL},
-    {"shen-jit.bswap32", 1, NULL},
-    {"shen-jit.popcount", 1, NULL},
-    {"shen-jit.clz", 1, NULL},
-    {"shen-jit.ctz", 1, NULL},
-    {"shen-jit.decimal", 2, NULL},
-    {"shen-jit.pvar", 1, NULL},
-    {"shen-jit.pvar?", 1, NULL},
-    {"shen-jit.pvar-offset", 1, NULL},
-    {"shen-jit.deref", 3, NULL},
-    {"shen-jit.same?", 2, NULL},
-    {"shen-jit.newpv", 2, NULL},
-    {"shen-jit.gc", 2, NULL},
-    {"shen-jit.foreign", 2, NULL},
-    {"shen-jit.pointer?", 1, NULL},
-    {"shen-jit.pointer-kind", 1, NULL},
-    {"shen-jit.pointer-address", 1, NULL},
-    {"shen-jit.bytes->pointer", 3, NULL},
-    {"shen-jit.pointer->string", 1, NULL},
-    {"shen-jit.pointer->bytes", 3, NULL},
-    {"shen-jit.errno", 0, NULL},
-    {"shen-jit.c-errno", 0, NULL},
-    {"shen-jit.pointer-kill", 1, NULL},
-    {"shen-jit.pointer-sized", 2, NULL},
-    {"shen-jit.pointer!", 3, NULL},
-    {"shen-jit.pointer-guard", 2, NULL},
-    {"shen-jit.pointer-owner", 1, NULL},
-    {"shen-jit.pointers-dead", 0, NULL},
-    {"shen-jit.pointer-read-only", 1, NULL},
-    {"shen-jit.collect", 0, NULL},
-    {"shen-jit.write-bytes", 4, NULL},
-    {"shen-jit.arity", 1, NULL},
-    {"shen-jit.set-arity", 2, NULL},
-    {"shen-jit.function", 1, NULL},
-    {"shen-jit.apply", 2, NULL},
-    {"shen-jit.isolate", 3, NULL},
-    {"shen-jit.float", 1, NULL},
-    {"shen-jit.sqrt", 1, NULL},
-    {"shen-jit.quotient", 2, NULL},
-    {"shen-jit.remainder", 2, NULL},
-    {"shen-jit.word-op", 3, NULL},
-    {"shen-jit.truncate", 1, NULL},
-    {"shen-jit.struct-ref", 3, NULL},
-    {"shen-jit.xxh64", 5, NULL},
-    {"shen-jit.save-closed", 3, NULL},
-    {"shen-jit.printer", 1, NULL},
-    {"shen-jit.reserve-pvars", 3, NULL},
-    {"shen-jit.gc-pvars", 3, NULL},
-    {"shen-jit.trim-heap", 0, NULL},
-    {"shen-jit.track", 2, NULL},
-    {"shen-jit.track-body", 1, NULL},
-    {"shen-jit.track-depth", 0, NULL},
-    {"shen-jit.track-exit", 3, NULL},
-    {"shen-jit.trace-through", 0, NULL},
-    {"shen-jit.trace-restore", 1, NULL},
+    [P_ADD] = {"+", 2},
+    [P_SUB] = {"-", 2},
+    [P_MUL] = {"*", 2},
+    [P_DIV] = {"/", 2},
+    [P_LT] = {"<", 2},
+    [P_GT] = {">", 2},
+    [P_LE] = {"<=", 2},
+    [P_GE] = {">=", 2},
+    [P_EQ] = {"=", 2},
+    [P_NUMBERP] = {"number?", 1},
+    [P_CONS] = {"cons", 2},
+    [P_HD] = {"hd", 1},
+    [P_TL] = {"tl", 1},
+    [P_CONSP] = {"cons?", 1},
+    [P_CN] = {"cn", 2},
+    [P_POS] = {"pos", 2},
+    [P_TLSTR] = {"tlstr", 1},
+    [P_STR] = {"str", 1},
+    [P_STRINGP] = {"string?", 1},
+    [P_N_STRING] = {"n->string", 1},
+    [P_STRING_N] = {"string->n", 1},
+    [P_INTERN] = {"intern", 1},
+    [P_ABSVECTOR] = {"absvector", 1},
+    [P_ABSVECTORP] = {"absvector?", 1},
+    [P_GET_ADDRESS] = {"<-address", 2},
+    [P_SET_ADDRESS] = {"address->", 3},
+    [P_SET] = {"set", 2},
+    [P_VALUE] = {"value", 1},
+    [P_SIMPLE_ERROR] = {"simple-error", 1},
+    [P_ERROR_TO_STRING] = {"error-to-string", 1},
+    [P_EVAL_KL] = {"eval-kl", 1},
+    [P_GET_TIME] = {"get-time", 1},
+    [P_OPEN] = {"open", 2},
+    [P_CLOSE] = {"close", 1},
+    [P_READ_BYTE] = {"read-byte", 1},
+    [P_WRITE_BYTE] = {"write-byte", 2},
+    [P_CHAR_STREAMP] = {"char-stream?", 1},
+    [P_READ_UNIT_STRING] = {"read-unit-string", 1},
+    [P_WRITE_STRING] = {"write-string", 2},
+    [P_INSTALL] = {"shen-jit.install", 1},
+    [P_FIXNUMP] = {"shen-jit.fixnum?", 1},
+    [P_SYMBOLP] = {"shen-jit.symbol?", 1},
+    [P_HASH] = {"shen-jit.hash", 2},
+    [P_EXIT] = {"shen-jit.exit", 1},
+    [P_SYMBOL_KIND] = {"shen-jit.symbol-kind", 1},
+    [P_FILLED_VECTOR] = {"shen-jit.filled-vector", 2},
+    [P_DICT_FIND] = {"shen-jit.dict-find", 2},
+    [P_DICT_PUT] = {"shen-jit.dict-put", 3},
+    [P_DICT_REMOVE] = {"shen-jit.dict-remove", 2},
+    [P_DICT_ENTRIES] = {"shen-jit.dict-entries", 1},
+    [P_TAGGEDP] = {"shen-jit.tagged?", 2},
+    [P_SEALEDP] = {"shen-jit.sealed?", 1},
+    [P_SEALING] = {"shen-jit.sealing", 1},
+    [P_INLINE_BODY] = {"shen-jit.inline-body", 1},
+    [P_VECTORP] = {"shen-jit.vector?", 1},
+    [P_ABSVECTOR3] = {"shen-jit.absvector3", 3},
+    [P_QUIETP] = {"shen-jit.quiet?", 0},
+    [P_MARK_TOPLEVEL] = {"shen-jit.mark-toplevel", 0},
+    [P_TRACE_TEXT] = {"shen-jit.trace-text", 1},
+    [P_BACKTRACE] = {"shen-jit.backtrace", 0},
+    [P_READ_FILE] = {"shen-jit.read-file", 2},
+    [P_INTEGERP] = {"shen-jit.integer?", 1},
+    [P_APPEND] = {"shen-jit.append", 2},
+    [P_ARITYP] = {"shen-jit.arity?", 2},
+    [P_INLINEDP] = {"shen-jit.inlined?", 2},
+    [P_SAVE_EXECUTABLE] = {"shen-jit.save-executable", 2},
+    [P_BYTES] = {"shen-jit.bytes", 1},
+    [P_BYTESP] = {"shen-jit.bytes?", 1},
+    [P_BYTES_LENGTH] = {"shen-jit.bytes-length", 1},
+    [P_U8] = {"shen-jit.u8", 2},
+    [P_U16] = {"shen-jit.u16", 2},
+    [P_U32] = {"shen-jit.u32", 2},
+    [P_SET_U8] = {"shen-jit.u8!", 3},
+    [P_SET_U16] = {"shen-jit.u16!", 3},
+    [P_SET_U32] = {"shen-jit.u32!", 3},
+    [P_S32] = {"shen-jit.s32", 2},
+    [P_S64] = {"shen-jit.s64", 2},
+    [P_F32] = {"shen-jit.f32", 2},
+    [P_F64] = {"shen-jit.f64", 2},
+    [P_SET_S32] = {"shen-jit.s32!", 3},
+    [P_SET_S64] = {"shen-jit.s64!", 3},
+    [P_SET_F32] = {"shen-jit.f32!", 3},
+    [P_SET_F64] = {"shen-jit.f64!", 3},
+    [P_STRING_BYTES] = {"shen-jit.string->bytes", 1},
+    [P_BYTES_STRING] = {"shen-jit.bytes->string", 3},
+    [P_COPY_BYTES] = {"shen-jit.copy-bytes", 5},
+    [P_BIT_AND] = {"shen-jit.bit-and", 2},
+    [P_BIT_OR] = {"shen-jit.bit-or", 2},
+    [P_BIT_XOR] = {"shen-jit.bit-xor", 2},
+    [P_BIT_NOT] = {"shen-jit.bit-not", 1},
+    [P_SHIFT_LEFT] = {"shen-jit.shift-left", 2},
+    [P_SHIFT_RIGHT] = {"shen-jit.shift-right", 2},
+    [P_ROTATE32] = {"shen-jit.rotate32", 2},
+    [P_BSWAP32] = {"shen-jit.bswap32", 1},
+    [P_POPCOUNT] = {"shen-jit.popcount", 1},
+    [P_CLZ] = {"shen-jit.clz", 1},
+    [P_CTZ] = {"shen-jit.ctz", 1},
+    [P_DECIMAL] = {"shen-jit.decimal", 2},
+    [P_PVAR] = {"shen-jit.pvar", 1},
+    [P_PVARP] = {"shen-jit.pvar?", 1},
+    [P_PVAR_OFFSET] = {"shen-jit.pvar-offset", 1},
+    [P_DEREF] = {"shen-jit.deref", 3},
+    [P_SAMEP] = {"shen-jit.same?", 2},
+    [P_NEWPV] = {"shen-jit.newpv", 2},
+    [P_GC] = {"shen-jit.gc", 2},
+    [P_FOREIGN] = {"shen-jit.foreign", 2},
+    [P_POINTERP] = {"shen-jit.pointer?", 1},
+    [P_POINTER_KIND] = {"shen-jit.pointer-kind", 1},
+    [P_POINTER_ADDRESS] = {"shen-jit.pointer-address", 1},
+    [P_BYTES_POINTER] = {"shen-jit.bytes->pointer", 3},
+    [P_POINTER_STRING] = {"shen-jit.pointer->string", 1},
+    [P_POINTER_BYTES] = {"shen-jit.pointer->bytes", 3},
+    [P_ERRNO] = {"shen-jit.errno", 0},
+    [P_C_ERRNO] = {"shen-jit.c-errno", 0},
+    [P_POINTER_KILL] = {"shen-jit.pointer-kill", 1},
+    [P_POINTER_SIZED] = {"shen-jit.pointer-sized", 2},
+    [P_SET_POINTER] = {"shen-jit.pointer!", 3},
+    [P_POINTER_GUARD] = {"shen-jit.pointer-guard", 2},
+    [P_POINTER_OWNER] = {"shen-jit.pointer-owner", 1},
+    [P_POINTERS_DEAD] = {"shen-jit.pointers-dead", 0},
+    [P_POINTER_READ_ONLY] = {"shen-jit.pointer-read-only", 1},
+    [P_COLLECT] = {"shen-jit.collect", 0},
+    [P_WRITE_BYTES] = {"shen-jit.write-bytes", 4},
+    [P_ARITY] = {"shen-jit.arity", 1},
+    [P_SET_ARITY] = {"shen-jit.set-arity", 2},
+    [P_FUNCTION] = {"shen-jit.function", 1},
+    [P_APPLY] = {"shen-jit.apply", 2},
+    [P_ISOLATE] = {"shen-jit.isolate", 3},
+    [P_FLOAT] = {"shen-jit.float", 1},
+    [P_SQRT] = {"shen-jit.sqrt", 1},
+    [P_QUOTIENT] = {"shen-jit.quotient", 2},
+    [P_REMAINDER] = {"shen-jit.remainder", 2},
+    [P_WORD_OP] = {"shen-jit.word-op", 3},
+    [P_TRUNCATE] = {"shen-jit.truncate", 1},
+    [P_STRUCT_REF] = {"shen-jit.struct-ref", 3},
+    [P_XXH64] = {"shen-jit.xxh64", 5},
+    [P_SAVE_CLOSED] = {"shen-jit.save-closed", 3},
+    [P_PRINTER] = {"shen-jit.printer", 1},
+    [P_RESERVE_PVARS] = {"shen-jit.reserve-pvars", 3},
+    [P_GC_PVARS] = {"shen-jit.gc-pvars", 3},
+    [P_TRIM_HEAP] = {"shen-jit.trim-heap", 0},
+    [P_TRACK] = {"shen-jit.track", 2},
+    [P_TRACK_BODY] = {"shen-jit.track-body", 1},
+    [P_TRACK_DEPTH] = {"shen-jit.track-depth", 0},
+    [P_TRACK_EXIT] = {"shen-jit.track-exit", 3},
+    [P_TRACE_THROUGH] = {"shen-jit.trace-through", 0},
+    [P_TRACE_RESTORE] = {"shen-jit.trace-restore", 1},
+    [PRIM_RAISE_COND] = {"raise-cond", 0},
+    [PRIM_FIELD] = {"shen-jit.field", 2},
 };
-
-const size_t primitive_count = sizeof primitive_table / sizeof primitive_table[0];
+_Static_assert(sizeof primitive_table / sizeof primitive_table[0] == P_COUNT, "incomplete primitive table");
 
 /* Raising from C costs one small allocation. The message is a string
    literal, whose string is made once and cached by address; an offending
@@ -211,7 +230,7 @@ static void capture_trace(VM *vm)
     size_t n = jit_backtrace(vm, NULL, 0, &evaluated, NULL);
     /* Only the launcher needs an evaluation boundary to distinguish running
        code from errors raised while reading or checking the input. */
-    if ((!evaluated && !vm->saved_entry && vm->program->owner == vm) || n == 0)
+    if ((!evaluated && !vm->saved_entry && vm_owns_program(vm)) || n == 0)
         return; /* not from running code, or raised where it was written */
     size_t k = n < TRACE_FRAMES ? n : TRACE_FRAMES;
     V t = make_vector(vm, 1 + k, V_NIL);
@@ -309,12 +328,12 @@ static bool distinct_atoms(V a, V b)
 
 /* Where fixnum i lies against float d, exactly: a double cannot hold every
    fixnum from 2^53 up, so converting i would round it. -1, 0 or 1, as i is
-   below, equal to or above d, and 2 if d is NaN. The truncated part of a d in
+   below, equal to or above d, and NaN for NaN. The truncated part of a d in
    range is exact, and what it drops, if anything, says which way a tie goes. */
-static int compare_fix_float(int64_t i, double d)
+static double compare_fix_float(int64_t i, double d)
 {
     if (d != d)
-        return 2;
+        return NAN;
     if (d >= 0x1p63)
         return -1;
     if (d < -0x1p63)
@@ -511,11 +530,9 @@ static V comparison(VM *vm, unsigned prim, V a, V b)
     if (is_fix(a) && is_fix(b)) {
         x = (double)((fixval(a) > fixval(b)) - (fixval(a) < fixval(b)));
     } else if (is_fix(a)) {
-        int order = compare_fix_float(fixval(a), float_value(b));
-        x = order == 2 ? NAN : order;
+        x = compare_fix_float(fixval(a), float_value(b));
     } else if (is_fix(b)) {
-        int order = compare_fix_float(fixval(b), float_value(a));
-        x = order == 2 ? NAN : -order;
+        x = -compare_fix_float(fixval(b), float_value(a));
     } else {
         x = float_value(a);
         y = float_value(b);
@@ -620,7 +637,7 @@ uint64_t sj_hash(V v)
 
 /* shen-jit.symbol-kind: 0 for what the kernel's symbol? rejects, 1 for a
    symbol, 2 for a variable, computed when the symbol was made (objects.c). */
-static V symbol_kind(V v) { return fix(is_symbol(v) ? (int64_t)((ptr(v)[SYM_CELL] >> 56) & 3) : 0); }
+static V symbol_kind(V v) { return fix(is_symbol(v) ? (int64_t)((symbol_bits(v) >> KIND_SHIFT) & 3) : 0); }
 
 /* The kernel's portable hash returns 1 to Bound - 1, never 0. */
 static V hash(VM *vm, V v, V bound)
@@ -712,15 +729,14 @@ static void format_float(double d, char *out, size_t cap)
     }
     char *e = strchr(buf, 'e');
     if (e) {
-        char mantissa[48], *digits = e + 1;
+        char *digits = e + 1;
         bool negative = *digits == '-';
         if (*digits == '+' || *digits == '-')
             digits++;
         while (digits[0] == '0' && digits[1])
             digits++;
         *e = 0;
-        snprintf(mantissa, sizeof mantissa, "%s", buf);
-        snprintf(out, cap, "%se%s%s", mantissa, negative ? "-" : "", digits);
+        snprintf(out, cap, "%se%s%s", buf, negative ? "-" : "", digits);
     } else {
         snprintf(out, cap, strchr(buf, '.') ? "%s" : "%s.0", buf);
     }
@@ -765,6 +781,35 @@ static void put_int(Show *s, int64_t n)
 {
     char digits[24], *p = format_int(n, digits + sizeof digits);
     put(s, p, (size_t)(digits + sizeof digits - p));
+}
+
+/* Shared spellings for str and error messages. The caller handles
+   strings, symbols, integers and the forms that differ between them. */
+static const char *atom_text(V v, char *buf, size_t size)
+{
+    if (is_boolean(v))
+        return v == V_TRUE ? "true" : "false";
+    if (is_pvar(v)) {
+        buf[size - 1] = 0;
+        char *p = format_int((int64_t)pvar_offset(v), buf + size - 1) - 3;
+        memcpy(p, "Var", 3);
+        return p;
+    }
+    if (is_float(v))
+        format_float(float_value(v), buf, size);
+    else if (is_type(v, T_POINTER))
+        pointer_text(v, buf, size);
+    else if (is_proc(v))
+        return "#<procedure>";
+    else if (is_type(v, T_STREAM))
+        return "#<stream>";
+    else if (is_type(v, T_BYTES))
+        return "#<bytes>";
+    else if (is_type(v, T_EXCEPTION))
+        return "#<exception>";
+    else
+        return "#<value>";
+    return buf;
 }
 
 static void show(VM *vm, Show *s, V v)
@@ -814,22 +859,9 @@ static void show(VM *vm, Show *s, V v)
         put(s, string_bytes(ptr(v)[SYM_NAME]), string_length(ptr(v)[SYM_NAME]));
     } else if (is_fix(v)) {
         put_int(s, fixval(v));
-    } else if (is_float(v)) {
-        char small[48];
-        format_float(float_value(v), small, sizeof small);
-        put_text(s, small);
-    } else if (is_pvar(v)) {
-        put_text(s, "Var");
-        put_int(s, (int64_t)pvar_offset(v));
-    } else if (is_type(v, T_POINTER)) {
-        char small[80];
-        pointer_text(v, small, sizeof small);
-        put_text(s, small);
     } else {
-        put_text(s, v == V_TRUE ? "true" : v == V_FALSE ? "false" : v == V_NIL ? "[]"
-                    : is_proc(v) ? "#<procedure>" : is_type(v, T_STREAM) ? "#<stream>"
-                    : is_type(v, T_BYTES) ? "#<bytes>"
-                    : is_type(v, T_EXCEPTION) ? "#<exception>" : "#<value>");
+        char small[80];
+        put_text(s, v == V_NIL ? "[]" : atom_text(v, small, sizeof small));
     }
 }
 
@@ -847,24 +879,20 @@ V exception_message(VM *vm, V e)
         s.len += 3;
     }
     const char *bytes = string_bytes(m);
-    size_t len = string_length(m), at = 0, n;
+    size_t len = string_length(m);
     if (len > 180)
-        len = 180; /* messages are literals in the runtime, much shorter */
-    while (at + 1 < len && !(bytes[at] == '~' && bytes[at + 1] == 'S'))
+        len = 180; /* leave room for the value, even for a dynamic message */
+    size_t at = 0;
+    while (at < len && !(at + 1 < len && bytes[at] == '~' && bytes[at + 1] == 'S'))
         at++;
-    bool found = at + 1 < len;
     char text[256];
-    if (found) {
-        memcpy(text, bytes, at);
-        n = at;
-    } else { /* the value follows the message */
-        memcpy(text, bytes, len);
-        text[len] = ' ';
-        n = at = len + 1;
-    }
+    memcpy(text, bytes, at);
+    size_t n = at;
+    if (at == len)
+        text[n++] = ' '; /* no placeholder: append the value */
     memcpy(text + n, s.text, s.len);
     n += s.len;
-    if (found) {
+    if (at < len) {
         memcpy(text + n, bytes + at + 2, len - at - 2);
         n += len - at - 2;
     }
@@ -883,20 +911,15 @@ V exception_message(VM *vm, V e)
 static V to_string(VM *vm, V v)
 {
     char small[80];
-    const char *text = small;
-    size_t len;
     if (is_fix(v)) {
         char *p = format_int(fixval(v), small + sizeof small);
         return made(vm, make_string(vm, p, (size_t)(small + sizeof small - p)));
-    } else if (v == V_TRUE || v == V_FALSE)
-        text = v == V_TRUE ? "true" : "false";
-    else if (v == V_NIL)
-        text = "()";
-    else if (is_pvar(v))
-        snprintf(small, sizeof small, "Var%llu", (unsigned long long)pvar_offset(v));
-    else if (is_symbol(v)) /* strings are immutable, so the name itself */
+    }
+    if (is_boolean(v))
+        return made(vm, v == V_TRUE ? make_string(vm, "true", 4) : make_string(vm, "false", 5));
+    if (is_symbol(v)) /* strings are immutable, so the name itself */
         return ptr(v)[SYM_NAME];
-    else if (is_type(v, T_STRING)) {
+    if (is_type(v, T_STRING)) {
         size_t n = string_length(v);
         V s = alloc_string(vm, n + 2);
         if (s != V_CLEARED) {
@@ -905,26 +928,10 @@ static V to_string(VM *vm, V v)
             string_bytes(s)[n + 1] = '"';
         }
         return made(vm, s);
-    } else if (is_float(v))
-        format_float(float_value(v), small, sizeof small);
-    else if (is_pair(v))
-        text = "#<pair>";
-    else if (is_proc(v))
-        text = "#<procedure>";
-    else if (is_type(v, T_VECTOR))
-        text = "#<absvector>";
-    else if (is_type(v, T_STREAM))
-        text = "#<stream>";
-    else if (is_type(v, T_BYTES))
-        text = "#<bytes>";
-    else if (is_type(v, T_EXCEPTION))
-        text = "#<exception>";
-    else if (is_type(v, T_POINTER))
-        pointer_text(v, small, sizeof small);
-    else
-        text = "#<value>";
-    len = strlen(text);
-    return made(vm, make_string(vm, text, len));
+    }
+    const char *text = v == V_NIL ? "()" : is_pair(v) ? "#<pair>"
+                       : is_type(v, T_VECTOR) ? "#<absvector>" : atom_text(v, small, sizeof small);
+    return made(vm, make_string(vm, text, strlen(text)));
 }
 
 /* Streams (docs/semantics.md, section 12). */
@@ -970,6 +977,15 @@ static FILE *open_path(VM *vm, const char *mode)
     return f;
 }
 
+/* A name's closure code, if any. Its argument count can differ from
+   the public arity recorded for the symbol. Keep this lookup inline in
+   the arity and inlining guards. */
+static inline __attribute__((always_inline)) V *named_code(VM *vm, V name)
+{
+    V f = is_symbol(name) ? *cell_function(vm, symbol_cell(name)) : V_NIL;
+    return is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE ? ptr(ptr(f)[CLO_CODE]) : NULL;
+}
+
 /* (shen-jit.save-executable Path Entry) writes a binary at Path, relative to
    *home-directory* as open is: the runtime of this one and an image of the
    heap. Entry is a function of no arguments to run instead of the launcher, or
@@ -982,7 +998,7 @@ static V save_executable(VM *vm, bool closed)
 #if SJ_RUNNER
     return sj_raise(vm, "save-executable: only the builder can save");
 #else
-    if (!vm_is_builder(vm))
+    if (!vm_owns_program(vm))
         return sj_raise(vm, "save-executable: only the builder can save");
     if (isolates_running(vm->program))
         return sj_raise(vm, "save-executable: other isolates are running");
@@ -992,9 +1008,8 @@ static V save_executable(VM *vm, bool closed)
     if (closed && (entry == V_NIL || !is_pair(vm->args[2]) || !is_pair(ptr(vm->args[2])[1])))
         return sj_raise(vm, "save-closed: it takes an entry point, and the functions to keep and to dispatch to");
     if (entry != V_NIL) {
-        V f = is_symbol(entry) ? *cell_function(vm, symbol_cell(entry)) : V_NIL;
-        if (!is_proc(f) || hdr_type(ptr(f)[0]) != T_CLOSURE ||
-            (ptr(ptr(f)[CLO_CODE])[CODE_ARITY] & UINT32_MAX) != 0)
+        V *code = named_code(vm, entry);
+        if (!code || (code[CODE_ARITY] & UINT32_MAX) != 0)
             return sj_raise_value(vm, "~S is not a function of no arguments", entry);
     }
     if (!vm->self)
@@ -1003,10 +1018,10 @@ static V save_executable(VM *vm, bool closed)
     char *name = home_path(vm), *temporary = name ? malloc(strlen(name) + 5) : NULL;
     if (temporary)
         sprintf(temporary, "%s.tmp", name);
-    /* Symbols never move, and these have values, so nothing drops them. */
-    V *home = global_slot_new(vm, intern_cstr(vm, "*home-directory*"));
-    V *hush = global_slot_new(vm, intern_cstr(vm, "*hush*"));
-    V *argv = global_slot_new(vm, intern_cstr(vm, "*argv*"));
+    /* Global slots stay put across collections. */
+    V *home = reserve_global_slot(vm, "*home-directory*");
+    V *hush = reserve_global_slot(vm, "*hush*");
+    V *argv = reserve_global_slot(vm, "*argv*");
     V empty = make_string(vm, "", 0);
     if (!temporary || !home || !hush || !argv || empty == V_CLEARED ||
         !image_copy_runtime(vm->self, temporary, mode)) {
@@ -1014,16 +1029,17 @@ static V save_executable(VM *vm, bool closed)
         free(temporary);
         return sj_raise_value(vm, "save-executable: cannot write ~S", vm->args[0]);
     }
-    *home = empty; /* where it was built means nothing where it runs */
-    /* Nothing else keeps this symbol alive, so its value is set before anything can
-       collect, which would drop it. */
-    V *entry_slot = global_slot_new(vm, intern_cstr(vm, "shen-jit.*entry*"));
+    vm_root(vm, &empty);
+    V *entry_slot = reserve_global_slot(vm, "shen-jit.*entry*");
+    vm_unroot(vm, 1);
     if (!entry_slot) {
         sj_remove(temporary);
         free(name);
         free(temporary);
         return sj_raise(vm, "out of memory");
     }
+    /* Only now may the launch state change. No error below returns to Shen. */
+    *home = empty; /* where it was built means nothing where it runs */
     *entry_slot = vm->args[1];
     V *base = vm->stack + vm->launch_base; /* as the launcher's caller keeps them */
     *hush = base[0];
@@ -1376,6 +1392,21 @@ static V get_time(VM *vm)
     return sj_raise_value(vm, "get-time: ~S is not run or unix", vm->args[0]);
 }
 
+/* Interning the name can move the value. Publish it before any further
+   allocation, since a new symbol with no value can itself be collected. */
+bool sj_set_host_global(VM *vm, const char *name, V value)
+{
+    if (value == V_CLEARED)
+        return false;
+    vm_root(vm, &value);
+    V *slot = reserve_global_slot(vm, name);
+    vm_unroot(vm, 1);
+    if (!slot)
+        return false;
+    *slot = value;
+    return true;
+}
+
 /* The standard streams and the host globals the runtime owns. */
 bool sj_init_host(VM *vm)
 {
@@ -1386,53 +1417,26 @@ bool sj_init_host(VM *vm)
                {"*stoutput*", STREAM_STDOUT | STREAM_OUTPUT | STREAM_OPEN},
                {"*sterror*", STREAM_STDERR | STREAM_OUTPUT | STREAM_OPEN}};
     FILE *files[] = {stdin, stdout, stderr};
-    for (size_t i = 0; i < 3; i++) {
-        V s = make_stream(vm, std[i].flags, files[i]);
-        if (s == V_CLEARED)
+    for (size_t i = 0; i < 3; i++)
+        if (!sj_set_host_global(vm, std[i].global, make_stream(vm, std[i].flags, files[i])))
             return false;
-        vm_root(vm, &s); /* interning may collect */
-        V g = intern_cstr(vm, std[i].global);
-        vm_unroot(vm, 1);
-        V *slot = g == V_CLEARED ? NULL : global_slot_new(vm, g);
-        if (!slot)
-            return false;
-        *slot = s;
-    }
-    V home = intern_cstr(vm, "*home-directory*");
-    if (home == V_CLEARED)
+    V *home = find_global_slot(vm, "*home-directory*");
+    if ((!home || *home == V_CLEARED) &&
+        !sj_set_host_global(vm, "*home-directory*", make_string(vm, "", 0)))
         return false;
-    if (global_value(vm, home) == V_CLEARED) {
-        V empty = make_string(vm, "", 0);
-        if (empty == V_CLEARED)
-            return false;
-        /* The symbol, with no value yet, may have gone in that allocation, and interning it
-           again may collect. */
-        vm_root(vm, &empty);
-        home = intern_cstr(vm, "*home-directory*");
-        vm_unroot(vm, 1);
-        V *slot = home == V_CLEARED ? NULL : global_slot_new(vm, home);
-        if (!slot)
-            return false;
-        *slot = empty;
-    }
-    V iso = intern_cstr(vm, "shen-jit.*isolate*");
-    V *iso_slot = iso == V_CLEARED ? NULL : global_slot_new(vm, iso);
-    if (!iso_slot)
-        return false;
-    *iso_slot = vm_is_builder(vm) ? V_FALSE : V_TRUE;
-    return true;
+    return sj_set_host_global(vm, "shen-jit.*isolate*", boolean(!vm_owns_program(vm)));
 }
 
-/* (shen-jit.trace-through) gives the handlers that let a backtrace through, and if an error
-   raised here would record one, lets the next handler pushed pass it too: shen-jit.finally's,
-   which raises the error again once it has cleaned up, so that the trace is where the error
-   was raised. (shen-jit.trace-restore N) puts back what trace-through gave, never more. */
-static V trace_through(VM *vm)
+/* A handler that only cleans up and propagates an error can record the
+   original trace if its caller could. Outer counts the handlers outside
+   that boundary. Finally and apply enter before the push, tracking after.
+   A user trap further inside still suppresses capture. */
+static size_t trace_through(VM *vm, size_t outer)
 {
     size_t base = vm->trace_base;
-    if (!trace_caught(vm, vm->nhandlers))
-        vm->trace_base = vm->nhandlers + 1;
-    return fix((int64_t)base);
+    if (!trace_caught(vm, outer))
+        vm->trace_base = outer + 1;
+    return base;
 }
 
 static V trace_restore(VM *vm, V n)
@@ -1463,9 +1467,8 @@ static V apply_function(VM *vm, V f, V list)
         return sj_raise_value(vm, "shen-jit.apply: ~S is not a list", vm->args[1]);
     /* The C boundary always propagates the error. Unlike a foreign callback
        or trap-error it must not hide the callee from a saved program. */
-    size_t base = vm->trace_base;
-    if (!trace_caught(vm, vm->nhandlers))
-        vm->trace_base = vm->nhandlers + 1;
+    size_t base = trace_through(vm, vm->nhandlers);
+    vm->nargs_active = 0;
     V result = jit_call_nested(vm, proc, n, args);
     vm->trace_base = base;
     return result;
@@ -1515,42 +1518,37 @@ static __attribute__((noinline)) V backtrace(VM *vm)
    target. */
 static V bytes_access(VM *vm, unsigned prim)
 {
+    size_t width;
+    switch (prim) {
+    case P_U8: case P_SET_U8: width = 1; break;
+    case P_U16: case P_SET_U16: width = 2; break;
+    case P_U32: case P_S32: case P_F32: case P_SET_U32: case P_SET_S32: case P_SET_F32: width = 4; break;
+    default: width = 8; break; /* s64 and f64 */
+    }
     V b = vm->args[0], i = vm->args[1], x = vm->args[2];
-    size_t width = (size_t)1 << ((prim - P_U8) % 3), length;
+    size_t length;
     char *base;
     if (!memory_of(b, &base, &length))
         return sj_raise_value(vm, "bytes: ~S is not a byte buffer", b);
-    if (!is_fix(i) || fixval(i) < 0 || (uint64_t)fixval(i) + width > length)
+    if (!byte_index(i, width, length))
         return sj_raise_value(vm, "bytes: ~S is not a valid index", i);
-    uint64_t n = 0;
-    if (prim <= P_U32) {
-        memcpy(&n, base + fixval(i), width);
+    /* Only a store takes a third argument. */
+    if (primitive_table[prim].arity == 3 && is_read_only(b))
+        return sj_raise_value(vm, "bytes: ~S is read only", b);
+    char *at = base + fixval(i);
+    switch (prim) {
+    case P_U8: case P_U16: case P_U32: {
+        uint64_t n = 0;
+        memcpy(&n, at, width);
         return fix((int64_t)n);
     }
-    if (is_read_only(b))
-        return sj_raise_value(vm, "bytes: ~S is read only", b);
-    if (!is_fix(x) || fixval(x) < 0 || (uint64_t)fixval(x) >> (8 * width))
-        return sj_raise_value(vm, "bytes: ~S does not fit", x);
-    n = (uint64_t)fixval(x);
-    memcpy(base + fixval(i), &n, width);
-    return b;
-}
-
-/* The widths C structs have beyond those above: signed integers and floating point. */
-static V wide_access(VM *vm, unsigned prim)
-{
-    V b = vm->args[0], i = vm->args[1], x = vm->args[2];
-    bool narrow = prim == P_S32 || prim == P_F32 || prim == P_SET_S32 || prim == P_SET_F32;
-    size_t width = narrow ? 4 : 8, length;
-    char *base;
-    if (!memory_of(b, &base, &length))
-        return sj_raise_value(vm, "bytes: ~S is not a byte buffer", b);
-    if (!is_fix(i) || fixval(i) < 0 || (uint64_t)fixval(i) + width > length)
-        return sj_raise_value(vm, "bytes: ~S is not a valid index", i);
-    char *at = base + fixval(i);
-    if (prim >= P_SET_S32 && is_read_only(b))
-        return sj_raise_value(vm, "bytes: ~S is read only", b);
-    switch (prim) {
+    case P_SET_U8: case P_SET_U16: case P_SET_U32: {
+        if (!is_fix(x) || fixval(x) < 0 || (uint64_t)fixval(x) >> (8 * width))
+            return sj_raise_value(vm, "bytes: ~S does not fit", x);
+        uint64_t n = (uint64_t)fixval(x);
+        memcpy(at, &n, width);
+        return b;
+    }
     case P_S32: {
         int32_t n;
         memcpy(&n, at, sizeof n);
@@ -1650,8 +1648,7 @@ static V bytes_primitive(VM *vm, unsigned prim)
     case P_BYTES:
         if (!is_fix(a) || fixval(a) < 0 || fixval(a) >> 48)
             return sj_raise_value(vm, "shen-jit.bytes: ~S is not a valid length", a);
-        v = make_bytes(vm, NULL, (size_t)fixval(a));
-        return made(vm, v);
+        return made(vm, make_bytes(vm, NULL, (size_t)fixval(a)));
     case P_BYTES_LENGTH:
         return memory_of(a, &base, &length) ? fix((int64_t)length)
                                             : sj_raise_value(vm, "bytes: ~S is not a byte buffer", a);
@@ -1868,21 +1865,18 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
     V a = vm->args[0], b = vm->args[1];
     switch (index) {
     case P_TRACK:
-        if (!vm_is_builder(vm) || !is_symbol(a))
+        if (!vm_owns_program(vm) || !is_symbol(a))
             return sj_raise(vm, "tracking requires a function name in the builder");
         return jit_track(vm, a, b);
     case P_TRACK_DEPTH:
         return fix(vm->trace_base);
     case P_TRACK_BODY: {
-        if (!vm_is_builder(vm) || !is_symbol(a) || !vm->nhandlers ||
+        if (!vm_owns_program(vm) || !is_symbol(a) || !vm->nhandlers ||
             (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) != (size_t)(vm->fp - vm->stack))
             return sj_raise(vm, "missing tracking target");
         V body = jit_track(vm, a, V_CLEARED);
-        /* Only a tracing wrapper does this work. If its caller would
-           capture the error, include our cleanup in the transparent
-           handlers. Inner user traps still suppress capture. */
-        if (body != V_CLEARED && !trace_caught(vm, vm->nhandlers - 1))
-            vm->trace_base = vm->nhandlers;
+        if (body != V_CLEARED)
+            trace_through(vm, vm->nhandlers - 1);
         return body;
     }
     case P_TRACK_EXIT: {
@@ -1903,7 +1897,18 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
 }
 #endif
 
-V sj_primitive(VM *vm, size_t index)
+/* A vector's tag names its printer by declared Shen arity. A closed
+   program must keep exactly the printers the runtime can select. */
+V sj_printer(VM *vm, V tag)
+{
+    if (!is_symbol(tag))
+        return V_NIL;
+    size_t cell = symbol_cell(tag);
+    V proc = *cell_function(vm, cell);
+    return is_proc(proc) && *cell_arity(vm, cell) == fix(1) ? proc : V_NIL;
+}
+
+static V run_primitive(VM *vm, size_t index)
 {
     V a = vm->args[0], b = vm->args[1];
     switch (index) {
@@ -1913,10 +1918,7 @@ V sj_primitive(VM *vm, size_t index)
         return comparison(vm, (unsigned)index, a, b);
     case P_EQ: return boolean(sj_equal(a, b));
     case P_NUMBERP: return boolean(is_number(a));
-    case P_CONS: {
-        V pair = make_pair(vm, a, b);
-        return pair == V_CLEARED ? sj_raise(vm, "out of memory") : pair;
-    }
+    case P_CONS: return made(vm, make_pair(vm, a, b));
     case P_HD: return is_pair(a) ? ptr(a)[0] : sj_raise_value(vm, "hd: ~S is not a pair", a);
     case P_TL: return is_pair(a) ? ptr(a)[1] : sj_raise_value(vm, "tl: ~S is not a pair", a);
     case P_CONSP: return boolean(is_pair(a));
@@ -1930,11 +1932,13 @@ V sj_primitive(VM *vm, size_t index)
             return made(vm, v);
         }
     case P_ABSVECTORP: return boolean(is_type(a, T_VECTOR));
-    case P_GET_ADDRESS:
-        if (vector_index(a, b))
-            return ptr(a)[1 + fixval(b)];
-        return is_type(a, T_VECTOR) ? sj_raise_value(vm, "<-address: ~S is not a valid index", b)
-                                    : sj_raise_value(vm, "<-address: ~S is not an absvector", a);
+    case P_GET_ADDRESS: case PRIM_FIELD: case P_STRUCT_REF:
+        if (!vector_index(a, b))
+            return is_type(a, T_VECTOR) ? sj_raise_value(vm, "<-address: ~S is not a valid index", b)
+                                        : sj_raise_value(vm, "<-address: ~S is not an absvector", a);
+        if (index == P_STRUCT_REF && (!is_fix(vm->args[2]) || (int64_t)hdr_size(ptr(a)[0]) < fixval(vm->args[2])))
+            return sj_raise_value(vm, "struct: ~S is shorter than its struct", a);
+        return ptr(a)[1 + fixval(b)];
     case P_SET_ADDRESS:
         if (!vector_index(a, b))
             return is_type(a, T_VECTOR) ? sj_raise_value(vm, "address->: ~S is not a valid index", b)
@@ -2003,8 +2007,7 @@ V sj_primitive(VM *vm, size_t index)
         for (size_t i = len - 1; i > 0; i--, n >>= 6)
             utf8[i] = (char)(0x80 | (n & 0x3F));
         utf8[0] = (char)(lead[len] | n);
-        V s = make_string(vm, utf8, len);
-        return made(vm, s);
+        return made(vm, make_string(vm, utf8, len));
     }
     case P_STRING_N:
         if (!is_type(a, T_STRING) || string_length(a) == 0)
@@ -2017,10 +2020,7 @@ V sj_primitive(VM *vm, size_t index)
             return V_TRUE;
         if (string_length(a) == 5 && memcmp(string_bytes(a), "false", 5) == 0)
             return V_FALSE;
-        else {
-            V sym = intern_string(vm, a);
-            return sym == V_CLEARED ? sj_raise(vm, "out of memory") : sym;
-        }
+        return made(vm, intern_string(vm, a));
     case P_GET_TIME: return get_time(vm);
     case P_OPEN: return open_file(vm);
     case P_CLOSE: return close_stream(vm, a);
@@ -2029,8 +2029,8 @@ V sj_primitive(VM *vm, size_t index)
     case P_CHAR_STREAMP: return V_FALSE;
     case P_READ_UNIT_STRING:
     case P_WRITE_STRING: return sj_raise(vm, "character streams are not supported");
-    case P_INSTALL: return sj_install(vm, a);
 #if !SJ_RUNNER
+    case P_INSTALL: return sj_install(vm, a);
     case P_TRACK: case P_TRACK_BODY: case P_TRACK_DEPTH: case P_TRACK_EXIT:
         return track_primitive(vm, index);
 #endif
@@ -2043,19 +2043,23 @@ V sj_primitive(VM *vm, size_t index)
            which the first sealed call will bind (jit.c). */
         return boolean(is_symbol(a) && (symbol_sealed(a) ||
                                         (vm->seal_user && !is_proc(*cell_function(vm, symbol_cell(a))))));
-    case P_INLINE_BODY:
-        if (is_symbol(a)) {
-            V f = *cell_function(vm, symbol_cell(a));
-            if (is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE)
-                return ptr(ptr(f)[CLO_CODE])[CODE_INLINE];
-        }
-        return V_NIL;
+    case P_INLINE_BODY: {
+        V *code = named_code(vm, a);
+        return code ? code[CODE_INLINE] : V_NIL;
+    }
+    case P_INLINEDP: {
+        V *code = named_code(vm, a);
+        return boolean(code && code[CODE_INLINE] == b);
+    }
+    case P_ARITYP: {
+        V *code = named_code(vm, a);
+        return boolean(code && is_fix(b) && (code[CODE_ARITY] & UINT32_MAX) == (uint64_t)fixval(b));
+    }
     case P_SEALING:
         /* A name: what a module whose load failed defined, which the next try redefines
            (src/port/module.shen); callers bound to it meanwhile keep what they found. */
         if (is_symbol(a)) {
             symbol_unseal(a);
-            program_clear_sealed_slot(vm->program, symbol_cell(a), false);
             return a;
         }
         if (!is_boolean(a))
@@ -2064,13 +2068,6 @@ V sj_primitive(VM *vm, size_t index)
         return a;
     case P_TAGGEDP:
         return boolean(is_type(a, T_VECTOR) && hdr_size(ptr(a)[0]) > 0 && ptr(a)[1] == b);
-    case P_STRUCT_REF: /* element b of a struct of vm->args[2] elements, as <-address reads it */
-        if (!vector_index(a, b))
-            return is_type(a, T_VECTOR) ? sj_raise_value(vm, "<-address: ~S is not a valid index", b)
-                                        : sj_raise_value(vm, "<-address: ~S is not an absvector", a);
-        if (!is_fix(vm->args[2]) || (int64_t)hdr_size(ptr(a)[0]) < fixval(vm->args[2]))
-            return sj_raise_value(vm, "struct: ~S is shorter than its struct", a);
-        return ptr(a)[1 + fixval(b)];
     case P_VECTORP: /* an absvector whose element 0 is a number, at least 0 */
         return boolean(is_type(a, T_VECTOR) && hdr_size(ptr(a)[0]) > 0 && is_number(ptr(a)[1]) &&
                        number(ptr(a)[1]) >= 0);
@@ -2085,19 +2082,6 @@ V sj_primitive(VM *vm, size_t index)
     case P_BACKTRACE: return backtrace(vm);
     case P_READ_FILE: return read_file(vm);
     case P_APPEND: return append(vm);
-    case P_INLINEDP: {
-        if (!is_symbol(a))
-            return V_FALSE;
-        V f = *cell_function(vm, symbol_cell(a));
-        return boolean(is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(ptr(f)[CLO_CODE])[CODE_INLINE] == b);
-    }
-    case P_ARITYP: {
-        if (!is_symbol(a) || !is_fix(b))
-            return V_FALSE;
-        V f = *cell_function(vm, symbol_cell(a));
-        return boolean(is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE &&
-                       (ptr(ptr(f)[CLO_CODE])[CODE_ARITY] & UINT32_MAX) == (uint64_t)fixval(b));
-    }
     case P_INTEGERP: /* a fixnum, or a finite float without a fraction */
         return is_fix(a) || (is_type(a, T_FLOAT) && isfinite(float_value(a)) && float_value(a) == floor(float_value(a)))
                    ? V_TRUE
@@ -2116,10 +2100,7 @@ V sj_primitive(VM *vm, size_t index)
     case P_FILLED_VECTOR:
         if (!is_fix(a) || fixval(a) < 0 || fixval(a) >> 48)
             return sj_raise_value(vm, "shen-jit.filled-vector: ~S is not a valid length", a);
-        else {
-            V v = make_vector(vm, (size_t)fixval(a), b);
-            return made(vm, v);
-        }
+        return made(vm, make_vector(vm, (size_t)fixval(a), b));
     case P_EXIT:
         if (!is_fix(a) || fixval(a) < 0 || fixval(a) > 255)
             return sj_raise_value(vm, "~S is not an exit status", a);
@@ -2128,16 +2109,13 @@ V sj_primitive(VM *vm, size_t index)
         exit((int)fixval(a)); /* flushes every open stream */
     case P_SAVE_EXECUTABLE: return save_executable(vm, false);
     case P_SAVE_CLOSED: return save_executable(vm, true);
-    case P_PRINTER:
-        return is_symbol(a) && is_proc(*cell_function(vm, symbol_cell(a))) && *cell_arity(vm, symbol_cell(a)) == fix(1)
-            ? *cell_function(vm, symbol_cell(a)) : V_NIL;
+    case P_PRINTER: return sj_printer(vm, a);
     case P_BYTESP: return boolean(is_type(a, T_BYTES));
     case P_BYTES: case P_BYTES_LENGTH: case P_STRING_BYTES: case P_BYTES_STRING: case P_COPY_BYTES:
         return bytes_primitive(vm, (unsigned)index);
     case P_U8: case P_U16: case P_U32: case P_SET_U8: case P_SET_U16: case P_SET_U32:
-        return bytes_access(vm, (unsigned)index);
     case P_S32: case P_S64: case P_F32: case P_F64: case P_SET_S32: case P_SET_S64: case P_SET_F32: case P_SET_F64:
-        return wide_access(vm, (unsigned)index);
+        return bytes_access(vm, (unsigned)index);
     case P_BIT_AND: case P_BIT_OR: case P_BIT_XOR: case P_BIT_NOT: case P_SHIFT_LEFT: case P_SHIFT_RIGHT:
     case P_ROTATE32: case P_BSWAP32: case P_POPCOUNT: case P_CLZ: case P_CTZ:
         return bit_operation(vm, (unsigned)index);
@@ -2223,10 +2201,8 @@ V sj_primitive(VM *vm, size_t index)
         return fix_fits(q) ? fix(q) : sj_raise(vm, "integer overflow");
     }
     case P_SQRT:
-        if (is_fix(a))
-            return made(vm, make_float(vm, sqrt((double)fixval(a))));
-        return is_type(a, T_FLOAT) ? made(vm, make_float(vm, sqrt(float_value(a))))
-                                  : sj_raise_value(vm, "~S is not a number", a);
+        return is_number(a) ? made(vm, make_float(vm, sqrt(number(a))))
+                            : sj_raise_value(vm, "~S is not a number", a);
     case P_FOREIGN: case P_POINTERP: case P_POINTER_KIND: case P_POINTER_ADDRESS: case P_BYTES_POINTER:
     case P_POINTER_STRING: case P_POINTER_BYTES: case P_ERRNO: case P_C_ERRNO: case P_POINTER_KILL:
     case P_POINTER_SIZED: case P_SET_POINTER: case P_POINTER_GUARD: case P_POINTER_OWNER: case P_POINTERS_DEAD:
@@ -2236,17 +2212,17 @@ V sj_primitive(VM *vm, size_t index)
         V n = is_symbol(a) ? *cell_arity(vm, symbol_cell(a)) : V_CLEARED;
         return n == V_CLEARED ? fix(-1) : n;
     }
-    case P_SET_ARITY:
-        if (!vm_is_builder(vm))
-            return sj_raise(vm, "only the builder can define functions");
-        if (isolates_running(vm->program))
-            return sj_raise(vm, "the program cannot change while other isolates run");
+    case P_SET_ARITY: {
+        const char *error = definition_error(vm);
+        if (error)
+            return sj_raise(vm, error);
         if (!is_symbol(a))
             return sj_raise_value(vm, "shen-jit.set-arity: ~S is not a symbol", a);
         if (!is_fix(b) || fixval(b) < -1 || fixval(b) > 255)
             return sj_raise_value(vm, "shen-jit.set-arity: ~S is not an arity", b);
         *cell_arity(vm, symbol_cell(a)) = fixval(b) < 0 ? V_CLEARED : b;
         return b;
+    }
     case P_FUNCTION: {
         V f = is_symbol(a) ? *cell_function(vm, symbol_cell(a)) : V_CLEARED;
         if (is_proc(f))
@@ -2255,7 +2231,7 @@ V sj_primitive(VM *vm, size_t index)
                             : sj_raise_value(vm, "~S is not a symbol", a);
     }
     case P_APPLY: return apply_function(vm, a, b);
-    case P_TRACE_THROUGH: return trace_through(vm);
+    case P_TRACE_THROUGH: return fix((int64_t)trace_through(vm, vm->nhandlers));
     case P_TRACE_RESTORE: return trace_restore(vm, a);
     case P_COLLECT:
         vm_collect(vm, 0);
@@ -2281,10 +2257,18 @@ V sj_primitive(VM *vm, size_t index)
         return is_pvar(a) ? fix((int64_t)pvar_offset(a))
                           : sj_raise_value(vm, "shen-jit.pvar-offset: ~S is not a Prolog variable", a);
     case P_EVAL_KL: return sj_raise(vm, "eval-kl is lowered as a call to shen-jit.eval-kl");
-    case PRIM_FIELD: return sj_primitive(vm, P_GET_ADDRESS);
-    default:
-        if (index == PRIM_RAISE_COND)
-            return sj_raise(vm, "cond: no clause applies");
-        return sj_raise(vm, "unknown primitive");
+    case PRIM_RAISE_COND: return sj_raise(vm, "cond: no clause applies");
+    default: return sj_raise(vm, "unknown primitive");
     }
+}
+
+/* A narrower call must not keep earlier operands alive. Only apply can
+   re-enter guest code. It hands its inputs to the new frame and never
+   reads args again, so there is no outer prefix to restore. */
+V sj_primitive(VM *vm, size_t index)
+{
+    vm->nargs_active = index < P_COUNT ? primitive_table[index].arity : 0;
+    V result = run_primitive(vm, index);
+    vm->nargs_active = 0;
+    return result;
 }

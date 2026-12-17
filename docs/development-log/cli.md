@@ -4,6 +4,22 @@
 
 ## The REPL and small decisions
 
+- **Host values and module roots** (2026-12-16, Apple M3 Max, macOS
+  arm64, against the build after numbering nested code). Use the same
+  rooted assignment for the host strings, standard streams and isolate
+  flag. Check that interning succeeded before taking a global slot.
+  Module paths and command-line arguments also share one operation for
+  adding a string to a rooted list. Eight injected interning failures
+  at startup and stage 1 exited with status 1.
+  - Tried setting the module roots from Shen. A saved builder with a
+    six-line C bridge and 15 lines of Shen replaced 35 lines of C.
+    That saves at most 14 lines before keeping the helper and its
+    dependencies in closed programs and matching the path length limit.
+    The bridge set two globals and called guest code before the entry
+    point. Over 50 pairs, startup took 0.7% longer for an empty search
+    path, 2.7% longer for three directories and 1.8% longer for 500.
+    Keep the direct C construction.
+
 - **End of input ends the process, status 0 (2026-11-01).** The kernel's REPL, and so Shen/Scheme, prints "empty stream" at every
   prompt for ever, so piped input never finished. A read in user code still raises the error.
 - **Line editing (2026-11-01):** documented `rlwrap`. `isocline` and `replxx` were rejected as more than this needs.

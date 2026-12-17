@@ -45,22 +45,28 @@
   [defun F Params Typed] Sealed -> (defun-of F Params Typed Sealed false)
   X _ -> (shen-jit.lower.fail "malformed defun" X))
 
-(define defun-of
-  F Params Typed Sealed Annotated
-  -> (do (check-defun F Params Sealed)
-         (set *inline-depth* 0)
+\\ Normalisation starts afresh at each top level. Register retries within
+\\ a definition keep its normalised body and start with a new builder.
+(define start-lowering
+  Sealed Within Typed Registers
+  -> (do (set *inline-depth* 0)
          (set *cold* false)
          (set *stage0* (cons? Sealed))
          (set *fresh* 0)
-         (set *within* [F])
-         (let Trusted (set *typed* Annotated)
-              Kinds (param-kinds Params Typed Annotated)
-              Registers (set *registers* (registers-for? Annotated Typed))
+         (set *within* Within)
+         (set *typed* Typed)
+         (set *registers* Registers)))
+
+(define defun-of
+  F Params Typed Sealed Annotated
+  -> (do (check-defun F Params Sealed)
+         (start-lowering Sealed [F] Annotated (registers-for? Annotated Typed))
+         (let Kinds (param-kinds Params Typed Annotated)
               Body (untyped Params Typed)
               Shared (share Body)
-              Code (defun-code F Params (freeze (norm Params Shared))
-                                              Sealed Kinds)
-           [defun F (append Code [(inline-of F Params Body Sealed Code Kinds)])])))
+              B (defun-builder F Params Shared Sealed Kinds)
+              Inline (inline-of F Params Body Sealed B Kinds)
+           [defun F (finish-code B [Inline])])))
 
 \\ X without its (type E T) forms, which typed code has wherever the kernel's annotator
 \\ (shen.x.type-annotations) put them: each is E, so the rest of the lowerer sees the code it
@@ -93,7 +99,7 @@
                               (reuse X Spine []))
                   (if (= Then X)
                       [if C (share X) (share Y)]
-                      (let G (shen-jit.lower.fresh else)
+                      (let G (else-name C Then)
                         [let G [freeze (share Y)]
                              (unchain C (share Then) G)])))
   [let X V Body] -> [let X V (share Body)]
@@ -109,10 +115,11 @@
                         (spine S [[X | (canon E Bs)] | Bs]))
   _ Bs -> Bs)
 
-\\ Whether X names a variable the chain binds, which X, once inside those
-\\ bindings, would then mean instead of what it meant outside.
+\\ Look each symbol up in the chain in one walk of X. A name the chain
+\\ binds would mean something different inside it.
 (define captures?
-  [[V | _] | Bs] X -> (or (shen-jit.lower.occurs? V X) (captures? Bs X))
+  Bs [Y | Ys] -> (or (captures? Bs Y) (captures? Bs Ys))
+  Bs X -> (cons? (assoc X Bs)) where (symbol? X)
   _ _ -> false)
 
 (define canon
@@ -151,19 +158,18 @@
   T Then G -> [if T Then [thaw G]])
 
 (define expression
-  X Sealed -> (do (set *inline-depth* 0)
-                  (set *cold* false)
-                  (set *stage0* (cons? Sealed))
-                  (set *fresh* 0)
-                  (set *typed* false)
-                  (set *registers* false)
-                  (set *within* [])
-                  (shen-jit.lower.code eval-kl [] (norm [] (untyped [] X)) Sealed)))
+  X Sealed
+  -> (do (start-lowering Sealed [] false false)
+         (code-form (boxed-builder eval-kl [] (norm [] (untyped [] X)) Sealed))))
 
-\\ A variable of the lowerer's own, fresh within the definition being lowered.
-\\ The count restarts with each definition, so the same few names come back:
-\\ gensym would intern a new symbol every time.
+\\ Source binders are symbols. In normalized code compiler temporaries are
+\\ integers and the two marker lets use strings. None becomes a source name.
 (define shen-jit.lower.fresh
-  Prefix -> (let N (+ (value *fresh*) 1)
-                 Count (set *fresh* N)
-              (concat Prefix N))))
+  -> (set *fresh* (+ (value *fresh*) 1)))
+
+\\ share still builds KLambda. Its let needs a symbol absent from its body.
+(define else-name
+  C Then -> (let G (concat else (shen-jit.lower.fresh))
+              (if (or (shen-jit.lower.occurs? G C) (shen-jit.lower.occurs? G Then))
+                  (else-name C Then)
+                  G))))

@@ -27,7 +27,9 @@ the final census. The small and large counts describe that same instant. Small o
 include the previous collection's survivors and new allocations. Large objects include
 spare blocks available for reuse. The next line separates the live objects from spares
 after the final collection and reports the guest stack capacity. These figures cover
-the builder's heap. Each isolate has its own heap.
+the builder's heap. Each isolate has its own heap. When a worker ends the program,
+the report labels its collection statistics and omits the heap census, roots and program
+space. The native code totals still cover the whole program.
 
 Generated native code is a running byte total across the program, including code
 subsequently freed. Measure resident memory separately with the operating system.

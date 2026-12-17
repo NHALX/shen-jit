@@ -24,6 +24,10 @@
                      _ (channel.receive M)
                   Reply))
 
+(define pt.drop-prefix
+  0 X -> X
+  N [_ | Xs] -> (pt.drop-prefix (- N 1) Xs))
+
 (define pt.reply
   [X Out] -> (channel.send Out X))
 
@@ -60,6 +64,13 @@
 (define pt.symbols
   [S Out] -> (channel.send Out [S (shen-jit.same? S (intern (str S))) (intern "pt-made-in-a-isolate")]))
 
+(define pt.names
+  0 Acc -> Acc
+  N Acc -> (pt.names (- N 1) [(intern (cn "pt.concurrent." (str N))) | Acc]))
+
+(define pt.intern
+  Out -> (channel.send Out (pt.names 5000 [])))
+
 (define pt.twice
   X -> (* 2 X))
 
@@ -80,6 +91,14 @@
 
 (define pt.grow-globals
   [N Out] -> (channel.send Out (pt.globals N)))
+
+(define pt.collect-worker
+  [S R Out] -> (do (channel.send Out ready)
+                   (let Kind (shen-jit.symbol-kind S)
+                        Arity (shen-jit.arity S)
+                        _ (shen-jit.collect)
+                        _ (channel.receive R)
+                     (channel.send Out [S Kind Arity (trap-error (value S) (/. E unbound))]))))
 
 (define pt.start
   [_ Out] -> (channel.send Out [(trap-error (value *pt.global*) (/. E unbound))
@@ -144,6 +163,16 @@
 (define pt.in-turn
   0 -> true
   K -> (and (= (pt.ask pt.reply K) K) (pt.in-turn (- K 1))))
+
+(define pt.send-full
+  Out -> (let R (channel.new 1)
+              S (channel.sender R)
+              _ (channel.send S first)
+              _ (channel.send Out ready)
+           (channel.send S second)))
+
+(define pt.wait-empty
+  Out -> (do (channel.send Out ready) (channel.wait-any [] 86400000)))
 
 (define pt.wait-long
   Out -> (do (channel.send Out ready) (channel.wait-any [(channel.new 1)] 86400000)))
@@ -223,6 +252,23 @@
        Down (pt.third (channel.receive M))
        _ (eval [define pt.later (intern "X") -> [cons later [cons (intern "X") []]]])
     [Refused Down (pt.later 20)]))
+(pt.check "arity and foreign definitions wait for all workers to end"
+  (let Busy "the program cannot change while other isolates run"
+    [Busy Busy Busy 2 -1])
+  (let P (isolate.spawn pt.block [])
+       Q (isolate.spawn pt.block [])
+       MP (isolate.monitor P)
+       MQ (isolate.monitor Q)
+       Arity (pt.message (freeze (shen-jit.set-arity pt.temp 2)))
+       Foreign (pt.message (freeze (shen-jit.foreign pt.temp 1)))
+       _ (isolate.kill P)
+       _ (channel.receive MP)
+       Still (pt.message (freeze (shen-jit.set-arity pt.temp 2)))
+       _ (isolate.kill Q)
+       _ (channel.receive MQ)
+       Set (shen-jit.set-arity pt.temp 2)
+       Clear (shen-jit.set-arity pt.temp -1)
+    [Arity Foreign Still Set Clear]))
 
 \\ ---------------------------------------------------------------------------------------------
 \\ What crosses: copied, with sharing and cycles kept; symbols and the program's functions as they
@@ -265,12 +311,41 @@
 
 (pt.check "a cycle is kept" true (let V (absvector 2) (do (address-> V 0 cycle) (address-> V 1 V) (pt.ask pt.cycle V))))
 
+\\ A vector that needs a block, followed by enough small objects to grow the
+\\ address map. Both paths must keep the shared tail and stop at program space.
+(pt.check "a copied spine keeps aliases and its permanent suffix" [true true true true true true]
+  (let End (isolate.share [end])
+       Tail [2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 | End]
+       V (absvector 40)
+       _ (address-> V 0 [1 | Tail])
+       _ (address-> V 1 Tail)
+       _ (address-> V 2 V)
+       Msg (pt.ask pt.reply V)
+       Shared (isolate.share V)
+       _ (address-> V 1 changed)
+       _ (shen-jit.collect)
+    [(shen-jit.same? (tl (<-address Msg 0)) (<-address Msg 1))
+     (shen-jit.same? Msg (<-address Msg 2))
+     (shen-jit.same? (pt.drop-prefix 16 (<-address Msg 1)) End)
+     (shen-jit.same? (tl (<-address Shared 0)) (<-address Shared 1))
+     (shen-jit.same? Shared (<-address Shared 2))
+     (shen-jit.same? (pt.drop-prefix 16 (<-address Shared 1)) End)]))
+
 (pt.check "a vector is copied" [true false] (let V (@v 1 2 3 <>) W (pt.ask pt.reply V) [(= V W) (shen-jit.same? V W)]))
 
 (pt.check "a symbol is one symbol in every isolate" [true true true]
   (let S (gensym pt-sym)
        Got (pt.ask pt.symbols S)
     [(shen-jit.same? (hd Got) S) (hd (tl Got)) (shen-jit.same? (pt.third Got) (intern "pt-made-in-a-isolate"))]))
+
+(pt.check "concurrent interning across table growth" true
+  (let R (channel.new 1)
+       P (isolate.spawn pt.intern (channel.sender R))
+       M (isolate.monitor P)
+       Here (pt.names 5000 [])
+       There (channel.receive R)
+       _ (channel.receive M)
+    (= Here There)))
 
 (pt.check "a function goes by its name" [42 [2 4] [6]] (pt.ask pt.call pt.twice))
 
@@ -314,7 +389,29 @@
 
 (pt.check "global slots start unbound in the worker, builder and next worker"
   [true true true]
-  [(pt.ask pt.grow-globals 600) (pt.globals 600) (pt.ask pt.grow-globals 600)])
+  (let R (channel.new 1)
+       P (isolate.spawn pt.grow-globals [600 (channel.sender R)])
+       M (isolate.monitor P)
+       Builder (pt.globals 600)
+       Worker (channel.receive R)
+       _ (channel.receive M)
+    [Worker Builder (pt.ask pt.grow-globals 600)]))
+
+\\ Anonymous installation can grow the frame bound and constant table
+\\ during a worker collection, even though named definitions are refused.
+(pt.check "a worker collects beside anonymous installation and global numbering"
+  [ready 42 [pt.concurrent 1 -1 unbound]]
+  (let R (channel.new 1)
+       G (channel.new 1)
+       P (isolate.spawn pt.collect-worker [pt.concurrent (channel.give G) (channel.sender R)])
+       M (isolate.monitor P)
+       Start (channel.receive R)
+       F (shen-jit.install [code pt.big 0 4096 [42] [[return [const 0]]] []])
+       _ (set pt.concurrent 7)
+       _ (channel.send (channel.sender G) done)
+       Reply (channel.receive R)
+       _ (channel.receive M)
+    [Start (thaw F) Reply]))
 
 (pt.check "Prolog runs in an isolate" [a false] (pt.ask pt.prolog []))
 
@@ -390,6 +487,20 @@
        _ (channel.send (channel.sender R2) x)
     [Message (channel.receive R2)]))
 
+(pt.check "only wait-any accepts an empty list" [[timeout] [timeout] "channel.receive-any: no channels"]
+  [(channel.wait-any [] 0) (channel.wait-any [] 1) (pt.message (freeze (channel.receive-any [])))])
+
+(pt.check "a closed channel stays ready through polls and slot reuse" [true true [closed] true x]
+  (let R (channel.new 1)
+       _ (channel.close (channel.sender R))
+       First (pt.ready (channel.wait-any [R R] 0))
+       Second (pt.ready (channel.wait-any [R] 100))
+       End (channel.next R)
+       New (channel.new 1)
+       _ (channel.send (channel.sender New) x)
+       Stale (pt.ready (channel.wait-any [R New] 0))
+    [(shen-jit.same? R First) (shen-jit.same? R Second) End (shen-jit.same? R Stale) (channel.receive New)]))
+
 (pt.check "wait-any gives [timeout] once its time has passed" [timeout] (channel.wait-any [(channel.new 1)] 10))
 
 (pt.check "wait-any gives the first that has a message or is closed, and receives nothing" [true true x]
@@ -448,6 +559,10 @@
        M (isolate.monitor P)
        _ (isolate.kill P)
     (pt.third (channel.receive M))))
+
+(pt.check "kill reaches a sender on a full channel" killed (pt.kill-when-ready pt.send-full))
+
+(pt.check "kill reaches wait-any with no endpoints" killed (pt.kill-when-ready pt.wait-empty))
 
 (pt.check "kill wakes an isolate in wait-any" killed (pt.kill-when-ready pt.wait-long))
 

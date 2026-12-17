@@ -6,6 +6,128 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Engine decisions
 
+- **Keep implicit predicate branches** (2026-12-17, Apple M3 Max,
+  macOS arm64, after the shared call decoder). Tried giving a Boolean
+  primitive a false label instead of a destination in test position.
+  Of 17,474 boxed branches in 1,559 bootstrap and 3,089 typed and loop
+  definitions, 15,669 followed a primitive producing their operand.
+  The JIT proved 15,355 eligible. Another 305 used other primitives
+  and nine results were read on a successor. Handwritten code also depends
+  on fusion. Of 16 boxed branches in 116 checked native installations,
+  15 qualified. The 6,054 Datalog kernel installations in its tests
+  used word branches and no boxed branches.
+
+  The new instruction took bootstrap frames from 17,324 slots to
+  17,160 in total and packed instructions from 329,195 to 311,348
+  bytes, counting top-level bodies. Across two sets of 12 rotating
+  rounds, keeping fusion too cut median bootstrap JIT CPU by 5% and
+  requested allocation from 26.91 to 26.60 MB. It added 22 core lines,
+  a second encoding, and work for the independent checker. Converting
+  old pairs when loading added 19 lines over the baseline. It still
+  needed both successors walked, skipped bodies with inline spans,
+  and requested 3.88 MB of temporary storage across the new bootstrap.
+  Neither gave a consistent improvement on applications.
+
+  Dropping fusion saved 12 lines. It left the liveness walk for other
+  uses, including eliminating stores. On the original bootstrap the
+  SLJIT trace grew 42%. In two sets of 12 rounds the existing native
+  list sum over 100,000 elements 120 times took 11.6–11.7 ms against
+  6.2–6.3 ms. Writing the new branch by hand recovered 6.3–6.4 ms.
+  Loading Datalog on the same packed bootstrap image took 81–82 ms
+  against 67 ms with either alternative that dropped JIT fusion.
+  Construction cannot fix code already packed. This comparison used
+  a common build identifier, without changing the image policy.
+  Both bootstrap hosts agreed on the experimental files. The eval
+  cases needed one expected pair of inline lengths shortened by two.
+
+- **Read the six call forms in one place** (2026-12-17, Apple M3 Max,
+  macOS arm64, after inline selection moved to the lowerer builder).
+  Compared a temporary call record with separate inline queries for the
+  window, target, kind and count. In 16 rotating rounds the record moved
+  bootstrap and typed compilation CPU by +0.01% and +0.47%, the queries
+  by +1.14% and −0.38%. Kept the record to share the operand positions,
+  including the indirect call with no arguments that still reads the
+  procedure. Knowing the target kind also made a separate classification
+  of open and sealed self calls unnecessary.
+  - Reading the first operand role to locate the window moved the C
+    primitive dispatcher by 64 bytes in this build. Two string prepend
+    rows and two exception rows slowed by 4–8% in isolation. Swapping
+    only the closed builder object between builds moved the slowdown
+    with it, even though these rows never run the builder. Reading the
+    existing flow field to skip the destination on returning calls kept
+    all four within 0.4% across 16 pairs. No padding or alignment change.
+  - With that version, over 36 pairs compilation CPU moved by −0.72%
+    on 1,559 bootstrap definitions and −0.45% on 3,089 typed and loop
+    definitions. All 49,256 allocation requests and 91,477,103 requested
+    bytes agreed. Packed bytecode and normalized SLJIT emission matched
+    throughout, including emission with primitives forced through C.
+    Across 20 pairs, two million calls of each of the six forms took
+    within 1.1% of the previous time. No consistent application change.
+
+- **One incoming state per bytecode edge** (2026-12-17, Apple M3 Max,
+  macOS arm64, against the build after global slot recycling was removed).
+  Two installed bodies read field zero
+  of a two-field struct from a one-element vector without raising.
+  One jumped back to an ordinary label after replacing the vector.
+  The other branched around the longer allocation with a dynamic
+  `shen-jit.arity?`. Only C took that edge. In both cases the JIT
+  had already emitted the label using only the other path's length.
+  Seed backward targets and handlers with an empty state and record
+  a fused branch once, even if all its jumps come later. Emitting
+  slow paths used to merge an empty register cache into a label after
+  reloading it, changing the reloads for subsequent paths. Now the
+  label stays fixed. Comparisons that branch before calling C already
+  have the right registers.
+  - Tried shared operations over the pair bitmap and vector lengths,
+    then one 16-bit fact per slot. The latter saves eight bytes per
+    label and a move copies a single fact. One check serves constant
+    vector reads, stores and struct reads. Capping lengths at 63 for
+    one byte per slot saved another 1.4 MB over 4,650 definitions but
+    lost checks the JIT could omit on longer vectors, with no clear
+    application gain.
+  - In 20 rotating rounds, compilation CPU for 1,561 bootstrap and
+    3,089 typed and loop definitions went from 15.43 to 15.43 ms and
+    36.76 to 36.28 ms. Same 49,274 allocation requests, 174,856 fewer
+    bytes. In 48 alternating pairs median native sizes changed by
+    less than 0.01%. Normalized emission changed only cache reloads
+    in 70 bodies. Forced through C, all matched.
+  - Twelve alternating pairs on repeated field reads, list walks
+    and string branches were within 1% by paired median. Independent
+    workloads apart from 4 ms startup were within 2%. No general
+    speed claim.
+
+- **Fixed-width float accesses with tagged indices** (2026-12-17,
+  Apple M3 Max, macOS arm64, against the build after sharing frozen
+  variable analysis). The loader expanded `float-load` and `float-store`
+  into six and seven words so that an error could dispatch the primitive.
+  A store even repeated the memory operand to fill the value slot. Both
+  now take four words, like their word-indexed counterparts. Only
+  `closure` and `prim` have counted operands. All 116 opcode rows now
+  give the fixed count through the length of their role string. Using
+  that count directly in the JIT and keeping a second byte table were
+  within 0.1 percentage point of each other on the main compilation
+  corpus. Removed the second table.
+
+  Tried rebuilding the primitive instruction while emitting the slow
+  path, passing the tagged index through the word error helper with a
+  special mode, and calling a separate helper taking the memory and
+  tagged index. The last needs no mode and preserves the primitive's
+  error order even for an out-of-range store to read-only memory.
+  It also produced the smallest error paths. For 2,000 copies of a
+  function with two loads and two stores the respective median native
+  sizes were 1,603,584, 1,507,328 and 1,475,264 bytes against 1,603,584
+  before. The packed function shrank from 42 to 28 bytes. In 16 pairs
+  JIT CPU time fell 4.2% and allocation requests fell from 35,238,000
+  to 34,946,000 bytes.
+
+  The 4,724 definitions in the regular corpus had no such accesses.
+  Their packed instructions matched exactly, as did the SLJIT operations
+  after normalising addresses, both normally and with primitives forced
+  to C. Median paired compilation time changed by −0.8% and allocation
+  stayed at 57,832 requests for 127,681,880 bytes. The encoding change
+  requires image format 8. The loader rejects a different version
+  even when both builds carry the same identifier.
+
 - **Whole-function baseline JIT on SLJIT, no interpreter** (2026-11-01, design). Every function compiles at first
   entry and `eval-kl` takes the same path. No mixed execution, since mixed calls are what limited the baseline
   tier of an earlier bytecode VM.
@@ -188,6 +310,20 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Branch shapes and code placement
 
+- **One emitter for predicate values, branches and loop exits** (2026-12-16, M3 Max, macOS arm64,
+  against the build with shared indexed memory access descriptions). Checking whether a slot needs
+  a store often proved the next test's Boolean dead on both branches. Remembering that instruction
+  saved 6,759 of 30,438 liveness walks over 3,089 typed and 1,564 stage 0 bodies. No extra heap
+  allocation. Kept bounded register lookahead separate from this proof. Scanning all kept slots
+  together cost 2.3% on stage 0. Sharing only comparison selection cost 1.8% on typed code.
+  Reusing the last identical loop return saved only 24 returns. A 1.2% stage 0 gain disappeared
+  in a second comparison. Left those returns separate.
+  Across 32 interleaved rounds the complete change took 2.6% less JIT CPU on stage 0 and
+  0.5% less on typed code, the latter within noise. No clear change in lowering, patterns or THORN.
+  SLJIT traces in ordinary and forced-C mode differed only by 924 unreachable returns and six
+  jumps after raises. A separate exhausted `cond` also lost its unreachable C continuation.
+  The JIT shrank by 52 lines excluding comments and blanks.
+
 - **Comparisons fused with branches** (2026-11-01, M3 Max). With other changes, `fib` 30 6.0 to 5.2 ms. Fused only
   where the slot is written before read on both paths, as 2 of the kernel's 2,643 pairs reuse the result.
 - **Aligned loop heads** (2026-11-02, M3 Max). One instruction added on a cold path made `match list (single
@@ -270,6 +406,19 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Equality
 
+- **Which specializations pay for themselves** (2026-12-16, Apple M3 Max, macOS arm64, against
+  the preceding build, rotating order). After identity and tag tests, calling the primitive
+  dispatcher for structural equality added 35% to parsing this project's design document as
+  Markdown. Calling the equality helper directly still added 2.5% there and 1.9% to JSON
+  decoding (seven pairs). Dropping just the string loop cost 2.1% on Markdown. Dropping the
+  pair loop cost 28% on list equality. Keep both. Keep the early false result against a
+  fixnum constant too. Sharing its exit with general equality cost 33% on a nonnumeric object.
+  General equality can use the two operands left by the tag test, saving two loads or moves
+  at each of 429 sites in 4,659 compiled bodies.
+  Outside equality, dispatching byte copies added 19% to JSON encoding, dispatching boxed
+  bit operations doubled TCP window time and dispatching Prolog reservation and release
+  added 3.8% to the kernel suite. Removing the floating-point paths from boxed arithmetic
+  and comparisons took 2.4 to 4.9 times as long on five numeric programs.
 - **Inline `=` by tag pair** (2026-11-01, M3 Max). `=` calling C was 54% of samples in the realistic benchmarks. A
   64-bit mask indexed by the two tags leaves only two pairs, two objects, or a fixnum and an object for C.
 - **Structural `=`** (2026-11-01, M3 Max, campaign). Identical heads and same-header strings settle inline by
@@ -332,6 +481,37 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Allocation, lists, vectors and strings
 
+- **Primitive boundaries** (2026-12-16, Apple M3 Max, macOS arm64,
+  against the build after numbering nested code).
+  - Keep the speculative copy and bulk allocation fallback in
+    `shen-jit.append`. The C implementation takes 35 lines. Over ten
+    rounds with 4, 32 and 512 elements, four lines of recursive Shen
+    took 1.24, 1.68 and 2.02 times as long and used stack proportional
+    to the length. Five lines using two reversals took 1.49, 1.39 and
+    1.76 times as long and built another list. Neither replaces the
+    existing primitive number in saved code. Always counting before
+    copying in C cost 16–64%. Restarting one copy loop on allocation
+    saved code but cost 7–16% on four elements.
+  - Share the spelling of atoms between `str` and diagnostics. Keep
+    integer formatting for Prolog variable offsets. Using `snprintf`
+    for both paths made an error showing a variable 75% slower.
+    With `format_int`, printing a variable with `str` took 70% less
+    time over 18 pairs. Quoting a short string took 16% less time.
+    A small integer took 9.38 ns against 8.98 ns, with a smaller
+    slowdown in two other link orders. A separate digit buffer and
+    a branch hint did not consistently recover the difference.
+    Printing a symbol took 11–15% less time over 12 pairs. Symbols
+    accounted for 121,158 of 158,733 calls loading HTTP.
+  - Use one closure code lookup for save validation, inline bodies and
+    guards. Force it inline because an ordinary inline declaration
+    still left a call that cost 17% on short guard probes. Vector
+    reads share the bounds check before checking struct length.
+    Mixed comparisons use NaN directly for unordered values.
+    Over 20 pairs, twelve lowering batches took 0.06% longer and ten
+    runtime loops 0.23% less time, with matching allocation estimates
+    for lowering. The full benchmark suite gave the same answers and
+    geometric mean time ratios of 1.02 and 1.00 in opposite orders.
+
 - **Inline fast paths** (2026-11-01, M3 Max, against Shen/Scheme 0.52). Type tests, `<-address`, `*`, `absvector`,
   closures and handlers, with the `=` work and label lowering: overall 2.38 to 1.35 times Shen/Scheme.
 - **Allocation primitives** (M3 Max). `@p` as one allocation (2026-11-01): `tuple create` 51 to 20 ms. `absvector`
@@ -361,6 +541,15 @@ Lowering rules, the collector and the kernel port have their own sections.
   `SHEN_JIT_MAX_HEAP`, in the reserve a caught "out of memory" opens, it could take what C refuses. One comparison.
   The test of it in `tests/cli.sh` failed only about one run in 15 before, as whether the reserve is open when `tlstr`
   runs varied from run to run.
+- **One allocator for inline `cn` and `tlstr`** (2026-12-16, Apple M3 Max, macOS arm64,
+  against the preceding build). Both have the result header before copying. Use it for the
+  same rounding, two-word minimum, large-object cutoff and space check. This keeps the
+  two paths together where they diverged in the bug above. Direct C helpers cost 34% on
+  short concatenation and 193% on taking a tail. Dispatching `tlstr` cost 2.7% on the kernel
+  suite. With shared allocation and the equality change, 14 alternating pairs were within
+  1% on Markdown, Datalog, JSON, TCP windows, typed tests, HTTP loading, the kernel suite
+  and THORN. All eight occupied the same heap to the KiB without collection. Compilation
+  time stayed within 1% for both typed and bootstrap code.
 - **One test for a vector and its length** (2026-11-14, Apple M3 Max, against the build before, three alternating
   rounds, best of 5). At a constant index i, `<-address` and `address->` tested the header's type and then its length.
   The header less that of a vector of length i + 1 has its low bits clear only for a vector and its top bit clear only
@@ -426,7 +615,103 @@ Lowering rules, the collector and the kernel port have their own sections.
   stack; boolean results, raises and two slow paths share their emitters. Smaller code, no change in time: the bench
   suite read 1.00.
 
+- **No fall-through after `simple-error`** (2026-12-16, Apple M3 Max, macOS arm64, against the build
+  after the lowerer stopped emitting jumps from raising arms). Of 6,587 raises in 3,088 typed definitions,
+  5,872 immediately preceded a label with a branch into it. Merging the state after the raise lost a cached
+  slot at 1,055 labels and weakened 1,233 length facts. Ignoring that edge saved one load in `buffer.u16-be`
+  and three in `buffer-loop.marked`. Sharing the rule with liveness changed no fusion counts. Kept it so the
+  two walks agree. Most of the saving came from going straight to unwind after calling C, skipping the
+  result check, store and return to the body. Local jumps to quiet handlers stay as they were.
+  Across 30 interleaved rounds the label change alone saved 0.05% of native bytes. Removing the return
+  with or without the liveness change saved 4.19% and cut JIT time 2.6%. Checking the primitive first
+  in the shared rule brought the cost on 1,564 stage 0 definitions down to 0.44% (about 0.08 ms), with
+  typed compilation still 2.2% faster in that comparison. Across 48 rounds with 12 code placements,
+  compiling fresh copies of `buffer.offset` took 3.7% less time and `buffer-loop.marked` ran 0.85% faster.
+  Handled bounds errors were level. No general speedup.
+
 ## Compile time and code memory
+
+**Slow paths belong to the compiler** (2026-12-17, Apple M3 Max, macOS
+arm64, against the build with sealed calls cached in the symbol header).
+The directory of 64-record blocks kept addresses stable for paths that
+refer to earlier ones. Of 4,724 definitions, 2,861 needed at most eight
+paths. Linking the blocks saved the directory but still reserved most
+of that first block unused for small bodies. SLJIT already provides
+stable storage with exactly the lifetime needed. Append paths in emission
+order and link only their actual incoming jumps. This removes the need
+for each emitter to number the jumps and agree on a maximum of five.
+Keep the three cached slots together so restarts and continuations take
+one snapshot apiece.
+
+The corpus had 81,993 paths and 112,475 incoming jumps. Cumulative
+allocation requests from the JIT and compiler buffers, excluding
+executable mappings, fell from 127.7 MB to 125.2 MB with linked blocks,
+95.0 MB with compiler storage and five jump slots, and 94.4 MB with
+linked jumps. Numbering or counting the five slots showed no consistent
+timing advantage. Over 30 alternating pairs the chosen version took
+55.74 ms against 56.39 ms to compile the corpus (median paired change
+−1.75%). The normalized SLJIT traces agreed both normally and with
+primitives forced through C. Injecting failures at 48 path and jump
+allocations left no compiled body published. Retrying succeeded.
+
+The geometric mean over 65 timed benchmark rows was unchanged. Repeated
+definitions took about 3% less time. A loop evaluating 30,000 tiny
+additions through `eval-kl` took about 1% more (0.4 ms over the loop,
+48 pairs). Fixed jump slots also showed that cost. An initial 2.7%
+increase on the Datalog call graph disappeared over 48 further pairs.
+
+**Inline spans and temporary emission records** (2026-12-16, Apple M3 Max,
+macOS arm64, against the preceding build). A marker counts original instructions,
+including other markers. Both the JIT and closed builds walked each body
+again to find its end. Count instructions as they go by instead. Only the
+JIT needs to translate those ends to word offsets after removing the
+markers. The loader, closed builds and JIT share the scan that sizes the
+label table. In the lowerer, trying a mutable box per marker to avoid
+appending the body changed twelve lowering batches by +0.44% over ten
+pairs and saved allocation on only some. Kept the list builder.
+
+Keep each label's position and target with its incoming facts. The old
+six jumps per instruction was a bound that depended on every emitter.
+A growing array and a list per label performed about alike. One list
+of actual jumps avoids scanning sparse labels to resolve them. Use
+SLJIT's compiler storage for these and for the two other kinds of
+pending records, return sites and patches. A failed allocation leaves
+the compiler in error. Injecting each of the three failures published
+no body and recompiling succeeded.
+
+Over 32 alternating pairs the median time in the JIT for 3,017 typed
+definitions went from 40.77 to 37.50 ms and for 1,565 stage 0 definitions
+from 17.71 to 16.95 ms. Counting allocation requests separately, including
+SLJIT compiler buffers and excluding executable mappings, the totals fell
+from 105.5 to 83.4 MB and 52.5 to 40.5 MB. The same 4,654 bodies gave the
+same SLJIT instructions after normalizing addresses in both normal and
+forced-C builds. Over ten pairs, 30,000 evaluations took 19% less time
+and 30,000 changing definitions 9% less. The 65 timed benchmark rows had
+a geometric mean of 1.00. Twelve lowering batches and ten runtime loops
+were 0.55% and 0.15% slower over 44 pairs. Compiling unrelated functions
+first gave +0.03% and +0.08% over 24 more pairs. No general runtime gain.
+
+**One description per opcode** (2026-12-16, macOS arm64, against `af39109d`).
+The loader and JIT each listed operand kinds, and closed builds had to list the
+absolute references again for relocation. That last list once missed float
+calls. Put operand roles and local successors in `SJ_OPCODES`. Use them also
+for slot liveness and for forgetting pair and length facts after a write.
+Kept the compact length table derived from the same rows, the counted
+float memory encodings and the explicit call-window calculations.
+
+- 79 fewer lines of C excluding comments and blanks. The stripped runtime and
+  runner each grew by 16 bytes. The 1,401,844-byte image differed only in its
+  build ID. SLJIT traces for the contracts, typed tests and raw numeric
+  benchmark matched after mapping process addresses one to one.
+- Median wall times over 32 alternating pairs after warmup, in ms, were
+  37.66 to 37.33 for stage 1, 63.46 to 62.96 for the typed test file and
+  30.56 to 30.24 for building numeric-typed closed.
+- Six alternating pairs of the benchmark suite, best of three samples per
+  run, median time per row. All 98 results matched. The 65 rows taking
+  at least 2 ms on both builds gave a geometric mean ratio of 1.0002.
+  Nine rotating rounds of the independent suite gave 167 to 161 ms for
+  the kernel suite and ratios of 1.00 rounded to two decimals for all
+  four THORN problems.
 
 **Identical definitions and native code reuse** (2026-12-14).
 Tried three changes in disposable builds on an M3 Max running macOS
@@ -745,6 +1030,22 @@ slowdown. Keep the default alignment.
 
 ## Prolog and byte-buffer primitives
 
+- **One description per indexed access** (2026-12-16, Apple M3 Max, macOS arm64, against the build
+  after the JIT stopped falling through `simple-error`). The JIT used to classify the same operation
+  separately for cache selection, width, direction and emission. An opcode table for register code
+  and a small decoder for primitives now give all four answers. The slow path reads the instruction
+  again. Widths are in bytes and the index shift has its own field. A switch for register code took
+  2.7% longer to compile the typed batch than the first table in 30 interleaved rounds. With the
+  final table the 3,088 typed definitions compiled 1.2% faster than before and stage 0 was level.
+  For 4,653 definitions including a new mixed-index loop, the SLJIT operations agreed after address
+  relocation, both ordinarily and with primitives forced through C.
+  The C fallback shares validation across widths. Passing the width from the dispatcher cost 4.5%
+  on repeated signed 32-bit stores. Choosing it in the callee instead saved 5.8% over the original
+  in 36 paired rounds. Forced C reads of unsigned 16-bit values cost 1.7% more. Ordinary reads were
+  level, and signed 64-bit reads and writes, which always take this route, took 12% and 11% less
+  time in separate runs. Ten buffer loops, lowering time, allocation and loading and running the JSON
+  streaming example were level. The two files lost 44 lines of code together.
+
 - **Inline `shen.lazyderef`** (2026-11-04, M3 Max). Variables are 1.00-1.04 steps from their value, so the cost was
   the call. `hamilton` 0.63, Einstein 0.76, kernel suite 0.96, executable 14 KB smaller. **Rejected:** fewer checks
   in it, through facts for slots known to hold absvectors (best of 15): `hamilton` 0.97, kernel suite 1.01, stlib
@@ -821,3 +1122,94 @@ It kept 12,410 constant slots instead of 72,316. Peak RSS fell from
 reloads compiled 301 bodies instead of 400. An apparent slowdown on
 the short deep-stack control disappeared over 51 further pairs on the
 Mac (8.73 → 8.71 ms).
+
+## Returning from C with a live frame (2026-12-17, Apple M3 Max, arm64)
+
+Against the build after the typed kernel experiments, make a returning runtime call responsible for the
+exception check and successful resumption. Publish before setting up the
+arguments because publication takes R3. Shared stubs check their own result.
+Entry growth has only a window, a terminal raise never resumes, and a
+guest call can destroy raw registers. Keep those paths distinct. A single
+transfer walks the same physical placements in both directions. This avoids
+two definitions of what survives without another live-register list.
+
+With a common build ID the image matched. Across 1,559 stage 0 and 3,017
+typed definitions normalized SLJIT output matched. JIT and SLJIT allocation
+probes counted the same 14,222 and 34,022 requests and the same requested
+bytes. Median compilation CPU over 16 alternating pairs was 15.38 to 15.44
+and 34.30 to 34.61 ms. Over ten pairs, typed loading, sealed HTTP loading,
+JSON decoding and encoding and Datalog reachability moved between −1.1%
+and +0.4%, with every paired interval including zero.
+
+## Native code ownership (2026-12-17, Apple M3 Max)
+
+Registration now owns the packed site and patch layout, label resolution and tracking before
+publication. Interrupt recompilation keeps old frames indexed. Collection removes dead bodies
+from both indexes even if profiling must reserve their addresses. Both cases can use the same
+permanent list because shutdown only needs the allocation base.
+
+Against the same operations inside compilation and sweeping, 30,000 evaluations under periodic
+collection freed 30,002 bodies in both builds and zero with perf maps. Normalized SLJIT traces
+and requested allocation matched on startup and captured typed code. Median compile CPU over
+16 pairs went from 15.04 to 15.10 and 34.00 to 34.36 ms respectively. Ten paired runs of
+evaluation, redefinition, typed tests and HTTP loading showed no clear change.
+
+## Keep trace eligibility through a cleanup boundary (2026-12-17, Apple M3 Max)
+
+Finally and apply are about to push a handler when they ask whether an error
+can keep its original trace. Tracking already pushed its handler. Each now
+passes the number outside the boundary to trace_through, which returns the
+previous depth. A second version returned the new depth and left each caller
+to install it. The shared operation makes the save and change a single step.
+The sentinel for a callback into C still lets the callback inspect the error.
+
+Against the repeated tests, twelve rotations of successful and caught apply
+calls took 0.3% and 0.4% less time. Cleanup on success and on an error took
+1.4% and 0.1% more. Returning the new depth gave −0.6%, −1.2%, +3.8% and
++1.0% respectively. Both preserved the trace when a saved program caught
+one error, then another crossed apply and a failing cleanup. The selected
+version matched normalized JIT emission and compiler allocation.
+
+## Reuse branch scratch while translating inline spans (2026-12-17, Apple M3 Max)
+
+The lowerer counts instructions including inline markers. Native emission needs
+positions in the compacted stream, while closed analysis still needs the original
+names and paths. Before branch analysis starts its worklist can hold one offset
+per instruction. A span at or beyond the end maps directly to the compacted length.
+This removes the separate offset allocation and the instruction count in CodeShape.
+
+Against a separate map, 3,017 typed definitions needed 31,341 instead of 34,022
+JIT and compiler allocation requests, 618,608 fewer bytes. Median compilation
+CPU over sixteen rotations went from 36.29 to 35.99 ms, startup from 15.81 to
+16.08 ms. Moving runs of instructions or filling offsets in the shape scan
+took 35.89 and 36.25 ms on typed input with the same allocation, so kept the
+simpler translation. All three matched normalized emission. Eight rotations
+of typed tests, HTTP and kernel moved by at most 0.4% for the selected version.
+
+## When to enable loop interrupt checks (2026-12-17, Apple M3 Max)
+
+Kept the transition at the first REPL prompt. The alternative of always
+polling removes invalidation, but charges ordinary programs. Against the
+on-demand checks, median time over sixteen alternating runs for 40 million
+sealed self tail calls went from 21.9 to 27.4 ms. Typed heat went from 46.7
+to 52.2 ms and spectral from 11.9 to 12.5 ms.
+All five typed numeric checks agreed. HTTP load generated 2,256 KB of
+native code without checks, 2,305 KB with them. Compiling 3,017 typed
+bodies took 35.24 vs 35.47 ms CPU over fifteen rotations, requesting
+61,663,623 vs 62,037,455 bytes from the JIT and SLJIT.
+
+Enabling checks at launch for apparent REPL invocations, still installing
+the signal handler at the first prompt, took HTTP preload followed by a
+definition and a call from 68.0 to 64.2 ms and 2,319 to 2,114 compilations.
+Plain REPL startup with one addition saved six compilations and 0.1 ms.
+The launcher owns option parsing. A final -r could also be an argument,
+and the REPL accepts arguments after -r. Even exact prediction for these
+commands would still need invalidation for a dynamically entered REPL.
+
+A scratch mark on code with loops or tail calls let the walk invalidate
+only those bodies and their closures. HTTP preload to the same interaction
+took 67.9 ms and 2,220 compilations. That still needs the collection, both
+walks, locking and retention for active frames, plus maintaining the mark
+when definitions reuse native code. Dropping just the entry check for
+tail calls still let the named countdown stop on Ctrl-C but left a closure
+tail-calling its argument running when passed itself. Added that case.

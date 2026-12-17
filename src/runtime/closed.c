@@ -19,28 +19,44 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* What a slot may hold: a value that the code names, or one of these. */
-#define ANY V_CLEARED     /* it is not known, but is not the property table */
-#define TABLE V_FORWARD   /* it may be the property table, *property-vector*'s dictionary */
-#define PROCEDURE V_NONE  /* a procedure, kept already */
-enum { PARAMETERS = 64 }; /* of a function that are followed */
-/* What the function was called with, or past PARAMETERS the head of that. */
-static V parameter(size_t i) { return (V)i << 8 | PVAR_TAG; }
-/* A list whose head is this symbol, as a function is named with arguments for it. */
-static V headed(V symbol) { return tagged(ptr(symbol), TAG_PAIR); }
+/* Facts about slots, never heap roots. Keep literal symbols, strings, fixnums and
+   Booleans as they are. A pair tag on a symbol records only a known list head.
+   Indices 0..63 are parameters, 64..127 are their list heads. */
+typedef V Fact;
+#define ANY V_CLEARED     /* unknown, but not the property table */
+#define TABLE V_FORWARD   /* possibly the property table */
+#define PROCEDURE V_NONE  /* a procedure already kept */
+enum { PARAMETERS = 64 };
 
-static V merge(V a, V b) { return a == b ? a : a == TABLE || b == TABLE ? TABLE : ANY; }
+static Fact parameter(size_t i) { return (V)i << 8 | PVAR_TAG; }
+static Fact headed(V symbol) { return tagged(ptr(symbol), TAG_PAIR); }
 
-static V known(V v)
+static Fact known(V v)
 {
-    return is_symbol(v) || is_fix(v) || is_boolean(v) || is_type(v, T_STRING) ? v :
-           is_proc(v) ? PROCEDURE : is_pair(v) && is_symbol(ptr(v)[0]) ? headed(ptr(v)[0]) : ANY;
+    if (is_symbol(v) || is_fix(v) || is_boolean(v) || is_type(v, T_STRING))
+        return v;
+    if (is_pair(v) && is_symbol(ptr(v)[0]))
+        return headed(ptr(v)[0]);
+    return is_proc(v) ? PROCEDURE : ANY;
 }
 
-static V head(V v)
+static Fact head(Fact v)
 {
-    return is_pair(v) ? tagged(ptr(v), TAG_SYMBOL) :
-           is_pvar(v) && pvar_offset(v) < PARAMETERS ? parameter(pvar_offset(v) + PARAMETERS) : ANY;
+    if (is_pair(v))
+        return tagged(ptr(v), TAG_SYMBOL);
+    return is_pvar(v) && pvar_offset(v) < PARAMETERS ? parameter(pvar_offset(v) + PARAMETERS) : ANY;
+}
+
+/* A disagreement loses precision, but never loses a possible property table. */
+static void merge_into(Fact *slot, Fact value, bool *progress)
+{
+    if (*slot == value)
+        return;
+    Fact merged = *slot == TABLE || value == TABLE ? TABLE : ANY;
+    if (merged != *slot) {
+        *slot = merged;
+        *progress = true;
+    }
 }
 
 /* How a name is used. */
@@ -62,7 +78,10 @@ typedef struct {
     bool made, escapes;       /* something makes its closures; they are called other than by name */
     uint64_t names[2][USES];  /* a bit for each parameter that is used as a name, or whose head is */
     size_t ncaptures;
-    V *captures;
+    Fact *captures;
+    uint32_t *words;          /* decoded on the first visit, relocated after marking */
+    size_t length, labels;
+    bool backward;
 } Code;
 
 typedef struct {
@@ -72,9 +91,8 @@ typedef struct {
 static VM *vm;
 static const char *output; /* removed if the program cannot be closed */
 static size_t cells, constants, globals, objects; /* where each range of nodes starts */
-static V *cell_names;
 static size_t *slots; /* the parent of each slot that is kept, plus one */
-static AddrMap numbers;
+static AddrMap numbers = ADDR_MAP_INIT(numbers);
 static Node *nodes;
 static Code *codes;
 static size_t *queue; /* the nodes kept, in order */
@@ -103,7 +121,7 @@ static void *memory(void *p)
     return p;
 }
 
-/* Room for one more of the n items in an array. */
+/* Room through index n. Each growing array has one growth site. */
 #define GROW(array, n)                                                                              \
     do {                                                                                            \
         static size_t capacity;                                                                     \
@@ -239,36 +257,28 @@ static void keep_function(V name)
     }
 }
 
-/* A closure of this code captures these, as others may capture others. */
-static void captures(Code *c, const V *values, size_t n)
-{
-    if (!c->made) {
-        c->captures = memory(malloc((n + 1) * sizeof *c->captures));
-        memcpy(c->captures, values, n * sizeof *values);
-        c->ncaptures = n;
-        set(&c->made);
-    }
-    for (size_t i = 0; i < n && i < c->ncaptures; i++) {
-        V merged = merge(c->captures[i], values[i]);
-        changed = changed || merged != c->captures[i];
-        c->captures[i] = merged;
-    }
-}
-
 /* ---------------------------------------------------------------------------------------------
    Reading code. */
 
-static size_t reading, root;     /* the places of the code being read, and of the function it is nested in */
+/* The current source location, also used by --dispatch and diagnostics. */
+static size_t reading, root; /* places in codes, which may move as dependencies are followed */
 static const uint64_t *code;
-static const uint32_t *words;
-static size_t frame;
-static V *now, *at_labels;       /* what each slot may hold here, and at each label */
+typedef struct { V name; size_t end; } Inline;
+static size_t ninlined;
+static Inline *inlined; /* outermost first */
+
+/* Shared scratch storage. read_code clears reachability for a new body.
+   Slot facts at a label are valid only once that label has been reached. */
+static Fact *now;          /* the current frame, then one frame per label */
 static bool *reached;
-static bool live, again, acting; /* code comes here; a label is reached with more; what is read is kept */
-static size_t nhandlers, ninlined;
-static uint32_t *handlers;       /* the labels of those that may be in place */
-static uint32_t *inlined;        /* the cells of the names of the bodies inlined around here, from the outermost */
-static size_t *inlined_ends;
+static uint32_t *handlers; /* labels of the handlers that may be in place */
+
+typedef struct {
+    size_t frame;
+    Fact *at_labels;
+    size_t nhandlers;
+    bool live, again; /* code comes here, a label gained facts */
+} Flow;
 
 static const char *const worker_hooks[2][2] = {
     {"shen-jit.*at-end*", "shen-jit.isolate-ending"}, {"shen-jit.*guards-dead*", "shen-jit.run-at-end"}
@@ -281,9 +291,11 @@ static V node_name(size_t id)
 {
     if (id >= objects)
         return is_type(object(id)->value, T_CODE) ? ptr(object(id)->value)[CODE_NAME] : V_NIL;
-    for (size_t cell = 0; id >= globals && cell < (constants - cells) / 2; cell++)
-        if (global_id(cell_names[cell]) == id)
-            return cell_names[cell];
+    for (size_t cell = 0; id >= globals && cell < (constants - cells) / 2; cell++) {
+        V sym = cell_symbol(vm, cell);
+        if (global_id(sym) == id)
+            return sym;
+    }
     return V_NIL;
 }
 
@@ -300,7 +312,7 @@ static _Noreturn void refuse(const char *why, V name, V caller)
     V names[32];
     size_t n = 0;
     for (size_t i = ninlined; i-- && n < 8;)
-        names[n++] = cell_names[inlined[i]];
+        names[n++] = inlined[i].name;
     for (size_t id = node; id && n < sizeof names / sizeof names[0];) {
         V through = node_name(id);
         if (is_symbol(through))
@@ -326,7 +338,7 @@ static _Noreturn void refuse(const char *why, V name, V caller)
 static V caller_name(size_t i)
 {
     if (i < ninlined)
-        return cell_names[inlined[ninlined - 1 - i]];
+        return inlined[ninlined - 1 - i].name;
     i -= ninlined;
     for (size_t place = reading + 1; place; place = codes[place - 1].outer) {
         V name = ptr(object(codes[place - 1].node)->value)[CODE_NAME];
@@ -413,7 +425,7 @@ static void named(Use use, V name)
 }
 
 /* What a slot holds is used as a name, by a primitive or the function op. */
-static void use_name(Use use, V value, V op)
+static void use_name(Use use, Fact value, V op)
 {
     if (is_symbol(value)) {
         named(use, value);
@@ -427,47 +439,41 @@ static void use_name(Use use, V value, V op)
     } /* else it raises, or is a procedure already */
 }
 
-static V operand(uint32_t x)
+static Fact operand(uint32_t x)
 {
     return x & OPERAND_CONST ? known(*ra_at(&vm->program->consts, code[CODE_CBASE] + (x & ~OPERAND_CONST))) : now[x];
 }
 
-static void merge_into(V *slot, V value)
+static void reach(Flow *flow, uint32_t label)
 {
-    V merged = merge(*slot, value);
-    again = again || merged != *slot;
-    *slot = merged;
-}
-
-static void reach(uint32_t label)
-{
-    V *there = at_labels + label * frame;
-    if (!reached[label])
-        memcpy(there, now, frame * sizeof *there);
-    again = again || !reached[label];
-    reached[label] = true;
-    for (size_t i = 0; i < frame; i++)
-        merge_into(&there[i], now[i]);
+    Fact *there = flow->at_labels + label * flow->frame;
+    if (!reached[label]) {
+        memcpy(there, now, flow->frame * sizeof *there);
+        reached[label] = flow->again = true;
+        return;
+    }
+    for (size_t i = 0; i < flow->frame; i++)
+        merge_into(&there[i], now[i], &flow->again);
 }
 
 /* A slot's new value, which the handlers in place may find there. */
-static void put(size_t slot, V value)
+static void put(Flow *flow, size_t slot, Fact value)
 {
     now[slot] = value;
-    for (size_t i = 0; i < nhandlers; i++)
-        merge_into(&at_labels[handlers[i] * frame + slot], value);
+    for (size_t i = 0; i < flow->nhandlers; i++)
+        merge_into(&flow->at_labels[handlers[i] * flow->frame + slot], value, &flow->again);
 }
 
 /* The property table goes only to get, put and unput. */
-static void not_table(V value)
+static void not_table(Fact value)
 {
-    if (acting && value == TABLE)
+    if (value == TABLE)
         refuse(not_through_get, V_NIL, V_NIL);
 }
 
 /* (get X P Table), (put X P V Table) or (unput X P Table): the properties called P are kept, of X or,
    if that is computed, of any subject. */
-static bool property_call(V target, const V *args, size_t n)
+static bool property_call(V target, const Fact *args, size_t n)
 {
     bool accessor = false;
     for (V list = accessors, f; take(&list, &f);)
@@ -490,17 +496,16 @@ static bool property_call(V target, const V *args, size_t n)
 }
 
 /* A call by name of a function, which the node holds. */
-static void call(size_t id, V target, const V *args, size_t n)
+static void call(size_t id, V target, const Fact *args, size_t n)
 {
     target = substitute(target);
-    size_t values = n - (acting && property_call(target, args, n)); /* the table is not one of these then */
+    size_t values = property_call(target, args, n) ? n - 1 : n; /* exclude the table */
     for (size_t i = 0; i < values; i++)
         not_table(args[i]);
-    if (!acting)
-        return;
     keep(id);
     if (!is_closure(target))
         return;
+    /* Copy the summary because use_name may grow codes. */
     Code called = *code_of(ptr(target)[CLO_CODE]);
     V name = ptr(ptr(target)[CLO_CODE])[CODE_NAME];
     for (Use use = 0; use < USES; use++)
@@ -512,231 +517,266 @@ static void call(size_t id, V target, const V *args, size_t n)
         }
 }
 
-/* The symbol there is of this name, or V_NIL. */
-static V interned(V text)
+/* Of the facts we track for primitive results, all depend on at most the first argument. */
+static Fact result(unsigned prim, Fact a)
 {
-    V name = is_type(text, T_STRING) ? symbol_find(vm, string_bytes(text), string_length(text)) : V_NIL;
-    return is_symbol(name) && !symbol_named(name, "true") && !symbol_named(name, "false") ? name : V_NIL;
+    switch (prim) {
+    case P_FUNCTION: return PROCEDURE;
+    case P_CONS: return is_symbol(a) ? headed(a) : ANY;
+    case P_HD: return head(a);
+    case P_VALUE:
+        if (a == property_name)
+            return TABLE;
+        return symbol_named(a, isolate_flag) ? V_TRUE : ANY; /* never the builder */
+    case P_INTERN:
+        if (is_type(a, T_STRING)) {
+            V name = symbol_find(vm, string_bytes(a), string_length(a));
+            if (is_symbol(name) && !symbol_named(name, "true") && !symbol_named(name, "false"))
+                return name;
+        }
+    }
+    return ANY;
 }
 
-/* What a primitive reaches by the names it is given. */
-static void primitive(unsigned prim, const V *args)
+/* Only a computed name needs the primitive's name for a diagnostic. */
+static void argument_name(unsigned prim, Use use, Fact value)
 {
-    if (prim >= primitive_count)
-        return; /* only instructions */
-    V a = args[0], b = args[1], op = find(primitive_table[prim].name);
+    use_name(use, value, value == ANY ? find(primitive_table[prim].name) : V_NIL);
+}
+
+static void follow_primitive(const uint32_t *op, Fact first, Fact value)
+{
+    _Static_assert(P_COUNT == 149, "review result and follow_primitive for new closed dependencies");
+    unsigned prim = op[2];
+    const uint32_t *args = op + 4;
     switch (prim) {
     case P_TRACK: case P_TRACK_BODY: case P_TRACK_DEPTH: case P_TRACK_EXIT:
     case P_EVAL_KL: case P_INSTALL: case P_SEALING: case P_FOREIGN: case P_SET_ARITY:
     case P_INLINE_BODY: case P_SAVE_EXECUTABLE: case P_SAVE_CLOSED:
-        refuse("", op, V_NIL);
-    case P_VALUE: use_name(READ, a, op); break;
-    case P_SET: use_name(WRITTEN, a, op); break;
-    case P_ARITY: use_name(ARITY, a, op); break;
+        refuse("", find(primitive_table[prim].name), V_NIL);
+    case P_VALUE:
+        if (value == TABLE) {
+            note(&has_properties);
+            keep_value(first);
+        } else
+            argument_name(prim, READ, first);
+        break;
+    case P_SET: argument_name(prim, WRITTEN, first); break;
+    case P_ARITY: argument_name(prim, ARITY, first); break;
     case P_FUNCTION: case P_APPLY: case P_SEALEDP:
         if (!calls_target())
-            use_name(CALLED, a, op);
+            argument_name(prim, CALLED, first);
         break;
     case P_ARITYP: /* its function is called by name, if at all */
-        if (is_symbol(a))
-            keep(cell_id(a));
+        if (is_symbol(first))
+            keep(cell_id(first));
         else
-            use_name(CALLED, a, op);
+            argument_name(prim, CALLED, first);
         break;
-    case P_INTERN: keep_value(interned(a)); break;
+    case P_INTERN: keep_value(value); break;
     case P_PRINTER: note(&prints); break;
-    case P_SET_ADDRESS:
-        if (!is_fix(b) || b == fix(0))
-            use_name(TAG, args[2], op);
+    case P_SET_ADDRESS: {
+        Fact index = operand(args[1]);
+        if (!is_fix(index) || index == fix(0))
+            argument_name(prim, TAG, operand(args[2]));
         break;
-    case P_ABSVECTOR3: use_name(TAG, a, op); break;
-    case P_FILLED_VECTOR: use_name(TAG, b, op); break;
+    }
+    case P_ABSVECTOR3: argument_name(prim, TAG, first); break;
+    case P_FILLED_VECTOR: argument_name(prim, TAG, operand(args[1])); break;
     case P_ISOLATE:
-        for (size_t i = 0; isolate_tags[i]; i++)
-            if (is_symbol(find(isolate_tags[i])))
-                add_tag(find(isolate_tags[i]));
-        if (!is_fix(a) || a == fix(0)) {
+        for (size_t i = 0; isolate_tags[i]; i++) {
+            V tag = find(isolate_tags[i]);
+            if (is_symbol(tag))
+                add_tag(tag);
+        }
+        /* A computed operation may spawn too. */
+        if (!is_fix(first) || first == fix(ISOLATE_SPAWN)) {
             note(&spawns);
-            use_name(CALLED, b, op);
+            argument_name(prim, CALLED, operand(args[1]));
         }
         break;
-    default: break;
     }
 }
 
-static V result(unsigned prim, const V *args)
+static void follow_call(CallSite site)
 {
-    switch (prim) {
-    case P_FUNCTION: return PROCEDURE;
-    case P_INTERN: return is_symbol(interned(args[0])) ? interned(args[0]) : ANY;
-    case P_CONS: return is_symbol(args[0]) ? headed(args[0]) : ANY;
-    case P_HD: return head(args[0]);
-    case P_VALUE: return symbol_named(args[0], isolate_flag) ? V_TRUE : ANY; /* it cannot compile either */
-    default: return ANY;
-    }
-}
-
-static void read_primitive(const uint32_t *op)
-{
-    V args[8] = {ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY}; /* what is used is among the first three */
-    for (unsigned i = 0; i < op[3]; i++) {
-        args[i & 7] = operand(op[4 + i]);
-        not_table(args[i & 7]);
-    }
-    bool table = op[2] == P_VALUE && args[0] == property_name;
-    if (acting && table) {
-        note(&has_properties);
-        keep_value(property_name);
-    } else if (acting) {
-        primitive(op[2], args);
-    }
-    put(op[1], table ? TABLE : result(op[2], args));
-}
-
-static void read_call(const uint32_t *op)
-{
-    bool tail = op[0] == OP_TAIL_CALL || op[0] == OP_TAIL_CALL_SEALED || op[0] == OP_TAIL_CALL_VALUE;
-    bool by_value = op[0] == OP_CALL_VALUE || op[0] == OP_TAIL_CALL_VALUE;
-    bool sealed = op[0] == OP_CALL_SEALED || op[0] == OP_TAIL_CALL_SEALED;
-    const uint32_t *x = op + (tail ? 1 : 2); /* the window, the target and the count */
-    size_t window = x[0], n = x[by_value ? 1 : 2];
-    if (by_value) {
-        for (size_t i = window + 1; i < window + 2 + n; i++) /* the callee, then the arguments */
-            not_table(now[i]);
-    } else {
-        size_t id = sealed ? constants + x[1] : cells + 2 * x[1];
-        V target = sealed ? *ra_at(&vm->program->consts, x[1]) : *cell_function(vm, x[1]);
-        if (is_symbol(target)) { /* a sealed call that its first run would bind */
-            if (acting)
-                keep(id);
-            id = cell_id(target);
-            target = binding(target);
-        }
-        call(id, target, now + window + 2, n);
-    }
-    live = !tail;
-    if (tail)
+    if (site.kind == 'n') {
+        for (size_t i = site.window + 1; i < site.window + 2 + site.count; i++)
+            not_table(now[i]); /* the callee, then the arguments */
         return;
-    for (size_t i = window; i < frame; i++)
-        put(i, ANY);
-    put(op[1], ANY);
-}
-
-static void read_closure(const uint32_t *op)
-{
-    size_t n = op[3];
-    V *values = memory(malloc((n + 1) * sizeof *values));
-    for (size_t i = 0; i < n; i++)
-        not_table(values[i] = operand(op[4 + i]));
-    if (acting) {
-        V nested = *ra_at(&vm->program->consts, code[CODE_CBASE] + code[CODE_NCONST] + op[2]);
-        captures(code_of(is_proc(nested) ? ptr(nested)[CLO_CODE] : nested), values, n);
     }
-    free(values);
-    put(op[1], PROCEDURE);
+    size_t id = site.kind == 'F' ? constants + site.target : cells + 2 * site.target;
+    V target = *call_binding(vm, site);
+    if (is_symbol(target)) { /* a sealed call that its first run would bind */
+        keep(id);
+        id = cell_id(target);
+        target = binding(target);
+    }
+    call(id, target, now + site.window + 2, site.count);
 }
 
-/* An instruction on registers (docs/bytecode.md): the slots it reads and writes, and where it jumps. */
-static void read_registers(const uint32_t *op)
+/* A closure made by this instruction captures operands. One already in the
+   image captures values. Join either directly into the nested code's facts. */
+static void captures(Code *c, size_t n, const uint32_t *args, const V *saved)
 {
-    const char *kinds = raw_kinds(op[0]);
-    if (op[0] == OP_FLOAT_LOAD || op[0] == OP_FLOAT_STORE)
+    bool first = !c->made;
+    if (first) {
+        c->captures = n ? memory(malloc(n * sizeof *c->captures)) : NULL;
+        c->ncaptures = n;
+        set(&c->made);
+    }
+    for (size_t i = 0; i < n; i++) {
+        Fact value = args ? operand(args[i]) : known(saved[i]);
+        if (first)
+            c->captures[i] = value;
+        else if (i < c->ncaptures)
+            merge_into(&c->captures[i], value, &changed);
+    }
+}
+
+static void read_instruction(Flow *flow, const uint32_t *op, bool follow)
+{
+    const OpInfo *info = &op_info[op[0]];
+    flow->live = info->flow & FLOW_NEXT;
+    /* The entire counted list must be safe, even when only its first
+       argument contributes to the result. */
+    if (follow && counted_operands(op[0]))
         for (uint32_t i = 0; i < op[3]; i++)
             not_table(operand(op[4 + i]));
-    else
-        for (size_t i = 0; kinds[i]; i++) {
+    switch (op[0]) {
+    case OP_CONST: put(flow, op[1], operand(op[2] | OPERAND_CONST)); break;
+    case OP_MOVE: put(flow, op[1], now[op[2]]); break;
+    case OP_CAPTURE:
+        put(flow, op[1], op[2] < codes[reading].ncaptures ? codes[reading].captures[op[2]] : ANY);
+        break;
+    case OP_CLOSURE:
+        if (follow) {
+            V nested = *ra_at(&vm->program->consts, code[CODE_CBASE] + code[CODE_NCONST] + op[2]);
+            captures(code_of(is_proc(nested) ? ptr(nested)[CLO_CODE] : nested), op[3], op + 4, NULL);
+        }
+        put(flow, op[1], PROCEDURE);
+        break;
+    case OP_PRIM: {
+        Fact first = op[3] ? operand(op[4]) : ANY;
+        Fact value = result(op[2], first);
+        if (follow)
+            follow_primitive(op, first, value);
+        put(flow, op[1], value);
+        break;
+    }
+    case OP_CALL: case OP_TAIL_CALL: case OP_CALL_SEALED: case OP_TAIL_CALL_SEALED:
+    case OP_CALL_VALUE: case OP_TAIL_CALL_VALUE: {
+        CallSite site = call_at(op);
+        if (follow)
+            follow_call(site);
+        if (flow->live) {
+            for (size_t i = site.window; i < flow->frame; i++)
+                put(flow, i, ANY);
+            put(flow, op[1], ANY);
+        }
+        break;
+    }
+    case OP_JUMP_IF_FALSE: {
+        Fact test = operand(op[1]);
+        if (follow)
+            not_table(test);
+        if (test != V_TRUE)
+            reach(flow, op[2]);
+        flow->live = test != V_FALSE;
+        break;
+    }
+    case OP_PUSH_HANDLER:
+        reach(flow, op[1]);
+        handlers[flow->nhandlers++] = op[1];
+        break;
+    case OP_INLINE:
+        if (follow) {
+            V name = cell_symbol(vm, op[1]);
+            check_function(name);
+            keep_value(name);
+        }
+        break;
+    default:
+        for (size_t i = 0; info->roles[i]; i++) {
             uint32_t x = op[1 + i];
-            switch (kinds[i]) {
-            case 's': put(x, ANY); break;
-            case 'o': not_table(operand(x)); break;
-            case 'l': case 'b': reach(x); break;
+            switch (info->roles[i]) {
+            case 'd': put(flow, x, ANY); break;
+            case 'o':
+                if (follow)
+                    not_table(operand(x));
+                break;
+            case 'l': case 'b': reach(flow, x); break;
             case 'f':
-                if (acting)
+                if (follow)
                     keep(cells + 2 * x);
             }
         }
-    live = op[0] != OP_AGAIN;
-}
-
-static void read_instruction(const uint32_t *op)
-{
-    switch (op[0]) {
-    case OP_CONST: put(op[1], operand(op[2] | OPERAND_CONST)); break;
-    case OP_MOVE: put(op[1], now[op[2]]); break;
-    case OP_CAPTURE: put(op[1], op[2] < codes[reading].ncaptures ? codes[reading].captures[op[2]] : ANY); break;
-    case OP_EXCEPTION: put(op[1], ANY); break;
-    case OP_CLOSURE: read_closure(op); break;
-    case OP_PRIM: read_primitive(op); break;
-    case OP_CALL: case OP_TAIL_CALL: case OP_CALL_SEALED: case OP_TAIL_CALL_SEALED:
-    case OP_CALL_VALUE: case OP_TAIL_CALL_VALUE: read_call(op); break;
-    case OP_RETURN:
-        not_table(operand(op[1]));
-        live = false;
-        break;
-    case OP_JUMP:
-        reach(op[1]);
-        live = false;
-        break;
-    case OP_JUMP_IF_FALSE:
-        not_table(operand(op[1]));
-        if (operand(op[1]) != V_TRUE)
-            reach(op[2]);
-        live = operand(op[1]) != V_FALSE;
-        break;
-    case OP_JUMP_UNLESS_ENTRY: reach(op[3]); break;
-    case OP_ENTRY: reach(op[2]); break; /* its parameters hold anything already */
-    case OP_PUSH_HANDLER:
-        reach(op[1]);
-        handlers[nhandlers++] = op[1];
-        break;
-    case OP_POP_HANDLER: break;
-    case OP_INLINE:
-        if (acting) {
-            check_function(cell_names[op[1]]);
-            keep_value(cell_names[op[1]]);
-        }
-        break;
-    default: read_registers(op);
     }
 }
 
-/* Once through the code, in order. A handler is in place, as far as this can tell, up to its label. */
-static void read_through(size_t length)
+/* One pass returns whether a label gained facts. Only the final pass
+   follows dependencies, which may change the graph. A handler stays in
+   place, as far as this can tell, up to its label. */
+static bool read_through(const uint32_t *words, size_t length, bool follow)
 {
-    again = false;
-    live = true;
-    nhandlers = ninlined = 0;
+    size_t frame = code[CODE_FRAME];
+    Flow flow = {.frame = frame, .at_labels = now + frame, .live = true};
+    ninlined = 0;
     for (size_t i = 0; i < frame; i++)
         now[i] = ANY;
     if (reading == root && !codes[reading].escapes)
         for (size_t i = 0; i < (code[CODE_ARITY] & UINT32_MAX) && i < PARAMETERS; i++)
             now[2 + i] = parameter(i);
-    for (size_t i = 0; i < length; i += insn_length(words + i)) {
+    for (size_t i = 0, pc = 0; i < length; i += insn_length(words + i), pc++) {
         const uint32_t *op = words + i;
-        while (ninlined && inlined_ends[ninlined - 1] <= i)
+        while (ninlined && inlined[ninlined - 1].end <= pc)
             ninlined--;
         if (op[0] == OP_LABEL || op[0] == OP_LOOP) {
             size_t others = 0;
-            for (size_t h = 0; h < nhandlers; h++)
+            for (size_t h = 0; h < flow.nhandlers; h++)
                 if (handlers[h] != op[1])
                     handlers[others++] = handlers[h];
-            nhandlers = others;
-            if (live)
-                reach(op[1]);
-            live = reached[op[1]];
-            memcpy(now, at_labels + op[1] * frame, frame * sizeof *now);
-        } else if (live) {
-            read_instruction(op);
+            flow.nhandlers = others;
+            if (flow.live)
+                reach(&flow, op[1]);
+            flow.live = reached[op[1]];
+            if (flow.live)
+                memcpy(now, flow.at_labels + op[1] * frame, frame * sizeof *now);
+        } else if (flow.live) {
+            read_instruction(&flow, op, follow);
         }
-        if (op[0] == OP_INLINE) {
-            size_t after = i + insn_length(op);
-            for (uint32_t n = op[2]; n && after < length; n--)
-                after += insn_length(words + after);
-            inlined[ninlined] = op[1];
-            inlined_ends[ninlined++] = after;
-        }
+        if (follow && op[0] == OP_INLINE)
+            inlined[ninlined++] = (Inline){cell_symbol(vm, op[1]), pc + 1 + op[2]};
     }
     ninlined = 0;
+    return flow.again;
+}
+
+/* Decode each kept body once. The tables for reading it are shared across
+   bodies. Only backward edges require settling facts before following names.
+   Installed code can jump back even without an explicit loop. */
+static void prepare_code(Code *c, V bytes)
+{
+    size_t size = string_length(bytes);
+    c->words = memory(malloc((size + 1) * sizeof *c->words));
+    c->length = bytecode_unpack((const uint8_t *)string_bytes(bytes), size, c->words);
+    CodeShape shape = code_shape(c->words, c->length);
+    c->labels = shape.labels;
+    GROW(handlers, shape.pushes);
+    GROW(inlined, shape.marks);
+    GROW(reached, c->labels);
+    /* Use reached as the set of labels already passed. read_code clears it. */
+    memset(reached, 0, c->labels * sizeof *reached);
+    for (size_t i = 0; i < c->length; i += insn_length(c->words + i)) {
+        const uint32_t *p = c->words + i;
+        const OpInfo *info = &op_info[*p];
+        if (*p == OP_LABEL || *p == OP_LOOP)
+            reached[p[1]] = true;
+        else if ((info->flow & FLOW_JUMP) && reached[p[info->fixed]]) {
+            c->backward = true;
+            break;
+        }
+    }
 }
 
 /* Keeps what the code at a place in codes depends on. */
@@ -745,35 +785,16 @@ static void read_code(size_t place)
     reading = root = place;
     while (codes[root].outer)
         root = codes[root].outer - 1;
-    node = codes[place].node;
+    Code *c = &codes[place];
+    node = c->node;
     code = ptr(object(node)->value);
-    frame = code[CODE_FRAME];
-    V bytes = code[CODE_BYTECODE];
-    uint32_t *unpacked = memory(malloc((string_length(bytes) + 1) * sizeof *unpacked));
-    size_t length = bytecode_unpack((const uint8_t *)string_bytes(bytes), string_length(bytes), unpacked);
-    size_t labels = 0;
-    words = unpacked;
-    for (size_t i = 0; i < length; i += insn_length(words + i))
-        if ((words[i] == OP_LABEL || words[i] == OP_LOOP) && words[i + 1] >= labels)
-            labels = words[i + 1] + 1;
-    now = memory(calloc((labels + 1) * frame, sizeof *now));
-    at_labels = now + frame;
-    reached = memory(calloc(labels + 1, sizeof *reached));
-    handlers = memory(malloc((length + 1) * sizeof *handlers));
-    inlined = memory(malloc((length + 1) * sizeof *inlined));
-    inlined_ends = memory(malloc((length + 1) * sizeof *inlined_ends));
-    do
-        read_through(length);
-    while (again);
-    acting = true;
-    read_through(length);
-    acting = false;
-    free(unpacked);
-    free(now);
-    free(reached);
-    free(handlers);
-    free(inlined);
-    free(inlined_ends);
+    size_t frame = code[CODE_FRAME];
+    GROW(now, (c->labels + 1) * frame);
+    memset(reached, 0, c->labels * sizeof *reached);
+    if (c->backward)
+        while (read_through(c->words, c->length, false))
+            continue;
+    read_through(c->words, c->length, true); /* may move codes */
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -788,6 +809,7 @@ static void visit_code(V value)
     check_function(w[CODE_NAME]);
     node = here;
     size_t place = code_place(value), nested = w[CODE_CBASE] + w[CODE_NCONST];
+    prepare_code(&codes[place - 1], w[CODE_BYTECODE]);
     for (size_t i = w[CODE_CBASE]; i < nested + w[CODE_NCODE]; i++) {
         keep(constants + i);
         if (i >= nested) {
@@ -805,13 +827,9 @@ static void visit_closure(V value)
 {
     const V *w = ptr(value);
     size_t n = hdr_size(w[0]);
-    V *values = memory(malloc((n + 1) * sizeof *values));
-    for (size_t i = 0; i < n; i++) {
-        values[i] = known(w[CLO_CAPS + i]);
+    for (size_t i = 0; i < n; i++)
         keep_escaping(w[CLO_CAPS + i]);
-    }
-    captures(code_of(w[CLO_CODE]), values, n);
-    free(values);
+    captures(code_of(w[CLO_CODE]), n, NULL, w + CLO_CAPS);
     keep_value(w[CLO_CODE]);
 }
 
@@ -829,9 +847,8 @@ static void visit_object(V value)
     const V *w = ptr(value);
     if (value == property_table)
         refuse(not_through_get, V_NIL, V_NIL);
-    size_t first = 0, count = 2;
-    if (!is_pair(value))
-        obj_values(w[0], &first, &count);
+    size_t first, count;
+    obj_values(w[0], &first, &count);
     if (is_type(value, T_CODE)) {
         visit_code(value);
     } else if (is_closure(value)) {
@@ -856,7 +873,7 @@ static void visit_slot(size_t id)
         keep_value(*ra_at(&vm->program->consts, id - constants));
     } else {
         size_t slot = id - cells;
-        keep_value(cell_names[slot / 2]);
+        keep_value(cell_symbol(vm, slot / 2));
         keep_value(*ra_at(&vm->program->cells, slot));
         if (!(slot & 1))
             keep(id + 1);
@@ -917,7 +934,7 @@ static void keep_isolates(void)
 static void keep_printers(void)
 {
     for (size_t i = 0; i < ntags; i++)
-        if (is_proc(binding(tags[i])) && *cell_arity(vm, symbol_cell(tags[i])) == fix(1)) {
+        if (sj_printer(vm, tags[i]) != V_NIL) {
             node = object_id(tags[i]);
             keep_function(tags[i]);
         }
@@ -975,7 +992,7 @@ static void mark(size_t *entries, size_t *attributes)
         changed = false;
         visit();
         for (size_t i = 0; i < ncodes; i++)
-            if (codes[i].made && kept(codes[i].node)) {
+            if (codes[i].made && codes[i].words) {
                 read_code(i);
                 visit();
             }
@@ -997,43 +1014,39 @@ static uint32_t *new_cell, *new_const;
 /* Calls, float calls and inline marks hold absolute indexes. Operands and nested code are relative to
    CODE_CBASE. A branch ruled out while marking can still be compiled, so its discarded
    targets must also name valid slots. */
-static void relocate_calls(V bytes)
+static void relocate_calls(Code *c)
 {
+    V bytes = ptr(object(c->node)->value)[CODE_BYTECODE];
     Node *n = object(addr_map_get(&numbers, (uintptr_t)ptr(bytes)));
     if (n->value != bytes)
         return; /* another code object shares this bytecode */
-    size_t size = string_length(bytes);
-    uint32_t *buf = memory(malloc((size + 1) * sizeof *buf));
-    size_t length = bytecode_unpack((const uint8_t *)string_bytes(bytes), size, buf);
-    for (size_t i = 0; i < length; i += insn_length(buf + i)) {
-        uint32_t *op = buf + i;
-        switch (op[0]) {
-        case OP_INLINE: op[1] = new_cell[op[1]]; break;
-        case OP_CALL: op[3] = new_cell[op[3]]; break;
-        case OP_TAIL_CALL: op[2] = new_cell[op[2]]; break;
-        case OP_FLOAT_CALL1: case OP_FLOAT_CALL2: case OP_FLOAT_CALL3: op[2] = new_cell[op[2]]; break;
-        case OP_CALL_SEALED: op[3] = new_const[op[3]]; break;
-        case OP_TAIL_CALL_SEALED: op[2] = new_const[op[2]]; break;
-        default: break;
+    for (size_t i = 0; i < c->length; i += insn_length(c->words + i)) {
+        uint32_t *op = c->words + i;
+        const char *roles = op_info[op[0]].roles;
+        for (size_t j = 0; roles[j]; j++) {
+            uint32_t *x = &op[1 + j];
+            if (roles[j] == 'f')
+                *x = new_cell[*x];
+            else if (roles[j] == 'F')
+                *x = new_const[*x];
         }
     }
     /* Indexes only decrease. Keep the builder's bytes intact for the address map. */
-    V *copy = memory(calloc(byte_object_words(size), sizeof *copy));
-    size = bytecode_pack(buf, length, (uint8_t *)(copy + 1));
+    V *copy = memory(calloc(byte_object_words(string_length(bytes)), sizeof *copy));
+    size_t size = bytecode_pack(c->words, c->length, (uint8_t *)(copy + 1));
     copy[0] = HEADER(T_BYTES, size) | (ptr(bytes)[0] & SHARED_BIT);
     n->value = tagged(copy, TAG_OBJECT);
-    free(buf);
 }
 
 static void compact_slots(size_t *sizes)
 {
     /* Every surviving symbol needs its own cell even if both entries are empty.
-       Cell zero is reserved. */
+       Number them in symbol placement order, starting after cell zero. */
     new_cell = memory(calloc((constants - cells) / 2 + 1, sizeof *new_cell));
     size_t count = 1;
-    for (size_t i = 1; i < (constants - cells) / 2; i++)
-        if (cell_names[i] && kept(addr_map_get(&numbers, (uintptr_t)ptr(cell_names[i]))))
-            new_cell[i] = count++;
+    for (size_t i = 0; i < nnodes; i++)
+        if (nodes[i].kept && is_symbol(nodes[i].value))
+            new_cell[symbol_cell(nodes[i].value)] = count++;
     sizes[IMAGE_CELLS] = 2 * count;
 
     /* Keep each code object's contiguous range in order. All discarded sealed
@@ -1052,12 +1065,12 @@ static void compact_slots(size_t *sizes)
     }
     sizes[IMAGE_CONSTS] = count;
     sizes[IMAGE_GLOBALS] = objects - globals;
-    for (size_t i = 0; i < nnodes; i++)
-        if (nodes[i].kept && is_type(nodes[i].value, T_CODE))
-            relocate_calls(ptr(nodes[i].value)[CODE_BYTECODE]);
+    for (size_t i = 0; i < ncodes; i++)
+        if (codes[i].words) {
+            relocate_calls(&codes[i]);
+            free(codes[i].words);
+        }
 }
-
-static size_t object_words(V value) { return is_pair(value) ? 2 : obj_words(ptr(value)[0]); }
 
 static V moved(V value)
 {
@@ -1077,11 +1090,10 @@ static V moved(V value)
 static void copy_object(const Node *n, V *out)
 {
     memcpy(out, ptr(n->value), object_words(n->value) * sizeof *out);
-    size_t first = 0, count = 2;
-    if (!is_pair(n->value)) {
+    if (!is_pair(n->value))
         image_clear_raw(out);
-        obj_values(out[0], &first, &count);
-    }
+    size_t first, count;
+    obj_values(out[0], &first, &count);
     if (is_type(n->value, T_CODE)) {
         out[CODE_CBASE] = out[CODE_NCONST] || out[CODE_NCODE] ? new_const[out[CODE_CBASE]] : 0;
         out[CODE_INLINE] = V_NIL; /* nothing is compiled from source again */
@@ -1202,7 +1214,7 @@ static void report_path(size_t id, const V *subjects)
     V last = V_NIL;
     for (bool first = true; id; first = false) {
         bool property = subjects[id] != V_CLEARED;
-        V name = id < constants ? cell_names[(id - cells) / 2] : node_name(id);
+        V name = id < constants ? cell_symbol(vm, (id - cells) / 2) : node_name(id);
         if (property)
             name = ptr(object(id)->value)[0];
         if (first || property || (is_symbol(name) && name != last)) {
@@ -1326,11 +1338,7 @@ void image_closed(VM *builder, V options, const char *file, ImageContents *image
     constants = cells + p->cells.count;
     globals = constants + p->consts.count;
     objects = globals + p->nglobals;
-    cell_names = memory(calloc(p->cells.count / 2 + 1, sizeof *cell_names));
     slots = memory(calloc(objects, sizeof *slots));
-    for (V *at = p->space.base; at < p->space.symbols_next; at += SYM_WORDS)
-        if (*at)
-            cell_names[symbol_cell(tagged(at, TAG_SYMBOL))] = tagged(at, TAG_SYMBOL);
     V kernel = global_value(vm, find("shen-jit.*closed*"));
     accessors = ptr(kernel)[0];
     substitutions = ptr(kernel)[1];

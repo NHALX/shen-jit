@@ -15,6 +15,27 @@ about 30 elsewhere and a 140-line header for C written for Shen. Timings are fro
 
 ## The call
 
+**Foreign headers and lookup** (2026-12-17, Apple M3 Max, macOS arm64,
+against the build with compiler-owned slow paths). A foreign procedure
+had a spare header field and a separate arity word. Putting the arity
+in the header saves eight bytes per copy. The JIT can now test the
+whole header and skip the closure checks on a match. Across 4,724
+definitions only the 21 such checks changed in the normalized SLJIT
+trace. Compilation took 52.74 ms against 52.98 ms over 30 pairs.
+
+Calls through the stub and first calls in float registers share the
+cached address check. With one caller of the library lookup left,
+Clang inlined it into the cache check and left a call even on hits.
+This cost 12% on integer addition and 37% on a zero-argument procedure
+returning a constant. Keep the lookup out of line. Over 24 alternating
+pairs of 800,000 calls, addition took 2.5% less time, or 5.2% less
+through a function value. The constant procedure took 3.6% more,
+about 0.14 ms over the loop. Splitting plain calls into a separate
+non-inlined function recovered that time but slowed addition by 2.9%.
+Neither split helped the FFI suites. Kept the shared stub. Over 16
+pairs the plain and procedure suites, SQLite and memory each changed
+by less than 1%.
+
 - **Chosen, 2026-11-04: one shared SLJIT stub, one C helper, casts.** A foreign function is a procedure type, taking
   the dead `T_PRIM`'s slot, entered through a stub like the arity and compile stubs. It calls `h_foreign`, which
   converts the arguments and calls through a cast that fills every argument register: 6 integers and 8 doubles. No
@@ -76,6 +97,17 @@ about 30 elsewhere and a 140-line header for C written for Shen. Timings are fro
 - **A native stack bound per thread, in place of a depth count.** Nesting without end raises `stack overflow`.
 
 ## Roots
+
+**Keep the chunk index** (2026-12-17, same machine and baseline as
+the foreign header change). Tried linked blocks with a used count
+and blocks with all the boxes put on the free list at creation.
+Reusing one box could be 10% faster but repeatedly making and deleting
+16,384 boxes took 12–21% longer across block sizes and layouts. Both
+designs needed extra bookkeeping in the collector. Kept the indexed
+chunks and removed the loop initializing unused values. Collection
+only visits boxes handed out at least once. Forced failures growing
+the directory and allocating chunks, then collected and retried at
+0, 256 and 512 boxes. Every live value survived.
 
 - **Locals: `shen_root` over the existing root stack, as `CAMLlocal`.** A procedure's arguments arrive rooted, and
   returning resets the count, so an early `return` is safe. Rejected: Chez's rule alone (nothing checks it) and API
@@ -307,3 +339,17 @@ as values. Replacing a binding also replaces that promise.
 With the same runtime, the regular executable measured 4,103,976 bytes and the closed one
 856,360 bytes (79% smaller). Both still load the same two adapters, excluded from those sizes.
 The 18 Git integration checks passed with the closed build.
+
+## A root boundary for each procedure (2026-12-17, Apple M3 Max)
+
+Saving the total root count on entry restored it on return but allowed a procedure to
+pop its arguments or even an enclosing procedure's locals in the meantime. Save the
+previous lower bound too and install the new one above the arguments. The procedure
+owns only newer roots. Boxes and their cross-thread deletion queue are independent.
+
+Against checking only total depth, twelve rotated runs of 2.4 million empty calls took
+1.7% longer (12.06 ms baseline), nested callbacks 1.7% less. Enabling the boundary only
+under GC stress cost 12.9% on empty calls and missed ordinary misuse. Kept the unconditional
+check. The C adapter, plain FFI and memory suites showed no slowdown. Peak occupied heap
+for the two loops together stayed at 9,949 KB. All 91 C adapter checks also passed with
+collection on every allocation.

@@ -11,6 +11,103 @@
                            (do (output "FAIL ~A: expected ~S, got ~S~%" Name Expected Got)
                                (set typed.failed (+ 1 (value typed.failed))))))
 
+\\ emit_call clobbers raw registers. Generate the two continuations in
+\\ execution order and check both proofs against the exits we put there.
+\\ These are instruction shapes for the lowerer, never installed.
+(define typed.call-paths
+  Call Arms [SafeA RaisesA A]
+  -> (map (/. Arm (typed.call-join Call SafeA RaisesA A Arm)) Arms))
+
+(define typed.call-join
+  Call SafeA RaisesA A [SafeB RaisesB B]
+  -> (let Back (reverse (append [[word-number 0 2] Call [jump-if-false 2 1]]
+                                (append A [[label 1] | B])))
+       (typed.check [Call A B] [(and SafeA SafeB) (and RaisesA RaisesB)]
+         [(shen-jit.lower.keeps-nothing-across? Back) (shen-jit.lower.calls-only-to-raise? Back)])))
+
+(let Arms [[true true [[prim 3 simple-error 2] [return 3]]]
+           [true false [[return 2]]]
+           [true false [[tail-call 0 f 1]]]
+           [false false [[word-box 2 0] [return 2]]]
+           [false false [[word-number 0 2] [return 2]]]
+           [false false [[again 0]]]]
+  (map (/. Call (map (/. A (typed.call-paths Call Arms A)) Arms))
+       [[call 2 3 f 0] [call-sealed 2 3 f 0] [call-value 2 3 0]]))
+
+\\ Only the attempt that exhausted its registers can request a retry.
+\\ The identical error reaching a different builder must propagate.
+(let B (shen-jit.lower.builder f 1 [f])
+     Other (shen-jit.lower.builder g 1 [g])
+  (typed.check "register failure belongs to one builder" [retry propagated]
+      (trap-error (shen-jit.lower.no-register B)
+        (/. E [(shen-jit.lower.out-of-registers B E retry)
+               (trap-error (shen-jit.lower.out-of-registers Other E retry)
+                           (/. X propagated))]))))
+
+\\ A failed match on the outer operation still visits its operands. A call in
+\\ the last operand blocks later substitutions in the enclosing expression.
+(define typed.replace-invariant
+  X -> (tl (shen-jit.lower.before-call shen-jit.lower.inv p [] [[z - [var a] [var b]]] X)))
+
+(let D [prim - [[var a] [var b]]]
+     Z [var z]
+     Call [call f []]
+     Last [prim + [[const 1] Call]]
+  (do (typed.check "opaque forms" [do [const D] [lambda x D]]
+        (typed.replace-invariant [do [const D] [lambda x D]]))
+      (typed.check "nested invariant" [prim + [[var x] Z]]
+        (typed.replace-invariant [prim + [[var x] D]]))
+      (typed.check "last operand calls" [do Last D]
+        (typed.replace-invariant [do Last D]))
+      (typed.check "one branch calls" [do [if [var c] Call Z] D]
+        (typed.replace-invariant [do [if [var c] Call D] D]))
+      (typed.check "condition calls" [if Call D D]
+        (typed.replace-invariant [if Call D D]))
+      (typed.check "call in an error message" [do [if [var c] [prim simple-error [Call]] Z] Z]
+        (typed.replace-invariant [do [if [var c] [prim simple-error [Call]] D] D]))))
+
+\\ A guard sufficient for a narrowed round need not hold throughout the branch.
+(define typed.loop-case
+  Env [C Truth | Expected]
+  -> (let T (shen-jit.lower.tested Env C)
+          Got [(shen-jit.lower.below T Truth) (shen-jit.lower.lowest T Truth)
+               (shen-jit.lower.narrowing-head [] C Truth)]
+       (typed.check [loop C Truth] Expected Got)))
+
+(let Env [[i word 1]]
+     Max 2305843009213693951
+     I [var i]
+     K [const 3]
+  (map (/. Test (typed.loop-case Env Test))
+       [[[prim < [I K]] true 1 [] [i 0 K]]
+        [[prim <= [K I]] false 1 [] [i 0 K]]
+        [[prim > [I K]] true none [1 4] [i 4 [const Max]]]
+        [[prim < [I K]] false none [1 3] [i 3 [const Max]]]
+        [[prim = [K I]] false none [] [i 4 [const Max]]]
+        [[prim = [I [const Max]]] false none [] []]
+        [[prim >= [I [const -1]]] true none [1 -1] [i 0 [const Max]]]
+        [[let "inlining" [const f] [let j I [prim > [K [var j]]]]] true 1 [] [i 0 K]]]))
+
+\\ Record the branch environment, instructions and constants in a fresh builder.
+(define typed.enter-branch
+  Env C Truth
+  -> (let B (shen-jit.lower.builder f 1 [f])
+          Init (address-> B 12 0)
+          Branch (shen-jit.lower.enter-branch B Env C Truth)
+       (typed.branch-code Branch (shen-jit.lower.code-form B))))
+
+(define typed.branch-code
+  Branch [code _ _ _ Constants Instructions _] -> [Branch Instructions Constants])
+
+(typed.check "below makes the temporary's sum unchecked when finding a floor"
+  [[[[below 1] | true] [i word 1]] [] []]
+  (typed.enter-branch [[i word 1]]
+    [let t [prim + [[var i] [const 1]]] [prim < [[var i] [var t]]]] true))
+
+(typed.check "the opposite branch checks the step and records its floor"
+  [[[[floor 1] | 3] [[past 1] | true] [i word 1]] [[fix+ 1 1 [const 0]]] [0]]
+  (typed.enter-branch [[[past 1] | true] [i word 1]] [prim < [[var i] [const 3]]] false))
+
 \\ Empty-context datatype search must pass through bindings, retries and cuts.
 (defprolog typed.first-choice [first] _ <--;)
 (defprolog typed.next-choice [second] _ <--;)
@@ -46,6 +143,27 @@
   _ [] -> []
   Op [[Op | X] | Is] -> [[Op | X] | (typed.ops Op Is)]
   Op [_ | Is] -> (typed.ops Op Is))
+
+\\ The first arm emitted needs a jump over the second only if it can return.
+\\ With a final negated test the emitter puts the else arm first.
+(define typed.raise-first
+  X -> (cons (if X (simple-error "first") ok) []))
+
+(define typed.raise-last
+  X -> (cons (if X ok (simple-error "last")) []))
+
+(define typed.raise-reordered
+  X Y -> (cons (if (and X (not Y)) ok (simple-error "else")) []))
+
+(typed.check "only a returning first arm needs a join" [0 1 1 2 0 2]
+  [(typed.count jump typed.raise-first) (typed.count label typed.raise-first)
+   (typed.count jump typed.raise-last) (typed.count label typed.raise-last)
+   (typed.count jump typed.raise-reordered) (typed.count label typed.raise-reordered)])
+(typed.check "slot results and errors with either arm first" [[ok] [ok] [ok] caught "else" "else"]
+  [(typed.raise-first false) (typed.raise-last true) (typed.raise-reordered true false)
+   (trap-error (typed.raise-first true) (/. E caught))
+   (trap-error (typed.raise-reordered false false) (/. E (error-to-string E)))
+   (trap-error (typed.raise-reordered true true) (/. E (error-to-string E)))])
 
 \\ Whether X appears anywhere in a tree.
 (define typed.mentions?
@@ -349,6 +467,8 @@
    (typed.step word-plus-minus8 (+ (value typed.least) 8)) (typed.step word-plus-minus8 (+ (value typed.least) 7))])
 (typed.check "loop steps in registers with no check, a counter's checked where its loop ends" [true 1 true]
   [(typed.has? word+ word-count-up) (typed.count fix+ word-count-up) (typed.has? word+ word-stride)])
+(typed.check "invert the fixnum exit test so the loop body follows it" true
+  (typed.has? word-unless< word-count-up))
 (typed.check "a counter stepped past the greatest fixnum raises at the loop's next test"
   ["integer overflow" "integer overflow" 40 done true "integer overflow" 8]
   [(typed.step2 word-count-up 2305843009213693948 2305843009213693951)
@@ -525,6 +645,13 @@
     [(typed.has? float-load-index loop-scaled-sum) (typed.has? float-load-index scaled-get)
      (typed.has? float-store-index scaled-set) (loop-scaled-sum B 0 3 (float 0)) (scaled-get B 2)
      (scaled-get (scaled-set B 1 5.0) 1)]))
+(typed.check "one buffer indexed in both elements and bytes"
+  [true true 8.0 "bytes: 24 is not a valid index" "bytes: 17 is not a valid index"]
+  (let B (typed.doubles [1.0 2.0 3.0])
+    [(typed.has? float-load-index loop-mixed-units) (typed.has? float-load-at loop-mixed-units)
+     (loop-mixed-units B 0 8 2 (float 0))
+     (typed.error (freeze (typed.call loop-mixed-units [B 3 0 4 (float 0)])))
+     (typed.error (freeze (typed.call loop-mixed-units [B 0 17 1 (float 0)])))]))
 (typed.check "past either end, as an index of bytes says it"
   (let B (typed.doubles [1.0 2.0 3.0])
     (map (/. F (typed.error F)) [(freeze (shen-jit.f64 B (* 3 8))) (freeze (shen-jit.f64 B (* -1 8)))

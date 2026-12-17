@@ -52,12 +52,19 @@ The lowerer checker reads `lib/native.shen` through a copy of the pinned namespa
 3. Call `shen.initialise`, which sets the kernel's globals, then the selected extensions' initialisers, then the port's `shen-jit.initialise`.
 4. Write the image, in which file streams are recorded as closed.
 
+Stage 1 and new isolates use `sj_set_host_global` to install host values. Interning a name
+can collect, so the value stays rooted until its slot is ready. The slot gets its value before
+another allocation can drop the new symbol. At startup, the runtime builds the module search
+path and argument list in rooted slots, reading the current list after allocating each string.
+
 The build appends the image to the runtime to make `build/shen-jit`, a single file. The standard library
 stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running image and writes a binary with
 `shen-jit.save-executable`.
 
 For `make release`, the linker also produces a smaller runtime for closed programs. It keeps
-the primitive numbering and omits the bootstrap, image writer and closed builder. After stripping
+the primitive numbering and omits the bootstrap, image writer, closed builder and symbolic loader.
+Closed analysis rejects reachable calls to install definitions. The runner reads installed bytecode
+using the instruction table in the JIT and can call installed foreign functions. After stripping
 both runtimes, `tools/pack-runtime.c` encodes the smaller one as literal bytes and ranges copied
 from the builder, then checks that decoding reproduces every byte. The delta and its footer go
 between the native builder and its image. The footer holds the two native sizes, delta length,
@@ -69,18 +76,23 @@ A saved builder such as `shen-jit-stlib` keeps the delta. A regular application 
 full native runtime. Without a footer the writer uses the full runtime for all three cases.
 
 **Startup** reads the image from the end of the executable's file: the program space's symbols and objects, then the heap
-(see "Collection"). It relocates their pointers and applies these rules:
+(see "Collection"). Saving and loading use the same walk over pairs and the value fields of headered objects.
+Saving works on copies so that clearing process addresses leaves live objects intact. Loading relocates heap objects
+before program objects. When a promoted copy shares constant slots with its original, the program gets permanent
+ownership of those slots. Loading also applies these rules:
 
 - **Procedures:** a closure's native entry is a cache, set on load to the compile-on-first-call stub. A foreign
-  function's is set to its stub, and its address is cleared, so it is found again at its first call.
+  function keeps its arity in its header. Loading sets its entry to the foreign stub and clears its C address,
+  so the runtime looks it up again at its first call.
 - **Code objects** load with no native code: no emitted code is saved.
 - **Root cells and global slots** are referred to from the heap by index or number, so nothing in the heap needs
   rebinding. Only emitted code holds their addresses or offsets.
 - **Streams:** the standard stream objects are kept and rebound to the process's handles, so every reference stays
   good. File streams load closed.
-- **Pointers from C** load with address 0, which is dead.
+- **Pointers from C** keep their kind and load dead, with no owner and zero address and length.
 
-An image is tied to the exact build that wrote it, by an identifier and a checksum of the primitive names.
+An image is tied to the exact build that wrote it by a build identifier.
+The loader also checks the count and name checksum of the ordinary primitives.
 
 A root array is stored as the ranges of its slots that are in use, and the loader clears the others. An image
 of a program, one with an entry point, is marked in its trailer, so that the executable that ends with it starts
@@ -92,9 +104,17 @@ reach, found after the collection that any image starts with:
 - **Nodes** are function cells, arities, constant slots, global slots and objects. Marking goes from the entry point
   and `--keep`'s functions through what each holds, and, for a code object, what its bytecode names: the cells it
   calls, and what its primitives look up.
-- **Reading a code object** is a forward analysis of its slots, joined at labels and repeated until nothing changes:
-  each holds a value that the code names, a parameter, a procedure, the property table, or anything. So a name is
-  known where a primitive that looks it up is given it, also through branches, handlers and what a closure captures.
+- **Reading a code object** tracks what each slot can hold, including a literal name, a parameter,
+  the head of a list, a procedure or the property table. At a label the incoming paths must agree for a
+  fact to survive. If any path can bring the property table, the restrictions on that table still apply.
+  The builder decodes each kept body once and shares the temporary tables between bodies.
+  With only forward jumps, every incoming path is known by the time the builder reaches a label,
+  so it can follow dependencies and check for forbidden uses in the same pass. If any jump goes
+  back, it first repeats the analysis until the facts at labels settle. Once marking finishes,
+  the builder relocates calls in the decoded words and packs them into the image.
+- **Primitive results and dependencies** answer different questions. For example, `intern` of a known
+  string can give the next instruction a known symbol. The final pass keeps that symbol and checks
+  every argument, including those that cannot affect which symbol the primitive returns.
 - **Parameters** are followed through calls. What a function does with each, as a name it calls or reads, or as a list
   whose head is one, is recorded, and done at each call to what the caller passes, which may be the caller's own
   parameter. That holds for
@@ -105,17 +125,18 @@ reach, found after the collection that any image starts with:
   in, one it is nested in or one inlined there, which the bytecode marks. A name that came in a message is computed:
   `shen-jit.call-target` calls it, and is taken to be given only what `shen-jit.target` was, where it was sent.
 - **The property table** can go only to `get`, `put` and `unput`, and the image's has the properties that those name.
-- **Compiling** is the builder's, as it is among isolates, and nothing in a closed program is the builder:
-  `shen-jit.*isolate*`, which `(shen-jit.builder?)` reads, is true, also as its code is read, so that what it does
-  only there is not followed.
+- **Source compilation.** A saved entry bypasses the launcher. An ordinary saved application can still
+  evaluate source. In a closed application the main VM still owns the program, but the image sets
+  `shen-jit.*isolate*` to true, so `(shen-jit.builder?)` is false, as in workers. The analysis uses the same
+  value and skips builder-only paths. This holds with either native runtime. Both JIT-compile bytecode.
 - **Replacements:** the kernel's printing of vectors and its error for a partial function need an evaluator, and have
   others in their place (`shen-jit.*closed*`), by identity, so that a program's own definitions of those names are
   left alone.
 
-The image packs symbols, objects, function cells and constants. Each symbol keeps a distinct cell, even
-when unbound. Each code object's constants stay together, so only their base moves. The writer renumbers
-call targets and inline marks in the packed bytecode. Calls in unreachable branches still need valid slots
-when the JIT compiles them. They can share cleared slots. Global numbers stay unchanged. Inline bodies are
+The image packs symbols, objects, function cells and constants. The writer numbers cells in the order
+it lays out the surviving symbols, including unbound ones. Each code object's constants stay together,
+so only their base moves. The writer renumbers call targets and inline marks using the bytecode operand roles for function cells and sealed slots.
+Calls in unreachable branches still need valid slots when the JIT compiles them. They can share cleared slots. Global numbers stay unchanged. Inline bodies are
 left out because only the lowerer and guards of open calls read them, and a guard can fall back to a call.
 
 ## The lowerer and code objects
@@ -126,9 +147,53 @@ emission, and works on plain Shen lists. At runtime `eval-kl` is ordinary guest 
 executable has no KLambda reader or lowerer in C, and the installer and the JIT translate instructions
 mechanically.
 
+Each emission attempt has its own builder. Exhausting a register bank marks that builder
+before raising. Only the attempt with the mark may fall back. A retry without hoisted
+arithmetic shares the normalized body and starts with an empty builder. Falling back to
+boxed code repeats normalization if register-specific inlining was enabled. Each nested
+function also starts with its own builder. Instructions, constants, captures and nested code are numbered
+as they arrive and accumulated in reverse order. The first shareable constant creates the index
+for that function. The lowerer chooses the inline form from the successful builder while the
+instructions are still in reverse order. That is the order in which it checks what can follow a
+call. Register code allows a return or tail call as an exit. A contained body allows calls only
+on the way to a raise and cannot have a tail call. Finishing the function reverses each list
+once and includes the inline form for a definition.
+
+The emitter passes a destination through bindings, sequences and conditionals. It can return in tail
+position, write a frame slot, discard the result in register code, or leave an inlined loop or frozen
+expression. An exit names both where the value goes and the label to jump to. For example, a loop
+run for effect still needs the jump, though its last store need never copy the bytes it returns.
+For an ordinary conditional, `branch-end` decides whether the first branch emitted can fall through.
+Only then does the emitter need a jump over the second branch and a label for that jump.
+
+For a named tail call the emitter walks the arguments in order, starting at slot 2.
+For a loop it keeps each expression paired with its destination and emits one pair at
+a time. Both use the same test for reads of a slot or register, following aliases
+through the environment. The loop scheduler also tells the emitter when a result
+needs a temporary. A named call checks for later reads only if the slot will change.
+
+`into-if` restores both register counts after each branch. Within that scope, `branch-into` calls
+`expr` directly for effect if the branch raises. Returning branches use `into-h` to write the same
+result register directly when possible.
+The second branch can reuse a dead binding’s register only if the binding took it and it is
+still the last register of its kind. An alias leaves the older register live. Before reusing
+a word register the emitter drops the bounds it knew about its previous value.
+
+When the caller specifies a result register, `into` saves the two register counts and restores
+them after emitting the expression. The operands are read before the destination is written.
+This lets `down` choose the first free register for a binding, use that register for temporaries
+while computing the value and reserve it only once the value is there. Fixnums and 64-bit words
+share the same register bank.
+
 A code object describes a frame and refers to bytecode, constants and compiled code. Closures and active
 frames hold their code independently of named bindings, so replacing a binding leaves old closures and
 running frames intact.
+
+The loader walks nested definitions in order, keeping its place in the list
+rooted across allocations. While checking labels it records how each nested
+code object is used. If every use closes over zero values, the loader makes
+one closure for the slot. Hand-written code can use the same slot both with
+and without captures. In that case the slot keeps the code object.
 
 When reinstalling a definition, the loader compares it with the current binding after checking and
 packing the instructions. It packs into the unused tail of the instruction buffer. Reuse requires
@@ -137,7 +202,7 @@ captures, inline marks and inline guards. The only guest call allowed is a named
 same function at its own arity. Such a loop also requires the same inline body and no explicit use
 of slot 1, since an old closure could otherwise observe the change of procedure on the next iteration.
 
-On a match the loader returns the temporary constant slots to the free list and shares the installed
+On a match the loader needs no temporary constant slots. It shares the installed
 range, bytecode and any compiled entry. A leaf with a different inline body gets a new code object
 so identity tests still see the new body. The loader always makes a fresh closure. When both closures
 point to the same code object, self jumps and inline guards stay valid. The next change of code still
@@ -254,7 +319,59 @@ computes nothing in them or runs out of them, it is lowered again as usual. A ca
 doubles is no call there. Such a definition's inline form, for callers that keep registers too, may be larger
 than usual, and inlines at any depth where it is sealed and calls only, in tail position, sealed functions made
 before it; one that calls more is inlined two levels deep, and so is one that is a loop, as a loop of the
-caller's. The builder records the next free float
+caller's. When emitting a loop, the lowerer collects recursive calls and names bound in its body.
+It uses both lists twice, first to find parameters passed unchanged and then to find those
+that may step past a fixnum. It reads signed comparisons as `<` or `<=` in the direction
+implied by the branch taken.
+The same rule serves upper and lower bounds and loop narrowing. A failed equality can supply
+a sufficient guard for narrowing but gives no lower bound inside the branch.
+
+The lowerer uses `arithmetic-kind` both to infer a result and to emit it into a new or
+specified register. The instruction mappings say which operations each kind supports.
+Both operands must have the same kind, so a mixed sum keeps the integer operand's overflow
+check and a mixed comparison keeps its exact ordering. A fixnum and a raw 64-bit word use
+the same register bank but have distinct kinds. Only after selecting fixnum arithmetic
+does the emitter use loop bounds to decide whether it can omit an overflow check.
+
+For a branch that returns, writes a slot or runs for effect, `enter-branch` resolves the
+test's local bindings and checks for overflow if only the opposite branch bounds a
+possibly oversized step. It then records the bounds for this branch. Finding a register
+below a fixnum can turn a checked addition in the analysis of a local binding into an
+unchecked one. In that case the lowerer resolves the bindings again before deriving the
+lower bound. This repeats no computation in the emitted code.
+
+When a guard can move before a loop, the lowerer plans what to compute there and
+builds the complete loop body while it still knows which branch repeats. It uses
+the builder's word register count after placing the parameters. Each word register
+used by a parameter or a hoisted field reduces the budget of 12 for invariant
+arithmetic by one. Narrowing can still use the known invariant names
+when the budget is exhausted. If emission runs out of registers, the lowerer tries
+again without invariant arithmetic or narrowing, keeping eligible guards and fields.
+
+The lowerer uses the same walk to remove a guard, replace field reads and
+substitute invariant arithmetic. If an operation has no replacement, its
+operands can still have one. A call can invalidate what the guard established,
+so the walk leaves later expressions alone. It checks an argument for calls
+only when another argument follows. The enclosing expression still checks the
+whole argument list if it has a continuation. Calls that construct the message
+of `simple-error` cannot reach that continuation.
+
+The entry plan reserves one slot for each hoisted field that has no word register.
+For narrowing, the head supplies the index to prove, either I or I minus a fixed C.
+The lowerer collects distinct invariant bounds on that exact index from checks whose
+failure raises. It uses the same match to remove proven tests from the fast path.
+For instance, a bound on I minus two leaves a check of I minus one in place.
+Only the limit's name, the head bound and the collected bounds go to the entry code.
+
+The emitter uses the original head test to decide which parameters may take
+unchecked steps. For a narrowed loop the plan gives the fast path a private test,
+`[shen-jit.lower.within I C Lim]`. The loop has already computed a nonnegative limit
+in a word register. The test compares I minus C with that limit as unsigned words.
+Success gives I a floor of C. Only when C is zero does it also put I strictly below
+the limit. An ordinary unsigned comparison has no such guarantee about its limit.
+The emitter uses `word-unless-u<` directly, preceded by `word-` for a nonzero offset.
+
+The builder records the next free float
 and word registers and the loops' heads with each parameter's place, and the environment binds a variable to
 `[float R]`, `[word W]` or `[bits W]`, a fixnum or a 64-bit word, as well as to a slot or a label. A word leaves
 the registers as 8 new bytes, which is what `lib/word.shen` makes of one. Every read of a float from a slot is checked, so what the types say decides only what is kept in
@@ -292,6 +409,13 @@ A frame's physical header is one raw word, its return address, at `[FP]`. Slot 1
 which is also its closure environment, and the arguments follow in slots 2 to n+1. Everything else is static or
 derivable: the slot span is fixed per function, the caller's frame is recovered by subtracting the window
 offset known at the return label, and no frame stores a pointer into the stack.
+
+The loader, JIT and closed-program builder read the six call instructions through
+`call_at` in `ops.h`. Only a returning call has a destination before the window
+offset `A`. The next operand names a function cell or a sealed constant slot
+for a named call. An indirect call omits the target operand and reads its
+procedure from slot `A+1`, even with no arguments. The count always comes last.
+The decoded fields are temporary and take no space in a code object.
 
 Calls use overlapping windows, as in Lua. For each call, the lowerer chooses a window offset `A` above every
 slot live across the call, and evaluates the arguments directly into the window, so an ordinary call copies no
@@ -338,9 +462,54 @@ tail call:     load and check P; move P and the arguments into
                slots 1..n+1; COUNT = n; jump to P's entry
 ```
 
-A sealed call loads P from a constant slot instead, with no test: it was bound at install, in a slot the program keeps
-for that definition and every load shares, or, for a definition not there yet, in a slot of its load's own, bound once
-at its first call. A stage 0 definition is sealed, and with `--seal` a user's too.
+A sealed call loads P from a constant slot. The target symbol caches the
+slot index plus one in its header, with zero for no slot. Calls to the
+same definition share the slot across loads. Redefinition clears the
+cache entry once bound, leaving a pending slot for the loader to bind.
+Unsealing always clears the entry. Bound callers keep their slot and
+its procedure. Images store the slots and omit the cache.
+
+The loader records each new slot once. It initially holds the target
+symbol. At the end of a successful load the loader replaces that symbol
+with its procedure. On failure or for an unresolved target it clears
+the cache entry so a later load cannot bind this load's forward call.
+The first call can still bind its own slot. Stage 0 requires every
+target to be defined. A stage 0 definition is sealed, and with
+`--seal` a user's too.
+
+The loader, closed-program analysis and JIT count labels in the same pass
+over the unpacked instructions. An inline marker counts the instructions
+that follow it, including nested markers. Closed builds use that count
+directly. The JIT removes the markers and maps each span to word offsets
+in the remaining instructions before looking for instructions to fuse.
+
+Each label holds its bytecode position, native target and the facts that
+agree on entry. For each of the first 64 slots the JIT can remember a
+pair or a vector of a known minimum length. Zero means unknown. A
+separate bit on a vector means a store is known to be allowed. A join takes the
+smaller length and keeps the bit only if both paths have it. Register
+locations are tracked separately.
+
+The JIT records a fused test's false edge once, before learning anything
+from success, even when only C can take that edge. The later emission of
+slow paths uses the label's register assignments without changing them.
+While locating labels the JIT marks handler targets and labels with a
+backward edge as having an incoming path with no known facts or cached
+slots. This lets it emit the body once. Explicit loop heads also start
+empty. Closed builds need to discover dependencies on every path and
+iterate instead.
+
+SLJIT's compiler owns the pending jumps, return sites,
+patches and slow paths. Each slow path collects its incoming jumps.
+The JIT emits the paths in creation order so a pointer access can fall
+back to an earlier primitive path and an exit test can reach its return.
+After code generation the JIT keeps the resolved sites and patches with
+the native body and releases the temporary records with the compiler.
+
+The JIT records which slots the three cache registers hold at each label
+and which to reload when returning from a slow path. An allocation that
+restarts the instruction needs the slots from before it. A primitive
+or handler push that continues past it needs the slots from after it.
 
 The JIT scans the instructions once for calls, handlers, alternate entries and the first explicit
 `loop`. The stack check, loop alignment and choice of slots and memory addresses to keep in
@@ -348,16 +517,41 @@ registers share that information. A self tail call also makes the body a loop he
 arguments from a call window, a parameter can change even when no instruction writes its slot,
 so the loop cannot cache memory addresses.
 
+For each indexed memory operation the JIT uses the same description to choose a cache,
+check the index, emit the load or store and report a failure. It gives the width in bytes,
+whether the operation writes, whether the index is tagged and how far to shift an element
+index to get a byte offset. A store has a separate limit so a read-only buffer can still
+serve reads. For word indices in bytes the cache holds the exclusive limit for the narrowest
+access. Wider accesses also check the remaining bytes. A loop using only element indices
+can compare directly with the element count. Tagged indices or a mix of units need the full
+byte length. On failure a raw float access passes the memory and tagged
+index directly to the error helper. It shares the byte-index check with
+the C primitives. A bad index takes precedence over write permission for
+tagged indices. For word indices a store checks write permission first.
+
 - **The first argument also travels in a register,** CACHE, which holds the last result. A callee that reads slot 2 before
   its first branch starts with it cached. The slot, not the register, is the root, so whatever may collect
   reloads CACHE from the slot.
 - **A result read only from CACHE is not stored,** when nothing between it and its one reader could collect.
   Liveness walks share a work stack and an array of visited marks for one compilation, clearing the marks
   before each walk. If either buffer could not be allocated, the store is kept.
-- **Tests branch directly.** A Boolean primitive followed by a jump on its result branches on the comparison and stores
-  nothing, and after a `cons?` that falls through, `hd` and `tl` of that slot need no test, until a call, a jump, a
-  loop's head or a write to the slot, register code between them included. So, after a struct's reader has found
-  a slot's value a vector at least as long as the struct, do the struct's other reads of it. A run of conses, as a chain
+  Looking a few instructions ahead helps choose a register. Only the walk over both
+  successors of a branch can prove the test result dead. The JIT sometimes proves this
+  while deciding whether to store the next test's input. It remembers the test instruction
+  and reuses the proof when it emits the test.
+- **Neither `simple-error` nor `raise-cond` returns.** The latter raises when a `cond`
+  runs out of clauses. The JIT skips a jump or return immediately after either raise.
+  At a label just after a raise, only branches into the label
+  contribute facts about cached slots, pairs and vector lengths. The liveness walk checks the operands
+  and stops on that path. A local quiet handler for `simple-error` still gets a direct jump. When the JIT calls
+  C to raise, it jumps straight to the unwinder afterwards.
+- **Tests branch directly.** The same predicate emitter can store a Boolean or branch on
+  false when the jump is its last use. In a loop, equality with an identity or fixnum constant
+  can instead branch on true to an out-of-line return, leaving the loop body straight ahead.
+  After a `cons?` that falls through, `hd` and `tl` of that slot need no test while the pair is known.
+  A struct read checks the whole struct so later fields need no check. A call, a handler push,
+  a loop head or a write to the slot can invalidate these facts. Register operations on other
+  slots leave them alone. A run of conses, as a chain
   with constant heads lowers to, checks room once and passes each pair on in CACHE.
 - **Leaves skip the stack check:** code that makes no call, with a frame of at most 64 words. Every check
   reserves 64 words beyond its own frame, and `jit_call` reserves as much, so a leaf's frame is always in checked space.
@@ -388,15 +582,31 @@ so the loop cannot cache memory addresses.
 
 ### Tracking open functions
 
-The first `track` temporarily redirects the shared compilation stub.
-A tracked procedure points at this stub even if it has already compiled.
-The builder enters a temporary wrapper that prints the call and invokes
-the original code through a private closure. Workers enter the original
-body. The wrapper and closure occupy two ordinary constant slots.
-The existing inline guards and self jumps exchange their live bytes with
-their fallback branches. The temporary compiler does the same for new
-sites. Untracking reverses the exchanges, and the last untrack restores
-the compile stub. The closed runner omits the tracking compiler.
+A tracked procedure points at the shared compile stub even if its
+body has already compiled. Under the compile lock, `h_compile` checks
+the procedure's identity. The builder enters a temporary wrapper that
+prints the call and invokes the original code through a private closure.
+That closure shares the code but bypasses tracking. Workers enter the
+original body and leave the installed procedure pointing at the stub.
+Two ordinary constant slots keep the wrapper and private closure alive.
+
+Tracking exchanges the live bytes of inline guards and self jumps with
+their fallback branches. The JIT does the same for new sites before
+publishing a compiled body. Untracking reverses the exchanges and
+restores the procedure's native entry if available. The closed runner
+omits the tracking checks.
+
+Before publishing a definition, `program_define` calls `jit_redefine`
+if a JIT is attached. Replacing a tracked procedure ends tracking even
+when the new procedure shares the old code. In that case the JIT keeps
+the patches linked. A later change of code can still redirect existing
+callers to their fallback branches.
+
+Both operations use `write_patch` to update native code, manage write
+protection on Apple Silicon and synchronize the instruction cache.
+Tracking requests a reversible write, saving the live bytes for the
+reverse exchange. Permanent invalidation skips both copies that save
+the old instruction.
 
 The wrapper restores the previous nesting depth on failure. On entry
 it checks whether the surrounding handlers would allow backtrace capture.
@@ -419,6 +629,11 @@ The caller puts its return address in the callee-saved cache register. On succes
 through that register, and the caller reloads any live cached value from the frame. A primitive that always
 goes to C keeps its own call to avoid the extra jumps. Calls inside inlined bodies also keep their own
 sites so a backtrace can identify the body.
+
+The dispatcher roots only the current primitive's operands in the VM argument array.
+It drops them on return, including an error. The one primitive that calls Shen,
+`shen-jit.apply`, gives up those slots before re-entry. Its arguments pass into
+the new guest window before any collection on the successful path.
 
 ### Exceptions
 
@@ -476,16 +691,49 @@ Pairs stay at two words, so the collector's linear scan and the image's relocati
 from an object: every other object starts with a header word whose low bits no value has. A word at the start of an object is then
 either a header, which gives its size and which fields hold values, or the head of a pair.
 
-Symbols live in the program space (see "Collection"), in slots that never move, so a symbol is its address. Each stores
-a hash computed from its name. A symbol refers to its function cell by index, and to its global's slot by a number
-that it gets once code names it as a global or it is set. The slots lie after the VM in its own block of address space,
-so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2). Function cells and constant slots
-live outside the heap, in root arrays that grow by adding chunks, so none ever moves, and emitted code embeds their addresses and never a
-heap address.
+Symbols live in the program space (see "Collection"), in slots that never move, so a symbol is its address. Each symbol
+stores its name hash and its one-based slot number. That number also identifies its function cell, so
+a call target gives the symbol's address directly. Cell zero is reserved.
+
+A global has a separate number and a slot at that number in each VM. The slots follow the VM in its
+block of address space. For a constant name that already has a number, emitted code accesses the slot
+at a fixed offset from the VM's register. The JIT can also number a published name when it compiles
+the access, since the name already lasts for the life of the program.
+
+A temporary expression can read an unbound private name or contain a `set` that never runs. For
+such a name the JIT loads the number from the symbol, which the code's constants keep alive.
+Zero means unnumbered. A read then raises and a first assignment goes to C to allocate the number.
+The same compiled code sees the number on its next access. Only a failed read can go straight to a
+handler that ignores the exception, since a first assignment can succeed.
+
+Function cells and constants live outside the heap in two contiguous arrays shared by the program's
+isolates. Each has a fixed base, so emitted code can embed a slot address or index from the base
+to read a symbol's current binding. A collection can change what a constant slot holds.
+
+After reserving the heap, the builder requests 1 GiB of address space for function cells and
+arities and 32 GiB for constants with 32-bit indices. If a reservation fails,
+it tries successively smaller ranges. Only the pages needed are committed, in 64 KiB increments.
+Growth clears new slots before publishing the count. A request beyond the reserved range or a
+failed commit leaves the existing slots in place and reports allocation failure.
+
+Each constant slot has an ownership tag. A range starts as roots, even while
+the loader is still filling it. The finished code takes ownership. Promotion
+gives the same slots to the program for good. If the tags cannot grow, the
+untracked slots stay roots.
+
+The builder's collector marks the slots of heap code it reaches. It then
+walks the tags in slot order, clearing slots of dead code and indexing
+each run of free slots for reuse. A run at the end drops out of the scan
+and the saved image. A cleared value alone cannot identify a free slot
+during construction. Only when restoring an image, after all code has
+claimed its slots, can the loader treat unclaimed cleared slots as free.
 
 Each native body owns a block of backtrace sites, patches and inlining chains.
 Return addresses index the sites and function cells index the patches. Redefining
-a name rewrites and unlinks its patches. When a weak code object dies, the JIT
+a name rewrites and unlinks its patches. During a builder collection,
+`jit_sweep_native` takes the compile lock while forwarding pointers are
+still available. It updates the weak references to surviving code objects.
+Worker collections leave this list alone. When a weak code object dies, the JIT
 unlinks the remaining records in its block and frees both the block and the
 SLJIT executable memory. Installed bodies stay in the program. The profiler
 and perf map can also keep code addresses alive. Enabling interrupt checks
@@ -508,9 +756,17 @@ kept data leaves of a semispace's size, so collections come as often as with two
 touched. The three lie in one reserved block of address space, with the area between the spaces, so that one range holds what a
 collection may move and not where it copies to. The three regions grow in place.
 
+The heap, the VM block and program space use the same operations in `heap.c` to reserve address space,
+commit a range and release a whole mapping. All three operations take sizes in bytes. Each caller chooses
+how much to reserve and when to grow. Trimming part of a mapping and rolling back a failed heap expansion
+depend on the platform and the layout of the regions.
+
 After a collection, the target size of each region is normally five times the live data plus
 any pending allocation, counting both at the same rate. Large strings and byte buffers
-in separate blocks cost little to mark. The portion above twice the rest counts twice,
+in separate blocks need only a mark. Large vectors also need scanning. Their block
+descriptors stay in place during tracing, so the collector links pending vectors through
+those descriptors without allocating a separate worklist. For large strings and byte buffers,
+the portion above twice the rest counts twice,
 and the portion above eight times the rest counts at 1.25 times instead. For example,
 with 48 MiB of such buffers, 4 MiB of other data and no pending allocation, the first
 12 MiB count five times, the next 24 MiB twice and the last 16 MiB at 1.25 times,
@@ -522,9 +778,15 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
 - **Large objects** of 32K words or more live in separate blocks and are copied only into an image.
   Collections mark them and scan vectors in place. Strings and byte buffers contain no pointers.
   The sweep counts live blocks by kind as it sets dead blocks aside for reuse. It frees unused spares on the next collection.
-- **Weak things:** symbols that are not published are held weakly, and those nothing needs are dropped, their slots, cells and
-  global numbers reused, and those above the last one kept taken out of the ranges that collections walk; streams nothing reaches are closed; the
-  constant slots of dead code are reused, with a free tail excluded from scans and images; and a guarded pointer nothing reaches has its value put on a list for Shen. That value is a root until then, so nothing has to come back
+- **Weak symbols.** A collection drops unpublished symbols that nothing needs. Free symbol slots
+  link to each other by cell number. Reusing a slot also reuses its cleared function and arity.
+  A free suffix leaves both ranges together, so images omit it. A global number keeps its symbol
+  even while its value is unbound, so the host can reserve a slot across a collection.
+  The sweep decides which symbols survive before sizing the replacement table. If that allocation
+  fails it keeps the old table and forwards all its private names.
+- **Other weak things.** Streams nothing reaches are closed. The constant slots of dead code are reused,
+  with a free tail excluded from scans and images. A guarded pointer nothing reaches has its value put on a list for Shen.
+  That value is a root until then, so nothing has to come back
   from the dead, and what one value uses outlasts it. The list's pair takes less to-space than the pointer, which is not copied, leaves free.
 - **Repeated pointers** are skipped while scanning, which matters for the Prolog engine's big vectors.
 
@@ -558,11 +820,25 @@ symbol that it refers to is published: its name moves there too, and it is never
 symbols it reaches, which are the only things in the space it writes to, and frees the slots of those nothing needs,
 until isolates exist (below).
 
+To install a definition, the builder records each object's address and its
+offset in the block it will take. The entries in this map double as the work
+list. Each new object goes at the end, and the hash table holds positions
+in that order. Growing the table preserves the order. Shared tails and
+cycles get one copy and even a deeply nested list needs no recursion.
+Constant slots are part of the walk, except when a reinstalled leaf reuses permanent bytecode and
+its slots. The loader passes the accepted old code to promotion. A fresh inline body can
+require a new header even when the executable part stays the same. Promotion skips the
+borrowed slots and attaches the old native entry only after the copy succeeds.
+Once the graph passes, the builder publishes any new symbols first, since their names also take space.
+It then takes one block for the definition. From here nothing can fail or collect. It copies the objects, translates
+their references using the offsets and transfers the constant slots to the program. A failure to reserve the block
+leaves the original slots and their ownership intact. Symbols already published stay published.
+
 Floats are boxed, each a 16-byte object, and native code does their arithmetic and comparisons on its slow path, after the
 test for fixnums fails, loading each operand into a float register and allocating the result in line. Code written by hand can keep them unboxed
 in float registers, and 64-bit integers in word registers, which the collector never sees ([bytecode.md](bytecode.md), "Float and word registers").
 
-The roots are the scanned extent of the guest stack, the global slots, function cells and constants, what C holds, and a few VM
+The roots are the scanned extent of the guest stack, the global slots, heap constants, what C holds, and a few VM
 fields. C holds values in explicitly registered locals, and in the roots that outlive a call (`shen_root_new`), which any OS
 thread may delete, so a collection first drains its VM's list of those deleted.
 
@@ -591,8 +867,12 @@ The runtime is split the same way. What every isolate will share is a `Program`:
 the published symbols, function cells with arities, constant slots, global numbering, and the JIT
 with its native code. A `VM` is one context, pointing at its program: heap, stack, handlers, global
 slots, its own symbols and C roots. Emitted code reads only the context through the
-VM register, and reaches cells and constants at addresses that never move. The program's roots may
-point into one heap, its owner's, the builder's, whose collections alone scan and sweep them.
+VM register, and reaches cells and constants at addresses that never move. Only the builder's collections scan and
+sweep temporary constants, which can point into its heap. Only the builder reads their ownership
+metadata. Installing anonymous code can raise the maximum frame size while workers collect.
+The builder alone updates this bound. Workers read it atomically when clearing the stack.
+The previous bound already covers all code they can run, since named definitions cannot
+change while a worker runs.
 
 What a running program needs without the builder's state is program, outside the heap: code and
 symbols in the program space, arities beside function cells, and global numbers. `fn` makes a
@@ -634,14 +914,19 @@ has been used. An atomic exchange gives the reservation to one new worker,
 which still starts with a fresh VM, stack and globals on a new thread.
 Trimming the builder's heap or destroying the program releases any spare.
 
-**Copying.** Arguments and messages go through one copier, breadth first as a collection
-copies, out of the sender's heap into a fragment with a table from old addresses to copies
-instead of forwarding pointers, so the sender's objects are untouched and nothing allocates in
-its heap meanwhile; sharing and cycles are kept. Into the receiver's heap, the fragment, which
-is freed next, is forwarded in as a collection forwards, which took a third of the time the
-table did. What lies in the program space crosses by pointer: symbols, constants, the
-program's functions and the closures its code makes once. The receiver makes room for all of it first, so nothing moves while it is
-copied. A byte buffer or string of 256 KB or more, which a fragment keeps in a block of its own,
+**Copying.** Arguments and messages go through one copier. A table maps each object in
+the sender's heap to its copy in a fragment, preserving sharing and cycles. The copier visits
+the copies in table insertion order, so it can use the fragment's remaining inline space even
+after allocating a block. It leaves the sender's objects untouched and allocates nothing in
+the sender's heap. Symbols, constants, the program's functions and the closures its code makes
+once cross by pointer.
+
+Before taking any blocks, the receiver asks the heap to reserve room for the whole message.
+The heap checks the limit, reserves large block entries and allocates the copied part. This can
+collect. The receiver then takes the blocks and uses the collector's forwarding routine on the
+fragment without collecting again. It frees the fragment afterward. Both copy a list's spine together and link consecutive pairs as they go.
+A collection follows pairs inside the old space. A receive follows pairs outside program space.
+A byte buffer or string of 256 KB or more, which a fragment keeps in a block of its own,
 is not copied in: the block becomes one of the receiver's large objects as it is, so a big
 message costs one copy, in the sender, and the receiver's collections never copy it. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
 `channel.give`, which hands its channel to the child.
@@ -655,10 +940,17 @@ the first isolate starts, so an endpoint or isolate saved in an image matches no
 next run. At the end of a stream the primitive gives a marker,
 `shen-jit.end-of-stream`, which nothing can send; the port's `channel.receive` turns it into
 "channel closed" and `channel.next` into `[closed]`, and `channel.wait-any`'s `[]` becomes
-`[timeout]`. Each isolate waits on a condition of its own, with a
-time limit for `channel.wait-any`, which looks at several receive endpoints without receiving,
-so that a supervisor can wake for whichever of its connections ends and still look at a socket
-or a clock now and then. A monitor is a channel of capacity 1 that gets `[down I Reason]` when I
+`[timeout]`.
+
+Each isolate waits on a condition of its own. Under the lock, `channel.receive`,
+`channel.receive-any` and `channel.wait-any` check for cancellation, then look for the first
+ready endpoint in order. If they must sleep, they mark just those channels so a send or close
+can wake them. They repeat the checks on waking, even when the deadline expires. A zero-time
+poll checks once without reading the clock. A receive takes the message under the lock and
+copies it into the heap after unlocking. A timed wait only reports the endpoint, so a supervisor
+can look at a socket or a clock between waits without consuming messages.
+
+A monitor is a channel of capacity 1 that gets `[down I Reason]` when I
 ends, and is closed then, so that what reads it again does not wait for ever; one made while I is
 ending waits for it to have ended, as the isolate counts as running until then. `kill` marks the isolate, which raises "killed", once, at its next channel operation or
 `isolate.check-kill`, even if the kill came before it started, so that its handlers clean up
@@ -706,15 +998,36 @@ defines again. The compile lock guards compiling at a first call, the JIT's tabl
 backtraces read, and the list of native code, which isolates add to; it is recursive, as the
 builder collects while it holds it.
 
-**Symbols.** At the first spawn, the builder's own symbols are published, and from then on every
-symbol is: an isolate interning a name new to the program makes the symbol in the program space,
-with its name, under a lock, so that a name has one symbol in every isolate and symbols cross
-by pointer. The table of published symbols is read without the lock: a lookup reads the
-capacity before the array, which growing stores in the other order, keeps the arrays it
-replaces, and returns the symbol its probe read, so a miss is found again under the lock. No
+**Symbols.** Interning reserves room in the destination table before taking a symbol slot.
+The builder can keep a private name on its heap. Publishing the symbol first makes its
+name permanent and sets the published bit, then inserts it into the program's table.
+At the first spawn the builder prepares the isolate tags and constants and reserves
+room for the remaining private symbols together. It discards its weak table only once
+all have been published. If startup fails, a retry keeps the identities of the symbols
+already published.
+
+After that, an isolate interning a new name checks again under the writer lock and
+constructs the symbol with a permanent name. Every isolate sees one symbol for that name,
+so symbols cross by pointer. The table of published symbols is read without the lock. A lookup
+takes one pointer to an array with its own capacity. Growth copies every entry before
+replacing that pointer and keeps the old array for readers until shutdown. A lookup can
+miss a concurrent insertion, so only writers need to check again under the lock. No
 symbol is freed once isolates exist, so names that come from outside belong in strings. Any
-isolate may number a global, under the same lock: every VM's slots are committed before the
-symbol shows its number.
+isolate may number a global under the same writer lock. Each VM has slots for the published
+count rounded up to a batch of 256. A worker joins the table with room for that count. Starting
+a new batch takes the table lock too, commits slots in all live VMs and publishes the count
+before unlocking. If any commitment fails, the count stays at the boundary for retry. Within a
+batch only the count advances. The symbol gets its number last. Its function cell, kind
+and flags share that word, so even readers of those fields load it atomically. C code using
+the number acquires the publication. Native code uses the loaded number directly in the
+slot address.
+
+The first thread to end the process runs the profiler and statistics reports once.
+An explicit exit passes its VM directly. At normal exit only the registering thread
+has a reference to the builder for reporting. Only the builder counts its live heap
+and roots. It copies the shared counts under the publication lock. Each VM can read
+the native code totals under the compilation lock. Both locks are released before
+printing those counts.
 
 **Grammars** compile their loops once the functions their guards call exist, which is after
 the form defining the rule has run: the kernel expands a whole file before it evaluates any of
@@ -742,12 +1055,20 @@ connections' monitors. A connection tells it once that it failed, before it ends
 once that it asked to stop. Once the grace has passed it kills the connections left, which a
 kill reaches in their next socket wait.
 
-**Shared storage.** `isolate.share` copies a value into a fragment as a send does, refusing
-what a send refuses, then lays the fragment out in one run of the program space, taken and filled
-under the lock that guards making symbols there, which an image's save and the REPL's walk of the
-space hold too, and marks each vector and byte buffer in it shared,
-by bit 7 of its header. Nothing in it points into a heap, so collections neither scan nor move
-it, any isolate reads it by pointer, and an image saves it with the program. Nothing changes
+**Shared storage.** `isolate.share` checks the graph by the same rules as a send.
+It records each object's offset in the program block it will need, skipping objects already
+in program space. It plans a list's spine together up to a tail already seen or in program
+space, so walking the list later stays local even in a graph of many lists.
+Once the graph has passed, the same copier that promotes definitions takes
+one block and fills it directly from the originals, marking each new vector and byte buffer
+shared by bit 7 of its header. It holds the symbol allocation lock from reservation through
+the last write. Walking program space at the REPL takes that lock too.
+For an ordinary image the builder holds it while copying and rebasing the snapshot.
+Workers may still publish native entries, foreign addresses and sealed bindings, so the
+snapshot reads those words atomically and discards process-local addresses. Once all
+six parts are independent, the builder releases the lock before opening the file.
+The shared copy holds no heap pointers. Collections leave it alone, any isolate reads it by
+pointer, and an image saves it with the program. Nothing changes
 it: code that stores into a vector or buffer tests the header's whole low byte, which a shared
 one fails, and C refuses it, `shen_vector_set` too, as it refuses changing a dictionary whose
 buckets or entries are shared, even through an unshared copy of its wrapper, while code that reads

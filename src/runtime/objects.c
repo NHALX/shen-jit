@@ -105,11 +105,10 @@ V make_foreign(VM *vm, V desc, size_t arity)
     vm_unroot(vm, 1);
     if (!p)
         return FAILED;
-    p[0] = HEADER(T_FOREIGN, 0);
+    p[0] = HEADER(T_FOREIGN, arity);
     p[PROC_ENTRY] = (uint64_t)(uintptr_t)vm->program->foreign_stub;
     p[FOREIGN_DESC] = desc;
     p[FOREIGN_ADDRESS] = 0; /* found on the first call */
-    p[FOREIGN_ARITY] = arity;
     return tagged(p, TAG_PROC);
 }
 
@@ -181,7 +180,7 @@ V make_stream(VM *vm, uint64_t flags, void *handle)
    address. Every symbol has a slot of the program space, where it never moves
    (program.c), and is in one of two tables: the published ones, which stay,
    and the others, held weakly: a collection drops those that nothing else
-   reaches and that symbol_needed does not keep (heap.c). */
+   reaches and no binding or call needs (heap.c). */
 
 uint64_t hash_bytes(const void *bytes, size_t len) { return XXH3_64bits(bytes, len); }
 
@@ -195,24 +194,24 @@ uint64_t hash_xxh64(const void *bytes, size_t len) { return XXH64(bytes, len, 0)
    be redefined; whether compiled code calls it by name (bit 59), through its
    cell's index rather than the symbol; whether it is published (bit 60); and
    the collector's mark (bit 61). */
-size_t symbol_cell(V sym) { return (size_t)(ptr(sym)[SYM_CELL] & CELL_MASK); }
+size_t symbol_cell(V sym) { return (size_t)(symbol_bits(sym) & CELL_MASK); }
 
-bool symbol_sealed(V sym) { return (ptr(sym)[SYM_CELL] >> SEALED_BIT) & 1; }
+bool symbol_sealed(V sym) { return (symbol_bits(sym) >> SEALED_BIT) & 1; }
 
 void symbol_seal(V sym) { __atomic_fetch_or(&ptr(sym)[SYM_CELL], UINT64_C(1) << SEALED_BIT, __ATOMIC_RELAXED); }
 
-void symbol_unseal(V sym) { __atomic_fetch_and(&ptr(sym)[SYM_CELL], ~(UINT64_C(1) << SEALED_BIT), __ATOMIC_RELAXED); }
+void symbol_set_sealed_slot(V sym, size_t slot)
+{
+    __atomic_store_n(ptr(sym), HEADER(T_SYMBOL, slot + 1), __ATOMIC_RELAXED);
+}
+
+void symbol_unseal(V sym)
+{
+    __atomic_fetch_and(&ptr(sym)[SYM_CELL], ~(UINT64_C(1) << SEALED_BIT), __ATOMIC_RELAXED);
+    symbol_set_sealed_slot(sym, SIZE_MAX);
+}
 
 void symbol_mark_called(V sym) { __atomic_fetch_or(&ptr(sym)[SYM_CELL], UINT64_C(1) << CALLED_BIT, __ATOMIC_RELAXED); }
-
-/* Whether a symbol stays although only the table reaches it: interning
-   its name again must find its value and function, and code that calls it by
-   name holds its cell. Any other can go, and come back as a new symbol. */
-bool symbol_needed(VM *vm, V sym)
-{
-    return (ptr(sym)[SYM_CELL] >> CALLED_BIT) & 1 || global_value(vm, sym) != V_CLEARED ||
-           *cell_function(vm, symbol_cell(sym)) != V_CLEARED || *cell_arity(vm, symbol_cell(sym)) != V_CLEARED;
-}
 
 /* The kind of a symbol named s: 0 if the kernel's symbol? rejects it, 1 for
    a symbol, 2 for a variable. The kernel accepts the names { } : ; , and
@@ -236,55 +235,59 @@ static uint64_t name_kind(const unsigned char *s, size_t n)
     return s[0] >= 'A' && s[0] <= 'Z' ? 2 : 1;
 }
 
-/* Adds a symbol that is not in the table, growing it past half full. */
-bool symbol_table_put(SymbolTable *t, V sym)
+/* Insert into reserved space. This release is the last step in publishing
+   a symbol: a reader that finds it must see its permanent name and flags. */
+void symbol_table_put(SymbolTable *t, V sym)
 {
-    if (2 * (t->count + 1) > t->cap) {
-        size_t cap = t->cap ? 2 * t->cap : 1024;
-        if (t->shared) { /* kept as soon as it moves, whatever fails next */
-            V **retired = realloc(t->retired, (t->nretired + 1) * sizeof *retired);
-            if (!retired)
-                return false;
-            t->retired = retired;
-        }
-        V *slots = calloc(cap, sizeof *slots);
-        if (!slots)
-            return false;
-        SymbolTable grown = {slots, cap, 0, false, NULL, 0};
-        for (size_t i = 0; i < t->cap; i++)
-            if (t->slots[i])
-                symbol_table_put(&grown, t->slots[i]);
-        if (t->shared) {
-            t->retired[t->nretired++] = t->slots;
-        } else {
-            free(t->slots);
-        }
-        t->count = grown.count;
-        __atomic_store_n(&t->slots, slots, __ATOMIC_RELEASE);
-        __atomic_store_n(&t->cap, cap, __ATOMIC_RELEASE);
-    }
-    size_t i = ptr(sym)[SYM_HASH] & (t->cap - 1);
-    while (t->slots[i])
-        i = (i + 1) & (t->cap - 1);
-    __atomic_store_n(&t->slots[i], sym, __ATOMIC_RELEASE);
+    SymbolSlots *a = t->current;
+    size_t i = ptr(sym)[SYM_HASH] & (a->cap - 1);
+    while (a->slots[i])
+        i = (i + 1) & (a->cap - 1);
+    __atomic_store_n(&a->slots[i], sym, __ATOMIC_RELEASE);
     t->count++;
+}
+
+/* Make room before changing a symbol or copying its name. A shared
+   table keeps its old arrays for readers already probing them. */
+bool symbol_table_reserve(SymbolTable *t, size_t count)
+{
+    SymbolSlots *old = t->current;
+    size_t cap = old ? old->cap : 0;
+    if (2 * count <= cap)
+        return true;
+    if (!cap)
+        cap = 1024;
+    while (2 * count > cap)
+        cap *= 2;
+    SymbolSlots *a = calloc(1, sizeof *a + cap * sizeof(V));
+    if (!a)
+        return false;
+    a->cap = cap;
+    SymbolTable grown = {.current = a};
+    if (old) {
+        for (size_t i = 0; i < old->cap; i++)
+            if (old->slots[i])
+                symbol_table_put(&grown, old->slots[i]);
+        if (t->shared)
+            a->previous = old;
+        else
+            free(old);
+    }
+    __atomic_store_n(&t->current, a, __ATOMIC_RELEASE);
     return true;
 }
 
-/* The symbol of that name in the table, or 0: what the probe read, as the empty entry where it
-   stopped may meanwhile take another name's symbol. Once isolates exist, the published table is
-   read without a lock while another isolate adds to it: the capacity is read first, then the
-   array, which a growth stores in the other order, and an entry is stored only once its symbol is
-   whole. A reader that sees the new array with the old capacity may miss a symbol, which interning
-   then finds under the lock. */
+/* A reader probes one array with its own capacity. A replacement contains
+   every entry in its predecessor. Only a concurrent insertion can be missed,
+   so only writers need to check again under the lock. */
 static V table_find(SymbolTable *t, uint64_t hash, const char *bytes, size_t len)
 {
-    size_t cap = __atomic_load_n(&t->cap, __ATOMIC_ACQUIRE);
-    V *slots = __atomic_load_n(&t->slots, __ATOMIC_ACQUIRE);
-    if (!cap)
+    SymbolSlots *a = __atomic_load_n(&t->current, __ATOMIC_ACQUIRE);
+    if (!a)
         return 0;
+    size_t cap = a->cap;
     for (size_t i = hash & (cap - 1);; i = (i + 1) & (cap - 1)) {
-        V s = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
+        V s = __atomic_load_n(&a->slots[i], __ATOMIC_ACQUIRE);
         if (!s)
             return 0;
         V name = ptr(s)[SYM_NAME];
@@ -300,21 +303,14 @@ static V find(VM *vm, uint64_t hash, const char *bytes, size_t len)
     return s ? s : table_find(&vm->own, hash, bytes, len);
 }
 
-/* The symbol whose cell is `cell`, or [] if none: a search of the symbol
-   tables, for error messages. */
+/* Cell zero is reserved. Each other cell belongs to the symbol at the
+   preceding zero-based slot, including after image compaction. */
 V cell_symbol(VM *vm, size_t cell)
 {
-    SymbolTable *tables[2] = {&vm->program->published, &vm->own};
-    for (int k = 0; k < 2; k++) { /* as table_find reads them, as another isolate may add */
-        size_t cap = __atomic_load_n(&tables[k]->cap, __ATOMIC_ACQUIRE);
-        V *slots = __atomic_load_n(&tables[k]->slots, __ATOMIC_ACQUIRE);
-        for (size_t i = 0; i < cap; i++) {
-            V s = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
-            if (s && symbol_cell(s) == cell)
-                return s;
-        }
-    }
-    return V_NIL;
+    if (!cell)
+        return V_NIL;
+    V *s = vm->program->space.base + (cell - 1) * SYM_WORDS;
+    return __atomic_load_n(s, __ATOMIC_RELAXED) ? tagged(s, TAG_SYMBOL) : V_NIL;
 }
 
 /* New symbols and global numbers, once isolates exist: any isolate makes them. */
@@ -324,127 +320,94 @@ static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
 void program_shared_lock(void) { pthread_mutex_lock(&shared_lock); }
 void program_shared_unlock(void) { pthread_mutex_unlock(&shared_lock); }
 
-/* For a lookup that makes nothing and must not miss: a miss while another isolate grows the
-   published table is looked up again under the lock that growth takes. */
-static V published_sure(VM *vm, V found, uint64_t hash, const char *bytes, size_t len)
-{
-    if (found || !vm->program->isolates)
-        return found;
-    pthread_mutex_lock(&shared_lock);
-    found = table_find(&vm->program->published, hash, bytes, len);
-    pthread_mutex_unlock(&shared_lock);
-    return found;
-}
-
 V published_find(VM *vm, const char *bytes, size_t len)
 {
     uint64_t hash = hash_bytes(bytes, len);
-    return published_sure(vm, table_find(&vm->program->published, hash, bytes, len), hash, bytes, len);
+    return table_find(&vm->program->published, hash, bytes, len);
 }
 
-/* A new cell, both entries cleared, or SIZE_MAX. */
-static size_t new_cell(VM *vm)
+/* Promote an existing private symbol. Reserve first so a failed
+   publication leaves the name and flags untouched. */
+bool program_publish(VM *vm, V sym)
 {
-    size_t reserved, entry, entry2;
-    /* Cell 0 is none's. */
-    if (vm->program->cells.count == 0 &&
-        (!ra_push(&vm->program->cells, V_CLEARED, &reserved) || !ra_push(&vm->program->cells, V_CLEARED, &reserved)))
-        return SIZE_MAX;
-    if (vm->program->nfree_cells)
-        return vm->program->free_cells[--vm->program->nfree_cells];
-    if (vm->program->cells.count / 2 > CELL_MASK || !ra_push(&vm->program->cells, V_CLEARED, &entry) ||
-        !ra_push(&vm->program->cells, V_CLEARED, &entry2))
-        return SIZE_MAX;
-    return entry / 2;
+    uint64_t *s = ptr(sym);
+    if (symbol_published(sym))
+        return true;
+    SymbolTable *table = &vm->program->published;
+    if (!symbol_table_reserve(table, table->count + 1))
+        return false;
+    V name = program_copy_string(vm, s[SYM_NAME]);
+    if (name == V_CLEARED)
+        return false;
+    s[SYM_NAME] = name;
+    s[SYM_CELL] = (s[SYM_CELL] & ~(UINT64_C(1) << MARK_BIT)) | UINT64_C(1) << PUBLISHED_BIT;
+    symbol_table_put(table, sym);
+    return true;
 }
 
-static void release_cell(VM *vm, size_t cell)
+/* Reserve once for the first spawn. A retry can find symbols already
+   published in the weak table. Only retire that table on success. */
+bool program_publish_all(VM *vm)
 {
-    if (2 * (cell + 1) == vm->program->cells.count) {
-        vm->program->cells.count -= 2;
-        return;
-    }
-    size_t *f = grow_array(vm->program->free_cells, &vm->program->free_cells_cap,
-                           vm->program->nfree_cells, sizeof *f, 1024);
-    if (f) {
-        vm->program->free_cells = f;
-        vm->program->free_cells[vm->program->nfree_cells++] = cell;
-    }
+    SymbolTable *own = &vm->own;
+    SymbolTable *table = &vm->program->published;
+    if (!symbol_table_reserve(table, table->count + own->count))
+        return false;
+    SymbolSlots *a = own->current;
+    for (size_t i = 0; a && i < a->cap; i++)
+        if (a->slots[i] && !program_publish(vm, a->slots[i]))
+            return false;
+    free(a);
+    *own = (SymbolTable){0};
+    table->shared = true;
+    return true;
 }
 
-/* Once isolates exist, a new symbol is published as it is made, its name copied into the program
-   space, under the lock: every isolate sees one symbol for a name. */
-static V intern_shared(VM *vm, V name, uint64_t hash)
+/* No heap allocation while the name is in hand. Before the first
+   spawn the weak table keeps the original name. Afterwards the writer
+   holds shared_lock and puts a permanent name in the slot. */
+static V new_symbol(VM *vm, V name, uint64_t hash, uint64_t kind)
 {
-    pthread_mutex_lock(&shared_lock);
-    V found = table_find(&vm->program->published, hash, string_bytes(name), string_length(name));
-    V sym = found;
-    uint64_t *p = found ? NULL : program_symbol_slot(vm);
-    size_t words = obj_words(ptr(name)[0]);
-    uint64_t *copy = p ? program_alloc(vm, words) : NULL;
-    size_t cell = copy ? new_cell(vm) : SIZE_MAX;
-    if (p && cell == SIZE_MAX) { /* what it took goes back, as the space's walks read every word */
-        if (copy)
-            program_unalloc(vm, copy, words);
-        program_free_symbol(vm, p);
-    }
-    if (cell != SIZE_MAX) {
-        memcpy(copy, ptr(name), words * sizeof(uint64_t));
-        p[0] = HEADER(T_SYMBOL, 0);
-        p[SYM_NAME] = tagged(copy, TAG_OBJECT);
-        p[SYM_HASH] = hash;
-        p[SYM_CELL] = cell | UINT64_C(1) << PUBLISHED_BIT |
-                      name_kind((const unsigned char *)string_bytes(name), string_length(name)) << KIND_SHIFT;
-        sym = tagged(p, TAG_SYMBOL);
-        if (symbol_table_put(&vm->program->published, sym)) {
-            if (cell >= vm->program->published_top)
-                vm->program->published_top = cell + 1;
-        } else { /* outside the table, it would come back from an image as a second symbol */
-            release_cell(vm, cell);
-            program_unalloc(vm, copy, words);
-            program_free_symbol(vm, p);
-            sym = 0;
-        }
-    }
-    pthread_mutex_unlock(&shared_lock);
-    return sym ? sym : FAILED;
-}
-
-/* A new symbol takes a slot of the program space and keeps its name where it is; publishing
-   it moves the name there too. Nothing here allocates in the heap. */
-static V intern_name(VM *vm, V name)
-{
-    uint64_t hash = hash_bytes(string_bytes(name), string_length(name));
-    V found = find(vm, hash, string_bytes(name), string_length(name));
-    if (found)
-        return found;
-    if (vm->program->isolates)
-        return intern_shared(vm, name, hash);
+    bool shared = vm->program->isolates != NULL;
+    SymbolTable *table = shared ? &vm->program->published : &vm->own;
+    if (!symbol_table_reserve(table, table->count + 1))
+        return FAILED;
     uint64_t *p = program_symbol_slot(vm);
     if (!p)
         return FAILED;
-    size_t cell = new_cell(vm);
-    if (cell == SIZE_MAX) {
-        program_free_symbol(vm, p);
-        return FAILED;
+    if (shared) {
+        name = program_copy_string(vm, name);
+        if (name == FAILED) {
+            program_free_symbol(vm, p);
+            return FAILED;
+        }
+        p[SYM_CELL] |= UINT64_C(1) << PUBLISHED_BIT;
     }
     p[0] = HEADER(T_SYMBOL, 0);
     p[SYM_NAME] = name;
     p[SYM_HASH] = hash;
-    p[SYM_CELL] = cell | name_kind((const unsigned char *)string_bytes(name),
-                                   string_length(name)) << KIND_SHIFT;
+    p[SYM_CELL] |= kind << KIND_SHIFT;
     V sym = tagged(p, TAG_SYMBOL);
-    if (!symbol_table_put(&vm->own, sym)) {
-        release_cell(vm, cell);
-        program_free_symbol(vm, p);
-        return FAILED;
-    }
+    symbol_table_put(table, sym);
     return sym;
 }
 
-/* A global gets a number when code names it or it is set (vm.h), the next free one; once isolates
-   exist, under the lock, and with a slot in every isolate before the symbol shows it. Nothing here
-   allocates in the heap. */
+/* A miss in a shared table must be checked again under the lock. */
+static V intern_missing(VM *vm, V name, uint64_t hash)
+{
+    uint64_t kind = name_kind((const unsigned char *)string_bytes(name), string_length(name));
+    if (!vm->program->isolates)
+        return new_symbol(vm, name, hash, kind);
+    pthread_mutex_lock(&shared_lock);
+    V found = table_find(&vm->program->published, hash, string_bytes(name), string_length(name));
+    if (!found)
+        found = new_symbol(vm, name, hash, kind);
+    pthread_mutex_unlock(&shared_lock);
+    return found;
+}
+
+/* Assign a permanent number. Once isolates exist, commit a slot in every
+   VM under the lock before publishing the number. No heap allocation. */
 V *global_slot_new(VM *vm, V sym)
 {
     size_t n = symbol_global(sym);
@@ -459,19 +422,9 @@ V *global_slot_new(VM *vm, V sym)
         }
     }
     V *slot = NULL;
-    if (vm->program->nfree_globals) {
-        n = vm->program->free_globals[--vm->program->nfree_globals];
-    } else if (vm->program->nglobals <= CELL_MASK && vm_globals_commit(vm, vm->program->nglobals + 1) &&
-               isolates_commit_globals(vm->program, vm->program->nglobals + 1)) { /* before any code can use it */
-        n = vm->program->nglobals;
-        __atomic_store_n(&vm->program->nglobals, n + 1, __ATOMIC_RELEASE); /* collections read it */
-    } else {
-        n = 0;
-    }
-    if (n) {
+    n = vm->program->nglobals;
+    if (n <= CELL_MASK && program_add_global(vm, n)) {
         __atomic_fetch_or(&ptr(sym)[SYM_CELL], (uint64_t)n << CELL_BITS, __ATOMIC_RELEASE);
-        if (symbol_published(sym) && n >= vm->program->published_global_top)
-            vm->program->published_global_top = n + 1;
         slot = &vm->globals[n];
     }
     if (shared)
@@ -483,20 +436,26 @@ V *global_slot_new(VM *vm, V sym)
    intern_string, which reuses the string as the name. */
 V intern(VM *vm, const char *bytes, size_t len)
 {
-    V found = find(vm, hash_bytes(bytes, len), bytes, len);
+    uint64_t hash = hash_bytes(bytes, len);
+    V found = find(vm, hash, bytes, len);
     if (found)
         return found;
     V name = make_string(vm, bytes, len);
-    return name == FAILED ? FAILED : intern_name(vm, name);
+    return name == FAILED ? FAILED : intern_missing(vm, name, hash);
 }
 
-V intern_string(VM *vm, V string) { return intern_name(vm, string); }
+V intern_string(VM *vm, V string)
+{
+    uint64_t hash = hash_bytes(string_bytes(string), string_length(string));
+    V found = find(vm, hash, string_bytes(string), string_length(string));
+    return found ? found : intern_missing(vm, string, hash);
+}
 
 /* The symbol of that name if there is one, or []: this makes nothing. */
 V symbol_find(VM *vm, const char *bytes, size_t len)
 {
     uint64_t hash = hash_bytes(bytes, len);
-    V s = published_sure(vm, find(vm, hash, bytes, len), hash, bytes, len);
+    V s = find(vm, hash, bytes, len);
     return s ? s : V_NIL;
 }
 

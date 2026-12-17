@@ -2,6 +2,169 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Scheduling arguments (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the build that stores foreign arity in the header. The
+lowerer used to order pairs of expressions and destinations, making a
+list of expressions for each dependency check, then split the ordered
+pairs into two lists to emit them. Keep the pairs and emit each as soon
+as it is chosen. A single walk looks for reads through any name bound to
+the slot or register. The search can stop at the first available
+destination until it passes over an argument that might raise or write.
+Only pure arguments may pass that one.
+
+- Ordering the pairs first and emitting them as chosen initially timed
+  much alike. Emitting immediately lets the search say when a temporary
+  is needed, saving a second scan. Precomputing every expression's
+  bindings helped a chain of dependencies but spent most of the
+  allocation savings on the recursive sample below.
+- Pairing named tail arguments with their slots cost another 192 bytes
+  for six arguments. Instead count the slots from 2. Looking for later
+  reads before checking for an unchanged slot more than doubled the
+  time to lower a call forwarding 16 arguments unchanged. Checking the
+  slot first kept forwarding two to sixteen arguments within 5% of the
+  original time and saved one cons per argument.
+- Over 24 pairs, five passes lowering 340 recursive definitions from
+  the kernel, port, libraries and loop tests took 50.90 ms against
+  53.32 ms. Estimated allocation per pass from occupied heap without
+  collection fell from 7.12 to 6.80 MB. A mixed sample took 2.4% less
+  time and a nonrecursive one changed by less than 1%. A cycle among
+  fixnum registers took 28% less time to lower. One four-argument loop
+  mixing slots and a fixnum took 6.5% longer in the sequence. Run alone
+  with a larger heap and zero, three or seven other definitions compiled
+  first, it took 3–6% less time.
+- Bytecode and normalized SLJIT traces agreed across 4,713 unchanged
+  definitions and 2,358 extra cases with permutations, aliases and
+  effects. Only the lowerer itself changed in the generated files.
+  The first benchmark run took 5% longer overall. Four alternating
+  pairs gave a geometric mean of 1.001 across 65 rows. Creating a
+  large vector took 24% longer in the suite and literal float equality
+  25% less time. Neither difference held in isolation with varying
+  preceding allocations.
+
+## Classifying register operations (2026-12-16, Apple M3 Max, macOS arm64)
+
+Inferring a sum's kind and emitting it into a fresh or specified register
+each had a list of operations to accept. Some checks built a copy of the
+outer expression just to ask its kind. Use the instruction mappings to
+recognize operations and ask once whether the operands agree. Keep
+overflow proofs separate. A checked and an unchecked sum have the same
+kind. A fixnum and a raw word use the same register bank but differ in
+which operations accept them.
+
+- Tried sharing just the arithmetic guards and then using the mappings
+  to recognize operations. Neither moved lowering time appreciably.
+  Reusing a binding's kind and checking comparisons without rebuilding
+  their operands saved allocation. Keeping the test for a register
+  binding in two places gave no consistent advantage over sharing it.
+- In one trial, the emitter read the name of a register kind in its
+  own namespace. It stopped inverting loop exit tests. A guarded loop
+  took half as long again, even with unrelated functions compiled
+  first. Keep the kind names together in the register lowerer and
+  check the direction of a counter's exit test in the typed suite.
+- Against the preceding build, 20 alternating pairs gave −0.4% for
+  lowering 17 repeated workloads and +0.01% running ten loops.
+  Neither difference was clear. Lowering each definition once took
+  about 1,894 KB of heap against 1,924 KB, measured over 40 batches
+  without a collection. The 3,089 typed definitions compared gave
+  identical bytecode, including register exhaustion and boxed fallback.
+
+## Omit joins after raising branches (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the single release scope for raising branches below, the ordinary conditional emitter
+now decides once whether to allocate a join. If the first arm emitted raises, the second needs no
+jump over it. This also removes the unused label left when emitting for effect. A final negated
+test in an `and` can put the else arm first.
+
+Across 3,016 typed library and program definitions including their nested code, this removed 2,160
+jumps and 2,698 labels from 158,853 instructions. The remaining instructions matched after renumbering
+labels and adjusting inline spans. The register emitter gained only one more pair in this corpus
+when tried separately. Kept it unchanged. Testing the last instruction of a slot branch instead
+saved the additional expression walks but needed nine more lines, delayed label allocation and
+coupled the decision to the builder. It gave no clear timing advantage. In a separate probe over
+typed tests, pressure cases and module loads, the semantic test increased visits to `raises?`
+from 163,722 to 323,074.
+
+Over 24 balanced rounds, time to lower twelve inputs moved +0.13% and six focused inputs −0.41%,
+both within noise. Allocation fell by about 3 KB in 1.77 MB and 4.8 KB in 1.01 MB respectively.
+Installing 1,200 fresh copies of the code for `buffer.offset` took 5.6% less time. First calls less
+warm calls, an estimate of native compilation time, took 2.9% less. The JIT conservatively treats
+a primitive as falling through. In the arm64 code for `buffer.u16-be`, two jumps disappeared and
+one load appeared on the successful path. Its time moved −0.02% in 24 rounds with six different
+amounts of code compiled first. No general runtime speedup established.
+
+## Release raising branches once (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared three changes to the direct branch emitter below. Each used the release scope already in
+`into-if` and called `expr` for effect on a raising arm. This saved 987 temporary closures in typed
+tests, buffer loops and library loads. All three made the same bytecode as before for 3,016 typed
+definitions and took the same retries in the pressure tests.
+
+Moving the test to the start of `into-h` saved two lines but made `raises?` visit 241,682 nodes
+instead of 163,722. A sequence of 32 bindings took 432 visits instead of eight. This version also
+changed an exit of a frozen expression outside the intended branch path, dropping a conversion
+and move after an error. Inlining the test in both arms added a line and duplicated the decision.
+It lowered a batch of six check-heavy and nested cases 1.72% faster than the baseline over 24
+balanced rounds, but the paired difference from keeping the helper was inconclusive.
+
+Kept `branch-into` with its arguments in the order of `into-h`. The lowerer lost three instructions
+and stayed the same length in source. Lowering twelve inputs together allocated about 505 fewer
+bytes in 1.77 MB. Paired median batch time moved −0.71% over 24 rounds, and nine buffer loops
+together moved −0.04% over 32 pairs with different amounts of code compiled first. Both intervals
+included zero.
+
+## Write branch results directly (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the separate register traversals after the experiment below, the returning arm of
+`branch-into` now uses `into-h`. Each branch already has a release scope in `into-if`.
+A branch that raises still runs for effect. The general case in
+`into-h` handles results that still need a move. The lowerer stays the same length.
+
+Of 4,672 functions compared from unchanged KLambda, 369 changed. They lost 568 word moves and
+20 float moves, with the same 9,012 frame slots. In `buffer-guarded.span-branch` the checked add
+writes the accumulator, also its first operand. The native loop loses one move and keeps its overflow
+check. The code for the function shrank from 1,332 to 1,328 bytes, with six word registers either way.
+
+Over 24 alternating pairs that loop took 4.2% less time. With eight different amounts of code
+compiled first over 32 more pairs, it took 4.1% less and the nine buffer loops together took 0.6%
+less. Typed spectral norm and path tracing showed no clear change over 16 pairs. Lowering twelve
+functions took about 350 ms per batch either way and allocated about 1,649 fewer bytes per set of
+twelve in 1.77 MB. The general benchmarks had a time ratio of 1.00 across 65 rows of at least 2 ms.
+
+## Rejected sharing the two register traversals (2026-12-16, Apple M3 Max, macOS arm64)
+
+Against the single release scope for fixed destinations, tried one emitter for acquiring an operand
+and writing a particular register. A second version kept direct arithmetic and bit operations ahead
+of the shared rules. In typed tests, buffer loops and library loads, the four rules shared by the two
+paths accounted for 4,692 of 59,578 visits. Of those, 4,047 were inlining markers, 642 conditionals
+and three frozen bindings. Separate tests exercised both single and repeated thaws on both paths.
+
+Both versions gave identical application bytecode and the same retries. They saved six and four lines,
+246 and 245 instructions from the lowerer itself. Both needed a dispatcher to resume after an inline
+marker or thaw. The shared marker closure captured the destination too. Lowering twelve functions
+allocated about 358 more bytes in 1.77 MB. Over 24 balanced rounds, paired median lowering times moved
+−0.25% and −0.39%, seven byte loops −0.04% and −0.80%, all within noise. Kept the separate traversals.
+They make explicit when an operand can be borrowed and when a register must be written. In the combined
+one, a catch-all conversion rule had to intercept every request for an operand before the rules that
+assume a register number.
+
+## Temporary registers when the destination is known (2026-12-16, Apple M3 Max, macOS arm64)
+
+Against the build that shares emission for discarded expressions, measured both register counts before and
+after `into` on typed tests, buffer loops and library loads. All 11,034 normal returns restored both counts.
+Removing redundant releases in `down` and arithmetic reduced calls to `released` from 42,476 to 39,393.
+Keeping one scope around the whole expression instead reduced them to 34,570. This still releases operand
+and branch temporaries as soon as the next computation can use them. Lowering twelve functions once each
+allocated 1,782,351 bytes before, about 1,776,930 with individual removals and 1,767,431 with one scope.
+
+Kept the single scope, one rule for moving results and one allocator for new and fixed destinations.
+A binding can look up the next free register without taking it. The shared helpers cost 0.6% in a separate
+comparison with the scope change alone. Against the original, over 24 balanced rounds the paired median
+time for repeated lowering fell 0.56% and seven buffer loops moved +0.27% within noise. The lowerer lost
+nine source lines and 130 instructions. Of 4,672 functions with unchanged KLambda, only the lowerer's
+own `exit` changed code, inlining the new wrapper around `into-h`. The 72 additional buffer and register
+pressure cases gave byte-for-byte identical definitions.
+
 ## Numbers by operator, not by subtype (2026-11-14 and 16, Apple M3 Max)
 
 `numbers` provides separate `fixnum` and `float` types with `fx` and `fl` operators. Distinct operators give

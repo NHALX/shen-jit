@@ -410,3 +410,32 @@ file name for the duration of a checked load. Only a failure from checking a for
 evaluating it, gets the definition and current budget. A nested load restores the previous
 file even on failure. `tests/declarations.sh` covers both loaders, a return to the REPL,
 an ordinary type error and an evaluated expression raising the same text.
+
+## Who records installed definitions (2026-12-17, Apple M3 Max, macOS arm64)
+
+The module loader restores the enclosing definition log on exit and unseals
+the current module's names on failure. Tried recording names after installation
+in Shen's eval-kl alone. The typed retry test left its ordinary and KLambda
+definitions unsealed, but the native definition, direct install and two foreign
+definitions stayed sealed. Retry failed on the native name. A post-install log
+can also fail to allocate after the definition is visible. Keep the common
+recording point in program_install before publication.
+
+Tried passing two stable global slots through the VM, reserved at startup for
+the module's log and source marker. This introduced eager reservation and
+another initialization path. Keep the existing scoped globals. Use one lookup
+for optional slots across startup, installation and tracing. It neither interns
+an absent name nor numbers an existing one. A reserved slot remains available
+even while unbound.
+
+Against separate lookups, twelve rotations gave paired median changes for the
+reserved slots and the shared lookup of −0.30% and +0.04% on the module tests,
+−0.01% and +0.34% loading HTTP response. With source paths enabled, the same
+comparisons were +0.29% and −0.16%, +0.99% and −0.05%. All three had identical
+peak occupied heap in each workload without collection. All 92 module checks
+passed with both C alternatives.
+
+Kept the same lookup for host initialization and shen_global. Callers that
+need a slot even for a new name use reserve_global_slot, which may collect.
+The C API still reports the same absent value for an unnumbered name and
+an unbound slot. Tests cover both and a bound name after collection.

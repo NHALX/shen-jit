@@ -135,8 +135,22 @@ cat > "$dir/closed.shen" <<'EOF'
 (define same-form -> (output "~A~%" (= (form double) (form double))))
 (define global-of N -> (value N))
 (define globals -> (output "~A ~A~%" (global-of c.*names*) (trap-error (global-of c.*none*) (/. E none))))
+(define head-global Names -> (value (hd Names)))
+(define via-head -> (output "~A~%" (head-global [(intern "c.*names*")])))
+(define capture-table -> (let Table (value *property-vector*) (freeze Table)))
+(define store-table -> (address-> (absvector 2) 1 (value *property-vector*)))
 (define computed-global -> (output "~A~%" (value (hd (value c.*globals*)))))
 (set c.*globals* [c.*names*])
+
+\\ Installed bytecode can jump back without an explicit loop. The second
+\\ trip reads a different global, so the name is unknown at the join.
+(set c.*first* false)
+(set c.*second* true)
+(shen-jit.install
+  [defun backward-name
+    [code backward-name 0 4 [c.*first* c.*second*]
+      [[const 2 0] [label 0] [prim 3 value 2]
+       [const 2 1] [jump-if-false 3 0] [return 3]] []]])
 
 \\ Properties. The subject can be computed, but not the property.
 (put colours red 1)
@@ -165,12 +179,15 @@ cat > "$dir/closed.shen" <<'EOF'
 (define show-point V -> (cn "shown " (str (<-address V 1))))
 (defstruct unsafe-point value (printer show-unsafely))
 (define show-unsafely V -> (eval [cn "unsafe" "ly"]))
+\\ Keeping this binary function as a printer would make the program require eval.
+(define not-unary X Y -> (eval [cons X Y]))
 (define show-vector V -> (cn "vector " (str (<-address V 1))))
 (define tagged Tag X -> (address-> (address-> (absvector 2) 0 Tag) 1 X))
 (set c.*vector* (tagged show-vector 1))
+(set c.*binary* (tagged not-unary 4))
 (define printers
-  -> (output "~S ~S ~A ~A ~A~%" (point.make 1 [2 "x"]) (shown-point.make 7) (value c.*vector*) (tagged show-vector 2)
-             (tagged unprinted 3)))
+  -> (output "~S ~S ~A ~A ~A ~A~%" (point.make 1 [2 "x"]) (shown-point.make 7) (value c.*vector*) (tagged show-vector 2)
+             (tagged unprinted 3) (= [] (shen-jit.printer (<-address (value c.*binary*) 0)))))
 (define unsafe-printer -> (output "~A~%" (unsafe-point.make 1)))
 
 \\ Isolates, with what they run in a lambda, through a scope, or computed.
@@ -192,6 +209,17 @@ cat > "$dir/closed.shen" <<'EOF'
   -> (let Ch (channel.new 1)
        (do (isolate.spawn (hd (value c.*workers*)) [(channel.sender Ch) 5]) (output "~A~%" (channel.receive Ch)))))
 (set c.*workers* [square])
+
+\\ A computed operation may spawn. An ordinary channel operation with a computed
+\\ argument must neither ask for dispatch declarations nor keep worker startup.
+(set c.*spawn* 0)
+(define dynamic-op
+  -> (let Ch (channel.new 1)
+       (do (shen-jit.isolate (value c.*spawn*) (hd (value c.*workers*)) [(channel.sender Ch) 6])
+           (output "~A~%" (channel.receive Ch)))))
+(define channel-only
+  -> (let Ch (channel.new 1)
+       (do (channel.send (channel.sender Ch) 42) (output "~A~%" (channel.receive Ch)))))
 
 \\ Prolog, a grammar and reading.
 (defprolog parent a b <--; b c <--;)
@@ -231,6 +259,10 @@ runs partial 'partial function partial-f' partial
 differs=
 differs=yes
 runs asks 'told' asks
+# Both applications use a saved entry. Only the ordinary one can compile.
+if grep -qxF '3' "$dir/asks.sealed.out"; then passed; else
+    failed asks "eval in a saved application" "$dir/asks.sealed.out"
+fi
 runs reader-caches 'none none false false true' reader-caches
 differs=
 refused late 'late -> requires what was not prepared before it was saved' late
@@ -239,15 +271,25 @@ runs arities '0 2' arities
 runs names '8 12 2 [1 2]' names
 runs same-form 'true' same-form
 runs globals '[double triple] none' globals
+runs via-head '[double triple]' via-head
 runs computed '[20 30]' computed --dispatch computed double --dispatch computed triple
 runs inlined '[20 30]' inlined --dispatch inlined-call double --dispatch inlined-call triple
 runs chosen '42' chosen --dispatch chosen double
 runs properties '[2 3] 5 [2 attribute blue not found for shapes' properties
 runs no-property '[attribute at-all not found for nothing' no-property
-runs printers '#<point x: 1 y: [2 "x"]> shown 7 vector 1 vector 2 <<unprinted 3>>' printers
+runs printers '#<point x: 1 y: [2 "x"]> shown 7 vector 1 vector 2 <<unprinted 3>> true' printers
 runs isolates '17 #<point x: 1 y: 2> native <receive endpoint 0>' isolates
 runs at-end 'ended' at-end
 runs computed-worker '25' computed-worker --dispatch computed-worker square
+refused dynamic-op-unknown 'requires a computed function name in shen-jit.isolate' dynamic-op
+runs_reported dynamic-op '36' dynamic-op --dispatch dynamic-op square
+runs_reported channel-only '42' channel-only
+if grep -qF 'function  shen-jit.start-isolate <-' "$dir/dynamic-op.out" &&
+   ! grep -qF 'function  shen-jit.start-isolate ' "$dir/channel-only.out"; then
+    passed
+else
+    failed isolate-start "wrong retained worker startup" "$dir/dynamic-op.out"
+fi
 runs parses '[b 3] 6 [[cons 1 [cons foo [cons [bar x] []]]]]' parses
 
 refused evaluates 'evaluates -> requires eval' evaluates
@@ -263,6 +305,11 @@ refused no-function 'closed build: --keep nowhere: there is no such function' da
 refused no-caller 'closed build: --dispatch nowhere: there is no such function' data --dispatch nowhere double
 refused no-target 'closed build: --dispatch nowhere: there is no such function' data --dispatch data nowhere
 refused computed-global 'requires a computed global name in value' computed-global
+refused backward-name 'backward-name -> requires a computed global name in value' backward-name
+# A kept function can be passed any name even if all known callers pass literals.
+refused escaping 'requires a computed global name in value' globals --keep global-of
+refused capture-table 'requires *property-vector* other than through get, put and unput' capture-table
+refused store-table 'requires *property-vector* other than through get, put and unput' store-table
 refused computed-property 'requires a computed property of *property-vector*' computed-property
 refused raw-properties 'shen.dict-count -> requires *property-vector* other than through get, put and unput' raw-properties
 refused new-properties 'requires a change to *property-vector*' new-properties

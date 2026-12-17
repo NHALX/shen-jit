@@ -177,13 +177,17 @@
   State Path Bytes Error Value ->
     (let Fields (source-deps.object Value ["profile" "normalizations" "error_count" "errors" "ignored_captures"])
          Profile (member Fields "profile")
-         _ (if (element? Profile ["c" "c-facts-v1"]) true (error "unsupported parser profile"))
+         _ (if (element? Profile ["c" "c-facts-v1" "c-facts-v2"]) true (error "unsupported parser profile"))
+         V2 (= Profile "c-facts-v2")
          Counts (source-deps.object (member Fields "normalizations")
-                  ["attributes" "nullability" "block_pointers"])
+                  ["attributes" "nullability" "block_pointers"
+                   | (if V2 ["static_assertions" "thread_locals"] [])])
          Attributes (uint (member Counts "attributes"))
          Nullability (uint (member Counts "nullability"))
          Blocks (uint (member Counts "block_pointers"))
-         _ (if (or (= Profile "c-facts-v1") (and (= Attributes 0) (= Nullability 0) (= Blocks 0)))
+         Assertions (if V2 (uint (member Counts "static_assertions")) 0)
+         Locals (if V2 (uint (member Counts "thread_locals")) 0)
+         _ (if (or (not (= Profile "c")) (and (= Attributes 0) (= Nullability 0) (= Blocks 0)))
                true (error "raw parser profile cannot normalize syntax"))
          N (uint (member Fields "error_count"))
          Errors (member Fields "errors")
@@ -193,7 +197,7 @@
          Annotation (uint (member Ignored "annotation"))
          Preprocessor (uint (member Ignored "preprocessor"))
          _ (map (/. Diagnostic (diagnostic State Path Bytes Diagnostic)) Errors)
-      (fact State [source-parse Path Profile N Attributes Nullability Blocks Annotation Preprocessor])))
+      (fact State [source-parse Path Profile N Attributes Nullability Blocks Assertions Locals Annotation Preprocessor])))
 
 (define context
   State Version Path Members ->

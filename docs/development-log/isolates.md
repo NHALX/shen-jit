@@ -941,3 +941,161 @@ space idle. Kept the spare on macOS only.
 
 The nested C call test checks the worker's stack reservation and unused
 pages on Windows before recursing until Shen catches stack overflow.
+
+## One wait loop for channels (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the version just after sharing image traversal and page operations.
+A receive and a timed wait now use the same loop under the isolates' lock.
+Cancellation leaves the lock with the caller, so a cancelled send takes the
+usual error path. A timed wait keeps one deadline across wakeups and checks
+cancellation and readiness once more at expiry. A poll needs no clock read.
+
+Over 24 alternating rounds, 250,000 zero-time polls on an empty channel
+took 44% less time and 150,000 polls with the fourth endpoint ready took
+30% less. These are tight loops. Capacity-one handoffs and four producers
+sharing a channel both changed by +0.1%. A stream of 100,000 messages
+through a channel of 64 changed by +1.0%, within noise.
+
+- Keep the receiver's root scope and inline the shared loop into the two
+  callers. With a smaller root scope and a separate call, two threads sending
+  and receiving 220,000 integers with `receive-any` took 3.0% longer with
+  one endpoint and 3.7% longer with four. With the retained version the
+  differences were −0.5% and +0.1% over the same 28 rotating rounds.
+  Inlining alone did not recover throughput. The stripped executable
+  stayed the same size.
+- Keep registration on each selected channel. Tried marking the isolate
+  instead, and signalling on every empty-to-nonempty transition without
+  a mark. With 10,000 sends to unrelated channels while the builder waited
+  for one other channel and then a monitor, the builder entered a condition
+  wait 175–202 times across the two alternatives, against twice with
+  per-channel marks. Neither gave a consistent throughput gain.
+
+## Copying graphs once for shared storage (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the preceding build, alternating the two executables for
+24 pairs on messages and collections and 12 on large graphs and workers.
+Times below are medians of paired changes.
+
+- Use the sender's address map as the queue of objects left to scan.
+  Its entries already record every copy in discovery order. This alone
+  saved 7% sending and receiving an 8,000-element list. The fragment
+  can use its remaining inline space after a large block too.
+- Share the forwarding routine between collections and receives. Writing
+  back the destination after every pair cost 7% collecting a list. Keep
+  it local until the end of the spine. With both changes the list
+  message took 16% less time and collecting 100,000 pairs took 15% less.
+  A common loop over all value fields cost 8% on the list message for
+  the sender alone and 16% for both ends. Keep direct pair accesses
+  there and use the common field range for sharing and closed builds.
+- Plan shared values by the same admission rules as sends and fill the
+  program block with the copier for permanent definitions. Bypassing
+  the fragment just for leaves did as well on a 4 MiB buffer but missed
+  the gain on graphs. Direct sharing saved 42% on the buffer and 34%
+  on a cycle containing it, a tree and a list. Sharing lists from one
+  to eight workers saved 26–36% despite doing the relocation under the
+  program lock. Sharing 8,000 pairs requested 523,264 temporary bytes
+  in nine allocations against 654,768 in fifteen. Both kept 16,000
+  words. The independent kernel and extension tests were within 1%.
+- Laying out shared objects strictly in discovery order scattered the
+  pairs of a list among the nodes of a tree in the same graph. Repeated
+  reads of the list took 27% longer. Planning the spine at once brought
+  the difference to −0.7% and let the scan skip those tails. Sharing
+  8,000 pairs then took 33% less time than the preceding build.
+- Sending and receiving an integer or a pointer to an already shared
+  list on one thread cost about 1.5% more, roughly one nanosecond a
+  round trip. Parallel map and worker creation were within 0.2%.
+  Kept one send path for these cases.
+
+## When a worker stops blocking definitions (2026-12-17, Apple M3 Max)
+
+A reserved worker counts as running even before attachment. Its end permits another
+definition, while destroying the program or reusing its slot also waits for VM teardown.
+Both exit and spawn failure clear the argument under the lock. One release predicate covers
+both consumers. A four-state classification added names without removing either underlying
+fact. The builder and publication checks return static diagnostics so callers raise errors
+on the failing path only. Raising inside the checks obscured that distinction for check-roots.
+
+Against the inline checks, eight paired runs of the isolate suite took 411 ms at baseline,
+0.5% less with the predicate and 0.4% less with derived states. Definition and typed medians
+were within 1%. The predicate kept normalized native traces and JIT allocation unchanged.
+
+## Isolate operations in closed programs (2026-12-17, Apple M3 Max)
+
+Pin the fifteen numbers the port sends in one enum shared by dispatch and dependency
+analysis. Only spawn takes a worker name. A computed selector still has to be treated as
+a possible spawn. Closed tests check the refusal, an explicit dispatch declaration and
+whether worker startup survives alongside a channel-only control.
+
+Against the private ordinal enum and literal zero in closed.c, six rotations of the isolate
+suite took 394 ms at baseline, +0.3% with the shared enum, +0.7% with just spawn named
+across files and −0.3% with a separate spawn primitive. All three intervals included zero.
+Naming only spawn split the numbering. A dedicated primitive still needed the old path for
+computed selectors and added a second entry in the compiler and runtime. Kept the shared
+enum. Six paired closed builds of depends, shen-git, source-deps and the guide moved between
+−1.0% and +2.6% in median time and produced identical image payloads for each application.
+
+## Reading a symbol during first assignment (2026-12-17, Apple M3 Max, macOS arm64)
+
+The kind, function cell, sealed and published flags all share a word with the global
+number. ThreadSanitizer caught a plain read of each racing the release operation that
+assigns that number, even though none of the four fields changed. A probe read them in
+a worker beside 768 first assignments and anonymous installs, with 1,536 worker
+collections. Both relaxed and acquire loads passed. The isolate test also reproduced
+the race with primitives forced through C, then passed with the fix.
+
+Kept relaxed loads for those fields. The cell lookup retains its arm64 offset load.
+Acquire added an address calculation and used LDAPR. C readers that use the number
+to address a slot still acquire it. Generated code already loads an aligned word and
+uses the number directly in the slot address.
+
+Against plain reads, twelve rotating trials with relaxed / acquire loads moved the
+isolate suite by +0.1% / −0.1%, parallel by −0.2% / 0.0%, typed compilation by
+−0.6% / −0.1% and loading HTTP response with sealing by −0.4% / −0.8%. No clear
+speed difference. Stage 1 images matched with a common build ID.
+
+## Publishing a symbol table in one step (2026-12-17, Apple M3 Max, macOS arm64)
+
+A reader could combine the old capacity with a new array and miss an existing name.
+Read-only misses therefore had to retry under the writer lock. Put the capacity and
+slots in the same allocation and publish one pointer. Linking each shared array to
+the last also removes a separate allocation that could fail during growth. Only
+insertion needs the locked recheck, since two writers could have missed the same name.
+Private arrays still go away as soon as they are replaced.
+
+Compared the split publication, one pointer and locking every shared probe. In nine
+rotations, four VM contexts each interning an existing name 150,000 times took
+1.18 / 1.18 / 22.39 ms. Missing functions through the C API took 54.74 / 1.21 /
+18.62 ms. After inserting 100,000 names, the arrays including eight retired ones
+and the old retirement list took 4,186,176 / 4,186,256 bytes. Locking allowed immediate
+freeing and needed 2,097,152 bytes. Peak RSS was 12.23 / 12.39 / 12.17 MiB.
+
+With one pointer, twelve rotations against split publication gave −0.3% on startup
+from the image, −0.7% on typed tests, 0.0% loading HTTP response, −0.1% on the C
+FFI tests, +0.1% on isolates and −0.3% on parallel. Ten rounds interning 20,000
+private names and collecting moved −0.3%. No clear workload gain. Kept the single
+publication for the simpler read and growth rules. Stage 1 images with the same
+build ID matched across all three.
+
+With a reader paused across three resizes, the split lookup missed an existing
+symbol on its first probe. The single pointer found it. Both passed duplicate
+insertion and failed growth followed by retry under ASan and TSan.
+
+## Statistics from the exiting VM (2026-12-17, Apple M3 Max, macOS arm64)
+
+ThreadSanitizer caught a worker ending the program reading collection counts
+as the builder collected, and native code counts as another worker compiled.
+It also caught the builder reading shared counts while a worker interned names.
+Skipping the builder's heap census alone left all three reads exposed.
+
+Compared passing the exiting VM through a report registry with calling the
+profiler directly and passing the VM to one optional statistics function.
+Both passed all three cases, simultaneous exits and exit with the builder
+blocked reading stdin. The latter also printed the worker's output and one
+profile. The single function removes the registry and the separate query
+for the exiting VM. Reporting uses the existing publication and compilation
+locks in turn, with neither held during output.
+
+In 24 rotating trials with statistics enabled, the old reports, single
+function and registry took 4.55 / 4.49 / 4.54 ms on normal return,
+4.76 / 4.83 / 4.80 ms on explicit exit, 6.33 / 6.40 / 6.38 ms for competing
+exits and 59.43 / 59.57 / 59.46 ms on typed tests. No clear speed difference.

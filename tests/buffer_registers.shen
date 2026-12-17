@@ -136,6 +136,15 @@
         (buffer-registers.check "an index that steps by what it reads, past the end" [2 1 "buffer: range 3 + 1 exceeds 3 bytes"]
           [(buffer-loop.hop H 0 3 0) (buffer-loop.hop H 0 1 0) (buffer-registers.error (freeze (buffer-loop.hop H 0 10 0)))]))))
 
+\\ Narrow the true branch and keep the original test and errors on the other path.
+(let V (buffer.from-string "abc")
+     Round (buffer-registers.first-round (buffer-registers.instructions buffer-loop.even-sum))
+  (buffer-registers.check "a narrowed true branch, skipped, taken and past the view"
+    [word-unless-u< false 7 196 "buffer: range 4 + 1 exceeds 3 bytes"]
+    [(hd (hd Round)) (buffer-registers.inlines? buffer.below? Round)
+     (buffer-loop.even-sum V -1 -1 7) (buffer-loop.even-sum V 0 3 0)
+     (buffer-registers.error (freeze (buffer-loop.even-sum V 0 5 0)))]))
+
 \\ An index that goes down to a floor the head tests steps before the read, unchecked: the check goes
 \\ before the loop. Where the floor may be the least fixnum, the step stays checked, and raises first.
 (let V (buffer.from-string "abc")
@@ -207,6 +216,30 @@
          (buffer-registers.error (freeze (buffer-loop.down-pairs Inner 3 0)))
          (buffer-registers.error (freeze (buffer-loop.down-pairs V 4 0)))])))
 
+\\ The guard subtracts the full offset as a word. At the least fixnum it must
+\\ fall back to the original exit test without raising on the subtraction.
+(let V (buffer.from-string "abc")
+     Round (buffer-registers.first-round (buffer-registers.instructions buffer-loop.down-two))
+  (do (buffer-registers.check "a narrowed round with offset two" [word- word-unless-u< false]
+        [(hd (hd Round)) (hd (hd (tl Round))) (buffer-registers.has? fix- Round)])
+      (buffer-registers.check "offset two at both ends" [196 98 7 "buffer: range 3 + 1 exceeds 3 bytes"]
+        [(buffer-loop.down-two V 4 0) (buffer-loop.down-two V 3 0)
+         (buffer-loop.down-two V (- -2305843009213693951 1) 7)
+         (buffer-registers.error (freeze (buffer-loop.down-two V 5 0)))])))
+
+(let V (buffer.from-string "abc")
+     Offsets (buffer-registers.first-round (buffer-registers.instructions buffer-loop.offsets))
+     Widths (buffer-registers.first-round (buffer-registers.instructions buffer-loop.widths))
+  (do (buffer-registers.check "the proof for I - 2 leaves the test of I - 1"
+        [word- word-unless-u< true 392 "buffer: range 3 + 1 exceeds 3 bytes"]
+        [(hd (hd Offsets)) (hd (hd (tl Offsets))) (buffer-registers.inlines? buffer.below? Offsets)
+         (buffer-loop.offsets V 3 0) (buffer-registers.error (freeze (buffer-loop.offsets V 4 0)))])
+      (buffer-registers.check "one index must fit both widths"
+        [true true false 25027 "buffer: range 2 + 2 exceeds 3 bytes"]
+        [(buffer-registers.has? word-load8 Widths) (buffer-registers.has? word-load16 Widths)
+         (buffer-registers.inlines? buffer.outside Widths)
+         (buffer-loop.widths V 0 1 0) (buffer-registers.error (freeze (buffer-loop.widths V 0 3 0)))])))
+
 \\ Where the index is below where the last 16- or 32-bit field of the view starts, and below the loop's
 \\ end, tested once a round, a round reads without its own tests of the index; a view shorter than a
 \\ field leaves no such round.
@@ -271,11 +304,15 @@
      (buffer-guarded.span-sum Bad 0 0 7)
      (buffer-registers.error (freeze (buffer-guarded.span-sum Bad 0 1 0)))]))
 (let Is (buffer-registers.instructions buffer-guarded.span-branch)
+     Good (buffer-loop.span.make 3 10)
      Bad (buffer-loop.span.make -1 2305843009213693951)
-  (buffer-registers.check "conditional invariant diff stays in the loop"
-    [true 9 "integer overflow"]
+  (buffer-registers.check "conditional diff stays in the loop and adds directly to the accumulator"
+    [true false 30 9 "integer overflow" "integer overflow"]
     [(buffer-registers.has? fix- (buffer-registers.in-loop Is))
+     (buffer-registers.has? word-move (buffer-registers.first-round Is))
+     (buffer-guarded.span-branch Good 0 4 9)
      (buffer-guarded.span-branch Bad 0 1 9)
+     (buffer-registers.error (freeze (buffer-guarded.span-branch Good 0 2 2305843009213693951)))
      (buffer-registers.error (freeze (buffer-guarded.span-branch Bad 0 2 0)))]))
 (let Is (buffer-registers.instructions buffer-guarded.span-after-write)
      B (shen-jit.bytes 4)

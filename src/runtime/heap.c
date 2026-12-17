@@ -20,6 +20,7 @@ static void fatal(const char *message)
 typedef struct Large {
     uint64_t *object;
     size_t words;
+    struct Large *next; /* pending scan, while the array cannot move */
     bool reached, spare;
 } Large;
 
@@ -27,6 +28,36 @@ static void fill_cleared(V *from, V *to)
 {
     for (V *p = from; p < to; p++)
         *p = V_CLEARED;
+}
+
+/* Reserve and release whole mappings. Trimming part of a mapping has
+   separate rules on each platform. */
+void *reserve_pages(size_t bytes)
+{
+#ifdef _WIN32
+    return win_reserve(bytes);
+#else
+    void *p = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
+bool commit_pages(void *at, size_t bytes)
+{
+#ifdef _WIN32
+    return win_commit(at, bytes);
+#else
+    return mprotect(at, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+
+void release_pages(void *base, size_t bytes)
+{
+#ifdef _WIN32
+    win_release(base);
+#else
+    munmap(base, bytes);
+#endif
 }
 
 /* The heap is three regions in one block of reserved address space, which takes
@@ -53,13 +84,8 @@ static void fill_cleared(V *from, V *to)
 static uint64_t *reserve_heap(size_t min_words, size_t most_words, size_t *words)
 {
     for (*words = min_words > most_words ? min_words : most_words; *words >= min_words; *words /= 2) {
-#ifdef _WIN32
-        void *p = win_reserve(HEAP_BYTES(*words));
-        if (p)
-            return p;
-#else
-        void *p = mmap(NULL, HEAP_BYTES(*words), PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (p != MAP_FAILED) {
+        void *p = reserve_pages(HEAP_BYTES(*words));
+        if (p) {
 #ifdef MADV_HUGEPAGE
             /* Touching fresh small pages costs about as much as allocating
                on them. Without this, Linux may not give huge pages at all. */
@@ -67,23 +93,14 @@ static uint64_t *reserve_heap(size_t min_words, size_t most_words, size_t *words
 #endif
             return p;
         }
-#endif
     }
     return NULL;
 }
 
-static bool commit_space(uint64_t *space, size_t words)
-{
-#ifdef _WIN32
-    return win_commit(space, words * sizeof(uint64_t));
-#else
-    return mprotect(space, words * sizeof(uint64_t), PROT_READ | PROT_WRITE) == 0;
-#endif
-}
-
 static bool commit_regions(uint64_t *space, uint64_t *area, uint64_t *other, size_t words)
 {
-    return commit_space(space, words) && commit_space(area, words) && commit_space(other, words);
+    size_t bytes = words * sizeof(V);
+    return commit_pages(space, bytes) && commit_pages(area, bytes) && commit_pages(other, bytes);
 }
 
 #ifdef _WIN32
@@ -157,9 +174,6 @@ void vm_fresh_area(VM *vm)
    Each grows into fresh pages without moving addresses held by the JIT. */
 #define MAX_STACK_WORDS ((size_t)1 << 27) /* 1 GiB */
 #define MAX_GLOBALS ((size_t)1 << 24)
-/* Clear slots in small batches so a new isolate usually stays in the
-   VM's first page. The backing still grows in 64 KiB increments. */
-#define GLOBALS_STEP 256
 
 static size_t page_round(size_t bytes) { return (bytes + 65535) & ~(size_t)65535; }
 
@@ -174,7 +188,7 @@ bool vm_globals_commit(VM *vm, size_t n)
         want = MAX_GLOBALS;
     size_t from = page_round(offsetof(VM, globals) + vm->globals_committed * sizeof(V));
     size_t to = page_round(offsetof(VM, globals) + want * sizeof(V));
-    if (to > from && !commit_space((uint64_t *)((char *)vm + from), (to - from) / sizeof(uint64_t)))
+    if (to > from && !commit_pages((char *)vm + from, to - from))
         return false;
     fill_cleared(vm->globals + vm->globals_committed, vm->globals + want);
     vm->globals_committed = want;
@@ -185,21 +199,11 @@ static VM *vm_block(void)
 {
     size_t offset = page_round(offsetof(VM, globals) + MAX_GLOBALS * sizeof(V));
     size_t bytes = offset + MAX_STACK_WORDS * sizeof(V);
-#ifdef _WIN32
-    VM *vm = win_reserve(bytes);
-#else
-    VM *vm = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (vm == MAP_FAILED)
-        vm = NULL;
-#endif
+    VM *vm = reserve_pages(bytes);
     if (!vm)
         return NULL;
-    if (!commit_space((uint64_t *)vm, page_round(offsetof(VM, globals)) / sizeof(uint64_t))) {
-#ifdef _WIN32
-        win_release(vm);
-#else
-        munmap(vm, bytes);
-#endif
+    if (!commit_pages(vm, page_round(offsetof(VM, globals)))) {
+        release_pages(vm, bytes);
         return NULL;
     }
     memset(vm, 0, offsetof(VM, globals)); /* fresh pages are zero; this says so */
@@ -220,9 +224,9 @@ bool vm_stack_grow(VM *vm, size_t need_words)
         want *= 2;
     if (want > vm->stack_max_words)
         want = vm->stack_max_words;
-    size_t from = page_round(vm->stack_words * sizeof(V)) / sizeof(V);
-    size_t to = page_round(want * sizeof(V)) / sizeof(V);
-    if (to > from && !commit_space(vm->stack + from, to - from))
+    size_t from = page_round(vm->stack_words * sizeof(V));
+    size_t to = page_round(want * sizeof(V));
+    if (to > from && !commit_pages((char *)vm->stack + from, to - from))
         return false;
     vm->stack_words = want;
     return true;
@@ -236,7 +240,7 @@ bool vm_stack_grow(VM *vm, size_t need_words)
 static bool keep_isolate_heap(VM *vm)
 {
     if (vm->collections || vm->space_words != ISOLATE_HEAP_WORDS ||
-        vm->reserved_words != ISOLATE_RESERVED_WORDS || vm_is_builder(vm) ||
+        vm->reserved_words != ISOLATE_RESERVED_WORDS || vm_owns_program(vm) ||
         __atomic_load_n(&vm->program->spare_heap, __ATOMIC_RELAXED))
         return false;
     memset(vm->area, 0, vm->space_words * sizeof(V));
@@ -249,7 +253,7 @@ static void release_spare_heap(Program *p)
 {
     uint64_t *base = __atomic_exchange_n(&p->spare_heap, NULL, __ATOMIC_ACQUIRE);
     if (base)
-        munmap(base, HEAP_BYTES(ISOLATE_RESERVED_WORDS));
+        release_pages(base, HEAP_BYTES(ISOLATE_RESERVED_WORDS));
 }
 #endif
 
@@ -266,7 +270,7 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
         initial = 1 << 17; /* 1 MiB per region until the program needs more */
 #endif
     /* An isolate numbering a global meanwhile commits this one's slot too, under the isolates' lock
-       (isolates_commit_globals), once this context is listed. */
+       (program_add_global), once this context is listed. */
     if (!vm->space || !vm_stack_grow(vm, stack_words) ||
         !vm_globals_commit(vm, __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE)) ||
         !commit_regions(vm->space, vm->area, vm->other, initial)) {
@@ -292,19 +296,45 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
     return vm;
 }
 
+/* Reserve stable addresses for native code. Commit pages only as slots
+   are added. On a constrained host try successively smaller ranges. */
+static bool ra_init(RootArray *ra, size_t bytes)
+{
+    for (; bytes >= 65536; bytes /= 2) {
+        if ((ra->base = reserve_pages(bytes))) {
+            ra->limit = bytes / sizeof(V);
+            return true;
+        }
+    }
+    return false;
+}
+
 VM *vm_create(size_t semispace_words, size_t stack_words)
 {
     VM *vm = vm_block();
     if (!vm)
         return NULL;
     /* A VM made here owns a program of its own, as the builder does. */
-    if (!(vm->program = calloc(1, sizeof *vm->program)) || !program_init(&vm->program->space)) {
+    if (!(vm->program = calloc(1, sizeof *vm->program))) {
         vm_destroy(vm);
         return NULL;
     }
     vm->program->owner = vm;
     vm->program->nglobals = 1;
-    return vm_heap(vm, semispace_words, stack_words, RESERVED_WORDS);
+    if (!program_init(&vm->program->space)) {
+        vm_destroy(vm);
+        return NULL;
+    }
+    if (!vm_heap(vm, semispace_words, stack_words, RESERVED_WORDS))
+        return NULL;
+    /* Reserve roots last. One GiB covers every symbol and cell zero.
+       Constants use 32-bit slot indices. */
+    if (!ra_init(&vm->program->cells, (size_t)1 << 30) ||
+        !ra_init(&vm->program->consts, (size_t)32 << 30)) {
+        vm_destroy(vm);
+        return NULL;
+    }
+    return vm;
 }
 
 /* A context of a program another VM owns: an isolate's (isolate.c). It may not define. */
@@ -325,12 +355,8 @@ VM *vm_create_context(Program *program, size_t semispace_words, size_t stack_wor
 
 static void ra_free(RootArray *ra)
 {
-    for (size_t i = 0; i < ra->nchunks; i++)
-        free(ra->chunks[i]);
-    free(ra->chunks);
-    for (size_t i = 0; i < ra->nretired; i++)
-        free(ra->retired[i]);
-    free(ra->retired);
+    if (ra->base)
+        release_pages(ra->base, ra->limit * sizeof(V));
 }
 
 void vm_destroy(VM *vm)
@@ -342,14 +368,9 @@ void vm_destroy(VM *vm)
     if (vm->space && keep_isolate_heap(vm))
         vm->space = NULL;
 #endif
-    if (vm->space) {
-#ifdef _WIN32
-        win_release(vm->space < vm->other ? vm->space : vm->other);
-#else
-        munmap(vm->space < vm->other ? vm->space : vm->other, HEAP_BYTES(vm->reserved_words));
-#endif
-    }
-    free(vm->own.slots);
+    if (vm->space)
+        release_pages(vm->space < vm->other ? vm->space : vm->other, HEAP_BYTES(vm->reserved_words));
+    free(vm->own.current);
     for (size_t i = 0; i < vm->nlarge; i++)
         free(vm->large[i].object);
     free(vm->large);
@@ -368,66 +389,47 @@ void vm_destroy(VM *vm)
 #endif
         if (p->origins) {
             AddrMap *files = p->origins;
-            for (size_t i = 0; i < files->cap; i++)
-                if (files->keys[i])
-                    free((void *)files->values[i]);
+            for (size_t i = 0; i < files->n; i++)
+                free((void *)files->entries[i].value);
             addr_map_free(files);
             free(p->origins);
         }
         program_release(&p->space);
-        free(p->published.slots);
-        for (size_t i = 0; i < p->published.nretired; i++)
-            free(p->published.retired[i]);
-        free(p->published.retired);
+        while (p->published.current) {
+            SymbolSlots *a = p->published.current;
+            p->published.current = a->previous;
+            free(a);
+        }
         ra_free(&p->cells);
         ra_free(&p->consts);
-        free(p->free_cells);
-        free(p->free_globals);
         free(p->owned);
         free(p->free_consts);
-        free(p->sealed_slot);
         free(p);
     }
-#ifdef _WIN32
-    win_release(vm);
-#else
-    munmap(vm, vm->block_bytes);
-#endif
+    release_pages(vm, vm->block_bytes);
 }
 
-V *ra_at(RootArray *ra, size_t i)
+bool ra_extend(RootArray *ra, size_t n)
 {
-    return &ra->chunks[i >> RA_CHUNK_BITS][i & (RA_CHUNK - 1)];
+    if (n > ra->limit - ra->count)
+        return false;
+    size_t end = ra->count + n;
+    if (end > ra->committed) {
+        size_t to = page_round(end * sizeof(V)) / sizeof(V);
+        if (!commit_pages(ra->base + ra->committed, (to - ra->committed) * sizeof(V)))
+            return false;
+        ra->committed = to;
+    }
+    fill_cleared(ra->base + ra->count, ra->base + end);
+    ra->count = end;
+    return true;
 }
 
-/* A full directory is replaced by one twice its size and kept: an isolate may be reading it
-   (cell_function, or emitted code through the program), and it holds the same chunks. */
 bool ra_push(RootArray *ra, V v, size_t *index)
 {
-    if (ra->count == ra->nchunks * RA_CHUNK) {
-        if (ra->nchunks == ra->chunks_cap) {
-            size_t cap = ra->chunks_cap ? 2 * ra->chunks_cap : 8;
-            if (ra->chunks) { /* kept as soon as it moves, whatever fails next */
-                V ***retired = realloc(ra->retired, (ra->nretired + 1) * sizeof *retired);
-                if (!retired)
-                    return false;
-                ra->retired = retired;
-            }
-            V **chunks = malloc(cap * sizeof *chunks);
-            if (!chunks)
-                return false;
-            if (ra->nchunks)
-                memcpy(chunks, ra->chunks, ra->nchunks * sizeof *chunks);
-            if (ra->chunks)
-                ra->retired[ra->nretired++] = ra->chunks;
-            __atomic_store_n(&ra->chunks, chunks, __ATOMIC_RELEASE);
-            ra->chunks_cap = cap;
-        }
-        if (!(ra->chunks[ra->nchunks] = malloc(RA_CHUNK * sizeof(V))))
-            return false;
-        ra->nchunks++;
-    }
-    *index = ra->count++;
+    if (!ra_extend(ra, 1))
+        return false;
+    *index = ra->count - 1;
     *ra_at(ra, *index) = v;
     return true;
 }
@@ -463,84 +465,83 @@ bool vm_guard(VM *vm, V pointer, V value)
    running function keeps its closure in its frame. Other slots are roots:
    sealed-call slots, which a load shares, and the ranges of code still being
    loaded. */
-static bool add_free_consts(VM *vm, size_t start, size_t len)
+
+/* Missing ownership metadata leaves slots rooted. Grow before a range
+   is used, so promotion never allocates while transferring ownership. */
+void vm_reserve_owners(Program *p, size_t end)
 {
-    void *ranges = grow_array(vm->program->free_consts, &vm->program->free_consts_cap,
-                              vm->program->nfree_consts, sizeof *vm->program->free_consts, 256);
-    if (!ranges)
-        return false; /* the slots are lost, nothing else */
-    vm->program->free_consts = ranges;
-    vm->program->free_consts[vm->program->nfree_consts].start = start;
-    vm->program->free_consts[vm->program->nfree_consts++].len = len;
-    return true;
+    size_t had = p->owned_cap;
+    unsigned char *owned = grow_to(p->owned, &p->owned_cap, end, 1, 4096);
+    if (owned) {
+        memset(owned + had, ROOT_SLOT, p->owned_cap - had);
+        p->owned = owned;
+    }
 }
 
-/* n cleared slots for a code object being loaded, from the first free range
-   that fits or else at the end; they are roots until vm_track_code. */
-size_t vm_consts_alloc(VM *vm, size_t n, bool *ok)
+/* Released runs are immediately reusable. The collector rebuilds the
+   index in slot order, so even adjacent releases need no sorting. */
+static void free_range(Program *p, size_t start, size_t len)
 {
-    *ok = true;
-    for (size_t i = 0; n && i < vm->program->nfree_consts; i++) {
-        if (vm->program->free_consts[i].len < n)
+    memset(p->owned + start, FREE_SLOT, len);
+    void *ranges = grow_array(p->free_consts, &p->free_consts_cap,
+                              p->nfree_consts, sizeof *p->free_consts, 256);
+    if (!ranges)
+        return; /* still free, retry at the next collection */
+    p->free_consts = ranges;
+    p->free_consts[p->nfree_consts++] = (ConstRange){start, len};
+}
+
+static size_t tracked_slots(const Program *p)
+{
+    return p->owned_cap < p->consts.count ? p->owned_cap : p->consts.count;
+}
+
+/* The loader may collect before filling all n slots. Even the cleared
+   ones are roots until the range goes to its code or is released. */
+size_t vm_consts_alloc(VM *vm, size_t n)
+{
+    Program *p = vm->program;
+    for (size_t i = 0; n && i < p->nfree_consts; i++) {
+        ConstRange *r = &p->free_consts[i];
+        if (r->len < n)
             continue;
-        size_t start = vm->program->free_consts[i].start;
-        vm->program->free_consts[i].start += n;
-        vm->program->free_consts[i].len -= n;
-        if (!vm->program->free_consts[i].len)
-            vm->program->free_consts[i] = vm->program->free_consts[--vm->program->nfree_consts];
+        size_t start = r->start;
+        r->start += n;
+        r->len -= n;
+        if (!r->len)
+            *r = p->free_consts[--p->nfree_consts];
+        memset(p->owned + start, ROOT_SLOT, n);
         return start;
     }
-    size_t start = vm->program->consts.count, slot;
-    for (size_t i = 0; i < n && *ok; i++)
-        *ok = ra_push(&vm->program->consts, V_CLEARED, &slot);
+    size_t start = p->consts.count;
+    if (!ra_extend(&p->consts, n))
+        return SIZE_MAX;
+    if (p->consts.count > p->owned_cap)
+        vm_reserve_owners(p, p->consts.count);
     return start;
 }
 
-/* Slots that code which could not be built took: cleared, so that what they held can go, and free. */
+/* An abandoned load or a pair of tracking roots. */
 void vm_consts_release(VM *vm, size_t start, size_t n)
 {
+    Program *p = vm->program;
     for (size_t i = 0; i < n; i++)
-        *ra_at(&vm->program->consts, start + i) = V_CLEARED;
-    if (n)
-        add_free_consts(vm, start, n);
+        *ra_at(&p->consts, start + i) = V_CLEARED;
+    if (n && start + n <= p->owned_cap)
+        free_range(p, start, n);
 }
 
-/* A loaded code object takes over its range. If this fails, the slots stay
-   roots, as before there was any of this. */
-bool vm_track_code(VM *vm, V code)
+/* Called at construction, promotion and image restoration. Never allocates. */
+void vm_track_code(Program *p, const V *code, enum ConstantOwner owner)
 {
-    uint64_t *o = ptr(code);
-    size_t base = o[CODE_CBASE], n = o[CODE_NCONST] + o[CODE_NCODE];
-    if (!n || base + n > vm->program->consts.count)
-        return n == 0;
-    size_t had = vm->program->owned_cap;
-    unsigned char *owned = grow_to(vm->program->owned, &vm->program->owned_cap, base + n, 1, 4096);
-    if (!owned)
-        return false;
-    memset(owned + had, 0, vm->program->owned_cap - had);
-    vm->program->owned = owned;
-    memset(vm->program->owned + base, OWNED, n);
-    return true;
-}
-
-static bool owned_slot(VM *vm, size_t i) { return i < vm->program->owned_cap && vm->program->owned[i]; }
-
-/* Owned by code in the heap, whose collection copies them. */
-static bool heap_slot(VM *vm, size_t i) { return owned_slot(vm, i) && vm->program->owned[i] != PROGRAM; }
-
-/* After an image loads, whose code objects vm_track_code has taken: the
-   runs of cleared slots that no code owns are the ranges freed before it was
-   written. Sealed-call slots always hold a symbol or a procedure. */
-void vm_find_free_consts(VM *vm)
-{
-    for (size_t i = 0; i < vm->program->consts.count;) {
-        size_t j = i;
-        while (j < vm->program->consts.count && !owned_slot(vm, j) && *ra_at(&vm->program->consts, j) == V_CLEARED)
-            j++;
-        if (j > i && !add_free_consts(vm, i, j - i))
-            return;
-        i = j > i ? j : i + 1;
-    }
+    /* Only the program's main VM adds code. Anonymous code can raise this bound
+       while workers collect, but their installed frames already fit. */
+    if (code[CODE_FRAME] > __atomic_load_n(&p->max_frame, __ATOMIC_RELAXED))
+        __atomic_store_n(&p->max_frame, code[CODE_FRAME], __ATOMIC_RELAXED);
+    size_t base = code[CODE_CBASE], n = code[CODE_NCONST] + code[CODE_NCODE];
+    size_t end = tracked_slots(p);
+    if (n && base < end && n <= end - base)
+        memset(p->owned + base, owner, n);
 }
 
 /* A run of permanent constants needs neither tracing nor sweeping.
@@ -557,51 +558,46 @@ static size_t skip_permanent(const Program *p, size_t i, size_t end)
     return i;
 }
 
-static int by_start(const void *a, const void *b)
+/* A cleared root means a hole only in an image, once all code has
+   claimed its slots. During a load it could be a construction root. */
+static bool free_slot(Program *p, size_t i, bool image)
 {
-    size_t x = *(const size_t *)a, y = *(const size_t *)b;
-    return (x > y) - (x < y);
+    if (image)
+        return p->owned[i] == ROOT_SLOT && *ra_at(&p->consts, i) == V_CLEARED;
+    return p->owned[i] == OWNED || p->owned[i] == FREE_SLOT;
 }
 
-/* The owned slots of code objects the collection did not reach: cleared,
-   then free, with neighbours merged. One pass in slot order, since a dead
-   code object's range is just owned slots left unreached. */
-static void sweep_code(VM *vm)
+/* After GC, unmarked code joins the holes already free. Keep the
+   pages for reuse, but drop a free suffix from scans and images. */
+static void sweep_code(Program *p, bool image)
 {
-    size_t freed = 0, n = vm->program->owned_cap < vm->program->consts.count ? vm->program->owned_cap : vm->program->consts.count;
+    size_t n = tracked_slots(p);
+    p->nfree_consts = 0;
     for (size_t i = 0; i < n;) {
-        i = skip_permanent(vm->program, i, n);
+        i = skip_permanent(p, i, n);
         if (i == n)
             break;
-        if (vm->program->owned[i] != OWNED) {
-            if (vm->program->owned[i] == REACHED)
-                vm->program->owned[i] = OWNED;
+        if (!free_slot(p, i, image)) {
+            if (p->owned[i] == REACHED)
+                p->owned[i] = OWNED;
             i++;
             continue;
         }
-        size_t j = i;
-        for (; j < n && vm->program->owned[j] == OWNED; j++) {
-            vm->program->owned[j] = 0;
-            *ra_at(&vm->program->consts, j) = V_CLEARED;
-        }
-        freed += add_free_consts(vm, i, j - i);
-        i = j;
+        size_t start = i;
+        do {
+            if (p->owned[i] == OWNED)
+                *ra_at(&p->consts, i) = V_CLEARED;
+            i++;
+        } while (i < n && free_slot(p, i, image));
+        if (i == p->consts.count && !image) {
+            memset(p->owned + start, ROOT_SLOT, i - start);
+            p->consts.count = start;
+        } else
+            free_range(p, start, i - start);
     }
-    if (!freed)
-        return;
-    qsort(vm->program->free_consts, vm->program->nfree_consts, sizeof *vm->program->free_consts, by_start);
-    size_t m = 0;
-    for (size_t i = 0; i < vm->program->nfree_consts; i++) {
-        if (m && vm->program->free_consts[m - 1].start + vm->program->free_consts[m - 1].len == vm->program->free_consts[i].start)
-            vm->program->free_consts[m - 1].len += vm->program->free_consts[i].len;
-        else
-            vm->program->free_consts[m++] = vm->program->free_consts[i];
-    }
-    /* Keep the chunks for reuse, but stop scanning and saving a free tail. */
-    if (m && vm->program->free_consts[m - 1].start + vm->program->free_consts[m - 1].len == vm->program->consts.count)
-        vm->program->consts.count = vm->program->free_consts[--m].start;
-    vm->program->nfree_consts = m;
 }
+
+void vm_find_free_consts(Program *p) { sweep_code(p, true); }
 
 /* Whether an address is in the heap's used part or in a live large object. */
 bool vm_in_heap(const VM *vm, const void *at)
@@ -636,12 +632,11 @@ typedef struct {
     size_t from_words;
     uint64_t *next; /* to-space allocation cursor */
     VM *vm;
-    size_t *pending; /* large objects reached and not scanned yet */
-    size_t npending, pending_cap;
+    Large *pending;
 } Copy;
 
 /* A pointer outside from-space is to a large object, which stays where it
-   is: the first time a collection reaches one, it is marked to be scanned. */
+   is. Mark each once. Only vectors can contain pointers to follow. */
 static V reach_large(Copy *c, V v)
 {
     VM *vm = c->vm;
@@ -656,13 +651,13 @@ static V reach_large(Copy *c, V v)
     }
     if (lo == vm->nlarge || vm->large[lo].object != p || vm->large[lo].spare)
         fatal("collector found a pointer outside the heap");
-    if (!vm->large[lo].reached) {
-        vm->large[lo].reached = true;
-        size_t *more = grow_array(c->pending, &c->pending_cap, c->npending, sizeof *more, 16);
-        if (!more)
-            fatal("cannot grow the large object list");
-        c->pending = more;
-        c->pending[c->npending++] = lo;
+    Large *l = &vm->large[lo];
+    if (!l->reached) {
+        l->reached = true;
+        if (hdr_type(p[0]) == T_VECTOR) {
+            l->next = c->pending;
+            c->pending = l;
+        }
     }
     return v;
 }
@@ -672,7 +667,9 @@ static V reach_large(Copy *c, V v)
 static V reach_program(VM *vm, V v)
 {
     uint64_t *p = ptr(v);
-    if (in_symbols(vm, p) && !((p[SYM_CELL] >> PUBLISHED_BIT) & 1) && vm->program->owner == vm)
+    /* First spawn publishes every name. Once shared, the flags word
+       may change concurrently and no symbol needs marking. */
+    if (!vm->program->isolates && vm_owns_program(vm) && in_symbols(vm, p) && !symbol_published(v))
         p[SYM_CELL] |= UINT64_C(1) << MARK_BIT;
     return v;
 }
@@ -690,37 +687,7 @@ static V copy_value(Copy *c, V v)
     }
     if (p[0] == V_FORWARD)
         return p[1];
-    /* Every object has at least two words, and most are pairs: copy those
-       two directly, since a call to memcpy per object costs more than the
-       copy. */
-    uint64_t *q = c->next;
-    q[0] = p[0];
-    q[1] = p[1];
-    size_t n = tag3(v) == TAG_PAIR ? 2 : obj_words(p[0]);
-    for (size_t i = 2; i < n; i++)
-        q[i] = p[i];
-    c->next += n;
-    V moved = tagged(q, tag3(v));
-    p[0] = V_FORWARD;
-    p[1] = moved;
-    /* A list's spine is copied at once, so that it stays contiguous: a
-       breadth-first copy scatters its pairs among everything else live, and
-       walking it then misses the cache at every pair. Link each new pair to
-       its predecessor here, while both copies are hot. */
-    for (V t = q[1]; tag3(v) == TAG_PAIR && tag3(t) == TAG_PAIR;) {
-        uint64_t *tp = ptr(t);
-        if (tp < c->from || tp >= c->from + c->from_words || tp[0] == V_FORWARD)
-            break;
-        uint64_t *tq = c->next;
-        tq[0] = tp[0];
-        tq[1] = tp[1];
-        c->next += 2;
-        tp[0] = V_FORWARD;
-        tp[1] = tagged(tq, TAG_PAIR);
-        tq[-1] = tp[1]; /* tail of the preceding pair */
-        t = tq[1];
-    }
-    return moved;
+    return forward_object(v, &c->next, c->from, c->from_words * sizeof(V), INSIDE_RANGE);
 }
 
 static void copy_slot(Copy *c, V *slot) { *slot = copy_value(c, *slot); }
@@ -752,7 +719,8 @@ static void scan(Copy *c, uint64_t *s)
         if (is_header(w)) {
             scan_values(c, s, w);
             /* A code object's constant slots go with it, when it owns them. */
-            if (hdr_type(w) == T_CODE && heap_slot(c->vm, s[CODE_CBASE]))
+            if (hdr_type(w) == T_CODE && s[CODE_CBASE] < c->vm->program->owned_cap &&
+                c->vm->program->owned[s[CODE_CBASE]] == OWNED)
                 for (size_t i = 0; i < s[CODE_NCONST] + s[CODE_NCODE]; i++) {
                     V *slot = ra_at(&c->vm->program->consts, s[CODE_CBASE] + i);
                     c->vm->program->owned[s[CODE_CBASE] + i] = REACHED;
@@ -779,9 +747,12 @@ static void drain(Copy *c, uint64_t *s)
     for (;;) {
         scan(c, s);
         s = c->next;
-        if (!c->npending)
+        if (!c->pending)
             return;
-        uint64_t *o = c->vm->large[c->pending[--c->npending]].object;
+        Large *l = c->pending;
+        c->pending = l->next;
+        l->next = NULL;
+        uint64_t *o = l->object;
         scan_values(c, o, o[0]);
     }
 }
@@ -833,87 +804,82 @@ static void free_spares(VM *vm)
     vm->nlarge = kept;
 }
 
-static bool push_free(size_t **list, size_t *n, size_t *cap, size_t value)
+/* Numbering a global keeps its name. Compiling a reference alone
+   can only number a published symbol. */
+static bool keep_symbol(VM *vm, V sym)
 {
-    size_t *l = grow_array(*list, cap, *n, sizeof *l, 1024);
-    if (!l)
-        return false;
-    *list = l;
-    (*list)[(*n)++] = value;
-    return true;
+    size_t cell = symbol_cell(sym);
+    return (ptr(sym)[SYM_CELL] & (UINT64_C(1) << MARK_BIT | UINT64_C(1) << CALLED_BIT)) ||
+           symbol_global(sym) || *cell_function(vm, cell) != V_CLEARED || *cell_arity(vm, cell) != V_CLEARED;
 }
 
-/* Free numbers at or above top leave the list. */
-static void trim_free(size_t *list, size_t *n, size_t top)
+/* Drop the unused suffix of both arrays after a burst of temporary
+   symbols. Interior holes keep their numbers for reuse. */
+static void trim_symbols(Program *program, size_t live)
 {
-    size_t kept = 0;
-    for (size_t i = 0; i < *n; i++)
-        if (list[i] < top)
-            list[kept++] = list[i];
-    *n = kept;
+    Space *p = &program->space;
+    V *end = p->symbols_next;
+    while (end > p->base && !end[-SYM_WORDS])
+        end -= SYM_WORDS;
+    if (end == p->symbols_next)
+        return;
+    p->symbols_next = end;
+    size_t n = (size_t)(end - p->base) / SYM_WORDS;
+    program->cells.count = 2 * (n + 1);
+    if (live == n) { /* No holes below the cut. Discard the whole list at once. */
+        p->free_symbol = 0;
+        return;
+    }
+    uint64_t *link = &p->free_symbol;
+    while (*link) {
+        V *slot = p->base + (*link - 1) * SYM_WORDS;
+        if (*link > n)
+            *link = slot[1];
+        else
+            link = slot + 1;
+    }
 }
 
 /* The table of symbols that are not published is weak (objects.c): after everything else is
-   copied, a new table gets the symbols that were reached, as marked, or that symbol_needed
-   keeps, with their names; the others give back their cells, global numbers and slots.
+   copied, a new table gets the surviving symbols with their names. The others give back
+   their cells and symbol slots.
    Symbols published since the last collection leave the table. */
 static void sweep_symbols(VM *vm, Copy *c)
 {
-    SymbolTable *old = &vm->own;
+    SymbolSlots *old = vm->own.current;
+    size_t cap = old ? old->cap : 0;
+    Program *program = vm->program;
     size_t live = 0;
-    for (size_t i = 0; i < old->cap; i++) {
+    for (size_t i = 0; i < cap; i++) {
         V s = old->slots[i];
-        if (s && !symbol_published(s) && ((ptr(s)[SYM_CELL] >> MARK_BIT) & 1 || symbol_needed(vm, s)))
+        if (s && !symbol_published(s) && keep_symbol(vm, s)) {
+            ptr(s)[SYM_CELL] |= UINT64_C(1) << MARK_BIT;
             live++;
+        }
     }
-    size_t m = old->cap;
-    while (m > 1024 && 4 * live < m)
-        m /= 2;
-    V *slots = calloc(m ? m : 1, sizeof *slots);
-    if (!slots)
-        return; /* everything stays until a collection has room */
-    SymbolTable t = {slots, m, 0, false, NULL, 0};
-    /* Cell 0 is none's, kept once it is made. */
-    size_t top = vm->program->published_top > 1 ? vm->program->published_top : vm->program->cells.count ? 1 : 0;
-    size_t global_top = vm->program->published_global_top > 1 ? vm->program->published_global_top : 1;
+    SymbolTable t = {0};
+    bool rebuild = symbol_table_reserve(&t, live);
     uint64_t *mark = c->next;
-    for (size_t i = 0; i < old->cap; i++) {
+    for (size_t i = 0; i < cap; i++) {
         V s = old->slots[i];
         if (!s || symbol_published(s))
             continue;
         uint64_t *p = ptr(s);
-        if (!((p[SYM_CELL] >> MARK_BIT) & 1) && !symbol_needed(vm, s)) {
-            size_t n = symbol_global(s);
-            /* Kept, rather than lose its cell or number, if a list cannot grow. */
-            if ((!n || push_free(&vm->program->free_globals, &vm->program->nfree_globals, &vm->program->free_globals_cap, n)) &&
-                push_free(&vm->program->free_cells, &vm->program->nfree_cells, &vm->program->free_cells_cap, symbol_cell(s))) {
-                if (n)
-                    vm->globals[n] = V_CLEARED;
-                program_clear_sealed_slot(vm->program, symbol_cell(s), false);
-                program_free_symbol(vm, p);
-                continue;
-            }
-            if (n)
-                vm->program->nfree_globals--;
+        if (rebuild && !((p[SYM_CELL] >> MARK_BIT) & 1)) {
+            program_free_symbol(vm, p);
+            continue;
         }
         p[SYM_CELL] &= ~(UINT64_C(1) << MARK_BIT);
-        if (symbol_cell(s) >= top)
-            top = symbol_cell(s) + 1;
-        if (symbol_global(s) >= global_top)
-            global_top = symbol_global(s) + 1;
         copy_slot(c, &p[SYM_NAME]);
-        symbol_table_put(&t, s);
+        if (rebuild)
+            symbol_table_put(&t, s);
     }
-    /* Every cell in use has a symbol in a table, so those above the last one kept are free, and
-       they leave the array: every collection walks it, and a burst of new symbols would
-       otherwise slow them all for good. */
-    trim_free(vm->program->free_cells, &vm->program->nfree_cells, top);
-    vm->program->cells.count = 2 * top;
-    trim_free(vm->program->free_globals, &vm->program->nfree_globals, global_top);
-    vm->program->nglobals = global_top;
     drain(c, mark);
-    free(old->slots);
-    *old = t;
+    if (!rebuild) /* Keep the old table, with every name forwarded. */
+        return;
+    trim_symbols(program, t.count + program->published.count);
+    free(old);
+    vm->own = t;
 }
 
 
@@ -926,7 +892,7 @@ static V *clear_above_top(const VM *vm, V *stack, size_t words, V *fp, V *top, V
 {
     if (limit > top)
         fill_cleared(top, limit);
-    V *mark = fp + vm->program->max_frame;
+    V *mark = fp + __atomic_load_n(&vm->program->max_frame, __ATOMIC_RELAXED);
     if (mark > stack + words)
         mark = stack + words;
     return mark > top ? mark : top;
@@ -936,13 +902,13 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
 {
     uint64_t *from = vm->space < vm->area ? vm->space : vm->area;
     uint64_t *from_end = vm->space < vm->area ? vm->hp : vm->live_end;
-    Copy c = {from, (size_t)(from_end - from), to, vm, NULL, 0, 0};
+    Copy c = {from, (size_t)(from_end - from), to, vm, NULL};
     for (V *p = vm->stack; p < vm->top; p++)
         copy_slot(&c, p);
     /* Function cells hold only what is in the program space (program_promote), and the constant
        slots of top-level code may point into its owner's heap alone, so only its collections
        scan them; another context's heap holds no code (Program). */
-    bool owner = vm->program->owner == vm;
+    bool owner = vm_owns_program(vm);
     for (size_t n = 1, top = __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE); n < top; n++)
         copy_slot(&c, &vm->globals[n]);
     ffi_drain_roots(vm);
@@ -950,15 +916,13 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         copy_slot(&c, &vm->foreign_roots[i / FOREIGN_ROOT_CHUNK][i % FOREIGN_ROOT_CHUNK].value);
     /* A slot of shared code may be bound by an isolate meanwhile (jit.c, resolving a call), so it is
        written only if what it holds moved, which a value of the program space never does. */
-    size_t tracked = vm->program->owned_cap;
-    if (tracked > vm->program->consts.count)
-        tracked = vm->program->consts.count;
+    size_t tracked = owner ? tracked_slots(vm->program) : 0;
     for (size_t i = 0; owner && i < vm->program->consts.count; i++) {
         if (i < tracked)
             i = skip_permanent(vm->program, i, tracked);
         if (i == vm->program->consts.count)
             break;
-        if (!owned_slot(vm, i)) {
+        if (i >= tracked || vm->program->owned[i] == ROOT_SLOT) {
             V *slot = ra_at(&vm->program->consts, i);
             V v = __atomic_load_n(slot, __ATOMIC_RELAXED), moved_to = copy_value(&c, v);
             if (moved_to != v)
@@ -967,7 +931,7 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
     }
     for (size_t i = 0; i < vm->ncroots; i++)
         copy_slot(&c, vm->croots[i]);
-    for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
+    for (size_t i = 0; i < vm->nargs_active; i++)
         copy_slot(&c, &vm->args[i]);
     copy_slot(&c, &vm->exception);
     copy_slot(&c, &vm->fail);
@@ -999,10 +963,9 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
     vm->nguards = guarded;
     if (owner && !vm->program->isolates) /* once isolates exist, every symbol stays (objects.c) */
         sweep_symbols(vm, &c);
-    free(c.pending);
     LargeLive large = sweep_large(vm);
     if (owner)
-        sweep_code(vm);
+        sweep_code(vm->program, false);
 
     /* Sweep the file streams: keep those that were copied and are still
        open, and close those that nothing reached. */
@@ -1017,11 +980,8 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         }
     }
     vm->nfiles = kept;
-    if (owner && vm->program->sweep_native) {
-        program_compile_lock(vm); /* an isolate may be compiling */
-        vm->program->sweep_native(vm);
-        program_compile_unlock(vm);
-    }
+    if (owner && vm->program->jit)
+        jit_sweep_native(vm);
 
     vm->space = to;
     vm->live_end = c.next;
@@ -1174,7 +1134,7 @@ bool vm_trim_heap(VM *vm)
     /* Even the new to-space can hold poison from the previous collection. */
     uint64_t *fresh = NULL;
 #ifdef __APPLE__
-    if (vm_is_builder(vm))
+    if (vm_owns_program(vm))
         release_spare_heap(vm->program);
     /* MADV_DONTNEED leaves pages resident. Collect into a fresh reservation
        so a failed mapping cannot punch a hole in any of the three regions. */
@@ -1187,7 +1147,7 @@ bool vm_trim_heap(VM *vm)
         uint64_t *area = fresh + reserved + STAGGER_WORDS;
         uint64_t *other = area + reserved + STAGGER_WORDS;
         if (!commit_regions(fresh, area, other, vm->space_words)) {
-            munmap(fresh, HEAP_BYTES(reserved));
+            release_pages(fresh, HEAP_BYTES(reserved));
             fresh = NULL;
         } else if (page_round(bytes) == bytes && munmap(vm->other, bytes) == 0) {
             /* The unused copying space lies at one end of the old mapping.
@@ -1271,33 +1231,13 @@ static void large_insert(VM *vm, uint64_t *p, size_t words)
     size_t i = vm->nlarge++;
     for (; i > 0 && vm->large[i - 1].object > p; i--)
         vm->large[i] = vm->large[i - 1];
-    vm->large[i] = (Large){p, words, false, false};
+    vm->large[i] = (Large){.object = p, .words = words};
     vm->large_words += words;
 }
 
-/* A large object: a spare block of the same size if there is one, or a new
-   one. Large allocations count toward the next collection, which frees the
-   dead ones, and toward SHEN_JIT_MAX_HEAP. */
-static uint64_t *alloc_large(VM *vm, size_t words)
-{
-    if (!vm_large_room(vm, words, 1))
-        return NULL;
-    vm->large_since += words;
-    for (size_t i = 0; i < vm->nlarge; i++)
-        if (vm->large[i].spare && vm->large[i].words == words) {
-            vm->large[i].spare = false;
-            return vm->large[i].object;
-        }
-    uint64_t *p = malloc(words * sizeof(uint64_t));
-    if (!p)
-        return NULL;
-    large_insert(vm, p, words);
-    return p;
-}
-
-/* Room for large objects of `words` in all and `n` more blocks, which may collect; false if the
-   limit leaves none. Then alloc_large makes one, or vm_adopt_large takes blocks, collecting nothing. */
-bool vm_large_room(VM *vm, size_t words, size_t n)
+/* Check the whole request against the limit and reserve n large block
+   entries. For messages, words includes the portion to be copied. */
+static bool large_room(VM *vm, size_t words, size_t n)
 {
     if (vm->large_since + words > vm->space_words || vm->stress)
         vm_collect(vm, 0);
@@ -1315,6 +1255,36 @@ bool vm_large_room(VM *vm, size_t words, size_t n)
         return false;
     vm->large = more;
     return true;
+}
+
+/* A large object: a spare block of the same size if there is one, or a new
+   one. Large allocations count toward the next collection, which frees the
+   dead ones, and toward SHEN_JIT_MAX_HEAP. */
+static uint64_t *alloc_large(VM *vm, size_t words)
+{
+    if (!large_room(vm, words, 1))
+        return NULL;
+    vm->large_since += words;
+    for (size_t i = 0; i < vm->nlarge; i++)
+        if (vm->large[i].spare && vm->large[i].words == words) {
+            vm->large[i].spare = false;
+            return vm->large[i].object;
+        }
+    uint64_t *p = malloc(words * sizeof(uint64_t));
+    if (!p)
+        return NULL;
+    large_insert(vm, p, words);
+    return p;
+}
+
+/* Reserve the whole incoming message against the limit, then allocate
+   its copied part. Collections here can only shorten the large block list.
+   From here through adoption and copying the caller cannot collect. */
+uint64_t *vm_alloc_fragment(VM *vm, size_t total, size_t large, size_t blocks)
+{
+    if (blocks && !large_room(vm, total, blocks))
+        return NULL;
+    return vm_alloc(vm, total - large);
 }
 
 static void charge_large(VM *vm, size_t words)

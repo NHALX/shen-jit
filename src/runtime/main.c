@@ -69,21 +69,9 @@ static V function(VM *vm, const char *name)
     return *cell_function(vm, symbol_cell(intern_cstr(vm, name)));
 }
 
-/* As sj_init_host sets the streams: the value is rooted while interning may collect, and the symbol,
-   which a collection would free while it has no value, is given one before anything else allocates. */
 static bool set_string(VM *vm, const char *global, const char *text)
 {
-    V s = make_string(vm, text, strlen(text));
-    if (s == V_CLEARED)
-        return false;
-    vm_root(vm, &s);
-    V g = intern_cstr(vm, global);
-    vm_unroot(vm, 1);
-    V *slot = g == V_CLEARED ? NULL : global_slot_new(vm, g);
-    if (!slot)
-        return false;
-    *slot = s;
-    return true;
+    return sj_set_host_global(vm, global, make_string(vm, text, strlen(text)));
 }
 
 /* After an uncaught error from the launcher, the port says where a type error from a checked file is
@@ -215,54 +203,62 @@ static int stage1(const char *dir, const char *image)
     return 0;
 }
 
-/* SHEN_JIT_STATS prints collection statistics when the process ends,
-   however it ends. */
-static VM *stats_vm;
-
+/* SHEN_JIT_STATS reports the exiting VM. Only the builder can count its
+   live heap and read the program roots it owns. */
 static size_t words_kb(size_t words) { return words * sizeof(V) / 1024; }
 
-static void print_stats(void)
+static void builder_stats(VM *vm)
+{
+    /* What stays live, by type, to help find memory growth. */
+    static const char *const names[] = {"pairs", "strings", "bytecode", "symbols", "floats",
+                                        "absvectors", "closures", "foreign functions", "code",
+                                        "exceptions", "streams", "pointers"};
+    _Static_assert(sizeof names / sizeof *names == T_LIMIT, "missing object census name");
+    size_t count[T_LIMIT] = {0}, words[T_LIMIT] = {0}, total = 0;
+    vm_census(vm, count, words);
+    for (int t = 0; t < T_LIMIT; t++)
+        total += words[t];
+    size_t small = (size_t)(vm->live_end - vm->space);
+    size_t large = total - small;
+    fprintf(stderr, "shen-jit: peak occupied heap %zu KB: %zu KB small, %zu KB large including spares\n"
+            "shen-jit: after GC: %zu KB small, %zu KB large, %zu KB spare; stack capacity %zu KB\n"
+            "shen-jit: live heap %zu KB:",
+            words_kb(vm->peak_heap_words), words_kb(vm->peak_heap_words - vm->large_at_peak),
+            words_kb(vm->large_at_peak), words_kb(small), words_kb(large),
+            words_kb(vm->large_words - large), words_kb(vm->stack_words), words_kb(total));
+    for (int t = 0; t < T_LIMIT; t++)
+        if (count[t])
+            fprintf(stderr, " %s %zu (%zu KB)%s", names[t], count[t], words_kb(words[t]),
+                    t + 1 < T_LIMIT ? "," : "");
+
+    /* Snapshot publication under its writer lock, without holding it for I/O. */
+    Program *p = vm->program;
+    program_shared_lock();
+    size_t published = p->published.count, cells = p->cells.count / 2, globals = p->nglobals - 1;
+    size_t objects = p->space.objects_next - p->space.objects;
+    size_t symbols = p->space.symbols_next - p->space.base;
+    program_shared_unlock();
+    fprintf(stderr, "\nshen-jit: roots: %zu symbols, %zu function cells, %zu global slots, %zu constant slots\n",
+            published + vm->own.count, cells, globals, p->consts.count);
+    fprintf(stderr, "shen-jit: program space: %zu KB of objects, %zu symbols published, %zu KB of symbol slots\n",
+            words_kb(objects), published, words_kb(symbols));
+}
+
+static void print_stats(VM *vm)
 {
     double cpu = (double)clock() / CLOCKS_PER_SEC;
-    if (stats_vm->ncroots)
-        fprintf(stderr, "shen-jit: %zu C roots still registered\n", stats_vm->ncroots);
-    fprintf(stderr, "shen-jit: %zu collections, %.3f s of %.3f s CPU (%.1f%%), longest %.2f ms; "
-            "semispace %zu KB\n", stats_vm->collections, stats_vm->gc_seconds, cpu,
-            cpu > 0 ? 100 * stats_vm->gc_seconds / cpu : 0, 1000 * stats_vm->gc_longest,
-            words_kb(stats_vm->space_words));
-    /* What stays live, by type, to help find memory growth. */
-    static const char *const names[T_LIMIT] = {"pairs", "strings", "bytecode", "symbols", "floats",
-                                               "absvectors", "closures", "foreign functions", "code",
-                                               "exceptions", "streams", "pointers"};
-    size_t count[T_LIMIT] = {0}, words[T_LIMIT] = {0}, total = 0;
-    VM *exiting = program_exiting();
-    if (exiting && exiting != stats_vm) { /* the builder may be running: its heap is its own */
-        fprintf(stderr, "shen-jit: live heap not counted, as an isolate ended the program");
-    } else {
-        vm_census(stats_vm, count, words);
-        for (int t = 0; t < T_LIMIT; t++)
-            total += words[t];
-        size_t small = (size_t)(stats_vm->live_end - stats_vm->space);
-        size_t large = total - small;
-        fprintf(stderr, "shen-jit: peak occupied heap %zu KB: %zu KB small, %zu KB large including spares\n"
-                "shen-jit: after GC: %zu KB small, %zu KB large, %zu KB spare; stack capacity %zu KB\n"
-                "shen-jit: live heap %zu KB:",
-                words_kb(stats_vm->peak_heap_words), words_kb(stats_vm->peak_heap_words - stats_vm->large_at_peak),
-                words_kb(stats_vm->large_at_peak), words_kb(small), words_kb(large),
-                words_kb(stats_vm->large_words - large), words_kb(stats_vm->stack_words), words_kb(total));
-        for (int t = 0; t < T_LIMIT; t++)
-            if (count[t])
-                fprintf(stderr, " %s %zu (%zu KB)%s", names[t], count[t], words_kb(words[t]),
-                        t + 1 < T_LIMIT ? "," : "");
-    }
-    fprintf(stderr, "\nshen-jit: roots: %zu symbols, %zu function cells, %zu global slots, %zu constant slots\n",
-            stats_vm->program->published.count + stats_vm->own.count, stats_vm->program->cells.count / 2, stats_vm->program->nglobals - 1, stats_vm->program->consts.count);
-    const Space *p = &stats_vm->program->space;
-    fprintf(stderr, "shen-jit: program space: %zu KB of objects, %zu symbols published, %zu KB of symbol slots\n",
-            (size_t)(p->objects_next - p->objects) * sizeof(uint64_t) / 1024, stats_vm->program->published.count,
-            (size_t)(p->symbols_next - p->base) * sizeof(uint64_t) / 1024);
+    if (vm_owns_program(vm) && vm->ncroots)
+        fprintf(stderr, "shen-jit: %zu C roots still registered\n", vm->ncroots);
+    fprintf(stderr, "shen-jit: %s%zu collections, %.3f s of %.3f s CPU (%.1f%%), longest %.2f ms; "
+            "semispace %zu KB\n", vm_owns_program(vm) ? "" : "exiting isolate: ", vm->collections, vm->gc_seconds, cpu,
+            cpu > 0 ? 100 * vm->gc_seconds / cpu : 0, 1000 * vm->gc_longest,
+            words_kb(vm->space_words));
+    if (vm_owns_program(vm))
+        builder_stats(vm);
+    else
+        fprintf(stderr, "shen-jit: live heap not counted, as an isolate ended the program\n");
     size_t compiled, freed, bytes;
-    jit_stats(stats_vm, &compiled, &freed, &bytes);
+    jit_stats(vm, &compiled, &freed, &bytes);
     fprintf(stderr, "shen-jit: native code generated: %zu KB total\n"
             "shen-jit: native code: %zu code objects compiled, %zu freed\n", bytes / 1024, compiled, freed);
 }
@@ -298,17 +294,15 @@ static const char *path_setting(const char *name)
 #endif
 }
 
-/* Puts the root of len bytes before the list in slot. */
-static bool push_root(VM *vm, V *slot, const char *root, size_t len)
+/* slot is a rooted global or stack slot. Read its list after making
+   the string, since that allocation can move the list. */
+static bool push_string(VM *vm, V *slot, const char *text, size_t len)
 {
-    V s = make_string(vm, root, len);
+    V s = make_string(vm, text, len);
     if (s == V_CLEARED)
         return false;
-    V list = make_pair(vm, s, *slot);
-    if (list == V_CLEARED)
-        return false;
-    *slot = list;
-    return true;
+    *slot = make_pair(vm, s, *slot);
+    return *slot != V_CLEARED;
 }
 
 /* The directories modules are looked for under, in order (docs/modules.md): those SHEN_JIT_PATH
@@ -316,7 +310,7 @@ static bool push_root(VM *vm, V *slot, const char *root, size_t len)
    from build/ in a source tree. Set for each run, as the executable may have moved. */
 static bool set_module_roots(VM *vm, const char *self)
 {
-    V *slot = global_slot_new(vm, intern_cstr(vm, "shen-jit.*module-roots*"));
+    V *slot = reserve_global_slot(vm, "shen-jit.*module-roots*");
     if (!slot)
         return false;
     *slot = V_NIL;
@@ -329,7 +323,7 @@ static bool set_module_roots(VM *vm, const char *self)
     const char *installed[] = {"/../lib", "/lib"};
     for (int i = 0; i < 2; i++) {
         int n = snprintf(root, sizeof root, "%.*s%s", dir_len, dir, installed[i]);
-        if (n < 0 || (size_t)n >= sizeof root || !push_root(vm, slot, root, (size_t)n))
+        if (n < 0 || (size_t)n >= sizeof root || !push_string(vm, slot, root, (size_t)n))
             return false;
     }
 #ifdef _WIN32
@@ -343,7 +337,7 @@ static bool set_module_roots(VM *vm, const char *self)
         const char *start = at;
         while (start > path && start[-1] != separator)
             start--;
-        if (at > start && !push_root(vm, slot, start, (size_t)(at - start)))
+        if (at > start && !push_string(vm, slot, start, (size_t)(at - start)))
             return false;
         at = start > path ? start - 1 : path;
     }
@@ -402,28 +396,26 @@ static int run(int argc, char **argv)
     /* The datatypes the image starts with, which every module's typechecked sources see besides
        their own and those of the modules they require (docs/modules.md). Lists are not changed in
        place, so this keeps them as they are now. */
-    V *startup = global_slot_new(vm, intern_cstr(vm, "shen-jit.*startup-datatypes*"));
+    V *startup = reserve_global_slot(vm, "shen-jit.*startup-datatypes*");
     if (!startup)
         return 1;
-    /* A value before the next name is interned, which may collect: a symbol with no value that
-       nothing reaches goes then, and its slot is given to the next global numbered, as a closed
-       program, which has neither name, showed under stress. */
-    *startup = V_NIL;
-    V datatypes = global_value(vm, intern_cstr(vm, "shen.*datatypes*"));
-    if (datatypes != V_CLEARED)
-        *startup = datatypes;
+    V types = intern_cstr(vm, "shen.*datatypes*");
+    if (types == V_CLEARED)
+        return 1;
+    V datatypes = global_value(vm, types);
+    *startup = datatypes == V_CLEARED ? V_NIL : datatypes;
     vm->max_words = max_heap && max_heap < vm->space_words ? vm->space_words : max_heap;
     /* A binary with an entry point (shen-jit.save-executable) is a program:
        its arguments are all its own, and it runs instead of the launcher. */
-    V entry = intern_cstr(vm, "shen-jit.*entry*");
-    bool program = entry != V_CLEARED && is_symbol(global_value(vm, entry));
+    V *entry = find_global_slot(vm, "shen-jit.*entry*");
+    vm->saved_entry = entry && is_symbol(*entry);
     /* Options before the launcher's arguments, which it does not see:
        sealing of user definitions (shen-jit.seal), also SHEN_JIT_SEAL=1,
        and saving an image. */
     const char *seal = getenv("SHEN_JIT_SEAL"), *save = NULL;
     bool seal_flag = false;
     int first = 1;
-    while (!program) {
+    while (!vm->saved_entry) {
         if (first < argc && strcmp(argv[first], "--seal") == 0) {
             seal_flag = true;
             first++;
@@ -435,40 +427,37 @@ static int run(int argc, char **argv)
         }
     }
     vm->seal_user = (seal && *seal && strcmp(seal, "0") != 0) || seal_flag;
-    if (getenv("SHEN_JIT_STATS")) {
-        stats_vm = vm;
-        at_program_exit(print_stats);
-    }
     if (getenv("SHEN_JIT_PROFILE") && !profile_start())
         fprintf(stderr, "shen-jit: cannot start the profiler\n");
+    bool stats = getenv("SHEN_JIT_STATS") != NULL;
+    if (stats || profile_running())
+        at_program_exit(vm, stats ? print_stats : NULL);
     /* Set the switch afresh even for an image saved during a debug run. */
-    static const char tracking[] = "shen-jit.module.*track-sources*";
-    V flag = symbol_find(vm, tracking, sizeof tracking - 1);
-    V *tracking_slot = flag == V_NIL ? NULL : global_slot(vm, flag);
+    V *tracking_slot = find_global_slot(vm, "shen-jit.module.*track-sources*");
     if (tracking_slot) {
         const char *setting = getenv("SHEN_JIT_TRACE_SOURCES");
         if (setting && !strcmp(setting, "1")) {
-            vm->program->origins = calloc(1, sizeof *vm->program->origins);
-            if (!vm->program->origins) {
+            AddrMap *origins = malloc(sizeof *origins);
+            if (!origins) {
                 fprintf(stderr, "shen-jit: cannot allocate source origins\n");
                 return 1;
             }
+            *origins = (AddrMap)ADDR_MAP_INIT(*origins);
+            vm->program->origins = origins;
         }
         *tracking_slot = vm->program->origins ? V_TRUE : V_FALSE;
     }
-    /* Looked up first: interning a new name may collect, and the list of arguments below is held
-       only in a local until the call. */
-    V launcher = program ? V_NIL : function(vm, "shen.x.launcher.main");
+    /* Resolve before making the argument list. Installed procedures stay
+       in program space across allocations. Only the launcher takes the list
+       as an argument. A saved entry reads it from *argv*. */
+    V start_proc = vm->saved_entry ? *cell_function(vm, symbol_cell(*entry)) : function(vm, "shen.x.launcher.main");
 
     /* The launcher takes the executable's name and the arguments as strings.
        Below them on the stack, where they stay rooted, are *hush* and *argv*
        as the image had them: -q and script set them for this run only, so a
        saved image gets them back. */
-    /* Symbols never move, and these have values, so nothing drops them or their slots. *argv* has
-       none in a closed program that does not read it, so a program's gets one before the strings
-       below allocate, which may collect; the list of them replaces it. */
-    V *hush = global_slot_new(vm, intern_cstr(vm, "*hush*"));
-    V *argv_slot = global_slot_new(vm, intern_cstr(vm, "*argv*"));
+    V *hush = reserve_global_slot(vm, "*hush*");
+    V *argv_slot = reserve_global_slot(vm, "*argv*");
     if (!hush || !argv_slot)
         return 1;
     size_t base = (size_t)(vm->top - vm->stack);
@@ -478,32 +467,24 @@ static int run(int argc, char **argv)
     args[0] = *hush;
     args[1] = *argv_slot;
     args[2] = V_NIL;
-    if (program)
-        *argv_slot = V_NIL;
     vm->top = args + 3;
     for (int i = argc - 1; i >= 0; i--) {
         if (i > 0 && i < first)
             continue;
-        V s = make_string(vm, argv[i], strlen(argv[i]));
-        if (s == V_CLEARED || (args[2] = make_pair(vm, s, args[2])) == V_CLEARED)
+        if (!push_string(vm, &args[2], argv[i], strlen(argv[i])))
             return 1;
     }
     V list = args[2];
     vm->top = args + 2;
-    V result;
-    if (program) {
-        vm->saved_entry = true;
+    if (vm->saved_entry)
         *argv_slot = list;
-        result = jit_call(vm, *cell_function(vm, symbol_cell(global_value(vm, entry))), 0, NULL);
-    } else {
-        result = jit_call(vm, launcher, 1, &list);
-    }
+    V result = jit_call(vm, start_proc, vm->saved_entry ? 0 : 1, &list);
     fflush(stdout);
     if (result == V_CLEARED) {
-        if (!program && call_with_message(vm, "shen-jit.module.type-failure?") == V_TRUE)
+        if (!vm->saved_entry && call_with_message(vm, "shen-jit.module.type-failure?") == V_TRUE)
             vm->trace = V_NIL;
         sj_report(vm, "uncaught error");
-        if (!program)
+        if (!vm->saved_entry)
             call_with_message(vm, "shen-jit.module.report-uncaught");
         if (vm->program->isolates)
             program_exit(vm, 1);

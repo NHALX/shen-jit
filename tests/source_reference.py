@@ -60,7 +60,8 @@ def main():
         rows = oracle.read(report)
         oracle.check_report(rows, records)
         assert rows[0]['configured_units'] == len(commands) and rows[0]['functions'] > 0 and rows[0]['edges'] > 0
-        assert rows[0]['unowned_calls'] <= 1, rows[0]
+        assert rows[0]['unowned_calls'] == 0, [r for r in rows if r['kind'] == 'unowned_call']
+        assert not any(r['kind'] == 'call' and r['name'] == '_Static_assert' for r in records)
         symbols = 0
         nm = shutil.which('nm')
         assert nm, 'nm is required for compiler-symbol coverage checks'

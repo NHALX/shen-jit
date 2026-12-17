@@ -562,18 +562,18 @@
        (trap-error
          (install-code [defun Name Code])
          (/. E (simple-error (make-string "~A~%slots: ~R" (error-to-string E)
-                                          (shen-jit.lower.bind (native.slots Params [] (float.expand (expand-native Body))) 2)))))))
+                                          (shen-jit.lower.bind (native.slots Params [] (raw.expand (expand-native Body))) 2)))))))
 
 (define assemble
   Name Params Body -> (native.code Name Params [] Body))
 
 (define native.code
   Name Params Captures Written
-  -> (let Body (float.expand (expand-native Written))
+  -> (let Body (raw.expand (expand-native Written))
           B (shen-jit.lower.builder Name (length Params) [])
           Named (native.slots Params Captures Body)
           Window (+ 2 (length Named))
-          C [B (append (shen-jit.lower.bind Named 2) (float.registers Name Named Body))
+          C [B (append (shen-jit.lower.bind Named 2) (native.registers Name Named Body))
                (native.labels Body) Window]
        (do (if (check.distinct? (append Params Captures))
                skip
@@ -603,14 +603,39 @@
   [return O] -> [O]
   [closure D _ Captures | _] -> [D | Captures]
   [exception D] -> [D]
-  [Op | Args] -> (native.raw-uses (check.shape Op) Args))
+  [Op | Args] -> (native.raw-names [tagged slot!] (check.shape Op) Args))
 
-(define native.raw-uses
-  none _ -> []
-  [] _ -> []
-  [K | Ks] [A | As] -> [A | (native.raw-uses Ks As)] where (element? K [tagged slot!])
-  [_ | Ks] [_ | As] -> (native.raw-uses Ks As)
-  _ _ -> [])
+(define native.raw-names
+  Kinds [K | Ks] [A | As] -> [A | (native.raw-names Kinds Ks As)] where (element? K Kinds)
+  Kinds [_ | Ks] [_ | As] -> (native.raw-names Kinds Ks As)
+  _ _ _ -> [])
+
+\\ Number each kind in order of first use. A name belongs to just one kind
+\\ of register or to a slot. The JIT chooses which get machine registers.
+(define native.register-names
+  Kinds Body -> (native.add-names
+                  (mapcan (/. I (native.raw-names Kinds (check.shape (hd I)) (tl I))) Body) []))
+
+(define native.check-names
+  _ [] _ _ -> skip
+  Name [X | _] Slots Others
+  -> (simple-error (make-string "native code, ~A: ~R is a register, and is used as something else" Name X))
+      where (or (element? X Slots) (element? X Others))
+  Name [_ | Xs] Slots Others -> (native.check-names Name Xs Slots Others))
+
+(define native.registers
+  Name Slots Body
+  -> (let FloatNames (native.register-names [float float!] Body)
+          WordNames (native.register-names [word word!] Body)
+          VectorNames (native.register-names [vector vector!] Body)
+       (do (native.check-names Name FloatNames Slots WordNames)
+           (native.check-names Name WordNames Slots [])
+           (native.check-names Name VectorNames Slots (append FloatNames WordNames))
+           (if (or (> (length FloatNames) 64) (> (length WordNames) 16) (> (length VectorNames) 16))
+               (simple-error (make-string "native code, ~A: more than 64 float registers, 16 word registers or 16 vector registers: ~R"
+                                          Name [FloatNames WordNames VectorNames]))
+               (append (shen-jit.lower.bind FloatNames 0) (shen-jit.lower.bind WordNames 0)
+                       (shen-jit.lower.bind VectorNames 0))))))
 
 (define native.labels
   Body -> (let Names (check.labels Body)
@@ -669,15 +694,16 @@
   C [push-handler L] -> (native.emit C [push-handler (native.label C L)])
   C [pop-handler] -> (native.emit C [pop-handler])
   C [exception D] -> (native.emit C [exception (native.slot C D)])
-  C [Op | Args] -> (native.emit C [Op | (native.raw-args C (check.shape Op) Args)])
-      where (not (= (check.shape Op) none))
-  _ I -> (simple-error (make-string "native code: unknown instruction: ~R" I)))
+  C I -> (let Shape (if (cons? I) (check.shape (hd I)) none)
+           (if (= Shape none)
+               (simple-error (make-string "native code: unknown instruction: ~R" I))
+               (native.emit C [(hd I) | (native.raw-args C Shape (tl I))]))))
 
 (define native.raw-args
   _ [] As -> As
   _ _ [] -> []
-  C [tagged | Ks] [A | As] -> [(native.operand C A) | (native.raw-args C Ks As)]
-  C [K | Ks] [A | As] -> [(native.operand C A) | (native.raw-args C Ks As)] where (element? K [word count])
+  C [K | Ks] [A | As] -> [(native.operand C A) | (native.raw-args C Ks As)]
+      where (element? K [tagged word count])
   C [K | Ks] [A | As] -> [(native.label C A) | (native.raw-args C Ks As)]
       where (element? K [label head back])
   C [_ | Ks] [A | As] -> [(native.slot C A) | (native.raw-args C Ks As)]
@@ -778,10 +804,7 @@
   [unless true | _] _ -> []
   [while false | _] _ -> []
   [while Name false | _] _ -> [] where (structure.name? Name)
-  [if Test Then] Loops
-  -> (let End (structure.label "end")
-       (structure.close
-         (append (structure.unless Test End) (structure.statement Then Loops)) End))
+  [if Test Then] Loops -> (structure.statement [when Test Then] Loops)
   [if Test Then Else] Loops
   -> (let Otherwise (structure.label "else")
           End (structure.label "end")
@@ -916,7 +939,7 @@
 \\ Whether an operand is a float: a float register, a number that is not an integer, or what only
 \\ floats give.
 (define structure.float?
-  Regs E -> true where (float.float? Regs E)
+  Regs E -> true where (raw.float? Regs E)
   _ E -> (not (integer? E)) where (number? E)
   _ [const K] -> (and (number? K) (not (integer? K)))
   _ [Op | _] -> true where (element? Op [f64 sqrt abs /])
@@ -928,87 +951,79 @@
   Regs [A | As] -> (or (structure.float? Regs A) (structure.any-float? Regs As)))
 
 \\ ---------------------------------------------------------------------------
-\\ Raw expressions, as flat instructions. A variable given a value by float or word is a
-\\ register of that kind, in a namespace of its own; any other variable in an expression is a
-\\ slot, whose number is read with a check. Intermediate values take registers of their own,
-\\ named by depth. Regs is [Floats Words Vectors].
+\\ Raw expressions as flat instructions. A variable assigned by float, word or vector is a
+\\ register of that kind. Other variables are slots read with a number check.
+\\ Intermediate values take registers of their own, named by depth. Regs is [Floats Words Vectors].
 
-(define float.expand
-  Body -> (let Regs [(float.names float Body) (float.names word Body) (float.names vector Body)]
-               _ (map (/. Name (float.own Name)) (append (hd Regs) (hd (tl Regs)) (hd (tl (tl Regs)))))
-            (mapcan (/. I (float.statement Regs I)) Body)))
+(define raw.expand
+  Body -> (let Regs [(raw.names float Body) (raw.names word Body) (raw.names vector Body)]
+            (mapcan (/. I (raw.statement Regs I)) Body)))
 
 \\ Float.N, Word.N and Vector.N are the temporaries' names, so no register written by hand may take one.
-(define float.own
+(define raw.own
   Name -> (simple-error (make-string "native code: ~A is the name of a temporary" Name))
-      where (or (float.numbered? "Float." (str Name)) (float.numbered? "Word." (str Name))
-                (float.numbered? "Vector." (str Name)))
+      where (or (raw.numbered? "Float." (str Name)) (raw.numbered? "Word." (str Name))
+                (raw.numbered? "Vector." (str Name)))
   Name -> Name)
 
-(define float.numbered?
-  "" Digits -> (and (not (= Digits "")) (float.digits? Digits))
-  (@s C Prefix) (@s C Rest) -> (float.numbered? Prefix Rest)
+(define raw.numbered?
+  "" Digits -> (and (not (= Digits "")) (raw.digits? Digits))
+  (@s C Prefix) (@s C Rest) -> (raw.numbered? Prefix Rest)
   _ _ -> false)
 
-(define float.digits?
+(define raw.digits?
   "" -> true
-  (@s C Rest) -> (and (element? C ["0" "1" "2" "3" "4" "5" "6" "7" "8" "9"]) (float.digits? Rest)))
+  (@s C Rest) -> (and (element? C ["0" "1" "2" "3" "4" "5" "6" "7" "8" "9"]) (raw.digits? Rest)))
 
-(define float.names
-  Head Body -> (native.add-names
-                 (mapcan (/. I (if (and (cons? I) (= (hd I) Head) (cons? (tl I))) [(hd (tl I))] [])) Body)
-                 []))
+(define raw.names
+  Head Body -> (let Names (mapcan (/. I (if (and (cons? I) (= (hd I) Head) (cons? (tl I)))
+                                             [(hd (tl I))] [])) Body)
+                 (map (/. Name (raw.own Name)) (native.add-names Names []))))
 
-(define float.float?
+(define raw.float?
   [Floats | _] E -> (element? E Floats))
 
-(define float.word?
+(define raw.word?
   [_ Words | _] E -> (element? E Words))
 
-(define vector.vector?
+(define raw.vector?
   [_ _ Vectors] E -> (element? E Vectors))
 
-(define float.statement
+(define raw.statement
   Regs [float X E] -> (float.into Regs 0 X E)
   Regs [word X E] -> (word.into Regs 0 X E)
   Regs [vector X E] -> (vector.into Regs 0 X E)
-  Regs [v128! M I E] -> (let Value (vector.operand Regs 0 E)
-                             Index (word.operand Regs 0 I)
+  Regs [v128! M I E] -> (let Value (raw.operand vector Regs 0 E)
+                             Index (raw.operand word Regs 0 I)
                           (append (tl Value) (tl Index) [[vec-store M (hd Index) (hd Value)]]))
-  Regs [f64! M I E] -> (let Value (float.operand Regs 0 E)
-                             After (float.after Regs 0 E)
+  Regs [f64! M I E] -> (let Value (raw.operand float Regs 0 E)
+                             After (raw.after 0 Value)
                          (if (word.index? Regs I)
-                             (let Index (word.operand Regs After I)
+                             (let Index (raw.operand word Regs After I)
                                (append (tl Value) (tl Index) [[float-store-at M (hd Index) (hd Value)]]))
                              (let Index (float.index After I)
                                (append (tl Value) (tl Index) [[float-store M (hd Index) (hd Value)]]))))
-  Regs [float-box D E] -> (let Value (float.operand Regs 0 E)
-                           (append (tl Value) [[float-box D (hd Value)]]))
-  Regs [return-float E] -> (append (float.statement Regs [float-box (intern "Float.Result") E])
-                                  [[return (intern "Float.Result")]])
-  Regs [word-box D E] -> (let Value (word.operand Regs 0 E)
-                           (append (tl Value) [[word-box D (hd Value)]]))
-  Regs [return-word E] -> (append (float.statement Regs [word-box (intern "Float.Result") E])
-                                  [[return (intern "Float.Result")]])
-  Regs [jump-unless [Op A B] L]
-  -> (let First (float.operand Regs 0 A)
-          Second (float.operand Regs (float.after Regs 0 A) B)
-       (append (tl First) (tl Second) [[(float.test Op) (hd First) (hd Second) L]]))
+  Regs [float-box D E] -> (raw.unary float Regs 0 D float-box E)
+  Regs [word-box D E] -> (raw.unary word Regs 0 D word-box E)
+  Regs [return-float E] -> (raw.return float Regs float-box E)
+  Regs [return-word E] -> (raw.return word Regs word-box E)
+  Regs [jump-unless [Op A B] L] -> (raw.branch float Regs Op A B L)
+  Regs [jump-unless-word [Op A B] L] -> (raw.branch word Regs Op A B L)
   Regs [jump-unless-test [Op A B] L]
-  -> (float.statement Regs
-       [(if (and (not (element? Op [u< u> u<= u>=])) (structure.any-float? Regs [A B]))
-            jump-unless
-            jump-unless-word)
-        [Op A B] L])
-  Regs [jump-unless-word [Op A B] L]
-  -> (let First (word.operand Regs 0 A)
-          Second (word.operand Regs (word.after Regs 0 A) B)
-       (append (tl First) (tl Second) [[(word.test Op) (hd First) (hd Second) L]]))
-  Regs [Op M I E] -> (let Value (word.operand Regs 0 E)
-                          Index (word.operand Regs (word.after Regs 0 E) I)
+  -> (let Kind (if (and (not (element? Op [u< u> u<= u>=])) (structure.any-float? Regs [A B]))
+                   float word)
+       (raw.branch Kind Regs Op A B L))
+  Regs [Op M I E] -> (let Value (raw.operand word Regs 0 E)
+                          Index (raw.operand word Regs (raw.after 0 Value) I)
                        (append (tl Value) (tl Index) [[(word.store Op) M (hd Index) (hd Value)]]))
       where (element? Op [u8! u16! u32! u64!])
   _ I -> [I])
+
+(define raw.branch
+  Kind Regs Op A B L -> (let First (raw.operand Kind Regs 0 A)
+                             Second (raw.operand Kind Regs (raw.after 0 First) B)
+                             Test (if (= Kind float) (float.test Op) (word.test Op))
+                          (append (tl First) (tl Second) [[Test (hd First) (hd Second) L]])))
 
 (define float.test
   < -> float-unless<
@@ -1036,52 +1051,59 @@
   u32! -> word-store32
   u64! -> word-store64)
 
-\\ The temporary after the one operand E takes, if it takes one.
-(define float.after
-  Regs N E -> (if (float.float? Regs E) N (+ N 1)))
+\\ raw.operand gives [register or immediate | instructions to produce it].
+\\ A direct operand needs no instructions and leaves temporary N free.
+\\ Otherwise the result lives in temporary N until its caller consumes it.
+(define raw.after
+  N [_] -> N
+  N _ -> (+ N 1))
 
-(define float.temporary
-  N -> (intern (cn "Float." (str N))))
+(define raw.operand
+  float Regs _ E -> [E] where (raw.float? Regs E)
+  word Regs _ E -> [E] where (word.direct? Regs E)
+  vector Regs _ E -> [E] where (raw.vector? Regs E)
+  float Regs N E -> (let T (intern (cn "Float." (str N))) [T | (float.into Regs N T E)])
+  word Regs N E -> (let T (intern (cn "Word." (str N))) [T | (word.into Regs N T E)])
+  vector Regs N E -> (let T (intern (cn "Vector." (str N))) [T | (vector.into Regs N T E)]))
 
-\\ [the register that holds E | the instructions that put it there]. E's own first operand
-\\ can share its temporary, as that is written last.
-(define float.operand
-  Regs N E -> [E] where (float.float? Regs E)
-  Regs N E -> (let T (float.temporary N)
-                [T | (float.into Regs N T E)]))
+(define raw.unary
+  Kind Regs N D Op A -> (let Value (raw.operand Kind Regs N A)
+                          (append (tl Value) [[Op D (hd Value)]])))
 
-\\ What puts E in float register D. D is written last, so E may read it.
+(define raw.load
+  Regs N D Op M I -> (let Index (raw.operand word Regs N I)
+                       (append (tl Index) [[Op D M (hd Index)]])))
+
+(define raw.return
+  Kind Regs Op E -> (let Result (intern "Float.Result")
+                      (append (raw.unary Kind Regs 0 Result Op E) [[return Result]])))
+
+\\ D is written last, so either operand may read it.
+(define raw.binary
+  Kind Regs N D Op A B -> (let First (raw.operand Kind Regs N A)
+                               Second (raw.operand Kind Regs (raw.after N First) B)
+                            (append (tl First) (tl Second) [[Op D (hd First) (hd Second)]])))
+
 (define float.into
-  Regs _ D E -> [[float-move D E]] where (float.float? Regs E)
-  Regs _ D E -> [[float-from-word D E]] where (float.word? Regs E)
+  Regs _ D E -> [[float-move D E]] where (raw.float? Regs E)
+  Regs _ D E -> [[float-from-word D E]] where (raw.word? Regs E)
   _ _ D [const K] -> [[float-number D [const K]]]
   Regs N D [f64 M I] -> (if (word.index? Regs I)
-                            (let Index (word.operand Regs N I)
-                              (append (tl Index) [[float-load-at D M (hd Index)]]))
+                            (raw.load Regs N D float-load-at M I)
                             (let Index (float.index N I)
                               (append (tl Index) [[float-load D M (hd Index)]])))
-  Regs N D [neg A] -> (float.unary Regs N D float-neg A)
-  Regs N D [abs A] -> (float.unary Regs N D float-abs A)
-  Regs N D [sqrt A] -> (float.unary Regs N D float-sqrt A)
-  Regs N D [+ A B] -> (float.binary Regs N D float+ A B)
-  Regs N D [- A B] -> (float.binary Regs N D float- A B)
-  Regs N D [* A B] -> (float.binary Regs N D float* A B)
-  Regs N D [/ A B] -> (float.binary Regs N D float/ A B)
+  Regs N D [neg A] -> (raw.unary float Regs N D float-neg A)
+  Regs N D [abs A] -> (raw.unary float Regs N D float-abs A)
+  Regs N D [sqrt A] -> (raw.unary float Regs N D float-sqrt A)
+  Regs N D [+ A B] -> (raw.binary float Regs N D float+ A B)
+  Regs N D [- A B] -> (raw.binary float Regs N D float- A B)
+  Regs N D [* A B] -> (raw.binary float Regs N D float* A B)
+  Regs N D [/ A B] -> (raw.binary float Regs N D float/ A B)
   Regs N D [Op A B C | More] -> (float.into Regs N D [Op A [Op B C | More]]) where (element? Op [+ *])
-  Regs N D [Op | X] -> (let Value (word.operand Regs N [Op | X])
-                         (append (tl Value) [[float-from-word D (hd Value)]]))
+  Regs N D [Op | X] -> (raw.unary word Regs N D float-from-word [Op | X])
       where (element? Op (word.only))
   _ _ _ [Op | X] -> (simple-error (make-string "native code: not a float expression: ~R" [Op | X]))
   _ _ D O -> [[float-number D O]])
-
-(define float.unary
-  Regs N D Op A -> (let Value (float.operand Regs N A)
-                     (append (tl Value) [[Op D (hd Value)]])))
-
-(define float.binary
-  Regs N D Op A B -> (let First (float.operand Regs N A)
-                          Second (float.operand Regs (float.after Regs N A) B)
-                       (append (tl First) (tl Second) [[Op D (hd First) (hd Second)]])))
 
 \\ What is written only with words.
 (define word.only
@@ -1090,104 +1112,59 @@
 
 \\ What the operand of a word instruction can be as it is: a register, or a constant.
 (define word.direct?
-  Regs E -> (or (float.word? Regs E) (integer? E) (and (cons? E) (= (hd E) const))))
-
-(define word.after
-  Regs N E -> (if (word.direct? Regs E) N (+ N 1)))
-
-(define word.temporary
-  N -> (intern (cn "Word." (str N))))
-
-\\ As shen-jit.float.operand.
-(define word.operand
-  Regs N E -> [E] where (word.direct? Regs E)
-  Regs N E -> (let T (word.temporary N)
-                [T | (word.into Regs N T E)]))
+  Regs E -> (or (raw.word? Regs E) (integer? E) (and (cons? E) (= (hd E) const))))
 
 (define word.into
   Regs _ D E -> [[word-move D E]] where (word.direct? Regs E)
   Regs _ _ E -> (simple-error (make-string "native code: a float register as a word needs truncate: ~R" E))
-      where (float.float? Regs E)
-  Regs N D [+ A B] -> (word.binary Regs N D word+ A B)
-  Regs N D [- A B] -> (word.binary Regs N D word- A B)
-  Regs N D [* A B] -> (word.binary Regs N D word* A B)
-  Regs N D [bit-and A B] -> (word.binary Regs N D word-and A B)
-  Regs N D [bit-or A B] -> (word.binary Regs N D word-or A B)
-  Regs N D [bit-xor A B] -> (word.binary Regs N D word-xor A B)
-  Regs N D [bit-not A] -> (word.binary Regs N D word-xor A -1)
-  Regs N D [neg A] -> (word.binary Regs N D word- 0 A)
-  Regs N D [shift-left A B] -> (word.binary Regs N D word-shl A B)
-  Regs N D [shift-right A B] -> (word.binary Regs N D word-shr A B)
-  Regs N D [shift-right-signed A B] -> (word.binary Regs N D word-sar A B)
-  Regs N D [rotate-left A B] -> (word.binary Regs N D word-rotl A B)
-  Regs N D [rotate-right A B] -> (word.binary Regs N D word-rotr A B)
+      where (raw.float? Regs E)
+  Regs N D [+ A B] -> (raw.binary word Regs N D word+ A B)
+  Regs N D [- A B] -> (raw.binary word Regs N D word- A B)
+  Regs N D [* A B] -> (raw.binary word Regs N D word* A B)
+  Regs N D [bit-and A B] -> (raw.binary word Regs N D word-and A B)
+  Regs N D [bit-or A B] -> (raw.binary word Regs N D word-or A B)
+  Regs N D [bit-xor A B] -> (raw.binary word Regs N D word-xor A B)
+  Regs N D [bit-not A] -> (raw.binary word Regs N D word-xor A -1)
+  Regs N D [neg A] -> (raw.binary word Regs N D word- 0 A)
+  Regs N D [shift-left A B] -> (raw.binary word Regs N D word-shl A B)
+  Regs N D [shift-right A B] -> (raw.binary word Regs N D word-shr A B)
+  Regs N D [shift-right-signed A B] -> (raw.binary word Regs N D word-sar A B)
+  Regs N D [rotate-left A B] -> (raw.binary word Regs N D word-rotl A B)
+  Regs N D [rotate-right A B] -> (raw.binary word Regs N D word-rotr A B)
   Regs N D [Op A B C | More] -> (word.into Regs N D [Op A [Op B C | More]]) where (element? Op [+ *])
-  Regs N D [u8 M I] -> (word.load Regs N D word-load8 M I)
-  Regs N D [u16 M I] -> (word.load Regs N D word-load16 M I)
-  Regs N D [u32 M I] -> (word.load Regs N D word-load32 M I)
-  Regs N D [s32 M I] -> (word.load Regs N D word-load-s32 M I)
-  Regs N D [u64 M I] -> (word.load Regs N D word-load64 M I)
-  Regs N D [truncate E] -> (let Value (float.operand Regs N E)
-                             (append (tl Value) [[word-from-float D (hd Value)]]))
-  Regs N D [ctz A] -> (word.unary Regs N D word-ctz A)
-  Regs N D [clz A] -> (word.unary Regs N D word-clz A)
-  Regs N D [vmask V] -> (let Value (vector.operand Regs N V)
-                          (append (tl Value) [[vec-mask D (hd Value)]]))
+  Regs N D [u8 M I] -> (raw.load Regs N D word-load8 M I)
+  Regs N D [u16 M I] -> (raw.load Regs N D word-load16 M I)
+  Regs N D [u32 M I] -> (raw.load Regs N D word-load32 M I)
+  Regs N D [s32 M I] -> (raw.load Regs N D word-load-s32 M I)
+  Regs N D [u64 M I] -> (raw.load Regs N D word-load64 M I)
+  Regs N D [truncate E] -> (raw.unary float Regs N D word-from-float E)
+  Regs N D [ctz A] -> (raw.unary word Regs N D word-ctz A)
+  Regs N D [clz A] -> (raw.unary word Regs N D word-clz A)
+  Regs N D [vmask V] -> (raw.unary vector Regs N D vec-mask V)
   _ _ _ [Op | X] -> (simple-error (make-string "native code: not a word expression: ~R" [Op | X]))
   _ _ _ E -> (simple-error (make-string "native code: not an integer: ~R" E)) where (number? E)
   _ _ D O -> [[word-number D O]])
 
-(define word.unary
-  Regs N D Op A -> (let Value (word.operand Regs N A)
-                     (append (tl Value) [[Op D (hd Value)]])))
-
 \\ Vectors: 16 bytes in a register of their own kind, read and written as words are.
-(define vector.temporary
-  N -> (intern (cn "Vector." (str N))))
-
-(define vector.after
-  Regs N E -> (if (vector.vector? Regs E) N (+ N 1)))
-
-(define vector.operand
-  Regs N E -> [E] where (vector.vector? Regs E)
-  Regs N E -> (let T (vector.temporary N)
-                [T | (vector.into Regs N T E)]))
-
 (define vector.into
-  Regs _ D E -> [[vec-move D E]] where (vector.vector? Regs E)
-  Regs N D [v128 M I] -> (let Index (word.operand Regs N I)
-                           (append (tl Index) [[vec-load D M (hd Index)]]))
-  Regs N D [splat W] -> (let Value (word.operand Regs N W)
-                          (append (tl Value) [[vec-splat D (hd Value)]]))
-  Regs N D [v= A B] -> (vector.binary Regs N D vec= A B)
-  Regs N D [vand A B] -> (vector.binary Regs N D vec-and A B)
-  Regs N D [vor A B] -> (vector.binary Regs N D vec-or A B)
-  Regs N D [vxor A B] -> (vector.binary Regs N D vec-xor A B)
-  Regs N D [vlookup T I] -> (vector.binary Regs N D vec-lookup T I)
-  Regs N D [vmax A B] -> (vector.binary Regs N D vec-max A B)
-  Regs N D [vmin A B] -> (vector.binary Regs N D vec-min A B)
-  Regs N D [v+ A B] -> (vector.binary Regs N D vec+ A B)
-  Regs N D [v- A B] -> (vector.binary Regs N D vec- A B)
-  Regs N D [vandnot A B] -> (vector.binary Regs N D vec-andnot A B)
-  Regs N D [vshr A K] -> (let Value (vector.operand Regs N A)
+  Regs _ D E -> [[vec-move D E]] where (raw.vector? Regs E)
+  Regs N D [v128 M I] -> (raw.load Regs N D vec-load M I)
+  Regs N D [splat W] -> (raw.unary word Regs N D vec-splat W)
+  Regs N D [v= A B] -> (raw.binary vector Regs N D vec= A B)
+  Regs N D [vand A B] -> (raw.binary vector Regs N D vec-and A B)
+  Regs N D [vor A B] -> (raw.binary vector Regs N D vec-or A B)
+  Regs N D [vxor A B] -> (raw.binary vector Regs N D vec-xor A B)
+  Regs N D [vlookup T I] -> (raw.binary vector Regs N D vec-lookup T I)
+  Regs N D [vmax A B] -> (raw.binary vector Regs N D vec-max A B)
+  Regs N D [vmin A B] -> (raw.binary vector Regs N D vec-min A B)
+  Regs N D [v+ A B] -> (raw.binary vector Regs N D vec+ A B)
+  Regs N D [v- A B] -> (raw.binary vector Regs N D vec- A B)
+  Regs N D [vandnot A B] -> (raw.binary vector Regs N D vec-andnot A B)
+  Regs N D [vshr A K] -> (let Value (raw.operand vector Regs N A)
                            (append (tl Value) [[vec-shr D (hd Value) K]]))
       where (and (integer? K) (>= K 0) (< K 8))
   _ _ _ [vshr _ K] -> (simple-error (make-string "native code: vshr shifts by a constant from 0 to 7, not ~R" K))
   _ _ _ E -> (simple-error (make-string "native code: not a vector expression: ~R" E)))
-
-(define vector.binary
-  Regs N D Op A B -> (let First (vector.operand Regs N A)
-                          Second (vector.operand Regs (vector.after Regs N A) B)
-                       (append (tl First) (tl Second) [[Op D (hd First) (hd Second)]])))
-
-(define word.binary
-  Regs N D Op A B -> (let First (word.operand Regs N A)
-                          Second (word.operand Regs (word.after Regs N A) B)
-                       (append (tl First) (tl Second) [[Op D (hd First) (hd Second)]])))
-
-(define word.load
-  Regs N D Op M I -> (let Index (word.operand Regs N I)
-                       (append (tl Index) [[Op D M (hd Index)]])))
 
 \\ Whether an index mentions a word register, and so is worked out in words.
 (define word.index?
@@ -1197,7 +1174,7 @@
 (define word.mentioned?
   Regs [const _] -> false
   Regs [_ | Args] -> (word.any-mentioned? Regs Args)
-  Regs I -> (float.word? Regs I))
+  Regs I -> (raw.word? Regs I))
 
 (define word.any-mentioned?
   _ [] -> false
@@ -1217,44 +1194,6 @@
   N [A | As] -> (let Value (float.index N A)
                      Rest (float.indices (+ N 1) As)
                   [[(hd Value) | (hd Rest)] | (append (tl Value) (tl Rest))]))
-
-\\ What flat instructions name as registers: the names and numbers, for the slots' table. They are
-\\ not slots, nor both kinds, and they fit. The JIT chooses which get machine registers.
-(define float.registers
-  Name Slots Body
-  -> (let Floats (mapcan (/. I (float.reads [float float!] I)) Body)
-          Words (mapcan (/. I (float.reads [word word!] I)) Body)
-          Vectors (mapcan (/. I (float.reads [vector vector!] I)) Body)
-          FloatNames (native.add-names Floats [])
-          WordNames (native.add-names Words [])
-          VectorNames (native.add-names Vectors [])
-       (do (map (/. X (if (or (element? X Slots) (element? X WordNames))
-                          (simple-error (make-string "native code, ~A: ~R is a register, and is used as something else" Name X))
-                          skip))
-                FloatNames)
-           (map (/. X (if (element? X Slots)
-                          (simple-error (make-string "native code, ~A: ~R is a register, and is used as something else" Name X))
-                          skip))
-                WordNames)
-           (map (/. X (if (or (element? X Slots) (element? X FloatNames) (element? X WordNames))
-                          (simple-error (make-string "native code, ~A: ~R is a register, and is used as something else" Name X))
-                          skip))
-                VectorNames)
-           (if (or (> (length FloatNames) 64) (> (length WordNames) 16) (> (length VectorNames) 16))
-               (simple-error (make-string "native code, ~A: more than 64 float registers, 16 word registers or 16 vector registers: ~R"
-                                          Name [FloatNames WordNames VectorNames]))
-               (append (shen-jit.lower.bind FloatNames 0) (shen-jit.lower.bind WordNames 0)
-                       (shen-jit.lower.bind VectorNames 0))))))
-
-(define float.reads
-  Kinds [Op | Args] -> (float.reads-h Kinds (check.shape Op) Args))
-
-(define float.reads-h
-  _ none _ -> []
-  _ [] _ -> []
-  Kinds [K | Ks] [A | As] -> [A | (float.reads-h Kinds Ks As)] where (element? K Kinds)
-  Kinds [_ | Ks] [_ | As] -> (float.reads-h Kinds Ks As)
-  _ _ _ -> [])
 
 \\ ---------------------------------------------------------------------------
 \\ Checking and installing.

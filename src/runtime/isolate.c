@@ -58,16 +58,16 @@ static void fragment_free(Fragment *f)
 
 static uint64_t *fragment_alloc(Fragment *f, size_t words)
 {
-    /* Use inline storage until the first overflow block is needed so the breadth-first
-       scan finishes inline_words before moving on to blocks[]. */
-    if (!f->nblocks && f->inline_used + words <= INLINE_WORDS) {
+    /* Discovery order comes from the map, so small objects can use
+       remaining inline space even after a large block. */
+    if (f->inline_used + words <= INLINE_WORDS) {
         uint64_t *at = f->inline_words + f->inline_used;
         f->inline_used += words;
         f->words += words;
         return at;
     }
     Block *b = f->nblocks ? &f->blocks[f->nblocks - 1] : NULL;
-    if (!b || b->used + words > (b->used > BLOCK_WORDS ? b->used : BLOCK_WORDS)) {
+    if (!b || b->used + words > BLOCK_WORDS) {
         Block *blocks = grow_array(f->blocks, &f->cap, f->nblocks, sizeof *blocks, 8);
         if (!blocks)
             return NULL;
@@ -84,16 +84,12 @@ static uint64_t *fragment_alloc(Fragment *f, size_t words)
     return at;
 }
 
-/* The objects of a fragment, in the order they were copied: a pair has no header. */
-static size_t fragment_object_words(const uint64_t *s) { return is_header(*s) ? obj_words(*s) : 2; }
-
-
 /* ---------------------------------------------------------------------------------------------
    Isolates and channels */
 
 typedef struct Isolate {
     Program *program;
-    VM *vm; /* while it runs */
+    VM *vm; /* from attachment until its context has been destroyed */
     pthread_cond_t wake;
     uint32_t index, generation;
     bool ended; /* its function has returned or raised, or it could not start, and its monitors are told */
@@ -129,7 +125,6 @@ typedef struct Isolates {
     Channel *channels;
     size_t nchannels, channels_cap;
     size_t free_channel; /* the first free slot's index plus one, or 0 */
-    size_t globals;      /* global slots every isolate has */
     uint64_t spawned;
     uint32_t seed; /* where generations start, so that an endpoint saved in an image matches nothing */
     V tag_isolate, tag_receiver, tag_sender, tag_given, end, down, normal, killed, ended;
@@ -154,22 +149,38 @@ void program_compile_unlock(VM *vm)
         pthread_mutex_unlock(&vm->program->isolates->compile);
 }
 
-/* A new global number has a slot in every VM before any code can use it, the builder's
-   included. Called with the lock that numbering takes (objects.c). */
-bool isolates_commit_globals(Program *program, size_t n)
+/* The caller serializes numbering. A worker joins under the table lock
+   with room for the published count, rounded up to GLOBALS_STEP. Only
+   crossing a batch boundary needs that lock. Publish before unlocking,
+   or leave the same boundary for retry if any commitment failed. */
+bool program_add_global(VM *vm, size_t index)
 {
-    Isolates *ps = program->isolates;
-    if (!ps)
-        return true;
+    Program *program = vm->program;
+    Isolates *ps = index % GLOBALS_STEP == 0 ? program->isolates : NULL;
+    size_t n = index + 1;
     bool ok = true;
-    pthread_mutex_lock(&ps->lock);
-    for (size_t i = 0; i < ps->n; i++)
-        if (ps->table[i]->vm && !ps->table[i]->ended)
-            ok = vm_globals_commit(ps->table[i]->vm, n) && ok;
-    if (ok && n > ps->globals)
-        ps->globals = n;
-    pthread_mutex_unlock(&ps->lock);
-    return ok; /* if not, the global gets no number: a slot made in some is only room */
+    if (ps) {
+        pthread_mutex_lock(&ps->lock);
+        for (size_t i = 0; ok && i < ps->n; i++) {
+            Isolate *p = ps->table[i];
+            if (p->vm && !p->ended)
+                ok = vm_globals_commit(p->vm, n);
+        }
+    } else
+        ok = vm_globals_commit(vm, n);
+    if (ok)
+        __atomic_store_n(&program->nglobals, n, __ATOMIC_RELEASE);
+    if (ps)
+        pthread_mutex_unlock(&ps->lock);
+    return ok;
+}
+
+/* Under the table lock, a worker prevents definitions from reservation through
+   end_now. Its record and the program must outlive context destruction too.
+   An ended worker has already given up its argument, even on a failed spawn. */
+static bool worker_released(const Isolate *p)
+{
+    return p->ended && !p->vm;
 }
 
 /* Whether an isolate other than the builder has not ended. */
@@ -210,14 +221,16 @@ static bool handle_of(V v, V tag, size_t *index, uint32_t *generation)
 }
 
 /* ---------------------------------------------------------------------------------------------
-   Copying out: what a value reaches of the sender's heap, into a fragment, breadth first as a
-   collection copies, with nothing written into the sender's objects. Nothing allocates in the
-   heap meanwhile, so nothing moves. */
+   Sending and sharing follow the same edges without writing to the source
+   or allocating in the Shen heap. Each object enters the map once. A send
+   records its copy in the fragment. Sharing records its future position
+   in the program and reads the original during discovery. */
 
 typedef struct {
     VM *vm;
     Isolates *ps;
-    Fragment *f;
+    Fragment *f; /* NULL when planning a shared value */
+    size_t words;
     AddrMap map;
     bool spawn;
     const char *error;
@@ -235,14 +248,28 @@ static V out_fail(Out *o, const char *error, V v)
     return V_NIL;
 }
 
-static V out_copy(Out *o, V v, size_t words)
+static V out_copy(Out *o, V v)
 {
+    if (!o->f) {
+        /* Give each list a contiguous run even when other objects
+           are waiting to be scanned. Stop at an already planned tail. */
+        V item = v;
+        do {
+            if (!program_plan_object(&o->map, &o->words, item))
+                return out_fail(o, "out of memory", V_NIL);
+            if (!is_pair(item))
+                break;
+            item = ptr(item)[1];
+        } while (is_pair(item) && !in_program(o->vm, ptr(item)) && !addr_map_get(&o->map, item));
+        return v;
+    }
+    size_t words = object_words(v);
     uint64_t *q = fragment_alloc(o->f, words);
     if (!q)
         return out_fail(o, "out of memory", V_NIL);
     memcpy(q, ptr(v), words * sizeof(uint64_t));
     V copy = tagged(q, tag3(v));
-    if (!addr_map_put(&o->map, (uintptr_t)ptr(v), copy))
+    if (!addr_map_put(&o->map, v, copy))
         return out_fail(o, "out of memory", V_NIL);
     return copy;
 }
@@ -255,11 +282,11 @@ static V out_value(Out *o, V v)
         return out_fail(o, "the end of a stream cannot be sent", V_NIL);
     if (in_program(o->vm, ptr(v)))
         return v;
-    V known = addr_map_get(&o->map, (uintptr_t)ptr(v));
+    V known = addr_map_get(&o->map, v);
     if (known)
-        return known;
+        return o->f ? known : v;
     if (is_pair(v))
-        return out_copy(o, v, 2);
+        return out_copy(o, v);
     if (is_proc(v))
         return out_fail(o, "~S cannot be sent: only the program's functions can", v);
     size_t index;
@@ -268,7 +295,7 @@ static V out_value(Out *o, V v)
     case T_STRING:
     case T_FLOAT:
     case T_BYTES:
-    case T_EXCEPTION: return out_copy(o, v, obj_words(ptr(v)[0]));
+    case T_EXCEPTION: return out_copy(o, v);
     case T_VECTOR:
         if (handle_of(v, o->ps->tag_receiver, &index, &generation))
             return out_fail(o, "~S can move only at spawn, through channel.give", v);
@@ -280,12 +307,12 @@ static V out_value(Out *o, V v)
                 return out_fail(o, "out of memory", V_NIL);
             o->given = given;
             o->given[o->ngiven++] = (uint64_t)index << 32 | generation;
-            V copy = out_copy(o, v, obj_words(ptr(v)[0]));
+            V copy = out_copy(o, v);
             if (!o->error)
                 ptr(copy)[1] = o->ps->tag_receiver;
             return copy;
         }
-        return out_copy(o, v, obj_words(ptr(v)[0]));
+        return out_copy(o, v);
     default: return out_fail(o, "~S cannot be sent", v);
     }
 }
@@ -307,23 +334,17 @@ static void out_scan_object(Out *o, uint64_t *s)
 static Fragment *fragment_out(VM *vm, V v, bool spawn, uint64_t **given, size_t *ngiven, const char **error,
                               V *offender)
 {
-    Out o = {.vm = vm, .ps = vm->program->isolates, .f = calloc(1, sizeof(Fragment)), .spawn = spawn, .offender = V_NIL};
+    Out o = {.vm = vm, .ps = vm->program->isolates, .f = calloc(1, sizeof(Fragment)),
+             .map = ADDR_MAP_INIT(o.map), .spawn = spawn, .offender = V_NIL};
     Fragment *f = o.f;
     if (!f) {
         o.error = "out of memory";
     } else {
         f->root = out_value(&o, v);
-        for (size_t w = 0; w < f->inline_used && !o.error;) {
-            uint64_t *s = f->inline_words + w;
-            w += fragment_object_words(s);
-            out_scan_object(&o, s);
-        }
-        for (size_t b = 0; b < f->nblocks && !o.error; b++)
-            for (size_t w = 0; w < f->blocks[b].used && !o.error;) {
-                uint64_t *s = f->blocks[b].words + w;
-                w += fragment_object_words(s);
-                out_scan_object(&o, s);
-            }
+        /* The map records each copy once, in discovery order. Scanning
+           one object may grow the map, so fetch each entry afresh. */
+        for (size_t i = 0; i < o.map.n && !o.error; i++)
+            out_scan_object(&o, ptr(o.map.entries[i].value));
     }
     addr_map_free(&o.map);
     if (o.error) {
@@ -343,17 +364,8 @@ static Fragment *fragment_out(VM *vm, V v, bool spawn, uint64_t **given, size_t 
 }
 
 /* ---------------------------------------------------------------------------------------------
-   Copying in: a fragment into words laid out from `to`, as many as it has, breadth first: into
-   this context's heap, with room for all of it made first, so that nothing moves while it is
-   copied, or into the program space, shared, with its vectors and byte buffers marked so. The
-   fragment is freed next, so a copied object is forwarded in it, as a collection forwards, rather
-   than mapped. */
-
-typedef struct {
-    VM *vm;
-    uint64_t *next;
-    bool shared, adopt;
-} In;
+   Receiving consumes the fragment. Once room is reserved, forward its
+   objects into the receiver's heap as a collection does. */
 
 /* A large byte buffer or string, which has no values in it, in a block of its own (fragment_alloc),
    which a heap can take as it is. */
@@ -363,68 +375,41 @@ static bool adoptable(const uint64_t *o)
            (hdr_type(o[0]) == T_BYTES || hdr_type(o[0]) == T_STRING);
 }
 
-static V in_value(In *in, V v)
+static V in_value(VM *vm, V **next, V v)
 {
-    if (!is_ptr(v) || in_program(in->vm, ptr(v)))
+    if (!is_ptr(v) || in_program(vm, ptr(v)))
         return v;
     uint64_t *o = ptr(v);
     if (o[0] == V_FORWARD)
         return o[1];
-    if (in->adopt && !is_pair(v) && adoptable(o)) /* taken by the heap, as it is */
+    if (adoptable(o)) /* taken by the heap, as it is */
         return v;
-    uint64_t *q = in->next;
-    q[0] = o[0];
-    q[1] = o[1];
-    if (is_pair(v)) {
-        in->next += 2;
-        V copy = tagged(q, TAG_PAIR);
-        o[0] = V_FORWARD;
-        o[1] = copy;
-        /* Copy a list's spine contiguously, as the collector does (heap.c). */
-        for (V t = q[1]; is_pair(t);) {
-            uint64_t *to = ptr(t);
-            if (in_program(in->vm, to) || to[0] == V_FORWARD)
-                break;
-            uint64_t *tq = in->next;
-            tq[0] = to[0];
-            tq[1] = to[1];
-            in->next += 2;
-            to[0] = V_FORWARD;
-            to[1] = tagged(tq, TAG_PAIR);
-            t = tq[1];
-        }
-        return copy;
-    }
-    size_t words = obj_words(o[0]);
-    for (size_t i = 2; i < words; i++)
-        q[i] = o[i];
-    in->next += words;
-    if (in->shared && (hdr_type(q[0]) == T_VECTOR || hdr_type(q[0]) == T_BYTES))
-        q[0] |= SHARED_BIT;
-    V copy = tagged(q, tag3(v));
-    o[0] = V_FORWARD; /* every object has two words at least, as for a collection */
-    o[1] = copy;
-    return copy;
+    const Space *space = &vm->program->space;
+    return forward_object(v, next, space->base, space->bytes, OUTSIDE_RANGE);
 }
 
-static V copy_fragment(VM *vm, Fragment *f, uint64_t *to, bool shared, bool adopt)
+static V copy_fragment(VM *vm, Fragment *f, uint64_t *to)
 {
-    In in = {vm, to, shared, adopt};
-    for (size_t b = 0; adopt && b < f->nblocks; b++)
+    for (size_t b = 0; b < f->nblocks; b++)
         if (adoptable(f->blocks[b].words)) {
             vm_adopt_large(vm, f->blocks[b].words, f->blocks[b].used);
             f->blocks[b].words = NULL; /* the heap's now, which fragment_free leaves */
         }
-    V root = in_value(&in, f->root);
-    for (uint64_t *s = to; s < in.next; s += fragment_object_words(s)) {
+    V *next = to;
+    V root = in_value(vm, &next, f->root);
+    for (V *s = to; s < next;) {
         if (is_header(*s)) {
             size_t first, count;
             obj_values(*s, &first, &count);
             for (size_t i = 0; i < count; i++)
-                s[first + i] = in_value(&in, s[first + i]);
+                s[first + i] = in_value(vm, &next, s[first + i]);
+            s += obj_words(*s);
         } else {
-            s[0] = in_value(&in, s[0]);
-            s[1] = in_value(&in, s[1]);
+            s[0] = in_value(vm, &next, s[0]);
+            /* forward_object already linked the next pair of a list. */
+            if (s[1] != tagged(s + 2, TAG_PAIR))
+                s[1] = in_value(vm, &next, s[1]);
+            s += 2;
         }
     }
     return root;
@@ -443,19 +428,8 @@ static V fragment_in(VM *vm, Fragment *f)
             large += f->blocks[b].used;
             nlarge++;
         }
-    size_t words = f->words - large;
-    V root = V_CLEARED;
-    size_t stress = vm->stress;
-    vm->stress = 0; /* the room made here is used here */
-    if ((!nlarge || vm_large_room(vm, f->words, nlarge)) && /* the whole of it, under the heap's limit */
-        ((size_t)(vm->hlimit - vm->hp) >= words || vm_make_room(vm, words)) &&
-        (size_t)(vm->hlimit - vm->hp) >= words) {
-        uint64_t *start = vm->hp;
-        vm->hp += words;
-        root = copy_fragment(vm, f, start, false, true);
-    }
-    vm->stress = stress;
-    return root == V_CLEARED ? sj_raise(vm, "out of memory") : root;
+    uint64_t *start = vm_alloc_fragment(vm, f->words, large, nlarge);
+    return start ? copy_fragment(vm, f, start) : sj_raise(vm, "out of memory");
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -477,12 +451,10 @@ static Isolates *isolates_start(VM *vm)
 {
     if (vm->program->isolates)
         return vm->program->isolates;
-    if (vm->program->owner != vm)
+    if (!vm_owns_program(vm))
         return NULL;
     /* Every symbol becomes the program's, and none is freed from now on: dead ones go first. */
     vm_collect(vm, 0);
-    if (!program_publish_all(vm))
-        return NULL;
     Isolates *ps = calloc(1, sizeof *ps);
     Isolate *self = calloc(1, sizeof *self);
     Isolate **table = malloc(16 * sizeof *table);
@@ -503,24 +475,33 @@ static Isolates *isolates_start(VM *vm)
     ps->normal = publish(vm, "normal");
     ps->killed = publish(vm, "killed");
     ps->ended = publish(vm, "ended");
-    ps->start = published_find(vm, "shen-jit.start-isolate", 22);
-    ps->ending = published_find(vm, "shen-jit.isolate-ending", 23);
-    ps->run = published_find(vm, "shen-jit.run-at-end", 19);
-    ps->sweepers = published_find(vm, "shen-jit.*guards-dead*", 22);
-    for (size_t i = 0; isolate_constants[i]; i++) {
-        V s = publish(vm, isolate_constants[i]);
-        V value = s == V_CLEARED ? V_CLEARED : global_value(vm, s);
-        if (is_object(value) && obj_type(value) == T_STRING)
-            value = program_copy_string(vm, value);
-        if (s != V_CLEARED && value != V_CLEARED && (!is_ptr(value) || in_program(vm, ptr(value)))) {
-            ps->constant_symbols[ps->nconstants] = s;
-            ps->constant_values[ps->nconstants++] = value;
-        }
-    }
     if (ps->tag_isolate == V_CLEARED || ps->tag_receiver == V_CLEARED || ps->tag_sender == V_CLEARED ||
         ps->tag_given == V_CLEARED || ps->end == V_CLEARED || ps->down == V_CLEARED || ps->normal == V_CLEARED ||
         ps->killed == V_CLEARED || ps->ended == V_CLEARED)
         goto fail;
+    for (size_t i = 0; isolate_constants[i]; i++) {
+        V s = publish(vm, isolate_constants[i]);
+        if (s == V_CLEARED)
+            goto fail;
+        V value = global_value(vm, s);
+        if (is_object(value) && obj_type(value) == T_STRING) {
+            value = program_copy_string(vm, value);
+            if (value == V_CLEARED)
+                goto fail;
+        }
+        if (value != V_CLEARED && (!is_ptr(value) || in_program(vm, ptr(value)))) {
+            ps->constant_symbols[ps->nconstants] = s;
+            ps->constant_values[ps->nconstants++] = value;
+        }
+    }
+    /* Publish the remaining names, including any private entry points,
+       only after preparing everything that can fail. */
+    if (!program_publish_all(vm))
+        goto fail;
+    ps->start = published_find(vm, "shen-jit.start-isolate", 22);
+    ps->ending = published_find(vm, "shen-jit.isolate-ending", 23);
+    ps->run = published_find(vm, "shen-jit.run-at-end", 19);
+    ps->sweepers = published_find(vm, "shen-jit.*guards-dead*", 22);
     pthread_mutexattr_t recursive;
     pthread_mutexattr_init(&recursive);
     pthread_mutexattr_settype(&recursive, PTHREAD_MUTEX_RECURSIVE);
@@ -534,7 +515,6 @@ static Isolates *isolates_start(VM *vm)
     ps->table = table;
     ps->n = 1;
     ps->cap = 16;
-    ps->globals = vm->program->nglobals;
     vm->isolate = self;
     vm->program->isolates = ps;
     return ps;
@@ -616,13 +596,13 @@ bool isolates_free(Program *program)
     if (!ps)
         return true;
     pthread_mutex_lock(&ps->lock);
-    bool running = false;
+    bool busy = false;
     for (size_t i = 1; i < ps->n; i++)
-        running = running || ps->table[i]->vm || !ps->table[i]->ended;
-    if (running) /* the builder's context goes, as an embedder may end it first: nothing must use it */
+        busy = busy || !worker_released(ps->table[i]);
+    if (busy) /* the builder's context goes, as an embedder may end it first: nothing must use it */
         ps->table[0]->vm = NULL;
     pthread_mutex_unlock(&ps->lock);
-    if (running) {
+    if (busy) {
         program->owner = NULL;
         return false;
     }
@@ -797,13 +777,10 @@ static void isolate_end(Isolate *p, V reason)
    another unreached, or make one. Run releases what is on the dead list, through the functions in
    sweepers. What a collection during a release puts there waits for the next round; the batch
    they were given, if they left it there, is dropped, so that a sweeper that takes nothing ends
-   the rounds. Before each collection, what a release left in the argument slots of a call to C,
-   or the error it caught, is cleared, as it is dead. */
+   the rounds. Before each collection, clear any error caught by a release. */
 static void release_rounds(VM *vm, V run, V *sweepers)
 {
     for (;;) {
-        for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
-            vm->args[i] = V_NIL;
         vm->exception = V_NIL;
         vm_collect(vm, 0);
         if (vm->dead == V_NIL)
@@ -836,7 +813,7 @@ static void *isolate_main(void *argument)
        which another isolate numbering one commits a slot in every context listed. */
     pthread_mutex_lock(&ps->lock);
     size_t numbered = __atomic_load_n(&program->nglobals, __ATOMIC_ACQUIRE);
-    if (!vm || !vm_globals_commit(vm, ps->globals > numbered ? ps->globals : numbered)) {
+    if (!vm || !vm_globals_commit(vm, numbered)) {
         /* Its context goes before it counts as ended, as what a monitor tells may let the builder
            end the program, which the context's end reads. */
         pthread_mutex_unlock(&ps->lock);
@@ -941,7 +918,7 @@ static Isolate *new_isolate(Isolates *ps, Program *program)
 {
     Isolate *p = NULL;
     for (size_t i = 1; i < ps->n && !p; i++)
-        if (ps->table[i]->ended && !ps->table[i]->vm && !ps->table[i]->argument)
+        if (worker_released(ps->table[i]))
             p = ps->table[i];
     if (p) {
         p->generation++;
@@ -973,9 +950,6 @@ static Isolate *new_isolate(Isolates *ps, Program *program)
 /* ---------------------------------------------------------------------------------------------
    The primitive: (shen-jit.isolate Op A B), which the port's isolate.spawn and the rest call. */
 
-enum { OP_SPAWN, OP_CHANNEL, OP_SENDER, OP_SEND, OP_RECEIVE, OP_RECEIVE_ANY, OP_CLOSE, OP_GIVE, OP_MONITOR,
-       OP_KILL, OP_SELF, OP_WAIT_ANY, OP_CHECK_KILL, OP_SHARE, OP_SINCE };
-
 static V raise_copy(VM *vm, const char *error, V offender)
 {
     return strstr(error, "~S") ? sj_raise_value(vm, error, offender) : sj_raise(vm, error);
@@ -999,7 +973,7 @@ static bool unary(VM *vm, V f)
         return false;
     if (hdr_type(ptr(f)[0]) == T_CLOSURE)
         return (ptr(ptr(f)[CLO_CODE])[CODE_ARITY] & UINT32_MAX) == 1;
-    return hdr_type(ptr(f)[0]) == T_FOREIGN && ptr(f)[FOREIGN_ARITY] == 1;
+    return ptr(f)[0] == HEADER(T_FOREIGN, 1);
 }
 
 static V spawn(VM *vm, Isolates *ps, V name, V argument)
@@ -1038,7 +1012,7 @@ static V spawn(VM *vm, Isolates *ps, V name, V argument)
     pthread_mutex_unlock(&ps->lock);
     /* Its handle is made before it starts, so that nothing can fail once it runs: one that could
        not be given back would run with nothing to stop it, owning what its argument gave it. The
-       record waits meanwhile, its argument keeping it from being used again. */
+       record counts as running already, even before its VM is attached. */
     V h = p ? handle(vm, ps->tag_isolate, index, generation) : V_CLEARED;
     if (h != V_CLEARED && start_thread(p)) {
         free(given);
@@ -1085,20 +1059,14 @@ static int wait_turn_until(Isolates *ps, VM *vm, const struct timespec *until)
     return waited == ETIMEDOUT && !last ? 0 : waited;
 }
 
-/* With the lock held, which it releases if it gives one: "killed" or "interrupted", to raise now; a
-   Ctrl-C is only the builder's. */
-static const char *stopped(VM *vm, Isolates *ps)
+/* With the lock held, take a pending cancellation once. Only the builder gets Ctrl-C. */
+static const char *stopped(VM *vm)
 {
-    const char *why = NULL;
     if (vm->isolate->kill_pending) {
         vm->isolate->kill_pending = false;
-        why = "killed";
-    } else if (vm->interrupted == INTERRUPT && sj_take_interrupt(vm)) {
-        why = "interrupted";
+        return "killed";
     }
-    if (why)
-        pthread_mutex_unlock(&ps->lock);
-    return why;
+    return vm->interrupted == INTERRUPT && sj_take_interrupt(vm) ? "interrupted" : NULL;
 }
 
 /* Marks the endpoints of a receive as waited on, or not. */
@@ -1155,8 +1123,50 @@ static Channel *first_ready(Isolates *ps, VM *vm, V endpoints, int by, V *found,
     }
 }
 
-/* (channel.receive R), or with `any`, (channel.receive-any Rs), which gives [R Message]; at the end of
-   a stream, shen-jit.end-of-stream, which the port turns into what each gives then. */
+/* Called with the lock held and returns with it held. A timed wait checks
+   cancellation and readiness once more after expiry. A zero-time poll starts
+   with that final check. Receives have no deadline. Inline so that the receive
+   path needs no deadline checks while holding the lock. */
+static inline __attribute__((always_inline)) Channel *wait_ready(
+    Isolates *ps, VM *vm, V endpoints, int by, const struct timespec *until,
+    V *from, const char **error)
+{
+    bool poll = by == BY_WAIT_ANY && !until;
+    for (;;) {
+        *error = stopped(vm);
+        if (*error)
+            return NULL;
+        Channel *ready = first_ready(ps, vm, endpoints, by, from, error);
+        if (*error || *from != V_NIL || poll)
+            return ready;
+        if (by == BY_RECEIVE_ANY && !is_pair(endpoints)) {
+            *error = "channel.receive-any: no channels";
+            return NULL;
+        }
+        waiting(ps, endpoints, by != BY_RECEIVE, true);
+        int waited = wait_turn_until(ps, vm, until);
+        waiting(ps, endpoints, by != BY_RECEIVE, false);
+        poll = until && waited != 0;
+    }
+}
+
+/* Observe readiness without taking a message or freeing a closed channel. */
+static V wait_any(VM *vm, Isolates *ps, V endpoints, V ms)
+{
+    if (!is_fix(ms) || fixval(ms) < 0 || fixval(ms) > 86400000)
+        return sj_raise_value(vm, "channel.wait-any: ~S is not a number of milliseconds up to a day", ms);
+    struct timespec until;
+    if (fixval(ms))
+        until = after_ms(fixval(ms));
+    V from = V_NIL;
+    const char *error;
+    pthread_mutex_lock(&ps->lock);
+    wait_ready(ps, vm, endpoints, BY_WAIT_ANY, fixval(ms) ? &until : NULL, &from, &error);
+    pthread_mutex_unlock(&ps->lock);
+    return error ? raise_copy(vm, error, from) : from;
+}
+
+/* Take the fragment under the lock, then copy it into this heap outside the lock. */
 static V receive(VM *vm, Isolates *ps, V endpoints, bool any)
 {
     V from = V_NIL, got = V_NIL;
@@ -1165,34 +1175,20 @@ static V receive(VM *vm, Isolates *ps, V endpoints, bool any)
     vm_root(vm, &got);
     const char *error = NULL;
     pthread_mutex_lock(&ps->lock);
-    for (;;) {
-        if ((error = stopped(vm, ps)))
-            break;
-        Channel *ready = first_ready(ps, vm, endpoints, any ? BY_RECEIVE_ANY : BY_RECEIVE, &from, &error);
-        if (!error && from != V_NIL && !ready)
+    Channel *ready = wait_ready(ps, vm, endpoints, any ? BY_RECEIVE_ANY : BY_RECEIVE, NULL, &from, &error);
+    if (!ready) {
+        pthread_mutex_unlock(&ps->lock);
+        if (!error)
             error = "channel closed";
-        if (!error && any && !is_pair(endpoints))
-            error = "channel.receive-any: no channels";
-        if (error) {
-            pthread_mutex_unlock(&ps->lock);
-            break;
-        }
-        if (ready && ready->count) {
-            Fragment *f = dequeue(ready);
-            pthread_mutex_unlock(&ps->lock);
-            got = fragment_in(vm, f);
-            fragment_free(f);
-            break;
-        }
-        if (ready) {
-            channel_free(ps, ready);
-            pthread_mutex_unlock(&ps->lock);
-            got = ps->end;
-            break;
-        }
-        waiting(ps, endpoints, any, true);
-        wait_turn_until(ps, vm, NULL);
-        waiting(ps, endpoints, any, false);
+    } else if (ready->count) {
+        Fragment *f = dequeue(ready);
+        pthread_mutex_unlock(&ps->lock);
+        got = fragment_in(vm, f);
+        fragment_free(f);
+    } else {
+        channel_free(ps, ready);
+        pthread_mutex_unlock(&ps->lock);
+        got = ps->end;
     }
     V result = got;
     if (error) {
@@ -1220,11 +1216,8 @@ static V send(VM *vm, Isolates *ps, V sender, V v)
         return raise_copy(vm, error, offender);
     pthread_mutex_lock(&ps->lock);
     for (;;) {
-        const char *why = stopped(vm, ps);
-        if (why) {
-            fragment_free(f);
-            return sj_raise(vm, why);
-        }
+        if ((error = stopped(vm)))
+            break;
         Channel *c = channel_at(ps, index, generation);
         if (!c || c->closed) {
             error = "channel closed";
@@ -1313,53 +1306,23 @@ static V monitor(VM *vm, Isolates *ps, V isolate)
    and which nothing changes, as stores refuse its vectors and byte buffers; it is never freed. */
 static V share(VM *vm, V v)
 {
-    const char *error = NULL;
-    V offender = V_NIL;
-    Fragment *f = fragment_out(vm, v, false, NULL, NULL, &error, &offender);
-    if (!f)
-        return raise_copy(vm, error, offender);
-    V root = f->root;
-    if (is_ptr(root) && !in_program(vm, ptr(root))) {
-        /* Under the lock that guards the program space while isolates make symbols there, until
-           what it takes is whole, as a save or the REPL's walk reads the space under it. */
-        program_shared_lock();
-        uint64_t *to = program_alloc(vm, f->words);
-        root = to ? copy_fragment(vm, f, to, true, false) : V_CLEARED;
-        program_shared_unlock();
+    Out o = {.vm = vm, .ps = vm->program->isolates, .map = ADDR_MAP_INIT(o.map)};
+    out_value(&o, v);
+    for (size_t i = 0; i < o.map.n && !o.error; i++) {
+        V object = o.map.entries[i].key;
+        const V *s = ptr(object);
+        size_t first, count;
+        obj_values(*s, &first, &count);
+        if (is_pair(object) && is_pair(s[1]))
+            count = 1; /* the spine is already planned */
+        for (size_t j = first; j < first + count; j++)
+            out_value(&o, s[j]);
     }
-    fragment_free(f);
+    V root = o.words && !o.error ? program_share(vm, &o.map, o.words, v) : v;
+    addr_map_free(&o.map);
+    if (o.error)
+        return raise_copy(vm, o.error, o.offender);
     return root == V_CLEARED ? sj_raise(vm, "out of memory") : root;
-}
-
-/* (channel.wait-any Rs Ms): the first of the receive endpoints Rs that a receive would not wait
-   on, as it has a message or is closed, after at most Ms milliseconds, or () if none is by then.
-   It receives nothing. */
-static V wait_any(VM *vm, Isolates *ps, V endpoints, V ms)
-{
-    if (!is_fix(ms) || fixval(ms) < 0 || fixval(ms) > 86400000)
-        return sj_raise_value(vm, "channel.wait-any: ~S is not a number of milliseconds up to a day", ms);
-    struct timespec until = after_ms(fixval(ms));
-    const char *error = NULL;
-    V found = V_NIL;
-    pthread_mutex_lock(&ps->lock);
-    for (bool late = false;; late = true) {
-        const char *why = stopped(vm, ps);
-        if (why)
-            return sj_raise(vm, why);
-        first_ready(ps, vm, endpoints, BY_WAIT_ANY, &found, &error);
-        if (found != V_NIL || late || fixval(ms) == 0)
-            break;
-        waiting(ps, endpoints, true, true);
-        int waited = 0;
-        const char *later = NULL;
-        V seen = V_NIL;
-        while (waited == 0 && !vm->isolate->kill_pending && vm->interrupted != INTERRUPT &&
-               (first_ready(ps, vm, endpoints, BY_WAIT_ANY, &seen, &later), seen == V_NIL))
-            waited = wait_turn_until(ps, vm, &until);
-        waiting(ps, endpoints, true, false);
-    }
-    pthread_mutex_unlock(&ps->lock);
-    return error ? sj_raise_value(vm, error, found) : found;
 }
 
 /* With the lock held: marks an isolate killed, but not the builder or one that has ended, and wakes
@@ -1388,11 +1351,11 @@ bool sj_isolate_killed(VM *vm)
 
 V sj_isolate(VM *vm)
 {
-    if (vm->args[0] == fix(OP_CHECK_KILL))
+    if (vm->args[0] == fix(ISOLATE_CHECK_KILL))
         return sj_isolate_killed(vm) ? sj_raise(vm, "killed") : V_FALSE;
     /* The REPL marks each input with how many isolates had been spawned, and after a Ctrl-C kills
        those spawned since, but not the caller; neither starts isolates. */
-    if (vm->args[0] == fix(OP_SINCE)) {
+    if (vm->args[0] == fix(ISOLATE_SINCE)) {
         Isolates *ps = vm->program->isolates;
         V mark = vm->args[1];
         if (!ps)
@@ -1407,27 +1370,27 @@ V sj_isolate(VM *vm)
     }
     Isolates *ps = isolates_start(vm);
     if (!ps)
-        return sj_raise(vm, vm_is_builder(vm) ? "out of memory" : "isolates start in the builder");
+        return sj_raise(vm, vm_owns_program(vm) ? "out of memory" : "isolates start in the builder");
     V op = vm->args[0], a = vm->args[1], b = vm->args[2]; /* the first use may have collected */
     size_t index;
     uint32_t generation;
     switch (is_fix(op) ? fixval(op) : -1) {
-    case OP_SPAWN: return spawn(vm, ps, a, b);
-    case OP_CHANNEL: {
+    case ISOLATE_SPAWN: return spawn(vm, ps, a, b);
+    case ISOLATE_CHANNEL: {
         if (!is_fix(a) || fixval(a) < 1 || fixval(a) > (1 << 24))
             return sj_raise_value(vm, "channel.new: ~S is not a capacity from 1 to 2^24", a);
         return made(vm, new_receiver(vm, ps, (size_t)fixval(a)));
     }
-    case OP_SENDER:
-    case OP_GIVE:
+    case ISOLATE_SENDER:
+    case ISOLATE_GIVE:
         if (!handle_of(a, ps->tag_receiver, &index, &generation))
-            return sj_raise_value(vm, fixval(op) == OP_SENDER ? "channel.sender: ~S is not a receive endpoint"
-                                                              : "channel.give: ~S is not a receive endpoint", a);
-        return made(vm, handle(vm, fixval(op) == OP_SENDER ? ps->tag_sender : ps->tag_given, index, generation));
-    case OP_SEND: return send(vm, ps, a, b);
-    case OP_RECEIVE: return receive(vm, ps, a, false);
-    case OP_RECEIVE_ANY: return receive(vm, ps, a, true);
-    case OP_CLOSE: {
+            return sj_raise_value(vm, fixval(op) == ISOLATE_SENDER ? "channel.sender: ~S is not a receive endpoint"
+                                                                   : "channel.give: ~S is not a receive endpoint", a);
+        return made(vm, handle(vm, fixval(op) == ISOLATE_SENDER ? ps->tag_sender : ps->tag_given, index, generation));
+    case ISOLATE_SEND: return send(vm, ps, a, b);
+    case ISOLATE_RECEIVE: return receive(vm, ps, a, false);
+    case ISOLATE_RECEIVE_ANY: return receive(vm, ps, a, true);
+    case ISOLATE_CLOSE: {
         bool receiver = handle_of(a, ps->tag_receiver, &index, &generation);
         if (!receiver && !handle_of(a, ps->tag_sender, &index, &generation))
             return sj_raise_value(vm, "channel.close: ~S is not an endpoint", a);
@@ -1444,15 +1407,15 @@ V sj_isolate(VM *vm)
         pthread_mutex_unlock(&ps->lock);
         return a;
     }
-    case OP_MONITOR: return monitor(vm, ps, a);
-    case OP_KILL:
+    case ISOLATE_MONITOR: return monitor(vm, ps, a);
+    case ISOLATE_KILL:
         pthread_mutex_lock(&ps->lock);
         kill_isolate(ps, isolate_at(ps, a));
         pthread_mutex_unlock(&ps->lock);
         return a;
-    case OP_SELF: return made(vm, handle(vm, ps->tag_isolate, vm->isolate->index, vm->isolate->generation));
-    case OP_WAIT_ANY: return wait_any(vm, ps, a, b);
-    case OP_SHARE: return share(vm, a);
+    case ISOLATE_SELF: return made(vm, handle(vm, ps->tag_isolate, vm->isolate->index, vm->isolate->generation));
+    case ISOLATE_WAIT_ANY: return wait_any(vm, ps, a, b);
+    case ISOLATE_SHARE: return share(vm, a);
     default: return sj_raise_value(vm, "shen-jit.isolate: ~S is not an operation", op);
     }
 }
@@ -1487,49 +1450,36 @@ void vm_note_thread_stack(VM *vm)
     vm->c_stack_limit = c_stack_limit(C_STACK_BYTES);
 }
 
-/* Reports for the end of the program, SHEN_JIT_STATS's and the profiler's: at exit, and from
-   program_exit, whose _exit skips what atexit registers. */
-static void (*reports[4])(void);
-static size_t nreports;
-
-/* The first exit takes this and keeps it until the process ends, so that another, from an isolate
-   ending the program at once, waits for it rather than running the reports too. */
+/* The first exit holds the lock until the process ends. Only the thread
+   registering atexit can supply the builder there. An explicit exit
+   supplies the VM that called it, even if the builder is still running. */
 static pthread_mutex_t exit_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local VM *builder;
+static void (*stats)(VM *);
 
-static void reports_run(void)
-{
-    while (nreports)
-        reports[--nreports]();
-}
-
-static void run_reports(void)
+static void run_reports(VM *vm)
 {
     pthread_mutex_lock(&exit_lock);
-    reports_run();
+    if (profile_running())
+        profile_report();
+    if (stats && vm)
+        stats(vm);
 }
 
-void at_program_exit(void (*report)(void))
+static void normal_exit(void) { run_reports(builder); }
+
+void at_program_exit(VM *vm, void (*report)(VM *))
 {
-    if (nreports == sizeof reports / sizeof reports[0])
-        return;
-    if (!nreports)
-        atexit(run_reports);
-    reports[nreports++] = report;
+    builder = vm;
+    stats = report;
+    atexit(normal_exit);
 }
-
-static VM *exiting;
-
-/* The VM that ended the program, if one did through program_exit, for reports that must not
-   touch another's heap while it may run. */
-VM *program_exiting(void) { return exiting; }
 
 /* Ends the program while isolates may run. exit would flush every stream, waiting on any that
    another isolate is blocked reading, so this flushes what this one wrote and goes. */
 void program_exit(VM *vm, int status)
 {
-    pthread_mutex_lock(&exit_lock);
-    exiting = vm;
-    reports_run();
+    run_reports(vm);
     fflush(stdout);
     fflush(stderr);
     for (size_t i = 0; i < vm->nfiles; i++) {

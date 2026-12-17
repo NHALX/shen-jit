@@ -2,6 +2,10 @@
 (define buffer-loop.sum {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
   V I N Acc -> (if (fx>= I N) Acc (buffer-loop.sum V (fx+ I 1) N (fx+ Acc (buffer.u8 V I)))))
 
+\\ The true branch goes round. Its bound allows a step by two until the next head test.
+(define buffer-loop.even-sum {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
+  V I N Acc -> (if (fx< I N) (buffer-loop.even-sum V (fx+ I 2) N (fx+ Acc (buffer.u8 V I))) Acc))
+
 \\ A loop that writes into W before it reads V each round: W's check goes before the loop, as nothing
 \\ comes before it, and V's stays in the loop, after the write.
 (define buffer-loop.marked {buffer.view --> buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
@@ -27,6 +31,8 @@
 \\ also runs once before the check, before the loop, and stays checked in it.
 (define buffer-loop.back {buffer.view --> fixnum --> fixnum --> fixnum}
   V I Acc -> (if (fx< I 0) Acc (buffer-loop.back V (fx- I 1) (fx+ Acc (buffer.u8 V I)))))
+(define buffer-loop.down-two {buffer.view --> fixnum --> fixnum --> fixnum}
+  V I Acc -> (if (fx< I 2) Acc (buffer-loop.down-two V (fx- I 2) (fx+ Acc (buffer.u8 V (fx- I 2))))))
 (define buffer-loop.back-to {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
   V Low I Acc -> (if (fx<= I Low) Acc (buffer-loop.back-to V Low (fx- I 1) (fx+ Acc (buffer.u8 V (fx- I 1))))))
 (define buffer-loop.back-from {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
@@ -42,6 +48,14 @@
 \\ length runs without the first read's test, which the head's passes, and keeps the second's.
 (define buffer-loop.down-pairs {buffer.view --> fixnum --> fixnum --> fixnum}
   V I Acc -> (if (fx<= I 0) Acc (buffer-loop.down-pairs V (fx- I 1) (fx+ Acc (fx+ (buffer.u8 V (fx- I 1)) (buffer.u8 V I))))))
+
+\\ Two different offsets, and two widths at the same index.
+(define buffer-loop.offsets {buffer.view --> fixnum --> fixnum --> fixnum}
+  V I A -> (if (fx< I 2) A
+               (buffer-loop.offsets V (fx- I 1) (fx+ A (fx+ (buffer.u8 V (fx- I 2)) (buffer.u8 V (fx- I 1)))))))
+(define buffer-loop.widths {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}
+  V I N A -> (if (fx>= I N) A
+                 (buffer-loop.widths V (fx+ I 1) N (fx+ A (fx+ (buffer.u8 V I) (buffer.u16-be V I))))))
 
 \\ Two reads of one view a round: both checks go before the loop.
 (define buffer-loop.pairs {buffer.view --> fixnum --> fixnum --> fixnum --> fixnum}

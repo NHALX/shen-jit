@@ -7,6 +7,9 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 static int failures;
 #define CHECK(cond)                                                              \
@@ -93,7 +96,7 @@ static void describe(Buf *b, V v, int depth)
         put(b, ">");
         break;
     case T_FOREIGN:
-        put(b, "<foreign %llu ", (unsigned long long)o[FOREIGN_ARITY]);
+        put(b, "<foreign %llu ", (unsigned long long)hdr_size(o[0]));
         describe(b, o[FOREIGN_DESC], depth + 1);
         put(b, ">");
         break;
@@ -286,25 +289,74 @@ static void test_constant_tail(void)
 {
     VM *vm = vm_create(1024, 64);
     V *s = slots(vm, 1);
-    bool ok;
-    CHECK(vm_consts_alloc(vm, 19, &ok) == 0 && ok);
+    CHECK(vm_consts_alloc(vm, 19) == 0);
     V code = make_code(vm, V_NIL, V_NIL, 0, 2, 0, 16, 0, V_NIL);
-    CHECK(vm_track_code(vm, code));
-    memset(vm->program->owned, PROGRAM, 16);
+    vm_track_code(vm->program, ptr(code), PROGRAM);
+    CHECK(vm->program->owned[15] == PROGRAM);
     V *root = ra_at(&vm->program->consts, 16);
     *root = make_pair(vm, fix(42), V_NIL);
     s[0] = make_code(vm, V_NIL, V_NIL, 0, 2, 17, 1, 0, V_NIL);
-    CHECK(vm_track_code(vm, s[0]));
+    vm_track_code(vm->program, ptr(s[0]), OWNED);
+    CHECK(vm->program->owned[17] == OWNED);
     code = make_code(vm, V_NIL, V_NIL, 0, 2, 18, 1, 0, V_NIL);
-    CHECK(vm_track_code(vm, code));
+    vm_track_code(vm->program, ptr(code), OWNED);
+    CHECK(vm->program->owned[18] == OWNED);
     CHECK(vm_collect(vm, 0));
     CHECK(vm->program->consts.count == 18);
-    CHECK(vm_consts_alloc(vm, 2, &ok) == 18 && ok);
+    CHECK(vm_consts_alloc(vm, 2) == 18);
     vm_consts_release(vm, 18, 2);
     s[0] = V_NIL;
     CHECK(vm_collect(vm, 0));
     CHECK(vm->program->consts.count == 17 && !vm->program->nfree_consts);
     CHECK(ra_at(&vm->program->consts, 16) == root && ptr(*root)[0] == fix(42));
+    /* Sealed calls append directly, including into a previously free tail. */
+    size_t slot;
+    CHECK(ra_push(&vm->program->consts, make_pair(vm, fix(7), V_NIL), &slot) && slot == 17);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->program->consts.count == 18 && ptr(*ra_at(&vm->program->consts, slot))[0] == fix(7));
+    vm_destroy(vm);
+}
+
+/* Native code can keep addresses across growth. A failed extension
+   must leave those addresses, the contents and the next index intact. */
+static void test_root_growth(void)
+{
+    VM *vm = vm_create(1024, 64);
+    RootArray *a = &vm->program->consts;
+    size_t slot;
+    CHECK(ra_push(a, fix(7), &slot) && slot == 0);
+    V *first = ra_at(a, slot);
+    size_t before = a->committed;
+    CHECK(ra_extend(a, before));
+    CHECK(a->committed > before && a->count == before + 1);
+    CHECK(ra_at(a, 0) == first && *first == fix(7));
+    CHECK(*ra_at(a, before - 1) == V_CLEARED && *ra_at(a, before) == V_CLEARED);
+    CHECK(!ra_extend(a, SIZE_MAX));
+    CHECK(!ra_extend(a, a->limit - a->count + 1));
+    CHECK(ra_push(a, fix(8), &slot) && slot == before + 1);
+    CHECK(*first == fix(7) && *ra_at(a, slot) == fix(8));
+    vm_destroy(vm);
+}
+
+/* Holes on either side of dead code form one run. Cleared slots still
+   being filled by the loader must survive a GC, including after reuse. */
+static void test_constant_holes(void)
+{
+    VM *vm = vm_create(1024, 64);
+    Program *p = vm->program;
+    CHECK(vm_consts_alloc(vm, 7) == 0);
+    V code = make_code(vm, V_NIL, V_NIL, 0, 2, 2, 1, 2, V_NIL);
+    vm_track_code(p, ptr(code), OWNED);
+    *ra_at(&p->consts, 3) = fix(42);
+    vm_consts_release(vm, 5, 1);
+    vm_consts_release(vm, 1, 1);
+    CHECK(vm_collect(vm, 0));
+    CHECK(p->consts.count == 7 && p->nfree_consts == 1);
+    CHECK(vm_consts_alloc(vm, 4) == 1);
+    CHECK(*ra_at(&p->consts, 3) == V_CLEARED);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm_consts_alloc(vm, 1) == 5);
+    CHECK(vm_consts_alloc(vm, 1) == 7);
     vm_destroy(vm);
 }
 
@@ -351,6 +403,21 @@ static void test_large_growth(void)
     CHECK(vm_collect(vm, 0));
     CHECK(vm->space_words == vm_semispace_for(3 * block + 2));
     CHECK(ptr(ptr(s[3])[block - 1])[0] == fix(42));
+
+    /* The first large vector reaches another during its scan. Only the
+       second keeps the pair alive, and the back edge must not queue twice. */
+    s[0] = make_vector(vm, block - 1, V_NIL);
+    ptr(s[0])[1] = s[3];
+    ptr(s[3])[1] = s[0];
+    s[3] = V_NIL;
+    for (int i = 0; i < 2; i++) {
+        V other = ptr(s[0])[1];
+        V pair = ptr(other)[block - 1];
+        CHECK(vm_collect(vm, 0));
+        CHECK(ptr(s[0])[1] == other && ptr(other)[1] == s[0]);
+        CHECK(ptr(other)[block - 1] != pair);
+        CHECK(ptr(ptr(other)[block - 1])[0] == fix(42));
+    }
     vm_destroy(vm);
 }
 
@@ -369,6 +436,29 @@ static void test_large_limit(void)
     CHECK(make_pair(vm, fix(1), V_NIL) != V_CLEARED);
     s[0] = V_NIL;
     CHECK(make_bytes(vm, NULL, (block - 1) * sizeof(V)) != V_CLEARED);
+    vm_destroy(vm);
+}
+
+/* A fragment whose copied and adopted parts fit separately but not
+   together must fail before transferring any block. */
+static void test_fragment_room(void)
+{
+    VM *vm = vm_create(LARGE_WORDS, 64);
+    vm->max_words = 2 * LARGE_WORDS;
+    CHECK(!vm_alloc_fragment(vm, 2 * LARGE_WORDS, LARGE_WORDS, 1));
+    CHECK(vm->nlarge == 0 && vm->hp == vm->area_from);
+
+    V *s = slots(vm, 1);
+    vm->stress = 1;
+    uint64_t *block = calloc(LARGE_WORDS, sizeof(V));
+    block[0] = HEADER(T_BYTES, (LARGE_WORDS - 1) * sizeof(V));
+    uint64_t *pair = vm_alloc_fragment(vm, LARGE_WORDS + 2, LARGE_WORDS, 1);
+    CHECK(pair && vm->stress == 1);
+    vm_adopt_large(vm, block, LARGE_WORDS);
+    pair[0] = pair[1] = tagged(block, TAG_OBJECT);
+    s[0] = tagged(pair, TAG_PAIR);
+    CHECK(vm_collect(vm, 0));
+    CHECK(vm->large_words == LARGE_WORDS && ptr(ptr(s[0])[0]) == block);
     vm_destroy(vm);
 }
 
@@ -395,6 +485,26 @@ static void test_large_room(void)
     vm_destroy(vm);
 }
 
+/* Check the fixture independently of the collector's walk. The vector
+   holds a direct example of each type, including a headerless pair. */
+static void check_world(V world)
+{
+    bool seen[T_LIMIT] = {false};
+    for (size_t i = 1; i <= hdr_size(ptr(world)[0]); i++) {
+        V v = ptr(world)[i];
+        if (is_ptr(v)) {
+            unsigned type = is_pair(v) ? 0 : obj_type(v);
+            CHECK(type < T_LIMIT);
+            if (type < T_LIMIT)
+                seen[type] = true;
+        }
+    }
+    for (size_t i = 0; i < T_LIMIT; i++)
+        CHECK(seen[i]);
+    CHECK(ptr(ptr(world)[5])[CODE_INLINE] == ptr(world)[1]);
+    CHECK(ptr(ptr(world)[8])[EXC_VALUE] == ptr(world)[1]);
+}
+
 /* One value of every family, with sharing and a cycle. */
 static V build_world(VM *vm, V *s)
 {
@@ -402,6 +512,7 @@ static V build_world(VM *vm, V *s)
     s[1] = make_pair(vm, fix(1), V_NIL);
     s[2] = make_float(vm, 3.25); /* first: argument order is unspecified, and s[1] must be read after
                                    the allocation that may move it (gcc on x86-64 read it before) */
+    ptr(s[0])[13] = s[2];
     s[1] = make_pair(vm, s[2], s[1]);
     ptr(s[0])[1] = s[1];
     s[2] = make_string(vm, "hello, world", 12);
@@ -410,16 +521,22 @@ static V build_world(VM *vm, V *s)
     ptr(s[0])[3] = s[3];
     s[4] = intern_cstr(vm, "world-symbol");
     ptr(s[0])[4] = s[4];
-    s[5] = make_code(vm, s[4], s[3], 2, 9, 0, 3, 1, V_NIL);
+    s[5] = make_code(vm, s[4], s[3], 2, 9, 0, 3, 1, s[1]);
     ptr(s[0])[5] = s[5];
     s[6] = make_closure(vm, s[5], 2, &s[1]); /* captures s[1] and s[2] */
     ptr(s[0])[6] = s[6];
-    ptr(s[0])[7] = make_foreign(vm, s[2], 1);
-    ptr(s[0])[12] = make_pointer(vm, 0x1234, s[4]);
+    /* Read the vector address only after each allocation that can move it. */
+    s[7] = make_foreign(vm, s[2], 1);
+    ptr(s[0])[7] = s[7];
+    s[7] = make_pointer(vm, 0x1234, s[4]);
+    ptr(s[0])[12] = s[7];
     s[7] = make_string(vm, "boom", 4);
-    ptr(s[0])[8] = make_exception(vm, s[7], V_CLEARED);
-    ptr(s[0])[9] = make_stream(vm, STREAM_STDOUT | STREAM_OUTPUT | STREAM_OPEN, stdout);
-    ptr(s[0])[10] = make_stream(vm, STREAM_FILE | STREAM_OPEN, (void *)0x1234);
+    s[7] = make_exception(vm, s[7], s[1]);
+    ptr(s[0])[8] = s[7];
+    s[7] = make_stream(vm, STREAM_STDOUT | STREAM_OUTPUT | STREAM_OPEN, stdout);
+    ptr(s[0])[9] = s[7];
+    s[7] = make_stream(vm, STREAM_FILE | STREAM_OPEN, (void *)0x1234);
+    ptr(s[0])[10] = s[7];
     ptr(s[0])[11] = s[0]; /* a cycle */
     return s[0];
 }
@@ -435,6 +552,7 @@ static void test_world_under_stress(void)
         vm_collect(vm, 0);
     char *after = render(s[0]);
     CHECK(strcmp(before, after) == 0);
+    check_world(s[0]);
     CHECK(ptr(s[0])[11] == s[0]); /* the cycle survives as one object */
     CHECK(ptr(ptr(s[0])[6])[CLO_CAPS] == ptr(s[0])[1]); /* sharing survives */
     free(before);
@@ -529,6 +647,24 @@ static void test_stack_growth(void)
     vm_destroy(vm);
 }
 
+/* Interning a fresh host name collects here. A second host initialisation
+   must preserve the home directory and replace the streams. */
+static void test_host_globals(void)
+{
+    VM *vm = vm_create(1024, 64);
+    vm->stress = 1;
+    CHECK(sj_set_host_global(vm, "*home-directory*", make_string(vm, "home/", 5)));
+    CHECK(sj_init_host(vm));
+    vm_collect(vm, 0);
+    CHECK(sj_init_host(vm));
+    CHECK(!sj_set_host_global(vm, "*home-directory*", V_CLEARED));
+    V home = global_value(vm, intern_cstr(vm, "*home-directory*"));
+    CHECK(is_type(home, T_STRING) && string_length(home) == 5 && !memcmp(string_bytes(home), "home/", 5));
+    CHECK(is_type(global_value(vm, intern_cstr(vm, "*stinput*")), T_STREAM));
+    CHECK(global_value(vm, intern_cstr(vm, "shen-jit.*isolate*")) == V_FALSE);
+    vm_destroy(vm);
+}
+
 static void test_symbols(void)
 {
     VM *vm = vm_create(1024, 64);
@@ -548,7 +684,7 @@ static void test_symbols(void)
     symbol_mark_called(intern_cstr(vm, "called"));
     vm_collect(vm, 0);
     CHECK(vm->program->published.count + vm->own.count == 3);
-    CHECK(vm->program->nfree_cells > 0);
+    CHECK(vm->program->space.free_symbol != 0);
     CHECK(intern_cstr(vm, "abc") == s[0]);
     CHECK(ptr(s[0])[SYM_HASH] == hash);
     CHECK(global_value(vm, intern_cstr(vm, "valued")) == fix(7));
@@ -560,8 +696,7 @@ static void test_symbols(void)
     vm_destroy(vm);
 }
 
-/* Cells above the last one kept leave the array, which every collection walks. A name kept above
-   dead ones holds them in it, for new symbols to reuse. */
+/* Symbols and cells lose the same dead suffix. Interior holes survive a dump and reload. */
 static void test_symbol_cells_trimmed(void)
 {
     VM *vm = vm_create(1 << 20, 1024);
@@ -577,7 +712,7 @@ static void test_symbol_cells_trimmed(void)
     CHECK(vm->program->cells.count == base + 2 * 5000);
     vm_collect(vm, 0);
     CHECK(vm->program->cells.count == base);
-    CHECK(vm->program->nfree_cells == 0);
+    CHECK(!vm->program->space.free_symbol);
     CHECK(intern_cstr(vm, "kept") == s[0]);
     for (int i = 0; i < 5000; i++) {
         snprintf(name, sizeof name, "dies-%d", i);
@@ -587,13 +722,38 @@ static void test_symbol_cells_trimmed(void)
     size_t cell = symbol_cell(high);
     CHECK(2 * cell >= base + 2 * 5000);
     *global_slot_new(vm, high) = fix(7);
+    *cell_arity(vm, cell) = fix(2);
+    intern_cstr(vm, "suffix");
     vm_collect(vm, 0);
     CHECK(vm->program->cells.count == 2 * (cell + 1));
-    CHECK(vm->program->nfree_cells == 5000);
-    CHECK(global_value(vm, intern_cstr(vm, "high")) == fix(7));
-    V reused = intern_cstr(vm, "reused");
-    CHECK(symbol_cell(reused) < cell);
-    CHECK(global_value(vm, reused) == V_CLEARED);
+    CHECK(cell_symbol(vm, cell) == high);
+    CHECK(cell_symbol(vm, 0) == V_NIL);
+    CHECK(cell_symbol(vm, cell - 1) == V_NIL);
+    *global_slot_new(vm, s[0]) = fix(1);
+    vm->top = vm->stack;
+    CHECK(image_dump(vm, "test-symbol.img"));
+    vm_destroy(vm);
+
+    static char stub;
+    vm = image_load("test-symbol.img", 1 << 20, 1024, &stub, &stub);
+    remove("test-symbol.img");
+    CHECK(vm != NULL);
+    if (!vm)
+        return;
+    for (int i = 0; i < 5000; i++) {
+        snprintf(name, sizeof name, "reuse-%d", i);
+        V sym = intern_cstr(vm, name);
+        size_t n = symbol_cell(sym);
+        CHECK(n > 1 && n < cell);
+        CHECK(cell_symbol(vm, n) == sym);
+        CHECK(*cell_function(vm, n) == V_CLEARED && *cell_arity(vm, n) == V_CLEARED);
+        CHECK(global_value(vm, sym) == V_CLEARED);
+    }
+    CHECK(!vm->program->space.free_symbol);
+    CHECK(symbol_cell(intern_cstr(vm, "next")) == cell + 1);
+    CHECK(cell_symbol(vm, cell) == intern_cstr(vm, "high"));
+    CHECK(global_value(vm, cell_symbol(vm, cell)) == fix(7));
+    CHECK(*cell_arity(vm, cell) == fix(2));
     vm_destroy(vm);
 }
 
@@ -606,7 +766,7 @@ static void test_symbol_cell_while_collecting(void)
     s[0] = make_string(vm, "stress-a", 8);
     s[1] = make_string(vm, "stress-b", 8);
     vm_collect(vm, 0);
-    CHECK(vm->program->nfree_cells == 0);
+    CHECK(!vm->program->space.free_symbol);
     vm->stress = 1;
     V a = intern_string(vm, s[0]);
     *global_slot_new(vm, a) = fix(1);
@@ -615,6 +775,53 @@ static void test_symbol_cell_while_collecting(void)
     CHECK(symbol_cell(a) != symbol_cell(b));
     CHECK(symbol_global(a) != symbol_global(b));
     CHECK(global_value(vm, a) == fix(1));
+    vm_destroy(vm);
+}
+
+static void test_symbol_publication(void)
+{
+    VM *vm = vm_create(1024, 64);
+    Program *p = vm->program;
+    CHECK(!find_global_slot(vm, "discarded") && symbol_find(vm, "discarded", 9) == V_NIL);
+    V discarded = intern_cstr(vm, "discarded");
+    CHECK(!find_global_slot(vm, "discarded"));
+    CHECK(global_slot(vm, discarded) == NULL);
+    V reserved = intern_cstr(vm, "reserved");
+    V *slot = global_slot_new(vm, reserved);
+    CHECK(slot && *slot == V_CLEARED);
+    CHECK(find_global_slot(vm, "reserved") == slot);
+    V kept = intern_cstr(vm, "kept");
+    *global_slot_new(vm, kept) = fix(42);
+    CHECK(program_publish(vm, kept));
+    V *after = p->space.objects_next;
+    CHECK(program_publish(vm, kept) && p->space.objects_next == after && p->published.count == 1);
+    vm_collect(vm, 0);
+    CHECK(symbol_find(vm, "discarded", 9) == V_NIL);
+    CHECK(symbol_find(vm, "reserved", 8) == reserved && global_slot(vm, reserved) == slot);
+    CHECK(*find_global_slot(vm, "kept") == fix(42));
+    V next = intern_cstr(vm, "next");
+    *global_slot_new(vm, next) = fix(17);
+    CHECK(global_slot(vm, next) != slot && *slot == V_CLEARED);
+
+    /* No room for the next name. The builder can still collect and retry. */
+    V *end = p->space.end;
+    p->space.end = after;
+    CHECK(!program_publish_all(vm) && !p->published.shared);
+    CHECK(!symbol_published(next) && !published_find(vm, "next", 4));
+    CHECK(!in_program(vm, ptr(ptr(next)[SYM_NAME])));
+    p->space.end = end;
+    vm_collect(vm, 0);
+    CHECK(program_publish_all(vm) && p->published.shared && !vm->own.current);
+    CHECK(published_find(vm, "next", 4) == next && in_program(vm, ptr(ptr(next)[SYM_NAME])));
+    CHECK(global_value(vm, next) == fix(17) && global_value(vm, kept) == fix(42));
+
+    /* A reader paused after loading the table can still finish after two resizes.
+       The first published symbol, kept, occupies its initial bucket. */
+    SymbolSlots *old = p->published.current;
+    CHECK(symbol_table_reserve(&p->published, old->cap));
+    CHECK(symbol_table_reserve(&p->published, p->published.current->cap));
+    CHECK(old->slots[hash_bytes("kept", 4) & (old->cap - 1)] == kept);
+    CHECK(published_find(vm, "kept", 4) == kept && published_find(vm, "missing", 7) == 0);
     vm_destroy(vm);
 }
 
@@ -668,11 +875,13 @@ static void test_runner_delta(void)
 
 static void test_image_round_trip(void)
 {
-    static char stub;
+    static char stub, compile, foreign;
     VM *vm = vm_create(1024, 64);
     vm->program->compile_stub = vm->program->foreign_stub = &stub;
     V *s = slots(vm, 8);
     build_world(vm, s);
+    ptr(ptr(s[0])[12])[POINTER_OWNER] = s[4];
+    ptr(ptr(s[0])[12])[POINTER_LENGTH] = 42;
     size_t k;
     CHECK(ra_push(&vm->program->consts, s[0], &k) && k == 0);
     *global_slot_new(vm, s[4]) = s[0];
@@ -680,27 +889,36 @@ static void test_image_round_trip(void)
     /* The free list links of unreferenced symbols must survive packing. */
     intern_cstr(vm, "discard-one");
     intern_cstr(vm, "discard-two");
+    symbol_mark_called(intern_cstr(vm, "after-holes"));
     char *before = render(s[0]);
     vm->top = vm->stack; /* nothing on the stack at a dump */
     CHECK(image_dump(vm, "test.img"));
+    /* Only the saved copy loses its process-local state. */
+    V pointer = ptr(*ra_at(&vm->program->consts, k))[12];
+    CHECK(ptr(pointer)[POINTER_ADDRESS] == 0x1234 && ptr(pointer)[POINTER_LENGTH] == 42);
+    CHECK(ptr(pointer)[POINTER_OWNER] == ptr(pointer)[POINTER_KIND]);
     vm_destroy(vm);
 
-    VM *loaded = image_load("test.img", 1024, 64, &stub, &stub);
+    VM *loaded = image_load("test.img", 1024, 64, &compile, &foreign);
     CHECK(loaded != NULL);
     if (!loaded)
         return;
     V world = *ra_at(&loaded->program->consts, 0);
+    check_world(world);
     char *after = render(world);
     CHECK(strcmp(before, after) == 0);
     V sym = intern_cstr(loaded, "world-symbol");
     CHECK(sym == ptr(world)[4]);
     CHECK(global_value(loaded, sym) == world);
     CHECK(*cell_arity(loaded, symbol_cell(sym)) == fix(2));
-    CHECK(ptr(ptr(world)[6])[PROC_ENTRY] == (uint64_t)(uintptr_t)&stub);
+    CHECK(ptr(ptr(world)[6])[PROC_ENTRY] == (uint64_t)(uintptr_t)&compile);
     CHECK(ptr(ptr(world)[5])[CODE_NATIVE] == 0);
-    CHECK(ptr(ptr(world)[7])[PROC_ENTRY] == (uint64_t)(uintptr_t)&stub);
+    CHECK(ptr(ptr(world)[7])[PROC_ENTRY] == (uint64_t)(uintptr_t)&foreign);
     CHECK(ptr(ptr(world)[7])[FOREIGN_ADDRESS] == 0);
+    CHECK(hdr_size(ptr(ptr(world)[7])[0]) == 1);
     CHECK(ptr(ptr(world)[12])[POINTER_ADDRESS] == 0); /* it loads dead */
+    CHECK(ptr(ptr(world)[12])[POINTER_LENGTH] == 0);
+    CHECK(ptr(ptr(world)[12])[POINTER_OWNER] == V_NIL);
     CHECK(ptr(ptr(world)[12])[POINTER_KIND] == sym);
     CHECK(ptr(ptr(world)[9])[STREAM_HANDLE] == (uint64_t)(uintptr_t)stdout);
     CHECK(ptr(ptr(world)[9])[STREAM_FLAGS] & STREAM_OPEN);
@@ -719,11 +937,11 @@ static void test_image_round_trip(void)
     vm_destroy(loaded);
 }
 
-/* A root array is stored as the ranges in use, one of which may cross its chunks, with short gaps. */
+/* A saved range can cross a page boundary and include short gaps. */
 static void test_image_ranges(void)
 {
     static char stub;
-    enum { CONSTS = RA_CHUNK + 4 };
+    enum { BOUNDARY = 65536 / sizeof(V), CONSTS = BOUNDARY + 4 };
     V cells[] = {V_CLEARED, V_CLEARED}, globals[] = {V_CLEARED, V_CLEARED, fix(42)};
     V *constants = malloc(CONSTS * sizeof *constants);
     CHECK(constants != NULL);
@@ -745,9 +963,9 @@ static void test_image_ranges(void)
     constants[9] = fix(FIX_MIN);
     for (size_t i = 12; i < 400; i++)
         constants[i] = fix(-(int64_t)i); /* crosses the writer's buffer */
-    constants[RA_CHUNK - 1] = fix(7);
-    constants[RA_CHUNK] = fix(-1);
-    constants[RA_CHUNK + 1] = V_NIL;
+    constants[BOUNDARY - 1] = fix(7);
+    constants[BOUNDARY] = fix(-1);
+    constants[BOUNDARY + 1] = V_NIL;
     ImageContents contents = {.parts = {[IMAGE_CELLS] = cells, [IMAGE_CONSTS] = constants, [IMAGE_GLOBALS] = globals},
                               .words = {[IMAGE_CELLS] = 2, [IMAGE_CONSTS] = CONSTS, [IMAGE_GLOBALS] = 3}};
     remove("test-ranges.img");
@@ -778,7 +996,7 @@ static void test_image_ranges(void)
         CHECK(image != NULL);
         if (!image)
             return;
-        CHECK(fseek(image, 0, SEEK_END) == 0 && ftell(image) < (long)(RA_CHUNK * sizeof(V) / 2));
+        CHECK(fseek(image, 0, SEEK_END) == 0 && ftell(image) < (long)(BOUNDARY * sizeof(V) / 2));
         CHECK(fseek(image, -16 - (long)sizeof bad[i], SEEK_END) == 0);
         CHECK(fwrite(bad[i], sizeof bad[i], 1, image) == 1);
         CHECK(fclose(image) == 0);
@@ -794,6 +1012,171 @@ static const char sample_stage0[] =
     "[defun mk [code mk 1 4 [] [[closure 3 0 2] [return 3]]\n"
     "  [[code lambda 1 4 [] [[capture 3 0] [prim 3 + 3 2] [return 3]] []]]]]\n"
     "[defun k [code k 0 3 [\"\\\"hi\" 1.5 sym true [] -7] [[const 2 0] [return 2]] []]]\n";
+
+/* These properties let the loader, JIT and closed builder read the same rows. */
+static void test_op_info(void)
+{
+    for (unsigned op = 0; op < OP_COUNT; op++) {
+        const OpInfo *info = &op_info[op];
+        const char *roles = info->roles;
+        CHECK(info->fixed < sizeof info->roles);
+        CHECK(roles[sizeof info->roles - 1] == 0);
+        if (info->fixed >= sizeof info->roles || roles[sizeof info->roles - 1])
+            continue;
+        CHECK(strlen(roles) == info->fixed);
+        CHECK(strspn(roles, "dsoakcipnfFuLlhbrwWvV") == strlen(roles));
+        CHECK(!strchr(roles, 'd') || strrchr(roles, 'd') == roles);
+        const char *target = strpbrk(roles, "lb");
+        CHECK(!!target == !!(info->flow & FLOW_JUMP));
+        if (target)
+            CHECK(target == roles + info->fixed - 1);
+        bool stops = op == OP_JUMP || op == OP_AGAIN || op == OP_RETURN ||
+                     op == OP_TAIL_CALL || op == OP_TAIL_CALL_SEALED || op == OP_TAIL_CALL_VALUE;
+        CHECK(!!(info->flow & FLOW_NEXT) == !stops);
+    }
+    /* A missing designator leaves a hole. Primitive roots must fit in args. */
+    for (unsigned i = 0; i < P_COUNT; i++) {
+        CHECK(primitive_table[i].name && *primitive_table[i].name);
+        CHECK(primitive_table[i].arity <= sizeof ((VM *)0)->args / sizeof(V));
+    }
+    /* Absolute references are renumbered when closing a program. */
+    CHECK(!strcmp(op_info[OP_INLINE].roles, "fu"));
+    CHECK(!strcmp(op_info[OP_CALL].roles, "dafn"));
+    CHECK(!strcmp(op_info[OP_CALL_SEALED].roles, "daFn"));
+    CHECK(!strcmp(op_info[OP_TAIL_CALL].roles, "afn"));
+    CHECK(!strcmp(op_info[OP_TAIL_CALL_SEALED].roles, "aFn"));
+    CHECK(!strcmp(op_info[OP_FLOAT_CALL1].roles, "rfr"));
+    CHECK(!strcmp(op_info[OP_FLOAT_CALL2].roles, "rfrr"));
+    CHECK(!strcmp(op_info[OP_FLOAT_CALL3].roles, "rfrrr"));
+}
+
+/* Refusing a graph or running out of permanent space after planning must leave
+   even the nested code's slots in the heap, including across an image. */
+static void test_promotion(void)
+{
+    static char stub;
+    VM *vm = vm_create(1024, 64);
+    vm->program->compile_stub = vm->program->foreign_stub = &stub;
+    const char text[] = "[code outer 0 3 [0 1] [[closure 2 0] [return 2]] "
+                        "[[code inner 0 2 [\"keep\"] [[return [const 0]]] []]]]";
+    Reader r = {vm, text, text + strlen(text), NULL, false};
+    V *s = slots(vm, 3);
+    s[0] = s[1] = s[2] = V_NIL;
+    size_t gap = vm_consts_alloc(vm, 2);
+    CHECK(gap != SIZE_MAX);
+    s[0] = sj_install(vm, reader_read(&r));
+    CHECK(is_proc(s[0]));
+    vm_consts_release(vm, gap, 2);
+    s[1] = V_NIL;
+    for (int i = 0; i < 2000; i++)
+        s[1] = make_pair(vm, fix(i), s[1]);
+    s[2] = make_vector(vm, 1, V_NIL);
+    Program *p = vm->program;
+    V code = ptr(s[0])[CLO_CODE];
+    size_t start = ptr(code)[CODE_CBASE];
+    V nested = *ra_at(&p->consts, start + 2);
+    size_t inner = ptr(ptr(nested)[CLO_CODE])[CODE_CBASE];
+    *ra_at(&p->consts, start) = s[1];
+    *ra_at(&p->consts, start + 1) = s[2];
+    const char *why = NULL;
+    V *before = p->space.objects_next;
+    CHECK(program_promote(vm, s[0], 0, &why) == V_CLEARED);
+    CHECK(!symbol_published(ptr(code)[CODE_NAME]) && p->space.objects_next == before);
+    /* A byte buffer is still invalid as a constant, even if also reached as bytecode. */
+    *ra_at(&p->consts, start + 1) = ptr(code)[CODE_BYTECODE];
+    CHECK(program_promote(vm, s[0], 0, &why) == V_CLEARED);
+    *ra_at(&p->consts, start + 1) = ptr(s[1])[1];
+    CHECK(program_publish(vm, ptr(code)[CODE_NAME]));
+    CHECK(program_publish(vm, ptr(ptr(nested)[CLO_CODE])[CODE_NAME]));
+    before = p->space.objects_next;
+    V *end = p->space.end;
+    p->space.end = before + 100;
+    CHECK(program_promote(vm, s[0], 0, &why) == V_CLEARED && !strcmp(why, "out of memory"));
+    p->space.end = end;
+    CHECK(p->space.objects_next == before && p->owned[inner] == OWNED);
+    CHECK(*ra_at(&p->consts, start) == s[1] && *ra_at(&p->consts, start + 2) == nested);
+    *global_slot_new(vm, ptr(code)[CODE_NAME]) = s[0];
+    vm->top = vm->stack;
+    CHECK(image_dump(vm, "test-promotion.img"));
+    vm_destroy(vm);
+
+    vm = image_load("test-promotion.img", 1024, 64, &stub, &stub);
+    remove("test-promotion.img");
+    CHECK(vm != NULL);
+    if (!vm)
+        return;
+    CHECK(vm_consts_alloc(vm, 2) == gap);
+    CHECK(vm_collect(vm, 0));
+    p = vm->program;
+    CHECK(p->owned[inner] == OWNED);
+    CHECK(!memcmp(string_bytes(*ra_at(&p->consts, inner)), "keep", 4));
+    V f = global_value(vm, intern_cstr(vm, "outer"));
+    CHECK(program_promote(vm, f, 0, &why) != V_CLEARED);
+    CHECK(p->owned[inner] == PROGRAM && p->owned[start] == PROGRAM);
+    V list = *ra_at(&p->consts, start);
+    CHECK(in_program(vm, ptr(list)) && ptr(list)[1] == *ra_at(&p->consts, start + 1));
+    vm_destroy(vm);
+}
+
+/* Growth changes the probe positions, but the promotion queue is the
+   map's insertion order, including for keys that differ only in tag. */
+static void test_address_map(void)
+{
+    AddrMap map = ADDR_MAP_INIT(map);
+    for (size_t i = 1; i <= 512; i++) {
+        CHECK(!addr_map_get(&map, i));
+        CHECK(addr_map_put(&map, i, fix(i)));
+    }
+    CHECK(map.n == 512);
+    for (size_t i = 1; i <= map.n; i++) {
+        CHECK(map.entries[i - 1].key == i);
+        CHECK(addr_map_get(&map, i) == fix(i));
+    }
+    addr_map_free(&map);
+}
+
+static void test_sealed_slots(void)
+{
+    static char stub;
+    VM *vm = vm_create(256, 64);
+    vm->program->compile_stub = vm->program->foreign_stub = &stub;
+    vm->stress = true;
+    LoadStats stats = {0};
+    const char *error = NULL;
+    const char target[] = "[defun g [code g 0 2 [] [[return 1]] []]]";
+    const char caller[] = "[defun f [code f 0 5 [] [[call-sealed 2 3 g 0] [return 2]] []]]";
+    CHECK(load_stage0(vm, target, sizeof target - 1, &stats, &error));
+    V g = intern_cstr(vm, "g");
+    V first = *cell_function(vm, symbol_cell(g));
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(symbol_sealed_slot(g) == 0 && vm->program->consts.count == 1);
+
+    /* Replacing the definition leaves the first callers bound. */
+    CHECK(load_stage0(vm, target, sizeof target - 1, &stats, &error));
+    V second = *cell_function(vm, symbol_cell(g));
+    CHECK(second != first && symbol_sealed_slot(g) == SIZE_MAX);
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(symbol_sealed_slot(g) == 1 && *ra_at(&vm->program->consts, 0) == first);
+    CHECK(*ra_at(&vm->program->consts, 1) == second);
+
+    /* The slot survives an image round trip, the cache does not. */
+    CHECK(image_dump(vm, "test-sealed.img"));
+    vm_destroy(vm);
+    vm = image_load("test-sealed.img", 1024, 64, &stub, &stub);
+    remove("test-sealed.img");
+    CHECK(vm != NULL);
+    if (!vm)
+        return;
+    g = intern_cstr(vm, "g");
+    CHECK(symbol_sealed_slot(g) == SIZE_MAX);
+    CHECK(*ra_at(&vm->program->consts, 1) == *cell_function(vm, symbol_cell(g)));
+    CHECK(load_stage0(vm, caller, sizeof caller - 1, &stats, &error));
+    CHECK(symbol_sealed_slot(g) == 2);
+    symbol_unseal(g);
+    CHECK(symbol_sealed_slot(g) == SIZE_MAX);
+    vm_destroy(vm);
+}
 
 static void test_loader(void)
 {
@@ -822,10 +1205,58 @@ static void test_loader(void)
     CHECK(*ra_at(&vm->program->consts, ptr(k)[CODE_CBASE] + 4) == V_NIL);
     CHECK(*ra_at(&vm->program->consts, ptr(k)[CODE_CBASE] + 5) == fix(-7));
 
+    /* A capture on either side of an empty use keeps the code. Only
+       the third slot gets a prebuilt closure. The last is unused. */
+    const char mixed[] =
+        "[defun mixed [code mixed 1 4 [] [[closure 3 0] [closure 3 0 2]"
+        " [closure 3 1 2] [closure 3 1] [closure 3 2] [closure 3 2] [return 3]]"
+        " [[code a 0 2 [] [[return 1]] []] [code b 0 2 [] [[return 1]] []]"
+        " [code c 0 2 [] [[return 1]] []] [code d 0 2 [] [[return 1]] []]]]]";
+    CHECK(load_stage0(vm, mixed, sizeof mixed - 1, &stats, &error));
+    V proc = *cell_function(vm, symbol_cell(intern_cstr(vm, "mixed")));
+    size_t start = ptr(ptr(proc)[CLO_CODE])[CODE_CBASE];
+    for (size_t i = 0; i < 4; i++) {
+        V item = *ra_at(&vm->program->consts, start + i);
+        CHECK(i == 2 ? is_proc(item) : is_type(item, T_CODE));
+    }
+
+    /* Both tagged float accesses keep their symbolic operand order. */
+    const char floats[] =
+        "[defun floats [code floats 2 4 [0] [[float-load 63 2 3]"
+        " [float-store 2 [const 0] 63] [return 2]] []]]";
+    CHECK(load_stage0(vm, floats, sizeof floats - 1, &stats, &error));
+    V fn = *cell_function(vm, symbol_cell(intern_cstr(vm, "floats")));
+    V packed = ptr(ptr(fn)[CLO_CODE])[CODE_BYTECODE];
+    const uint32_t expected[] = {OP_FLOAT_LOAD, 63, 2, 3, OP_FLOAT_STORE, 2, OPERAND_CONST, 63, OP_RETURN, 2};
+    uint32_t words[32];
+    CHECK(string_length(packed) <= 32 &&
+          bytecode_unpack((const uint8_t *)string_bytes(packed), string_length(packed), words) == 10 &&
+          !memcmp(words, expected, sizeof expected));
+
+    /* Two forward calls in the same load share one new binding. */
+    const char forward[] =
+        "[defun caller [code caller 0 5 [] [[call-sealed 2 3 later 0]"
+        " [call-sealed 2 3 later 0] [return 2]] []]]"
+        "[defun later [code later 0 2 [] [[return 1]] []]]";
+    size_t before = vm->program->consts.count;
+    CHECK(load_stage0(vm, forward, sizeof forward - 1, &stats, &error));
+    CHECK(vm->program->consts.count == before + 1);
+    CHECK(*ra_at(&vm->program->consts, before) == *cell_function(vm, symbol_cell(intern_cstr(vm, "later"))));
+
     static const char *const bad[] = {
         "[defun f [code f 0 3 [] [[frobnicate 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-load 64 2 2] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-store 2 2 64] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-store 2 [const 0] 0] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-load 0 2 3] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-store 2 2 0 2] [return 2]] []]]",
         "[defun f [code f 0 3 [] [[move 3 2]] []]]",
-        "[defun f [code f 0 4 [] [[prim 2 + 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 + 2] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 raise-cond 2] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 shen-jit.field 2] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 move 2 3] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[prim 2 0] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[+ 2 2 3] [return 2]] []]]",
         "[defun f [code f 0 4 [] [[call 2 2 g 1]] []]]",
         "[defun f [code f 0 4 [] [[call-sealed 2 0 undefined-g 0]] []]]",
         "[defun f [code f 0 4 [] [[const 2 0]] []]]",
@@ -834,6 +1265,14 @@ static void test_loader(void)
         "[defun f [code f 0 4 [] [[label 0] [label 0] [return 2]] []]]",
         "[defun f [code f 0 4 [] [[move 2 2]] []]]",
         "[defun f [code f 0 4 [] [[push-handler 9] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[word-unless< 0 1 9] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[jump-unless-entry 2 1 9] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[label 0] [again 0]] []]]",
+        "[defun f [code f 0 4 [] [[again 0] [loop 0] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[label 0] [again 0]] []]]",
+        "[defun f [code f 0 4 [] [[loop 1] [label 1] [return 2]] []]]",
+        "[defun f [code f 0 4 [] [[again 9999999]] []]]",
+        "[defun f [code f 0 4 [] [[label 0] [jump-if-false 2 0]] []]]",
         "[defun f [code f 0 4 [] [[return [const 0]]] []]]",
         "[defun f [code f 0 4 [a] [[return [const 1]]] []]]",
     };
@@ -864,13 +1303,33 @@ static void test_file_sweep(void)
     vm_destroy(vm);
 }
 
-/* A failed stdio read must not look like EOF. A write-only file gives a
-   read error on every platform, including those that cannot open directories. */
+static FILE *read_error_file(const char *path)
+{
+#ifdef _WIN32
+    /* Wine's msvcrt can reject a read on a write-only stream without
+       setting ferror. Make the stream readable and fail at the descriptor. */
+    FILE *f = fopen(path, "w+b");
+    if (!f) return NULL;
+    FILE *out = fopen(path, "ab");
+    bool ok = out && _dup2(_fileno(out), _fileno(f)) == 0;
+    if (out) fclose(out);
+    if (!ok) {
+        fclose(f);
+        remove(path);
+        return NULL;
+    }
+    return f;
+#else
+    return fopen(path, "wb");
+#endif
+}
+
+/* A failed stdio read must not look like EOF. */
 static void test_file_read_error(void)
 {
     VM *vm = vm_create(1024, 1024);
     const char *path = "runtime-read-error.tmp";
-    FILE *f = fopen(path, "wb");
+    FILE *f = read_error_file(path);
     CHECK(f);
     if (!f) {
         vm_destroy(vm);
@@ -885,6 +1344,8 @@ static void test_file_read_error(void)
     } else {
         CHECK(false);
     }
+    /* Wine can report the previous read error again on close. */
+    clearerr(f);
     CHECK(sj_primitive(vm, P_CLOSE) == V_NIL);
     CHECK(remove(path) == 0);
     vm_destroy(vm);
@@ -894,7 +1355,11 @@ int main(void)
 {
     test_file_read_error();
     test_file_sweep();
+    test_op_info();
+    test_address_map();
+    test_sealed_slots();
     test_loader();
+    test_promotion();
     test_list_tails();
 #ifdef _WIN32
     test_heap_prefix();
@@ -904,17 +1369,22 @@ int main(void)
     test_isolate_reservation();
 #endif
     test_constant_tail();
+    test_root_growth();
+    test_constant_holes();
     test_long_list();
     test_large_growth();
     test_large_limit();
+    test_fragment_room();
     test_large_room();
     test_world_under_stress();
     test_stale_under_stress();
     test_clear_above_top();
     test_stack_growth();
+    test_host_globals();
     test_symbols();
     test_symbol_cells_trimmed();
     test_symbol_cell_while_collecting();
+    test_symbol_publication();
     test_runner_delta();
     test_image_round_trip();
     test_image_ranges();

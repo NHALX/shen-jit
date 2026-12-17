@@ -16,6 +16,7 @@ bool profile_start(void)
     return false;
 }
 bool profile_running(void) { return false; }
+void profile_report(void) {}
 void profile_code(const void *start, size_t size, const char *name, size_t len) {}
 #else
 #define _GNU_SOURCE /* REG_RIP and dladdr on Linux */
@@ -141,7 +142,7 @@ static Entry name_of(uintptr_t pc)
     return (Entry){"(unnamed code)", true, 0};
 }
 
-static void report(void)
+void profile_report(void)
 {
     struct itimerval off = {{0, 0}, {0, 0}};
     setitimer(ITIMER_PROF, &off, NULL);
@@ -212,7 +213,6 @@ bool profile_start(void)
         samples = NULL;
         return false;
     }
-    at_program_exit(report);
     return true;
 }
 #endif

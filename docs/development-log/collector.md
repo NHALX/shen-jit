@@ -645,6 +645,72 @@ Each chunk holds 4,096 eight-byte words. These savings cover the two arrays at l
 The owning collector also visits fewer constant slots, for example 5,140 instead of 26,389
 in depends. The closed executable test compares root counts with the full retention report.
 
+## Sharing the image walk and page operations (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the version just after simplifying closed program reachability. The writer and loader
+must agree on which words are values. Treating pairs as ordinary ranges of two values in one walk
+cost 14% on load and 22% on save for an 11 MB image with a vector of 400,000 shared list tails.
+Even with an explicit pair case, choosing the direction inside the loop cost 6% and 9%.
+Inlining into all four call sites grew the code and slowed loading.
+
+Keep a single source loop with a pair case and force it inline into two small functions, one for each
+direction. With the original VM layout, clang produced identical machine instructions for the whole
+image file. Saving clears raw fields on copies. Loading alone restores process state and code ownership.
+The heap, VM and program now share page reservation, commitment and whole mapping release.
+Growth and partial release still follow each region's rules. Removing the unused scan pointer
+also saved one word per VM and moved the offsets of later fields in generated code.
+
+Over 24 rotating rounds, median paired CPU time on the large image changed by +0.1% loading,
+−0.5% saving and −3.0% trimming. On the default image the changes were +2.7%, +1.3% and +1.7%,
+all within noise. Over 120 rounds startup took 3.55 ms before and 3.54 ms after.
+Both images saved identically with a common build identifier. The changes save 36 core lines.
+
+## Reading closed programs (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the build after sharing JIT predicate emission. Closed builds of depends,
+shen-git, source-deps and the guide generator spent 34.74 ms in marking in total before
+and 26.91 ms after (15 interleaved rounds, paired median −22%). Full builds moved less.
+In 18 uninstrumented pairs the total was 627 and 624 ms, within noise.
+
+A single switch for result facts and dependencies scattered checks for the final pass.
+Keeping them separate was just as fast. Looking up the primitive's own name only for
+diagnostics, skipping calls while settling facts and merging captures directly all helped.
+The largest saving in temporary storage came from counting handler pushes and inline marks
+while counting labels. Previously each bytecode word got space for both stacks.
+Direct allocation requests from closed.c fell from 114,584 to 55,878 and the sum of the
+requested sizes from 52.2 to 22.9 MB over the four builds. This counts repeated requests,
+including reallocations.
+
+A trial that routed isolate targets through ordinary name handling missed the dependency
+on worker startup. Comparing the full retention reports for source-deps caught it.
+Kept that dependency explicit. With the same builder image and build identifier,
+26 closed images and their retention reports matched byte for byte, as did 22 refusal
+diagnostics. The JIT object code was unchanged.
+
+## Preparing closed programs once (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the preceding build on depends, shen-git, source-deps and the guide generator.
+Each took five rounds to find all dependencies. Only 134 of the 3,165 bodies read across
+the four builds had a backward edge. With forward jumps, a label has all its incoming
+facts when it is read. Following dependencies on that pass saved 24% of marking time
+by itself. Sharing scratch tables and the decode buffer saved 11% on their own. Keeping
+decoded bodies and their sizes instead saved 13% on its own (six rotating rounds).
+
+Keep one decoded body per visited code object through call relocation, with shared
+scratch tables for reading it. This also covers nested code that needs relocation but
+whose closure is never made. The number of decodes fell from 18,577 to 3,177 and analysis
+passes from 35,414 to 16,612. Marking took 25.26 → 12.31 ms across the four builds
+(15 pairs), copying 3.42 → 2.89 ms. Allocation requests in closed.c including inline
+array growth fell from 55,948 to 6,999 and their cumulative sizes from 26.67 to 10.89 MB.
+The builder retains more decoded words at once. Median peak RSS moved by at most 1 MiB
+in either direction. Full builds took 613 → 603 ms (20 uninstrumented pairs, median
+paired change −2.5%). Running depends over the kernel was unchanged over 24 pairs.
+
+The loader accepts ordinary jumps back as well as `again`. Skipping convergence on one
+such conditional jump missed a computed global name on the second trip. The regression
+case requires the builder to refuse it. With the same builder image and build identifier,
+26 images and retention reports and 23 refusal diagnostics matched byte for byte.
+
 ## Embedded image compression trial (2026-12-13, macOS arm64)
 
 The best candidate for keeping startup time was to pack just the symbol and root tables.
@@ -1468,3 +1534,799 @@ Repeated fault injection with each copying space active, including
 partial failures of each of the two releases. All fourteen cases
 reported failure and preserved the list through further allocation,
 collection and trimming.
+
+## Planning permanent definitions (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the two walks for validation and copying after the loop plan changes.
+The first walk now keeps offsets and a list of the objects it finds. Publishing
+symbols can allocate their names, so it precedes reserving one block for the
+definition. Copying and translating references in that block cannot fail. This
+removes the slot undo log and the list of code objects to disown on failure.
+The same walk handles the FFI's private description. The runtime lost 73 lines
+excluding blanks and comments.
+
+- Stage 1 installed 1,722 procedures in the same 118,642 permanent words.
+  The promotion routines requested 870 KB of temporary storage in 899 calls,
+  down from 2,394 KB in 4,069 calls. Peak temporary space fell from 216 to
+  208 KiB. On a sealed HTTP response load it rose from about 7 to 13 KiB,
+  though total requests fell from 1,799 to 700 KB. The Shen heap used the
+  same space in both builds on that load, typed tests and redefinitions.
+- The first attempt slowed installing 6,000 new additions by 15%. Recording
+  the unpublished name took a common leaf to nine entries, growing the small
+  address map on every installation. Letting its 16 slots hold 12 entries
+  before growing removed that regression. Larger tables still grow at half full.
+- Tried keeping just the map and traversing list tails in a loop, with recursion
+  for heads. That saved another 27 lines and 151 KB of stage 1 requests. Scanning
+  the hash table slowed reinstalling an identical identity function by 15.5%.
+  Keep the ordered list for sequential writes and bounded C stack use.
+- Copying a pair with memcpy before replacing both fields did redundant work.
+  Writing the two relocated fields directly cost three lines. Over 30 interleaved
+  rounds against the original runtime, installing an identical leaf was within
+  1%, nested code took 9% less time and a 2,048-element list constant 12% less.
+  Over 32 pairs, reloading additions with an unrelated definition tracked went
+  from 2.4% slower to within 1% of the original runtime.
+- In disposable builds, matched the promoted graphs and packed instructions
+  passed to the JIT during stage 1, typed tests, HTTP loading and redefinitions.
+  Failed each of 23 allocation or publication steps in turn with a shared cyclic
+  graph and nested code. Each time, the previous binding and heap slots survived,
+  including collection, image reload and a retry. Added a smaller reservation
+  failure and image regression test to the runtime suite.
+
+## Rejected direct closure construction and temporary code templates (2026-12-16)
+
+Apple M3 Max, macOS arm64, against the ordered promotion plan. Tried each
+change separately over 30 interleaved rounds. Both left permanent space and
+the stage 1 image unchanged.
+
+- When the loader returns exactly the previous code, the closure alone
+  needs permanent space. Allocating it there saved 24 heap bytes and 24.5%
+  of the time to reinstall an identity function in a C loop. A Shen script
+  installing the same bytecode 30,000 times took 6.2% less time. None of
+  29,708 installs in the redefinition benchmark qualified. Of those, 20,700
+  shared bytecode but needed a new inline body. Reloading numeric source
+  qualified 396 times in 2,202 installs and took the same time. Keep the
+  common path and save the 12 extra lines.
+- Tried keeping the outer closure and code header on the C stack and
+  packing bytes after an aligned header in the loader's buffer. Nested
+  code and expressions still used the heap. Promotion copied the templates
+  before a collection or buffer reuse could invalidate them. This saved
+  514,200 of 8,508,320 heap bytes while loading stage 0. Installing fresh
+  inline bodies in the C loop took 10% less time. The full stage 1 build
+  was 0.6% faster with an interval spanning zero. Loading HTTP used 0.3%
+  less heap and one more 4 KiB buffer allocation. Numeric source reloads
+  showed no gain. The lifetime constraints and 28 extra lines cost too much.
+- The installed graphs and packed JIT inputs matched with a large semispace.
+  On the default heap, collection timing changed some function cell and
+  sealed slot numbers. Decoding found no other instruction differences.
+  Both trials passed 35 injected failures each, including collection,
+  image reload and retry, and the runtime and JIT tests with the changed
+  files under address and undefined behaviour sanitizers.
+
+## Constant slot ownership (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after sharing isolate waits, the change saves
+five core lines. It removes a second account of which slots are free.
+A cleared slot can still be a root while the loader fills a range. Giving
+free slots their own tag lets the collector rebuild the lookup index in
+slot order, without sorting or merging. Image restoration uses the same
+walk once heap and program code have claimed their slots. If the index
+cannot grow, the next collection can recover the missing runs.
+
+- In 30,000 evaluations, 30,001 of 30,002 requests took at most four
+  slots. Stage 1 promoted 10,664 of 11,266 slots. Loading HTTP took
+  three collections, with at most 243 free runs and about 4 microseconds
+  spent sorting in total. Separate allocations per code object looked
+  expensive for the small requests and would complicate promotion.
+- Keeping the index sorted on release took 12 ms against 0.04 ms for
+  8,000 single slots released in descending order. Searching tags alone
+  took 126 ms against 4.5 ms for 2,000 two-slot requests among those
+  holes. Remembering the largest available run fixed repeated misses,
+  but retiring tracking wrappers still took 3.8% longer over 32 rounds.
+  With the index the difference was +0.2%.
+- Rebuilding costs more when holes persist. With every other slot free
+  among 16,000, 100 collections took 7.2 ms against 2.2 ms (five-run
+  medians). On the startup image 1,000 collections took 0.8% longer in
+  24 pairs and the same time in 32 more. The cost on the artificial
+  layout did not warrant a second path for unchanged runs.
+- Over 24 pairs, stage 1, evaluations, HTTP, typed tests, Datalog and
+  tracking were all within 0.4%. Replacements took 0.9% less time.
+  The standard library install was 4% slower in eight independent rounds
+  and even in 48 more. Across 20 pairs the lowering batches took 0.7%
+  longer and execution 0.05% longer, both intervals spanning zero.
+  Packed inputs and normalized native emission traces matched, including
+  with primitives sent through C.
+
+## Using the address map as the promotion list (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after sharing opcode and primitive lookup.
+The promotion plan kept the same keys twice, once in a hash table and
+once in a growing list to walk in discovery order. Now the map appends
+entries in that order and indexes them by position. A single allocation
+grows both the index and the entries. Validation still precedes publication
+and reserving the permanent block still precedes changing constant slots.
+
+- Tried keeping the list and pairing keys with values in the hash table.
+  This saved one allocation on growth but still required a separate list.
+  The ordered map makes that list unnecessary. Its inline storage costs
+  64 more bytes per map on arm64, and the promotion plan loses a separate
+  128-byte buffer and its bookkeeping.
+- Isolates also use the map, for copying messages. Setting up the small
+  index on first insertion slowed sending four-element lists by 3–9% in
+  several trials. Linear search for the first 12 or 16 entries slowed
+  installing a fresh inline body by 6–8%. Initializing each map in place
+  with its index ready avoided both costs in the comparison runs.
+- The loader now walks the nested code list with a rooted cursor. While
+  checking labels it records which nested slots need captures, saving
+  two instruction walks and avoiding a throwaway closure for mixed uses.
+  It records a new sealed slot once and reserves room for that record
+  before publishing the slot. Previously failure to grow the pending
+  list could leave an unrecorded slot in the cache.
+- Building stage 1, the loader and program builder together requested
+  1,669,192 bytes in 634 calls, down from 1,919,408 in 1,197 calls,
+  counting the requested sizes of reallocations. On HTTP the program
+  builder went from 1,179 requests to 428. Installing pre-parsed forms
+  over 32 pairs took 5.7% less time on the kernel and 0.8% less on typed
+  code. Both used exactly the same guest heap as before.
+- The installed graphs, bytecode and normalized native emission matched.
+  Exercised 19 failures in loading and promotion with retry and image
+  reload, and three failures in constant slot storage. Runtime and JIT
+  tests passed with the changed runtime units under address and undefined
+  behavior sanitizers. The core lost 54 lines.
+- Stage 1 took 2.9% less time over 24 pairs. In 18 pairs, installing
+  a definition with 1,024 nested siblings took 83% less time, a
+  deliberately wide case to check the list traversal. Sending small
+  lists through a channel was within noise and sending a message with
+  shared tails took 7.8% less time over 32 pairs. Lowering, execution
+  and building a closed numeric program were within noise. Isolated JIT
+  compilation of 3,089 typed bodies took 0.4–0.6% longer in two runs.
+  With the compiler linked first and last the differences were +0.3%
+  and zero. The typed application showed no measurable slowdown.
+
+## One number for a symbol and its function cell (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the separate cell allocator after the closed builder began
+decoding each body once. Every symbol already had a cell, even when unbound.
+Giving both the same number removes a second allocator and free list, the search
+for a name from its cell and the closed builder's table for that search.
+Closed images assign cells in symbol placement order. Four application images
+changed by −336 to +212 bytes as packed call operands changed width. The
+installed instructions agreed after resolving cell numbers to names.
+
+- Kept stable chunks for function and arity. Embedding both in the symbol
+  took 17.7% off 15 million dynamic function lookups over nine rounds, but
+  widened symbol records from four words to six without a consistent benefit
+  on applications. A separate contiguous range needed more reservation and
+  commitment code and gave no clear advantage.
+- A burst of 150,000 temporary names above one live name left a 3,000,208-byte
+  image. Trimming both ranges brought it down to 208 bytes. Walking the
+  whole free list to prune it raised the first collection from 3.75 to
+  5.02 ms. Rebuilding it would visit even long-lived published symbols.
+  Instead, discard the list at once when no holes remain and prune only
+  when the range shrinks around holes. The default image lost 7,880 bytes.
+- Over 12 pairs the first collection took 3.52 vs 3.36 ms, old then new.
+  With the last name also kept, the image stayed the same size but the
+  next 100 collections took 4.65 vs 0.09 ms in total. They used to filter
+  the free cell list every time. Allocation requests in the heap, object
+  and program code through the burst and first collection fell from 14.96
+  to 10.77 MB.
+- The benchmark suite's geometric mean was 1.00 and independent workloads
+  ranged from 0.98 to 1.00. An initial 2.7% cost on 30,000 redefinitions
+  disappeared with the run order reversed and with the JIT linked first.
+  Isolated JIT compilation was within 0.6% over 20 pairs, with unchanged
+  median allocation requests and native code size.
+
+## Stable root addresses without directories (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the 4,096-slot chunks after symbols and function cells
+began sharing a number. Generated code keeps slot addresses. The old
+directories could move, so a program kept every previous directory
+until its last isolate exited. Reserving both arrays once lets ordinary
+growth and image restoration share one operation. The dynamic function
+lookup embeds the base and still reads the current value on every use.
+
+- Compared contiguous cells alone, both arrays contiguous, fixed chunk
+  directories and the existing directories with shared bulk growth.
+  With only cells contiguous the runtime had to handle two representations.
+  Fixed directories kept the extra lookup and needed space for the
+  largest supported arrays of chunk pointers. Bulk growth with the old
+  directories sped up allocation but kept directory retirement and
+  ranges split across chunks in the image reader.
+- In nine rotating rounds, extending by eight slots 131,072 times took
+  2.59 ms originally, 2.69 with only cells contiguous, 1.15 with both
+  contiguous, 1.34 with fixed directories and 1.43 with shared chunk
+  growth. Committing 1 MiB at a time cut 1.15 to 1.06 ms. Kept 64 KiB
+  increments to limit unused committed memory, particularly on Windows.
+- Reserve the heap first. The additional root reservations are 1 GiB
+  for cells and 32 GiB for constants per program, shared across isolates.
+  A reservation failure halves that request. The resulting capacity
+  bounds later growth. The smallest range covering every cell (512 MiB
+  plus one page increment) repeatedly changed code placement for the
+  worse. In 40 pairs median native size for 3,089 typed bodies rose from
+  9.19 to 9.85 MB and compilation from 38.21 to 38.96 ms. With 1 GiB,
+  a further 25 pairs gave 9.19 and 9.15 MB, 36.50 and 36.43 ms.
+- On default image reload, allocation requests in the heap, program
+  and image sources fell from 14 to 6. The 196,768 fewer requested
+  bytes include storage now supplied by 196,608 bytes of newly committed
+  pages. With 2,097,153 constant slots the same counts fell from 525
+  to 11. A Windows 10 x86-64 VirtualAlloc probe reserved both full
+  ranges together and committed three successive 64 KiB increments in
+  each, preserving earlier values.
+- With the final layout, 16 pairs gave 2.59 → 1.20 ms for small
+  appends and 2.65 → 0.72 ms for a million slots at once. Default
+  image load and teardown took 0.582 → 0.610 ms. Saving a sparse
+  two-million-slot image took 10.96 → 10.12 ms and loading it took
+  3.93 → 4.08 ms. Both suite runs gave a geometric mean of 1.01.
+  Independent startup was 1.03 at about 4 ms, other rows 0.99–1.01.
+  Alternating two function targets for four million calls took 7%
+  less time, also with the JIT linked first.
+- Across 4,659 bodies only the 26 dynamic lookup sequences changed,
+  each four SLJIT operations shorter. Compilation times were within
+  0.3% over 24 pairs. Machine code size still varies with placement.
+  Median typed size grew 5.4% in 20 allocation-instrumented pairs,
+  but fell 0.35% in 60 separate pairs (mean up 0.8%). In 24 runs each
+  of the typed tests, HTTP and Datalog the median changed by under
+  0.3%. Peak occupied heap matched to the KiB on eight workloads.
+
+## Reserving room before publishing symbols (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after fixed-width tagged float accesses. Private
+and shared interning now use one constructor. Reserving before copying a
+name means the program allocator no longer needs to undo the last copy.
+The collector, image reader and first spawn use the same sizing rule.
+A failed weak table rebuild used to skip forwarding names. Keeping the
+table requires forwarding every private name and cancelling the global
+numbers just returned for reuse.
+
+- Tried sending every new shared symbol through the code that promotes
+  a private one. That saved another five lines but slowed concurrent
+  interning by 5.6%, 10.6% and 6.1% with two, four and six writers in
+  36 pairs. Kept direct construction with the final name and a second
+  lookup under the writer lock. With that version the two and six
+  writer comparisons were inconclusive in 24 pairs each.
+- With 120,000 names in 20 alternating rounds, private creation took
+  11.91 → 11.07 ms, five collections 19.13 → 16.86 ms and first isolate
+  setup 7.70 → 5.92 ms. Reserving once at startup cut calloc and realloc
+  requests in the object, program, heap and isolate code from 14 to 6
+  and requested bytes from 6,292,592 to 4,203,632. This exercises a
+  large private table. Ordinary startup took about 4 ms either way.
+- Across 4,724 definitions the bytecode and normalised SLJIT traces
+  matched, including a second run forcing primitives through C.
+  Compilation took 56.21 → 56.02 ms in 18 pairs with the same 57,832
+  allocation requests for 127,681,880 bytes. The suite geometric mean
+  was 1.00 over 66 timed rows. In 16 pairs the application and compiler
+  workloads moved by at most 1% in either direction. Peak occupied
+  heap matched to within 1 KiB on nine workloads.
+
+## Sealed-call slots on symbols (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the cell-indexed cache after the symbol publication changes.
+Each symbol has a fixed size and the image writer already omits its header.
+Using the header's size field for the cached slot removes the array that
+grew to reach the highest cell used for a sealed call. A pending entry
+now identifies the slot directly. The slot itself holds the name until
+binding. Redefinition keeps pending slots, while a failed load drops
+its pending cache entries so a retry cannot bind an earlier caller.
+
+- Tried a fifth word on every symbol. It took symbol storage from 116 to
+  145 KiB after 20,000 evaluations calling append and reverse, and
+  changed symbol offsets in images. The header kept the original 116 KiB
+  and produced an identical default image with the same build identifier.
+  All three ended with 12,418 constant slots and the same answer.
+- Counting cumulative realloc requests in the loader, stage 1 went from
+  297 requests for 951,808 bytes to 292 for 888,320, typed tests from
+  1,312 for 1,712,640 to 1,308 for 1,589,760, and loading HTTP response
+  with sealing from 3,002 for 5,357,824 to 2,997 for 5,116,160. Both
+  alternatives saved the same requests. In 12 rotating rounds the median
+  paired changes on nine application and compiler workloads were within
+  1.3% of baseline.
+- On 16,000 targets the inline setter cut 4.8 million isolated cache
+  hits from 9.16 ms to 6.53, against 5.27 for the fifth word. In the
+  same probe a cold load took 3.25% longer with the inline setter,
+  or under 1% longer linking the loader separately in either order.
+  Prepending 26 bytes to a short string also took 7–8% longer even
+  after shifting guest code. Relinking with the JIT first or with
+  the same address for sj_cn_bytes removed that difference.
+- Kept the setter beside symbol_seal and symbol_unseal in objects.c.
+  It runs on cache changes only. In 16 pairs creation of 16,000 targets
+  and their callers took 21.58 → 21.53 ms, repeated hits 9.08 → 6.46
+  and reloading 19.29 → 19.49. In 12 pairs ten million prepends took
+  0.9% longer with the interval spanning zero. The improvement over
+  the inline setter depends on the C code layout.
+- The default image, packed bytecode and normalised native instruction
+  traces matched across 4,724 definitions, including forced C primitives.
+  The JIT made the same 57,832 allocation requests for 127,681,880 bytes.
+  Compilation with the timing driver linked first slowed 2.02% in 48
+  pairs. Moving SLJIT first gave +0.35%. Ordering the timing build to
+  match each executable's compile_code and sljit_generate_code addresses
+  gave 56.65 → 56.53 ms, a paired median of −0.03% in 48 pairs.
+  Stage 1 took 35.66 → 35.61 ms. The geometric mean over 65 timed
+  rows was 1.00, independent workloads 0.99–1.01.
+
+## Building whole definitions outside the heap (2026-12-17, Apple M3 Max, macOS arm64)
+
+Baseline after the loop argument scheduling change. The loader builds
+code, packed bytes and empty closures
+on the heap. Promotion finds them again alongside the literals and inline
+bodies, checks the graph, copies it and transfers the constant slots.
+Stage 1 installed 1,717 definitions including 222 with nested code. The
+three temporary object kinds accounted for 755,936 of the 872,224 bytes
+copied for definitions, excluding symbol names.
+
+Tried two alternatives for the whole tree, leaving expression closures on
+the heap. Both avoided temporary heap allocation during installation.
+Neither changed the space occupied by the installed definitions.
+
+- Stage objects in a small local buffer with overflow blocks. The existing
+  promotion pass still validates the graph and materialises the copy.
+  This needs a second allocator and explicit release of completed child
+  ranges on failure. The collector used to take care of those.
+- Build the objects at the end of program space. Walk that region to find
+  references to validate and relocate, skipping the graph map for the new
+  objects themselves. Rewind on failure. Before publishing any symbol,
+  reserve room for all names and copies and grow the symbol table. Once a
+  name is visible, rewinding past it would leave a dangling reference.
+  A new header reusing old bytecode must leave the old slots alone.
+
+Median CPU milliseconds for one installation of each pre-parsed definition,
+48 interleaved rounds. The last column gives the temporary heap bytes saved
+by either variant.
+
+| Input | Current | Buffer | Direct | Bytes saved |
+| --- | ---: | ---: | ---: | ---: |
+| 1,561 stage 0 definitions | 5.257 | 5.133 | 4.845 | 706,864 |
+| 3,089 typed and loop definitions | 9.636 | 9.386 | 9.033 | 1,005,432 |
+
+Direct construction saved about 7% of installation time. Across 12
+interleaved rounds the paired median changes for typed tests, HTTP and
+Datalog loads, the kernel suite and THORN were all within 1% for both
+variants. HTTP saved 375 KiB out of 101,900 KiB with collections disabled.
+Loading a file of 100 functions 100 times reused bytecode with new inline
+bodies 9,900 times. Direct construction took 0.35% longer over 18 pairs.
+
+The decoded graphs agreed, including nested bytecode, constants and sharing.
+Collection timing changed some slot numbers in HTTP. With room to avoid
+collection even the packed graphs matched. Normalised SLJIT traces and JIT
+allocation counts agreed over 4,650 definitions. Exercised failed builds
+with allocation failures and limited program space, then collected, saved
+and reloaded the previous definition and retried under collection stress.
+
+Kept the existing path. The prototypes added 81 and 110 lines respectively,
+including duplicated constructor code. Sharing initialisation would still
+leave two allocation lifetimes and a new rollback protocol. The generic
+graph walk remains necessary for literals, shared data and foreign objects.
+
+## Numbering private globals on assignment (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after the permanent definition experiments.
+Compiling a temporary expression used to give a global number even to a
+name read while unbound or set only in a branch never taken. The weak
+symbol sweep recovered these numbers and had to undo that work if the
+replacement table failed to allocate. All 715 constant global accesses
+during bootstrap used published names. Of 23 private accesses in the
+typed suite only five needed a new number, all stores.
+
+Kept fixed offsets for published and numbered names. Other constant
+names use the number in the stable symbol slot. This saves the dynamic
+symbol check and lets the same code see a later assignment. A number now
+keeps its name alive, including a slot reserved explicitly by the host.
+Removed recycling, its rollback and the separate limit for published
+globals. This also exposed an existing bug. A handler ignoring its error
+could intercept a computed first assignment before it ran. Only failed
+reads can take that shortcut.
+
+Deferring reads alone still numbered every skipped assignment. For a
+temporary closure compiled before binding and called 1.5 million times
+afterwards, using the general dynamic path cost 11.4% on reads and 5.9%
+on stores. Always calling C cost 41% and 55%. Loading the number directly
+cost 2.5% and 0.6% in the first comparison. With the handler fix one run
+gave 18% and 7%, then four repetitions gave 2.1–3.1% and −0.6 to +1.8%.
+
+For 3,000 fresh failed reads or skipped assignments the highest number
+fell from 3,085 to 85. Each saved three C allocation requests and 57,376
+bytes in the instrumented runtime, excluding SLJIT. The extra instructions
+raised median native code from 846 to 924 KiB and 907 to 1,181 KiB
+respectively. These workloads took 2.3% and 7.0% longer. Neither pattern
+occurred at scale in the application runs.
+
+Across twelve paired rounds the typed suite, sealed HTTP, Datalog load
+and reachability, kernel tests, THORN, eval, definitions and tracking
+moved by −0.6 to +0.6%. Each median's bootstrap interval included zero.
+Peak occupied heap agreed in all eleven workloads with 512 MiB
+semispaces. Over 24 pairs, compilation CPU moved by +0.02% on bootstrap
+and +0.03% on typed and loop code. Packed instructions, normalized SLJIT
+output and JIT allocation counts and bytes agreed for 4,650 definitions.
+Checked collection across first binding, failed table rebuild and retry,
+concurrent numbering, isolate growth and image reload.
+
+## Borrowed code on reinstallation (2026-12-17, Apple M3 Max)
+
+Against the build with separate sum permission, the loader now passes the code it approved for reuse to
+promotion. The plan identifies the new header borrowing the old range
+instead of inferring ownership from the address of its bytes. Promotion
+also attaches the native entry. Forced reservation failure with a new
+inline body left the old binding and slots intact through collection and
+retry. The common-ID image matched. Over ten pairs, changed definitions,
+repeated definitions, typed and sealed HTTP loads moved +0.5%, −0.8%,
+−0.2% and −0.9%, with all intervals including zero. The first workload
+used the same 6,777 KiB of permanent objects.
+
+## One pass of the closed builder (2026-12-17, Apple M3 Max)
+
+Against the build with explicit code reuse, tried a control-flow context per code body and one per
+pass. Kept the latter. Each scan starts live with no handlers and returns
+whether a label gained facts. Graph discovery has its own progress flag.
+The one-shot builder still owns the scratch arrays. No new allocation
+or dependency worklist is needed.
+
+Six rotating rounds building depends, shen-git, source-deps and the guide
+gave median times in ms of 121/153/186/115 before, 123/150/183/115 per
+pass and 123/151/185/117 per body. All four embedded images matched byte
+for byte across the three builds with a common build ID. Running depends
+on the kernel gave the same output.
+
+## Checking object coverage (2026-12-17, Apple M3 Max)
+
+Against the build with per-pass flow, added compile-time guards on the type field and census
+and a direct example of every family in the collection and image fixture.
+A spare test tag without a census name failed compilation. The normal
+common-ID image matched. The fixture checks that an inline body and an
+exception value still share their pair after movement and reload. It also
+reads the containing vector address after each allocating constructor.
+
+Keep policy specific to the operation. Packed bytes can enter a definition
+through its code but cannot be an ordinary mutable constant. The collector
+traces a pointer owner that saving an image must drop. Monitor messages
+must survive reuse of the terminated isolate's record. A shared fragment
+would complicate transfer of large blocks, and materializing on receive
+would move allocation failure to the receiver. Kept the current ownership.
+
+## Which vector printers survive closing (2026-12-17, Apple M3 Max)
+
+Compared the build with object coverage checks, a shared function in
+prims.c and an inline definition in ops.h. Keep the function in prims.c.
+The closed builder depends on the same declared unary arity and binding
+as shen-jit.printer. Keeping a binary function by mistake can pull eval
+into a closed program. Test the lookup directly because the full kernel
+writer tries any bound function on an ordinary symbol tag.
+
+Four application images matched with a common build ID. Over six rotating
+rounds the shared function moved median build times for depends, shen-git,
+source-deps and the guide by less than 2 ms each. Both versions took about
+15% less time in a twelve-round lookup loop, with no corresponding claim
+for application speed. A scratch unary identity primitive needed an enum
+entry, a name and arity, a C case and lowerer recognition. Both ordinary
+and forced C dispatch worked without another JIT rule. Keeping the lookup
+in C lets the builder use it without running guest code while closing.
+
+## Root primitive operands for the duration of the call (2026-12-17, Apple M3 Max)
+
+A dictionary insertion followed by a two-argument hash left the inserted value
+in the third argument slot. After unwinding the guest frames and collecting,
+a discarded 8 MiB buffer was still live and a guarded pointer in its place
+missed the release round. Limiting the scan to the active arity released both.
+The large allocation became reusable spare storage. Apply hands its inputs to
+the guest window and never resumes reading them.
+
+Against scanning all five slots, clearing all five on return cost 5.8% on the
+kernel suite and 11% on JSON decoding over ten rotations. Recording the active
+arity instead cost 0.8% and 1.8% respectively, with HTTP +0.7% and typed tests
+−1.4%. Looking up arity at collection from a saved primitive index gave similar
+times and coupled the collector to the primitive table. Kept the arity.
+Forcing every primitive through C made synthetic hash and addition loops
+19% slower with the active count. Under normal compilation both were within
+1% in the ten rotations. Normalized emission and JIT allocation matched.
+
+## Ordinary image output releases the publication lock (2026-12-17, Apple M3 Max)
+
+The ordinary writer already copied the entire image. Take that snapshot while
+holding the shared lock, then serialize from its own allocation. Read words that
+can be published concurrently with relaxed atomic loads and let both JIT binding
+paths resolve a sealed slot from one atomic read. A worker may only bind the same
+stable target. Validate the launch slots before changing home on terminal save.
+
+With the earlier writer blocked after one byte of output to a pipe, a worker
+could reach a share but had to wait for the reader to drain the pipe. With
+the shorter lock it completed the share before draining. Both images reloaded.
+The snapshot alone and the version with atomic reads produced byte-identical
+payloads to the longer lock for six saves at the same executable path.
+
+Over nine rotations, saving 8 MiB of shared data took 10.84, 10.69 and 10.71 ms
+for the old, short and short with atomic reads respectively, all at 30,640 KiB
+peak RSS. The same order for 16 MiB of private bytes was 15.12, 15.43 and
+14.52 ms, all at 55,200 KiB. Kept the atomic version. The closed builder keeps
+its own storage and reporting since saving it ends the process.
+
+## Should an ordinary saved image drop superseded definitions? (2026-12-17, Apple M3 Max)
+
+Kept stable program space and the ordinary snapshot. An offline census loaded
+each image, followed all symbol names, function and arity cells, independent
+constant slots, globals and references from every heap object. For each code
+object it also walked its constant and nested code range, counting shared
+positions once. That preserves dynamic lookup and old closures reachable
+only as values. The census excludes native code and origin paths, neither
+of which the image stores. It counts object words separately from packed slots.
+
+Fresh saves of the kernel, HTTP response, JSON, Datalog and Markdown had no
+unreachable permanent object words. Five failed typed module loads before
+a successful retry left 540 words. Loading the JSON streaming benchmark
+source ten times over JSON left 88,072 object bytes in a 4,007,820 byte image,
+and the Datalog benchmark ten times left 65,920 in 3,786,432 bytes. These were
+explicit source reloads. Ordinary module use loads a module once. Saving the
+previous procedure in a global before redefining a one-argument function kept
+all 27 old words live and both versions callable on reload.
+
+Over twelve alternating pairs, running just the marking pass before an
+ordinary re-save took median combined CPU from 0.85 to 1.50 ms for the kernel,
+3.38 to 5.29 ms for HTTP and 3.03 to 4.75 ms for the ten JSON loads. The
+address table and slot marks together held about 1 MiB, excluding temporary
+growth. The output matched without omission. Actual compaction would also
+have to remap references and handle shared constant ranges.
+
+Changing and calling one definition 30,000 times did leave 5,999,800 object
+bytes unreachable in 7,490,940 bytes. Rewriting an image would do nothing
+for the live process, which also generated 8,125 KiB of native code. Revisit
+if sustained reload becomes an application workload. The ordinary saves
+gave too little to recover to justify a second relocation path.
+
+A separate count with source tracking on found 162 superseded paths after
+the ten JSON source loads and 171 after the ten Datalog loads. The extra
+path strings took 5,184 and 4,275 bytes respectively. Neither case increased
+the permanent native body count over one load. The loop changing and calling
+one definition did, from 262 permanent bodies for one call to 30,261 for
+30,000 calls. The two kinds of growth do not call for the same remedy.
+
+## Identify primitive rows by their bytecode numbers (2026-12-17, Apple M3 Max)
+
+The loader checks arity and sj_primitive uses it to tell the collector which
+arguments are live. A length check allowed two rows of different arities to
+trade places. Index each initializer by its enum label. Swapping the + and
+number? rows now produces the same startup image. Check for gaps and oversized
+argument lists in the runtime tests. The change map reads the labels directly
+and still understands positional tables from earlier revisions.
+
+A single macro list also worked, but would hide the enum and initializers from
+the tools that read C syntax. Both alternatives and the original positional
+table gave identical executable text and startup image with a common build
+ID. In ten rotating rounds, designated and macro rows moved typed load time
+by +1.1% and +0.8% and HTTP by −2.2% and −0.2%, all within noise.
+
+Changing the primitive count now requires reviewing what a closed program
+can reach. Adding a trial primitive tripped the assertion. This reminder
+cannot check a change of semantics. An exhaustive switch would also need
+124 labels for primitives with no special action in follow_primitive.
+
+## How much do interactive definitions retain? (2026-12-17, Apple M3 Max, macOS arm64)
+
+With the indexed primitive table and on-demand polling, counted native bodies by name after
+trimming the heap. Kept bodies originally registered for temporary code
+separate, since the REPL transition can retain them for active frames.
+Generated bytes exclude allocator overhead. Counted site and patch storage
+using the production header size.
+
+- In the REPL, defining nf as adding a changing literal and calling it
+  directly 100 times left no native body for nf. Calls inlined it and the
+  collector freed 101 temporary bodies. Calling through shen-jit.function
+  retained one body for 100 identical definitions and 100 bodies for 100
+  changes (22,756 generated bytes and 3,200 bytes of metadata). Starting
+  and joining a worker that called nf after each edit gave the same count
+  and size as calling through the procedure.
+- Requesting the JSON or Datalog module ten times instead of once added
+  no permanent bodies or paths. Explicitly reloading the JSON streaming
+  benchmark and running stream.text each time took stream.* from 3 to 21
+  bodies, adding about 15 KB of native instructions. The Datalog benchmark
+  with db.random went from 1 to 10 bodies, adding about 9 KB. With source
+  tracking, the extra paths took 5,184 and 4,275 bytes respectively. The
+  Datalog origin table also grew by 32 KiB.
+- In the image census described above, 1,000 identical leaf installations
+  left 135,864 unreachable object bytes but no lost constant slots. Reuse
+  shares the executable part. Each new definition still has its own closure
+  and inline identity. Changing the literal each time left 199,800 bytes
+  and 999 slots. Storing every tenth closure in a global kept exactly 100
+  more closures, code objects and slots live. After reload the current
+  procedure and the first saved one returned 2 and 11 for input 1.
+
+Compared the loader with reuse disabled and with the bytecode match
+extended to ordinary named calls to other functions. Kept the identity
+checks on constants and the exclusions for captures and inline guards.
+Twelve rotating runs, median elapsed milliseconds including startup.
+Each source load below also called the benchmark function.
+
+| Workload | Current | Disabled | Extended |
+|---|---:|---:|---:|
+| 1,000 identical leaf definitions and calls | 8.22 | 9.42 | 8.16 |
+| 1,000 changed literals and calls | 9.48 | 9.51 | 9.48 |
+| 100 JSON streaming loads | 147.35 | 150.80 | 151.27 |
+| 100 Datalog loads | 178.47 | 178.49 | 178.52 |
+
+Disabling reuse added 999 compilations for identical leaves. Extending
+reuse saved 99 compilations in JSON and none in Datalog. In separate
+100-load runs without the calls, extension saved 11,880 and 97,416
+unreachable object bytes and 99 and 1,980 slots respectively. Neither
+change addressed growth under editing. Keep the narrow reuse rule.
+
+Changed procedures still accumulate in a long session. Reclaiming one
+would need to account for escaped values, sealed targets, workers, active
+frames and native return sites. Ordinary module use showed no growth on
+repeated requests, so did not introduce a second publication lifetime.
+
+## One published count of globals (2026-12-17, Apple M3 Max, macOS arm64)
+
+A worker joining between the table unlock and publication of the count
+needed a second count in the isolate table. Moved publication inside the
+lock when growing a batch. Admission rounds up to the same 256 slots, so
+assignments within that batch need only the writer lock. A failed growth
+leaves the old count even when some VMs already have room.
+
+A test shim stopped a new worker between context creation and admission,
+forced a failure after the main VM grew, then admitted the worker during
+retry after the table unlock and before the symbol received its number.
+Removing only the second count left that worker short of storage. Both
+versions publishing under the lock passed, including admission within a
+batch. Six contexts then numbered the same 8,192 names while collecting
+and retained their own values. A saved image with 30,000 new bindings
+reloaded with the last batch intact.
+
+Over twelve rotating runs, assigning 30,000 pre-interned names with eight
+waiting workers took 1.24 ms with two counts, 1.03 ms publishing under
+the table lock every time, and 0.55 ms taking it only at batch boundaries.
+Without workers the medians were 0.24, 0.24 and 0.23 ms. Reading the
+values took about 0.05 ms on all three. Isolate and parallel suite medians
+moved by less than 1%. Kept the batch rule. It removes the second count
+and avoids visiting workers when their slots are already available.
+
+## Linking a runner without the loader (2026-12-17)
+
+Compared a stripped full runtime alone with the existing release runner
+and a runner without the symbolic loader. Closed analysis already refuses
+reachable installation. Put the install case beside tracking in the
+builder dispatch and keep the instruction table with the decoder in the
+JIT. Leaving the entire loader object out of the link makes a new direct
+dependency on installation a link error.
+
+First tried suppressing both installation and foreign definition and
+giving the linker separate sections for loader, program and FFI functions.
+On macOS that saved 16,976 bytes. On Windows it kept the installer and
+added 2,048 bytes. With the loader omitted explicitly, separating foreign
+definition from the other FFI operations saved only another 192 bytes on
+macOS and nothing on the other two targets. Kept the FFI dispatch intact.
+
+Stripped native sizes in bytes. The last two columns are the additional
+bytes in a builder that can write the corresponding runner. The Windows
+deltas vary slightly across links.
+
+| Toolchain | Full before / after | Runner before / after | Old delta | New delta |
+| --- | ---: | ---: | ---: | ---: |
+| Apple M3 Max, macOS arm64, clang | 374640 / 374640 | 306464 / 289680 | 54432 | 53416 |
+| Linux arm64, GCC 14 | 396264 / 396264 | 330336 / 330296 | 51426 | 53002 |
+| Windows x86-64, MinGW GCC 12 under Wine | 443904 / 444416 | 405504 / 392704 | 59691 | 57998 |
+
+On Linux the file shrank by only 40 bytes, though GNU size reported
+16,043 fewer text bytes. All three lost the installer and could still call
+a saved foreign function. Keep the delta. A full runtime alone simplifies
+packaging but adds 51 to 85 KB to every closed application on these builds.
+
+On the Mac the closed depends application occupied 701,684 bytes with
+the stripped full runtime, 633,508 before and 616,724 after. On 24 kernel
+files median time over 24 runs was 47.69, 47.73 and 47.42 ms respectively.
+All compiled 329 procedures with the same peak heap. A small application
+started in 2.68, 2.60 and 2.54 ms over 120 runs each. The distributions
+overlapped. Both image payloads agreed after the header.
+
+Six rotating clean builds with four jobs took median child CPU times of
+3.90 s for a development build plus stripping its runtime, 5.35 s for
+the previous release recipe and 5.40 s without the loader in the runner.
+
+## Collecting while the builder evaluates code (2026-12-17, Apple M3 Max, macOS arm64)
+
+Named definitions are refused while workers run. Anonymous code can
+still grow the constant table and frame bound. A worker computed the
+tracked slot count before skipping the builder's roots. Both collectors
+could also read a shared symbol's flags while assigning its global number.
+
+With the original shared frame bound, ThreadSanitizer reported four
+races in a probe alternating 768 anonymous installations and global
+assignments with 1,536 worker collections. Two concerned the constant
+count and ownership capacity, one the bound and one the symbol word.
+Skip the bookkeeping in workers and skip weak marking after first
+spawn publishes every symbol. Compared a relaxed atomic frame bound
+with passing the spawning VM's bound to each child. Both ran clean.
+Kept one bound updated when tracking code, including on image reload.
+Only the builder can increase it, and a worker can use the older value
+because the new anonymous code can never run in that worker.
+
+Over twelve rotations, the original, atomic and inherited versions took
+27.69, 27.49 and 27.86 ms for 30 collections with 30,000 private names
+and 5.19, 5.11 and 5.06 ms after publication with four waiting workers.
+The parallel and isolate suites differed by less than 1%.
+
+## Scanning large blocks without a second allocation (2026-12-17, Apple M3 Max, macOS arm64)
+
+The collector pushed the index of each newly reached large block onto
+a growing array, even for strings and byte buffers with no edges. Running
+out of memory for that array during tracing was fatal. Tried queuing only
+vectors, then linking those vectors through their block descriptors. The
+descriptor array stays put through both drains, including the one after
+the symbol sweep. Only then can the large block sweep compact it. Popping
+a vector clears its link but leaves it marked so a cycle cannot queue it
+again. Image collection still copies large objects when requested.
+
+Median microseconds per collection over twelve rotating runs with 128
+rooted blocks of 256 KiB each. The rest of each row's blocks held bytes.
+Vectors referred to one another in a ring and each kept a small pair alive.
+
+| Vectors | Original | Queue vectors only | Link descriptors |
+| --- | ---: | ---: | ---: |
+| 0 | 2.27 | 1.91 | 1.88 |
+| 32 | 447 | 445 | 446 |
+| 128 | 1806 | 1813 | 1804 |
+
+With 32 vectors the scan made four allocation requests totalling 1,920
+bytes, then two totalling 384 bytes, then none. With 128 vectors only
+the linked version removed all four. Kept the links to eliminate that
+failure path. A descriptor grows from 24 to 32 bytes, 1 KiB more for
+these blocks. Median peak RSS stayed between 33 and 34 MiB throughout.
+
+## Reserving a received message (2026-12-17, Apple M3 Max, macOS arm64)
+
+The receiver used to disable collection stress and advance the allocation
+cursor itself. The heap now checks the entire message against the limit,
+reserves the table entries for incoming large blocks and allocates the
+copied portion normally. A collection during that allocation can shrink
+the table's used prefix but cannot consume the reserved entries. No
+collection is allowed once the first block changes hands.
+
+Compared the original with heap reservation alone and with recording the
+adopted block count and size while sending. Median milliseconds over 18
+rotations, using a channel in one context for the first three rows.
+
+| Work | Original | Heap | Count at send |
+| --- | ---: | ---: | ---: |
+| 120,000 small lists | 11.84 | 11.38 | 11.52 |
+| 750 lists with one 300,000-byte buffer twice | 13.94 | 13.93 | 13.92 |
+| 180 lists with two buffers and a repeated vector | 12.75 | 12.74 | 12.69 |
+| Parallel suite | 112.59 | 112.65 | 112.59 |
+| Isolate suite | 414.65 | 412.27 | 414.73 |
+
+Kept heap reservation alone. Counting at send added two words to every
+fragment and needed a second accounting site for monitor messages. Neither
+broader workload showed a clear gain. A combined request over the limit
+failed before any block was taken. An accepted request kept its buffer
+through a collection, including with collection stress enabled.
+
+## Names kept by discarded calls (2026-12-17, Apple M3 Max, macOS arm64)
+
+A call by name encodes a function cell number. The loader sets the symbol's
+called bit so that a collection cannot give that number to a different name.
+It stays set after the calling code dies. Turning it off without another root
+broke calls from a nested closure and a procedure live only on the stack.
+
+Counted private names that would disappear without the bit, excluding names
+marked by other edges, numbered globals, functions and arities. This is an
+upper bound since live code can still need a name. The kernel suite left one,
+`stlib-regression.pages`, in a conditional test. THORN, the typed, native,
+module and C FFI tests, loading HTTP response, JSON streaming, the Datalog
+suite and its call graph left none. No earlier collection in those runs
+had a higher count.
+
+Compared the existing bit with two alternatives.
+
+- Keep private targets as extra constants of anonymous code. This needs a
+  temporary array and a second reservation to fit them before nested code.
+  It leaves rejected named definitions marking their targets permanently.
+- Flag code containing private calls. Scan its packed instructions when
+  collecting it and again when promoting it to permanent storage. This
+  makes the collector interpret instruction operands and their lengths.
+
+Both passed collection at every allocation, reuse of freed cells, later
+definition and redefinition, promotion of a closure and image reload.
+Discarding 10,000 closures each calling a different undefined name, then
+collecting twice, left 13,004 symbols with the bit and 3,004 with either
+alternative. Live heap fell from 523 to 289 KiB. Trapping errors from
+10,000 different undefined calls also kept 10,000 extra names with the bit.
+Reusing one target or using fresh names as literals showed no growth.
+
+In twelve rotating rounds neither alternative gave a clear improvement on
+the ten workloads. With 5,000 closures still live, fifty collections took
+16.04 ms with the bit. Extra constants added 7.4% and scanning added 14.4%.
+Kept the bit. Revisit if a long-running application repeatedly compiles
+fresh unresolved targets and retention becomes material.

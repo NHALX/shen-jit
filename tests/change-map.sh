@@ -403,6 +403,7 @@ void collect(Collector *c)
 }
 EOF
 put src/runtime/ops.h << 'EOF'
+#define OPS(X) X(OP_FLOAT_LOAD, "float-load", 3, "r", FLOW_NEXT)
 enum Prim {
     P_ADD, P_WOBBLE, P_EMIT, P_OLD
 };
@@ -804,7 +805,7 @@ put src/runtime/prims.c << 'EOF'
 typedef struct { const char *name; int arity; void *code; } Primitive;
 
 const Primitive primitive_table[] = {
-    {"+", 2, NULL}, {"shen-jit.wobble", 1, NULL}, {"shen-jit.emit", 1, NULL},
+    [P_ADD] = {"+", 2, NULL}, [P_WOBBLE] = {"shen-jit.wobble", 1, NULL}, [P_EMIT] = {"shen-jit.emit", 1, NULL},
 };
 
 int arith(int index, int x)
@@ -834,6 +835,8 @@ int sj_primitive(VM *vm, int index)
 }
 EOF
 put src/runtime/ops.h << 'EOF'
+#define OPS(X) X(OP_FLOAT_LOAD, "float-load", "roo", FLOW_NEXT) \
+               X(OP_POP_HANDLER, "pop-handler", "", FLOW_NEXT)
 enum Prim {
     P_ADD, P_WOBBLE, P_EMIT
 };
@@ -942,6 +945,8 @@ for field in '"binds":[' '"unbound":{' '"bindings":[' '"field vm->count"' '"stil
     '"`c-count` now gives `shen_thing_count` 1 argument, not 2, where it takes 2."' \
     '"comments":[{"name":"measures","status":"added","text":"What a shape measures: its area, then its perimeter."}]' \
     '"inventories":[{"kind":"primitives","file":"src/runtime/prims.c","before":4,"after":3,"cells":[{"name":"+","status":"same","detail":"2"},' \
+    '{"name":"float-load","status":"same","detail":"3"}' \
+    '{"name":"pop-handler","status":"added","before":"","after":"0"}' \
     '{"name":"shen-jit.old-prim","status":"removed","before":"1","after":""}' '{"name":"paint","status":"added","before":"","after":"hue --> hue"}' \
     '{"name":"scale","status":"changed","before":"2 arguments","after":"3 arguments"},{"name":"remember","status":"same","detail":"2 arguments"},{"name":"recall","status":"added","before":"","after":"1 argument"},{"name":"old-helper","status":"removed"' \
     "$counted" '{"code":"(counter.next Start)","expected":"11","before":{"kind":"value","text":"12","meets":false},"after":{"kind":"value","text":"11","meets":true},"status":"fixed"}' \

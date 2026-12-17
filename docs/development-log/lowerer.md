@@ -10,6 +10,304 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Choose the inline form before closing the builder** (2026-12-17, Apple M3 Max,
+  macOS arm64, baseline after the JIT slot fact changes). A successful register
+  builder already passed the computation test. Read that decision from the
+  builder and check calls on its reversed instructions. This avoids extracting
+  the instructions again, reversing them for containment and copying the code
+  list to append the inline form. The backward walk now rejects a tail call
+  directly when checking containment. Keep the one-argument code constructor
+  used by native assembly.
+  - Combining computation detection with the backward walk added an accumulator
+    to both uses with no consistent application gain. Recording loop emission
+    in the builder cost a field on every attempt to save an infrequent scan.
+    Kept these two questions separate from call safety.
+  - Twenty paired rounds, five passes per batch over 340 definitions each,
+    sealed with numbers loaded. Paired median lowering time fell 3.5% on the
+    recursive sample, 5.4% on the nonrecursive sample and 4.0% on the mixed
+    sample. Occupied heap growth without collection fell by about 38, 50 and
+    49 kB per pass. Across fourteen pairs the typed suite, HTTP, Datalog,
+    kernel tests, THORN, reachability, eval and definition loading all moved
+    within 1.1%. The tracking workload took 3.1% less time.
+  - Both hosts produced identical bootstrap files. Across 4,635 shared
+    definitions symbolic bytecode and normalized SLJIT traces agreed, including
+    forced C emission. The image shrank by 900 bytes. Compiling the bootstrap
+    definitions requested 18 fewer allocations and 26,396 fewer bytes.
+
+- **One use check for frozen variables** (2026-12-17, Apple M3 Max,
+  macOS arm64, against the build after reserving stable root arrays).
+  The old check counted thaws in the first three arguments of `shen.bind!`
+  but substitution skipped those arguments. Dropping the binding could then
+  leave a reference to the missing closure. Substitute in all three before
+  expanding the continuation. Tests observe both the value before binding
+  and the order of effects.
+
+  Revisited two [earlier trials](kernel.md). The use count and a flag for
+  a binding now serve both ordinary thaws and Prolog continuations. An empty
+  result stops the walk on escape or shadowing. This also removes a second
+  substitution walker's rules. Kept tail position separate because it decides
+  when a thaw can jump. Encoding the flag in the sign of the count or mixing
+  numbers and lists saved some pairs but made the rules harder to follow.
+  Reusing variable and constant nodes more than paid for the pair in the
+  mixed binding case (6,088 → 5,992 bytes). A single ordinary thaw still
+  cost 32 extra bytes.
+
+  Median paired times over 22 rounds, reading the forms once, fell 2.4%
+  for normalisation and 1.6% for full lowering of 59 definitions containing
+  freezes. Full lowering allocated 7,696,725 → 7,698,603 bytes per pass.
+  Looking up each symbol in the pattern bindings cut sharing time by 12.7%
+  over 74 definitions. Checking all three types in one walk per parameter
+  cut classification time by 58.9% over 240 annotated definitions and
+  allocation from 49,818 to 32,102 bytes. A table for all parameters
+  cut that time by 83% in a separate trial but took 39,322 bytes and
+  had no consistent advantage loading HTTP, typed code or Datalog or
+  building the closed `depends` program. Kept the simpler per-parameter walk.
+
+  In 14 pairs the eight application timings ranged from −2.3% to +1.1%.
+  Peak occupied heap rose by at most 49 KiB. The same 4,710 definitions
+  produced identical bytecode and SLJIT operations after addresses were
+  normalised, also with primitives forced to C. The lowerer itself lost
+  five definitions and the executable shrank by 2,188 bytes.
+
+- **Builder state and temporary lifetimes** (2026-12-16, Apple M3 Max,
+  macOS arm64, against the build after ordered promotion). Number each
+  instruction, constant, capture and nested function on insertion. Keep
+  each list reversed until the code is finished. Adding each nested
+  function used to copy and count all its siblings. The two extra counts
+  cost 16 bytes per builder. Create the constant dictionary only when
+  there is a shareable constant.
+  - In a stress case lowering 128 sibling freezes, removing callbacks
+    from closure construction took estimated allocation from 235,213 to
+    230,093 bytes. Numbering the lists brought it to 104,141 and making
+    the dictionary optional to 90,726. The final version took 11.8% less
+    time over 10 pairs. A curried lambda went from 3,693 to 3,338 bytes
+    and took 4% less time. With no GC, peak heap dropped 449 KiB
+    loading HTTP and 233 KiB running the typed tests, and grew 474 KiB
+    in the definition and tracking workload.
+  - The two register counts before a let and the actual result of
+    unboxing tell whether its register is new and still on top. This
+    saves building a pair and looking up the binding twice. Loops and
+    frozen expressions now share the scope for a local exit. Keep a
+    fresh builder for a register retry so there is no state to undo.
+  - Sharing the numbered insertion helper with `emit` put a call on
+    every instruction. Keep the two writes in `emit` so it can inline.
+    Across 24 interleaved rounds, lowering 12 batches took 0.84% longer
+    than the baseline with the call and 0.71% longer without it. The
+    direct version saved 1,352 executable bytes over the shared one.
+  - In 20 more pairs the retained version took 0.68% longer to lower
+    the batches and 0.31% less time running ten loops. Both intervals
+    included zero. Allow for a small lowering cost. Estimated allocation
+    across the twelve definitions grew 225 bytes out of 1.76 MB. Over
+    16 pairs HTTP, the typed tests and Datalog were within 1% and the
+    tracking workload took 3.2% less time. The two lowerers produced
+    identical stage 0 code given the same final sources. Normalised
+    native traces matched for 4,282 bodies in both primitive modes.
+
+- **Primitive descriptions and lookup** (2026-12-16, Apple M3 Max, macOS
+  arm64, against the build after constant slot ownership). The two final
+  primitive numbers, `raise-cond` and `shen-jit.field`, now have ordinary
+  name and arity entries. Dropping an unused pointer from every entry
+  shrank the table from 3,528 to 2,384 bytes. Format 7 still checksums
+  the same prefix. A comparison against the old loader matched all 149
+  packed primitive instructions and rejected 287 wrong argument counts.
+  The lowerer needs its own names on a bootstrap host. The self-hosting
+  test compares both inventories, accounting for the two emitted only by
+  the lowerer and for `eval-kl`, which lowers to a call.
+  - Share one probe loop for the separate opcode and primitive tables.
+    Storing name pointers in the hash slots took 14 KiB more static
+    storage. It saved 0.9% on typed code and 1.4% on kernel code in 30
+    rounds installing already parsed forms against the compact version.
+    Keep the compact indices. The first shared lookup took 2% longer on
+    the kernel forms, and forcing it inline did not reliably help.
+  - Walking back from the head of each instruction to fetch each fixed
+    operand and then to find the variable tail was unnecessary. Carry
+    the list of remaining operands through both loops. In 24 rounds that
+    took 2.1% less time for typed code and 0.9% less for kernel code
+    than before the change. Forcing the lookup inline gave no clear
+    benefit. Both guest allocation and the sizes and number of C
+    allocation requests in the loader and program builder matched.
+  - In 32 final pairs, installation took 1.9% less time on typed forms
+    and 1.2% less on kernel forms. Lowering and execution were within
+    0.2% over 20 pairs. All seven application and build timings included
+    zero change in their 95% intervals. Two runs of 160 startup pairs
+    did too. The typed tests retained one extra error string (56 bytes)
+    because the addresses of the literals changed which messages shared
+    a cache slot. Normalized native emission matched for 4,653 bodies,
+    also with primitives forced through C.
+
+- **One emitter for discarded expressions and values** (2026-12-16, Apple M3 Max,
+  macOS arm64, against the build after the loader experiments). In register code,
+  pass `effect` through the ordinary expression and branch rules. A branch that
+  raises still needs no jump, and an inlined store need not copy its result.
+  Slot, register and discarded results now share the join for a non-tail loop.
+  Sharing store recognition separately saved another three lines. Releasing the
+  store's temporaries twice cost about 160 bytes per lowering of the buffer fill
+  loop, so the effect case uses the enclosing release. The two steps removed 19
+  and 3 lines, and 234 and 288 instructions from the lowerer's own bytecode.
+  All 4,666 functions with unchanged KLambda gave the same code. Over 24 rounds
+  rotating the three builds, paired median changes from the original were +0.2%
+  for lowering twelve functions repeatedly and +0.2% for seven byte loops, both
+  within noise. Lowering each function once used about 3.2 KiB less in total.
+
+- **Rejected keeping a field plan for register exhaustion** (2026-12-16,
+  Apple M3 Max, macOS arm64, against the build that skips terminal call
+  scans). When hoisted arithmetic or
+  a narrowed bound leaves too few registers, the lowerer starts again with
+  both disabled. In the span-many pressure test, repeating the analysis and
+  field plan took 115 of the retry's 186 µs and allocated 48 of its 114 KiB.
+  Tried keeping the field-only body and parameter environment and emitting
+  them with a fresh builder and the same parameter layout. Over 32 alternating
+  pairs, lowering span-many took 26% less time and allocated 259 KiB instead
+  of 307 KiB. Bytecode agreed for 72 buffer and control cases and 72 generated
+  loops, including 16 that recovered a register loop and 28 that went on to
+  box. None of 1,512 typed library or 41 numeric and tracer definitions retried.
+  Keeping two bodies added about 80 bytes per successful lowering with optional
+  computations and six source lines. It also required the new layout to agree
+  with the saved environment. Keep rebuilding on the rare failure.
+
+- **Rejected combining guard removal and field substitution** (2026-12-16,
+  Apple M3 Max, macOS arm64, against the build that skips the last operand's
+  call scan). Tried both rewrites in one walk. A returning call in a removed
+  guard can change where the next walk stops. A substituted field can expose a
+  new alias of the parameter through nested lets. In either case, or on any
+  surviving type test, the lowerer restored the fresh name counter and ran
+  the original passes. Rejecting every compound alias ruled out 43 of 44 plans
+  in a sealed load of 72 targeted definitions. Checking for substituted fields
+  in those aliases admitted 42. The two remaining type tests were in
+  `buffer-loop.typed-again` and `buffer-loop.marked`.
+  - Measured the heap cursor around each pass without collections. Guard
+    removal allocated 463,984 bytes, type analysis 92,768 and field collection
+    448,784. The combined walk including fallback allocated 541,280 in all.
+    Over 32 alternating pairs without instrumentation, lowering the ascending
+    sum took 4.1% less time, the register retry 12.4% less and the two fallbacks
+    13.9% and 10.3% more. All 72 definitions kept their bytecode.
+  - The buffer register suite took 0.8% less time over 30 pairs. Typed loading,
+    closed numeric builds and loading HTTP and IPv4 showed no clear benefit.
+    Re-lowering 1,512 typed library definitions and 41 numeric and tracer
+    definitions never reached guard removal. The narrow gain did not justify
+    16 more core lines, 271 more stage 0 instructions and a second set of
+    rules for when substitution is safe.
+- **Stop scanning the last operand for calls** (2026-12-16, Apple M3 Max,
+  macOS arm64, against the build that collects bounds on the exact index).
+  The pre-call walk matches replacements directly. An unmatched operation
+  still visits its arguments, but the last has no sibling to protect. A call
+  there still stops the enclosing walk where something follows. Constants
+  and closures pass through unchanged. The lowerer lost 24 stage 0 instructions.
+  - In an instrumented load of 72 targeted definitions and their dependencies,
+    the old dispatch found 223 replacements in 11,116 attempts. The three
+    walks visited 14,474 expressions in both builds. Skipping terminal scans
+    cut visits inside `calls?`, including list tails, from 315,948 to 207,120.
+    Of 48 loop plans only the register pressure case `span-many` retried.
+    Lowering 1,512 typed library and 41 numeric and tracer definitions again
+    reached planning 82 times without a retry.
+  - Over 32 rounds in rotating order the ten targeted cases with a guard took
+    2.5–10.6% less time to lower and about 0.2–0.6% less heap per lowering
+    (peak heap after 301 versus one without collection). The seven buffer
+    execution timings moved by −0.35% to +0.44%. All 72 definitions kept their
+    bytecode. Across six alternating pairs, the 65 benchmark rows of at least
+    2 ms took 0.999 times as long.
+  - **Tried separately:** returning a call flag with each rewrite cut another
+    9% off lowering the ascending sum and 25% off the retry. The buffer
+    register suite took 2.9% less time over 30 pairs. Typed loading, closed
+    numeric builds and loading HTTP and IPv4 showed no consistent gain.
+    Kept the simpler walk. The flag cost 106 extra stage 0 instructions
+    and up to 17.5 KiB more per lowering, including one extra cons per result.
+- **Collect bounds for the loop head's index** (2026-12-16, Apple M3 Max, macOS
+  arm64, against the build that finishes the loop body during planning). The
+  lowerer used to collect offset and bound pairs, filter by offset, then discard
+  the offset at emission. Both walks now match the same index directly. The entry
+  keeps only the limit's name and bounds, and the planner counts boxed fields
+  from the total and the word fields. The lowerer's stage 0 code shrank from
+  38,360 to 38,199 instructions including nested functions. All four builds
+  emitted identical code for 72 typed definitions, including reads at two
+  offsets and reads of two widths at one index.
+  - Tried two ways to share lookup of fields and invariant operations. Building
+    a list key saved 74 more instructions than passing the operands separately
+    but allocated up to 1.14 KiB more per lowering on the register retry. Kept
+    separate arguments, passing `none` for the absent second operand of a field.
+    Allocation matched the two original lookups on all 11 cases, measured from
+    the difference in peak heap after 301 and one lowering without collection.
+  - Over 32 rounds in rotating order, against the previous build, lowering the
+    11 cases took −0.87% to +0.29% and seven buffer loops −0.36% to +0.42%
+    (paired medians, all 95% bootstrap intervals included zero). Heap per
+    lowering changed by −0.15 to +0.08 KiB. Stage 1 took −0.11%, loading the
+    typed suite +0.10% and building the closed numeric program +0.11%.
+- **Finish the loop body during planning** (2026-12-16, Apple M3 Max, macOS arm64,
+  against the build with direct unsigned guards). The planner uses the builder's word
+  register count and keeps the invariant names from the prefix walk. It builds both
+  paths before restoring the surrounding inlining markers. Emission still consults
+  the original head test for unchecked steps. In an instrumented build the old count
+  agreed on all 43 loop planning attempts, including a retry without invariants.
+  All 4,727 unchanged definitions in the change map kept their bytecode. The lowerer's
+  own stage 0 code shrank by 304 instructions.
+  - In 30 alternating pairs after warmup, lowering a guarded invariant difference
+    300 times took 17.87 → 17.62 ms median. Lowering a buffer sum 180 times took
+    33.15 → 32.82 ms and 120 lowerings of the register-pressure retry took
+    57.17 → 56.77 ms. Estimated heap allocation per lowering was unchanged to
+    0.35% lower across eight shapes, from the difference in peak occupancy between
+    one and 301 lowerings with no collection.
+  - The seven buffer execution timings showed no reliable change. Six alternating
+    benchmark pairs gave a geometric mean time ratio of 0.999 over 65 rows.
+    Typed loading and a closed numeric build took 0.50% and 0.41% longer in 32
+    pairs. In 64 more pairs the changes were −0.28% and +0.50% respectively,
+    both intervals including zero.
+
+- **Unsigned tests in narrowed loops** (2026-12-16, Apple M3 Max, macOS arm64, against
+  the build with shared branch entry). The final rewrite passes the index, offset and
+  limit directly to the emitter and bound queries. This removes the `natural` register
+  fact and the nested patterns that recovered those operands from word primitives.
+  In the bootstrapped lowerer, `lowest` and `below` together fell from 2,608 instructions
+  to 124. The executable with its image shrank by 12,488 bytes. All 4,728 functions
+  with unchanged KLambda in the change map kept their bytecode.
+  - Compared direct emission with passing the offset expression to `unboxed-test`.
+    Both saved seven source lines. In 30 runs per build after warmup, balancing all six
+    orders, lowering the ascending sum 300 times took 57.87 ms before, 56.83 ms reusing
+    the emitter and 56.67 ms directly. For the countdown it took 51.98, 50.97 and
+    50.83 ms. No reliable time difference between the alternatives across eleven
+    workloads. Kept direct emission to remove `offset-word` and the temporary expressions.
+  - Both versions matched the original bytecode for 45 buffer and comparison definitions
+    and 12 more loops under increasing register pressure, including the fallback to slots.
+    An ordinary unsigned comparison took 0.8% longer in the first run with direct emission.
+    In isolation at 65 million iterations the paired median difference was +0.21%
+    (95% bootstrap interval −0.39% to +0.64%).
+
+- **Branch entry** (2026-12-16, Apple M3 Max, macOS arm64, against the build with shared
+  loop facts and signed comparisons). One operation emits the overflow check and extends
+  the environment for ordinary and effect-only branches. The bound queries share the
+  test's resolved bindings, including at loop heads and when hoisting. After adding a
+  strict upper bound the lowerer resolves them again for the floor. For example, in
+  `(let T (fx+ I 1) (fx< I T))` the bound on I changes whether the analysis treats the
+  addition as checked. Both versions agreed on the environments and emitted checks for
+  13,086 inputs. Of 4,683 unchanged definitions only the lowerer's own `effect-h` changed
+  bytecode, inlining the shorter `effect-branch` twice.
+  - In 30 runs per build after warmup, rotating through all six orders of three builds,
+    lowering a loop with three aliases 5,001 times took 49.22 → 47.50 ms median including
+    startup. Peak occupied heap without a collection fell from 34,504 to 31,730 KB.
+    Nested tests took 54.16 → 53.45 ms and a simple loop 36.97 → 36.60 ms.
+  - **Rejected** passing one prepared test through all four arrangements of an `if` and
+    both branches. This took 47.58 ms and 31,261 KB for the aliases. None of the six
+    workloads, including typed loads and a closed numeric build, showed a reliable time
+    saving over preparing once per branch. The extra parameter and dispatch were hard
+    to justify for that small further reduction in allocation.
+  - Six alternating benchmark pairs gave a geometric mean time ratio of 1.003 over 65
+    rows of at least 2 ms. The multi-clause vector mismatch took 16.7% longer in the
+    suite. Its bytecode matched. In 32 isolated pairs of 100 million iterations it took
+    0.04% longer, 2.48% longer with three unrelated definitions compiled first and
+    0.01% longer with nine. The cost depended on code layout. Independent workloads
+    took 0.99–1.00 times as long apart from startup at 0.90.
+
+- **Loop facts and signed comparisons** (2026-12-16, Apple M3 Max, macOS arm64).
+  Against the build with direct native sweeping, ordinary and inlined loops now share the
+  scans for unchanged and stepped parameters within each emission. An inlined loop no longer
+  carries a list of unchanged parameters from normalisation. One table orients signed tests
+  for both bounds and narrowing. One walk through aliases finds either kind of narrowing guard.
+  All 4,674 functions with unchanged KLambda in the change map kept their bytecode.
+  In 32 alternating pairs after warmup, lowering a small recursive fixnum loop 5,001 times
+  took 37.01 → 34.93 ms median including startup. Loading the typed suite took
+  62.97 → 62.02 ms and building the closed typed numeric program 30.22 → 29.20 ms.
+  Across six alternating pairs of the benchmark suite the geometric mean time ratio was
+  0.999 for the 65 rows of at least 2 ms. All 98 results agreed.
+
 - **Wide closure captures** (2026-11-19, macOS arm64). The loader accepts up to 4096 captures using the existing
   bytecode representation and encodes the operands of `closure` and `prim` in one pass. With the raised cap
   in both builds, the median of five alternating runs of 40 installs of a 4096-capture code object went from
@@ -446,3 +744,167 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 - **Rejected: testing shared clause tests once before the chain** (2026-11-03, Apple M3 Max, trial build). A
   12-element pattern went from 22 compares to 12, and `match list (multiple clauses, matching)` stayed at 5.1 ns
   (earlier prototype 4), as the compares are predicted.
+
+## Returning guest calls and whole-loop inlining (2026-12-17, Apple M3 Max)
+
+Against the build with shared helper resumption, checked both backward proofs on 108 branch shapes.
+The lowerer permits a boxed continuation after a guest call in register
+code. Handwritten code has a stricter rule. The callee can overwrite the
+raw registers and their native spill slots in either case.
+
+The dense merge experiment suggested suppressing whole-loop inlining.
+Tried disabling it, limiting it to one level, and requiring an invariant
+boolean argument. Median typed numeric build times over five rotating
+rounds were 27.47 ms with the current policy, then 25.24, 26.65 and
+25.37 ms. Peak occupied heap fell from 10,386 KiB to 8,744, 9,574 and
+8,745 KiB. But spectral went from 11.45 ms to 14.29, 12.60 and 14.26 ms.
+All five numeric answers agreed. Keep the current policy. The earlier
+problem in an experimental kernel gives little reason to add a second
+source of cache information to the bytecode.
+
+## Register exhaustion belongs to one attempt (2026-12-17, Apple M3 Max)
+
+Against the build with the guest-call checks, passed the shared source directly instead of freezing
+normalization. Also tried giving each builder its own exhaustion marker.
+Kept both. An error with the same text reaching another attempt propagates.
+A retry with fewer invariants happens outside the first attempt's handler.
+
+In ten rotating rounds, both versions saved about 40 bytes per ordinary
+definition in batches without collection. With both changes the loop,
+named and mixed lowering batches moved −2.6%, −0.6% and −0.4%. Typed,
+sealed HTTP and Datalog load medians moved within 1.1%. The captured
+typed bytecode matched and both hosts regenerated the same files.
+
+## Proofs before opcode selection (2026-12-17, Apple M3 Max)
+
+Against the build with per-attempt exhaustion, separated permission to emit an unchecked addition from
+the fact that a sum fits. Scheduling and exactness no longer inspect the
+opcode chosen by the emitter. Also shared the check on forming a strict
+lower bound. Added solver checks for a unit step, a larger step that can
+overflow, and subtraction with a known floor.
+
+Compared the sum change alone and both changes. Both kept estimated
+allocation unchanged across ten lowering batches. The sum alone had
+a 2.8% slower typed load in ten pairs. With both changes an initial
+4.5% difference in named calls fell to 0.5% over 24 fresh pairs and
+all ten batches were within 0.9%. Typed load moved +0.5% over 12 fresh
+pairs (interval −0.1 to +1.0%). Captured typed bytecode matched.
+
+## Classify dynamic applications once (2026-12-17, Apple M3 Max)
+
+Recognize two nested applications before gathering their chain. Only variables and constants
+can be evaluated ahead of the first call. The unary fallback now emits calls directly, without
+asking again if each is a chain. Forcing unary calls failed on a binary function value.
+Removing just the extra lambda entry made eight million curried additions 93% slower and
+raised peak occupied heap from 348 KB to 32 MB. Kept both the guard and the entry.
+
+Compared with gathering eligible chains twice, nine paired runs lowering a two-argument
+application took 12% less time and about 160 fewer bytes per definition. Mixed batches moved
+by up to 2.2%. Typed, HTTP and JSON medians stayed within 1.2%. Only the lowerer itself
+changed in the generated files. Captured typed libraries and programs gave identical bytecode.
+
+## Where inline context belongs (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared the named globals with storing inline depth, typing and enclosing names as
+`[Depth Typed | Within]`, saving and restoring one binding around `norm`.
+Also tried a fresh vector per top-level lowering with that context, coldness,
+stage, fresh counter and register policy. Both still need dynamic restoration
+and give named state positional fields. Neither makes nested lowering independent.
+After an error normalizing a nested defun, the next top-level lowering produced
+its original code on all three builds. This checks the top-level reset only.
+
+Passing context explicitly would reach the emitters. They use `frozen-in`,
+which can substitute a Prolog binding through `bound-now`, which normalizes
+calls to bind and unwind. A source count following direct calls back from
+normalization and the three context reads, stopping before `defun-of` and
+`expression`, found 88 definitions and 363 call sites for a mechanical
+extra argument. Even supplying the context separately at the three emitters
+that call `frozen-in` left 24 definitions and 111 calls. Did not prototype
+that rewrite. Keep the named variables and reset them in `start-lowering`.
+
+Over twelve balanced rotations the list and vector moved paired median time
+for twelve lowering batches by +0.14% and +0.71%, typed tests by −0.03% and
++1.14%, and HTTP response loading by −0.42% and +0.01%. Across eight cases
+including register retry and boxed fallback, extra occupied heap per lowering
+was about 129–737 and 177–785 bytes respectively (301 versus one lowering
+without collection). Both bootstrap hosts passed the lowerer checks and
+agreed on the stage 0 files for each variant. Only the lowerer changed in
+stage 0. All twelve definitions gave identical symbolic bytecode.
+
+## Single thaws and recursive inline state (2026-12-17, Apple M3 Max, macOS arm64)
+
+The earlier count of 88 definitions followed a call that the emitters
+cannot make. They reach frozen-in only after single-thaw? found one thaw
+and no use as a binding continuation. The binding flag never turns back
+to false. Only let-frozen can take the arm calling bound-now and norm.
+A thaw inside another argument of shen.bind! still needs substitution.
+
+Compared the shared walk and named globals with a separate walk for single
+thaws, then also passed [Depth Typed | Within] explicitly. The latter
+removed three dynamic bindings, including the save and restore around
+nested normalization. It added an argument to 23 definitions with 103
+direct calls in the lowerer. The fresh counter, coldness and register
+policy still needed their own state. Keep the shared traversal and the
+named bindings. Splitting duplicated the recursive descent, and explicit
+state still threaded through most normalization rules.
+
+Over twelve balanced rotations, paired median changes for the split and
+explicit versions were −0.08% and +0.85% across twelve lowering batches,
+−1.05% and −0.52% on typed tests and −0.83% and −2.08% loading HTTP.
+Without collection the split used within 4 bytes of the original per
+definition across eight cases. Explicit state added 177 to 785 bytes.
+Both bootstrap hosts agreed for each variant. Only the lowerer changed
+in stage 0. The 3,017 captured typed definitions and their bytecode
+matched, including inlined loops. Of 104,976 generated combinations of
+bindings, shadowing, frozen bodies, loops and branches, single-thaw?
+accepted 15,724. The restricted and general walks agreed on every one.
+
+## Reusing a normalised body for boxed fallback (2026-12-17, Apple M3 Max, macOS arm64)
+
+A second register attempt already uses the first normalisation. What
+about a boxed fallback? Of 3,017 typed library and program definitions,
+2,143 allowed register-specific inlining and 777 of these fell back.
+In 469 the permission had made no difference. In the remaining 308,
+inline-here? had admitted a calling, typed or loop body.
+
+Always reusing the body changed all 308, growing the symbolic bytecode
+of the whole set from 3.98 to 6.48 MB. The existing loop-calls check
+caught a loop in the boxed caller where the call should have remained.
+A second trial set a flag when any register-only choice succeeded,
+including inside a nested expansion, and reused the body only when
+that flag stayed clear. All 3,017 definitions then matched exactly.
+Both trials agreed between bootstrap hosts and passed 1,445 eval-kl
+cases. The conditional trial passed all 323 typed checks.
+
+Median milliseconds to lower the loaded definitions again, over twelve
+warm samples in two opposite orders, were 272.35 with today's second
+normalisation, 267.64 with the flag and 280.09 always reusing. The flag
+avoided 23 of 56 second normalisations loading http/response and 182 of
+289 loading net/tcp. Without collection, peak occupied heap fell by
+162 of 101,114 KiB and 728 of 322,660 KiB respectively. Over twelve
+balanced rotations, median paired elapsed time with the flag moved
++1.84% and −1.80% for those loads, +0.39% for twelve lowering batches
+and +0.05% for the typed suite. JSON decoding and encoding moved less
+than 1%. In a separate 16-pair comparison with the original, net/tcp
+moved −0.35%, smt +0.79% and git +0.31%. Keep the current fallback.
+The small saving in repeated lowering does not justify another piece
+of state linking inline choices to the emitter.
+
+## Names introduced by the compiler (2026-12-17, Apple M3 Max, macOS arm64)
+
+A handwritten parameter called `shen-jit.lower.arg1` could turn a call that
+returns its second argument into one that returns its first. Handler names,
+curried applications and the two markers encoded as lets had similar collisions.
+Checking names at individual sites cost 3.5–4% in a twelve-case compile batch
+and still left sites to cover. Gathering variables allocated 16% more on retry.
+
+Use integers for temporaries in normalised code and strings for the two
+markers. Normalise the arguments of an open `fn` call before binding them.
+Only the rewrite that shares an else arm still needs a fresh KLambda symbol.
+Check the test and then arm there, since the else arm is outside the binding.
+
+Against the symbol-based compiler, eight alternating pairs moved the batch
+by −0.3%, typed tests by −1.1% and HTTP response loading by −0.6%. Allocation
+fell in all eight probes, from 19,432 to 19,237 bytes for a plain compile.
+The 3,017 typed definitions captured from libraries and programs gave the
+same bytecode. Both bootstrap hosts agreed.

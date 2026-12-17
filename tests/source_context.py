@@ -35,9 +35,11 @@ def main():
             'int (NEXT)(void) __attribute__((warn_unused_result));\n'
             'int logmsg(const char *, ...) __attribute__((format(printf, 1, 2)));\n'
             'extern int (*indirect)(void);\n'
+            'static _Thread_local int counter;\n'
+            '_Static_assert(sizeof(int) >= (1 + 0), "a ) in a message");\n'
             '#ifdef __clang__\nextern int (^ _Nullable hook)(int);\n'
             'extern void * _Null_unspecified optional_data;\n#endif\n'
-            'static inline int helper(void) { return NEXT(); }\n', encoding='utf-8')
+            'static inline int helper(void) { _Static_assert(sizeof(NEXT()) > 0, "ok"); return NEXT(); }\n', encoding='utf-8')
         (root / 'a.c').write_text('#include "api.h"\nint start(void) { return helper(); }\n', encoding='utf-8')
         (root / 'b.c').write_text('#if FAST\nint fast(void) { return 10; }\n'
                                  '#else\nint slow(void) { return 20; }\n#endif\n'
@@ -102,12 +104,31 @@ def main():
                 'helper', 'start', 'fast' if mode else 'slow', 'unexported', 'other'}
             assert {r['configuration'] for r in rows if r['kind'] == 'context'} == {f'mode-{mode}'}
             metadata = next(r['parse'] for r in records if r['kind'] == 'file' and Path(r['path']).name == 'a.c')
-            assert metadata['profile'] == 'c-facts-v1' and metadata['error_count'] == 0
+            calls = [r['name'] for r in records if r['kind'] == 'call']
+            assert sorted(calls) == sorted(['helper', 'unexported', 'fast' if mode else 'slow']), calls
+            assert metadata['profile'] == 'c-facts-v2' and metadata['error_count'] == 0
             assert metadata['normalizations'] == dict(attributes=2, nullability=2 if clang else 0,
-                                                      block_pointers=1 if clang else 0)
-            checks += 6
+                                                      block_pointers=1 if clang else 0, static_assertions=2, thread_locals=1)
+            checks += 7
 
         original_facts, original_report = facts.read_bytes(), report.read_bytes()
+        # The previous profile has three counters. Its report must still round-trip.
+        for record in records:
+            if record['kind'] == 'file':
+                counts = record['parse']['normalizations']
+                del counts['static_assertions'], counts['thread_locals']
+        oracle.write(facts, records)
+        analyze(success=False)  # Missing counters are invalid for v2.
+        assert report.read_bytes() == original_report
+        for record in records:
+            if record['kind'] == 'file':
+                record['parse']['profile'] = 'c-facts-v1'
+        oracle.write(facts, records)
+        analyze()
+        oracle.check_report(oracle.read(report), records)
+        facts.write_bytes(original_facts)
+        report.write_bytes(original_report)
+        checks += 2
         valid = json.loads(database.read_text(encoding='utf-8'))
         for broken in [[valid[0], valid[0]],
                        [{**valid[0], 'arguments': ['cc', '@response', '-c', 'a.c']}],

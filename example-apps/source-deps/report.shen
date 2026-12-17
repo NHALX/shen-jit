@@ -39,9 +39,11 @@
               ["edges" (datalog.count Db edge)] ["file_edges" (datalog.count Db file-edge)]]))
 
 (define row
-  source-parse [File Profile Errors Attributes Nullability Blocks Annotation Preprocessor] ->
+  source-parse [File Profile Errors Attributes Nullability Blocks Assertions Locals Annotation Preprocessor] ->
     [object ["kind" "parse"] ["file" File] ["profile" Profile] ["error_count" Errors]
-            ["normalizations" [object ["attributes" Attributes] ["nullability" Nullability] ["block_pointers" Blocks]]]
+            ["normalizations" [object ["attributes" Attributes] ["nullability" Nullability] ["block_pointers" Blocks]
+                                       | (if (= Profile "c-facts-v2")
+                                             [["static_assertions" Assertions] ["thread_locals" Locals]] [])]]
             ["ignored_captures" [object ["annotation" Annotation] ["preprocessor" Preprocessor]]]]
   source-diagnostic [Site Kind Node Text] ->
     [object ["kind" "parse_diagnostic"] ["site" (site-value Site)]

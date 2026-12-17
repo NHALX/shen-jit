@@ -103,6 +103,95 @@ static V install(const char *text)
     return *cell_function(vm, symbol_cell(name));
 }
 
+/* Even an empty argument list needs two slots. For an indirect call
+   the second holds a live input, including in tail position. */
+static void test_call_windows(void)
+{
+    V thunk = install("[defun answer [code answer 0 2 [42] [[return [const 0]]] []]]");
+    install("[defun invoke [code invoke 1 5 [] [[move 4 2] [call-value 2 3 0] [return 2]] []]]");
+    install("[defun forward [code forward 1 5 [] [[move 4 2] [tail-call-value 3 0]] []]]");
+    CHECK(call("invoke", 1, thunk) == fix(42));
+    CHECK(call("forward", 1, thunk) == fix(42));
+    CHECK(raised(call("forward", 1, fix(7)), "7 is not a function"));
+
+    const char *bad[] = {
+        "[code bad 0 4 [] [[call 2 3 answer 0] [return 2]] []]",
+        "[code bad 0 5 [] [[tail-call-value 3 1]] []]",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        Reader r = {vm, bad[i], bad[i] + strlen(bad[i]), NULL, false};
+        CHECK(raised(sj_install(vm, reader_read(&r)), "call window outside the frame"));
+    }
+}
+
+/* The loader accepts an ordinary jump back to a label. The first
+   vector has room for two fields, the next only for field zero. */
+static void test_slot_facts(void)
+{
+    const char *short_struct = "struct: <<shen.fail!>> is shorter than its struct";
+    install("[defun revisit [code revisit 1 6 [0 1 2 false] "
+            "[[prim 3 absvector [const 2]] [label 0] "
+            "[prim 4 shen-jit.struct-ref 3 [const 0] [const 2]] "
+            "[jump-if-false 2 1] [const 2 3] [prim 3 absvector [const 1]] "
+            "[jump 0] [label 1] [return 4]] []]]");
+    CHECK(raised(call("revisit", 1, V_TRUE), short_struct));
+
+    /* A dynamic name sends the fused test entirely through C. Only
+       the fall-through replaces the short vector with a longer one. */
+    install("[defun join [code join 1 6 [0 1 2] "
+            "[[prim 3 absvector [const 1]] [prim 4 shen-jit.arity? 2 [const 1]] "
+            "[jump-if-false 4 0] [prim 3 absvector [const 2]] [label 0] "
+            "[prim 5 shen-jit.struct-ref 3 [const 0] [const 2]] [return 5]] []]]");
+    CHECK(raised(call("join", 1, intern_cstr(vm, "missing-name")), short_struct));
+    V result = call("join", 1, intern_cstr(vm, "revisit"));
+    CHECK(result == vm->fail);
+
+    /* Both an explicit loop and a handler can see the slot after a
+       write that was absent on the first path to the label. */
+    install("[defun again-test [code again-test 1 6 [0 1 2 false] "
+            "[[prim 3 absvector [const 2]] [loop 0] "
+            "[prim 4 shen-jit.struct-ref 3 [const 0] [const 2]] "
+            "[jump-if-false 2 1] [const 2 3] [prim 3 absvector [const 1]] "
+            "[again 0] [label 1] [return 4]] []]]");
+    CHECK(raised(call("again-test", 1, V_TRUE), short_struct));
+
+    install("[defun caught [code caught 1 6 [0 1 2] "
+            "[[prim 3 absvector [const 2]] [jump-if-false 2 0] "
+            "[push-handler 0] [prim 3 absvector [const 1]] [prim 4 hd 2] "
+            "[pop-handler] [return 4] [label 0] "
+            "[prim 5 shen-jit.struct-ref 3 [const 0] [const 2]] [return 5]] []]]");
+    CHECK(raised(call("caught", 1, V_TRUE), short_struct));
+    result = call("caught", 1, V_FALSE);
+    CHECK(result == vm->fail);
+}
+
+/* A reference in temporary code must not reserve a permanent global.
+   Both the failed read and the skipped assignment compile before binding. */
+static void test_late_global(void)
+{
+    const char *text = "[code late 1 4 [late-global] [[jump-if-false 2 0] "
+                       "[prim 3 set [const 0] 2] [return 3] [label 0] "
+                       "[prim 3 value [const 0]] [return 3]] []]";
+    Reader r = {vm, text, text + strlen(text), NULL, false};
+    size_t before = vm->program->nglobals;
+    V f = sj_install(vm, reader_read(&r));
+    vm_root(vm, &f);
+    V arg = V_FALSE;
+    CHECK(raised(jit_call(vm, f, 1, &arg), "late-global has no value"));
+    CHECK(vm->program->nglobals == before);
+    CHECK(vm_collect(vm, 0));
+    arg = V_TRUE;
+    CHECK(jit_call(vm, f, 1, &arg) == V_TRUE);
+    CHECK(vm->program->nglobals == before + 1);
+    V name = symbol_find(vm, "late-global", 11);
+    CHECK(is_symbol(name) && global_value(vm, name) == V_TRUE);
+    *global_slot(vm, name) = fix(73);
+    CHECK(vm_collect(vm, 0));
+    arg = V_FALSE;
+    CHECK(jit_call(vm, f, 1, &arg) == fix(73));
+    vm_unroot(vm, 1);
+}
+
 static void test_reinstall(void)
 {
     const char *leaf = "[defun add3 [code add3 1 4 [3] [[prim 3 + 2 [const 0]] [return 3]] [] [[x] [+ x 3]]]]";
@@ -120,6 +209,25 @@ static void test_reinstall(void)
         CHECK(call("add3", 1, fix(6)) == fix(9));
     }
     CHECK(vm->program->consts.count == count); /* reuse takes no slots */
+
+    /* A new inline body needs permanent space even when the executable
+       part is shared. Failed promotion must leave the old definition live. */
+    Program *p = vm->program;
+    V *cell = cell_function(vm, symbol_cell(old[CODE_NAME]));
+    V current = *cell;
+    Reader reader = {vm, leaf, leaf + strlen(leaf), NULL, false};
+    V form = reader_read(&reader);
+    V *end = p->space.end;
+    p->space.end = p->space.objects_next;
+    V failed = sj_install(vm, form);
+    p->space.end = end;
+    CHECK(raised(failed, "out of memory add3"));
+    CHECK(*cell == current && p->consts.count == count);
+    CHECK(vm_collect(vm, 0));
+    CHECK(p->owned[old[CODE_CBASE]] == PROGRAM && *ra_at(&p->consts, old[CODE_CBASE]) == fix(3));
+    CHECK(call("add3", 1, fix(6)) == fix(9));
+    V *retried = ptr(ptr(install(leaf))[CLO_CODE]);
+    CHECK(retried[CODE_NATIVE] == old[CODE_NATIVE] && retried[CODE_CBASE] == old[CODE_CBASE]);
 
     /* Nor do identical leaves of several sizes, reinstalled in turn. */
     const char *leaves[] = {
@@ -254,6 +362,9 @@ int main(int argc, char **argv)
     correctness("normal");
     vm->stress = true;
     correctness("GC stress");
+    test_call_windows();
+    test_slot_facts();
+    test_late_global();
     test_reinstall();
     vm->stress = false;
     vm_collect(vm, 0);

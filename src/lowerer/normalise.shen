@@ -124,7 +124,7 @@
   \\ which also curries and raises "fn: F is undefined". The arguments are
   \\ evaluated before fn, which shows when F is undefined, and before F is
   \\ applied to the first when it takes fewer (docs/semantics.md).
-  Scope [[fn F] | Args] -> (norm Scope (fn-call F Args))
+  Scope [[fn F] | Args] -> (fn-call F (norm-list Scope Args))
       where (and (shen-jit.symbol? F) (cons? Args) (or (not (shen-jit.sealed? F)) (= (arity F) -1))
                  (not (fixed? F))
                  (empty? (intersection [fn F let if shen-jit.arity?] Scope)))
@@ -211,7 +211,7 @@
   Scope [trap-error X [lambda E H]] -> [trap (norm Scope X) E
                                              (norm [E | Scope] H)]
       where (and (shen-jit.symbol? E) (not (element? lambda Scope)))
-  Scope [trap-error X H] -> (let E (shen-jit.lower.fresh shen-jit.lower.exception)
+  Scope [trap-error X H] -> (let E (shen-jit.lower.fresh)
                               [trap (norm Scope X) E
                                     [apply (norm Scope H) [var E]]])
   _ [defun | X] -> (shen-jit.lower.fail "defun not at top level" [defun | X])
@@ -244,14 +244,9 @@
   -> (newpv-run B Inner [X | Vars]) where (newpv-next? B [let X [shen.newpv B] [shen.gc B Inner]] Vars)
   _ Inner Vars -> [(reverse Vars) Inner])
 
-\\ A fresh variable that is none of Scope, which handwritten KLambda may name.
-(define fresh-avoiding
-  Prefix Scope -> (let V (shen-jit.lower.fresh Prefix)
-                    (if (element? V Scope) (fresh-avoiding Prefix Scope) V)))
-
 (define norm-newpvs
   Scope B [Vars Inner]
-  -> (let First (fresh-avoiding ticket (append Vars Scope))
+  -> (let First (shen-jit.lower.fresh)
           Count (length Vars)
        [let First [prim shen-jit.reserve-pvars [[var B] [const shen.-null-] [const Count]]]
          (newpv-lets Vars First 0
@@ -285,11 +280,11 @@
 
 \\ is and is! with their continuation in place.
 (define unified-now
-  Unify X Y B E -> (let Left (shen-jit.lower.fresh arg)
-                        Right (shen-jit.lower.fresh arg)
-                        Bindings (shen-jit.lower.fresh arg)
-                        Trail (shen-jit.lower.fresh arg)
-                        Result (shen-jit.lower.fresh arg)
+  Unify X Y B E -> (let Left (shen-jit.lower.fresh)
+                        Right (shen-jit.lower.fresh)
+                        Bindings (shen-jit.lower.fresh)
+                        Trail (shen-jit.lower.fresh)
+                        Result (shen-jit.lower.fresh)
                         Scope [Left Right Bindings Trail Result]
                      [let Left X
                        [let Right Y
@@ -307,10 +302,10 @@
 \\ shen.bind! with its continuation in place: E, normalised, where the kernel's
 \\ thaws the closure.
 (define bound-now
-  X Y B E -> (let Var (shen-jit.lower.fresh arg)
-                  Value (shen-jit.lower.fresh arg)
-                  Bindings (shen-jit.lower.fresh arg)
-                  Result (shen-jit.lower.fresh arg)
+  X Y B E -> (let Var (shen-jit.lower.fresh)
+                  Value (shen-jit.lower.fresh)
+                  Bindings (shen-jit.lower.fresh)
+                  Result (shen-jit.lower.fresh)
                   Scope [Var Value Bindings Result]
                [let Var X
                  [let Value Y
@@ -328,10 +323,9 @@
 \\ code at every level. The limit is low: at 1500 nodes, as for lambdas, compiling
 \\ cost more than it gained.
 (define let-frozen
-  X E Body -> (let Uses (frozen-uses X Body)
-                (if (and (> Uses 0)
-                         (frozen-binds? X Body)
-                         (<= (* (- Uses 1) (size E)) 100)
+  X E Body -> (let Uses (frozen-uses X Body [0 | false])
+                (if (and (cons? Uses) (tl Uses)
+                         (<= (* (- (hd Uses) 1) (size E)) 100)
                          (empty? (intersection (free E) (binders Body))))
                     (frozen-in X E Body)
                     (frozen-late X E Body))))
@@ -357,36 +351,38 @@
   [] -> true
   [X | Xs] -> (and (simple-test? X) (simple-tests? Xs)))
 
-(define frozen-binds?
-  X [call shen.bind! [_ _ _ [var X]]] -> true
-  _ [const _] -> false
-  X [Y | Ys] -> (or (frozen-binds? X Y) (frozen-binds-each? X Ys))
-  _ _ -> false)
-
-(define frozen-binds-each?
-  X [Y | Ys] -> (or (frozen-binds? X Y) (frozen-binds-each? X Ys))
-  _ _ -> false)
-
+\\ Carry [Count | Bind?] through the body. Count both thaws and uses as
+\\ the continuation of shen.bind!, setting the flag for the latter.
+\\ Escape or shadowing rules out substitution and returns [].
 (define frozen-uses
-  X [apply [var X]] -> 1
-  X [call shen.bind! [A B C [var X]]] -> (let N (frozen-uses X [A B C])
-                                           (if (< N 0) N (+ N 1)))
-  X [var X] -> -1000000
-  _ [const _] -> 0
-  X Y -> -1000000 where (binds? X Y)
-  X Y -> (frozen-uses-each X Y 0) where (cons? Y)
-  _ _ -> 0)
+  X [apply [var X]] [N | Bind] -> [(+ N 1) | Bind]
+  X [call shen.bind! [A B C [var X]]] [N | _]
+  -> (frozen-uses-each X [A B C] [(+ N 1) | true])
+  X [var X] _ -> []
+  _ [var _] Uses -> Uses
+  _ [const _] Uses -> Uses
+  X Y Uses -> (if (binds? X Y) [] (frozen-uses-each X Y Uses)) where (cons? Y)
+  _ _ Uses -> Uses)
 
 (define frozen-uses-each
-  _ [] N -> N
-  X [Y | Ys] N -> (let K (frozen-uses X Y)
-                       (if (< K 0) K (frozen-uses-each X Ys (+ N K)))))
+  _ [] Uses -> Uses
+  X [Y | Ys] Uses -> (let Next (frozen-uses X Y Uses)
+                       (if (empty? Next) [] (frozen-uses-each X Ys Next))))
 
+\\ Emission calls frozen-in only under this test. Bind? stays true once
+\\ set, so those calls can never expand a shen.bind! continuation through
+\\ bound-now and re-enter norm. Only let-frozen needs that expansion.
+(define single-thaw?
+  G Body -> (= (frozen-uses G Body [0 | false]) [1 | false]))
+
+\\ Substitute in the first three arguments too. They run before the
+\\ binding and can themselves thaw the same variable.
 (define frozen-in
   X E [apply [var X]] -> E
-  X E [call shen.bind! [A B C [var X]]] -> (bound-now A B C E)
-  _ _ [const C] -> [const C]
-  X E [Y | Ys] -> (map (/. Z (frozen-in X E Z)) [Y | Ys])
+  X E [call shen.bind! [A B C [var X]]]
+  -> (bound-now (frozen-in X E A) (frozen-in X E B) (frozen-in X E C) E)
+  X E Y -> (map (/. Z (frozen-in X E Z)) Y)
+            where (and (cons? Y) (not (= (hd Y) const)) (not (= (hd Y) var)))
   _ _ Y -> Y)
 
 \\ (let X (lambda P1 ... (lambda Pn Inner)) Body), where Body uses X only
@@ -475,12 +471,13 @@
   _ -> [])
 
 (define fn-call
-  F Args -> (let Vars (map (/. A (shen-jit.lower.fresh arg)) Args)
-                 G (shen-jit.lower.fresh arg)
+  F Args -> (let Vars (map (/. A (shen-jit.lower.fresh)) Args)
+                 Refs (map (/. V [var V]) Vars)
+                 G (shen-jit.lower.fresh)
               (lets Vars Args
-                                     [if [shen-jit.arity? F (length Args)]
-                                         [F | Vars]
-                                         [let G [fn F] [G | Vars]]])))
+                [if (norm [] [shen-jit.arity? F (length Args)])
+                    (shen-jit.lower.call F Refs)
+                    [let G (norm [] [fn F]) (norm-apply [var G] Refs)]])))
 
 (define norm-list
   _ [] -> []
@@ -580,8 +577,8 @@
 \\ The test that not's inlined body negates, or none. Where its argument may give something other
 \\ than a Boolean, the test of its value keeps not's mark, so that the error names not, as it did.
 (define negated-test
-  [let A P [let V [var A] [let inlining [const not] [if [var V] [const false] [const true]]]]]
-  -> (if (boolean-valued? P) P [let A P [let V [var A] [let inlining [const not] [var V]]]])
+  [let A P [let V [var A] [let "inlining" [const not] [if [var V] [const false] [const true]]]]]
+  -> (if (boolean-valued? P) P [let A P [let V [var A] [let "inlining" [const not] [var V]]]])
   _ -> none)
 
 \\ Whether X, normalised, gives a Boolean whenever it gives a value: the primitives listed are the

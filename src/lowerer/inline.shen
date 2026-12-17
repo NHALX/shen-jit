@@ -43,7 +43,7 @@
 \\ (shen-jit.inlined?), which compiled code makes a nop until the name is
 \\ redefined; the arguments go to fresh variables first, for either branch.
 (define open-call
-  F Inline Args -> (let Vars (map (/. A (shen-jit.lower.fresh arg)) Args)
+  F Inline Args -> (let Vars (map (/. A (shen-jit.lower.fresh)) Args)
                         Refs (map (/. V [var V]) Vars)
                      (lets Vars Args
                                             [if [prim shen-jit.inlined? [[const F] [const Inline]]]
@@ -174,8 +174,8 @@
 \\ name the lambda uses. Making a closure has no effects, so it may move.
 (define inline-frozen
   F [P | Ps] [[freeze E] | As] Normal Qs Bs
-  -> (inline-frozen F Ps As (thaw-in P E Normal) Qs Bs)
-      where (and (= (thaw-count P Normal) 1)
+  -> (inline-frozen F Ps As (frozen-in P E Normal) Qs Bs)
+      where (and (single-thaw? P Normal)
                  (empty? (intersection (free E)
                                        (union [P | (append Ps Qs)] (binders Normal)))))
   F [P | Ps] [[lambda X E] | As] Normal Qs Bs
@@ -187,10 +187,10 @@
   F _ _ Normal Qs Bs
   -> (let Params (reverse Qs)
           Args (reverse Bs)
-          Fresh (map (/. P (shen-jit.lower.fresh arg)) Params)
+          Fresh (map (/. P (shen-jit.lower.fresh)) Params)
        (lets Fresh Args
                               (lets Params (map (/. X [var X]) Fresh)
-                                                     [let inlining [const F] Normal]))))
+                                                     [let "inlining" [const F] Normal]))))
 
 (define lambda-in?
   P V Normal Bound

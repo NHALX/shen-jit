@@ -158,6 +158,12 @@
   B I N Acc -> Acc where (fx>= I N)
   B I N Acc -> (loop-scaled-sum B (fx+ I 1) N (fl+ Acc (shen-jit.f64 B (fx* I 8)))))
 
+\\ The same cached buffer is indexed in elements and bytes.
+(define loop-mixed-units {buffer.storage --> fixnum --> fixnum --> fixnum --> float --> float}
+  B I J N Acc -> Acc where (fx>= I N)
+  B I J N Acc -> (loop-mixed-units B (fx+ I 1) (fx+ J 8) N
+                    (fl+ Acc (fl+ (shen-jit.f64 B (fx* I 8)) (shen-jit.f64 B J)))))
+
 (define scaled-get {buffer.storage --> fixnum --> float}
   B I -> (shen-jit.f64 B (fx* I 8)))
 
@@ -178,7 +184,7 @@
 
 \\ A loop inlined where its result goes on to code after it, here (fx+ 1000 ...), is in no tail position
 \\ of the loops around it, so its call of the definition around it is a call, not a jump back
-\\ (src/lowerer/registers.shen, alone).
+\\ (src/lowerer/registers.shen, local-exit).
 (define loop-inner {fixnum --> fixnum --> fixnum}
   I N -> (if (fx< I N) (loop-inner (fx+ I 1) N) (loop-outer I)))
 
@@ -205,7 +211,7 @@
 
 \\ A let of what names a variable in a register, before an if whose else does not read the let's
 \\ variable: that variable shares the register, and the else must not take it back for its own
-\\ values, as the variable it shares is read after the if (src/lowerer/registers.shen, into, took?).
+\\ values, as the variable it shares is read after the if (src/lowerer/registers.shen, reusable).
 \\ The first binds it by an inlined call that gives its argument, the second as a loop's argument.
 (define loop-same {fixnum --> fixnum}
   A -> A)

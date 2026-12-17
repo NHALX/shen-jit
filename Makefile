@@ -278,15 +278,15 @@ $(BUILD)/shen-jit: $(BUILD)/runtime $(BUILD)/shen-jit.img
 	chmod +x $@
 	$(call AS_EXE,$@)
 
-# Link the closed runner in the same order, omitting the closed builder.
+# Link the closed runner in the same order, omitting the closed builder and symbolic loader.
 # Only main, prims, jit and image need recompiling. Section collection drops
-# the unused stage loader and image writer. Strip before computing offsets.
+# the unused image writer. Strip before computing offsets.
 ifeq ($(shell uname -s),Darwin)
 RUNNER_LDFLAGS := -Wl,-dead_strip
 else
 RUNNER_LDFLAGS := -Wl,--gc-sections
 endif
-RUNNER_OBJ := $(filter-out $(BUILD)/closed.o,$(RUNTIME_OBJ))
+RUNNER_OBJ := $(filter-out $(BUILD)/closed.o $(BUILD)/loader.o,$(RUNTIME_OBJ))
 RUNNER_OBJ := $(subst $(BUILD)/prims.o,$(BUILD)/prims-runner.o,$(RUNNER_OBJ))
 RUNNER_OBJ := $(subst $(BUILD)/jit.o,$(BUILD)/jit-runner.o,$(RUNNER_OBJ))
 RUNNER_OBJ := $(subst $(BUILD)/image.o,$(BUILD)/image-runner.o,$(RUNNER_OBJ))

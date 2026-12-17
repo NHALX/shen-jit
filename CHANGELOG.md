@@ -5,6 +5,50 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Image format 8 uses shorter encodings for `float-load` and `float-store`.
+  Rebuild saved images with the new executable. Symbolic instructions are unchanged.
+
+### Fixed
+
+- Configured C source analysis skips compile-time assertions and recognizes
+  thread-local declarations. The new `c-facts-v2` parser profile records both
+  counts. The dependency analyzer still reads earlier exports.
+
+- Exit statistics no longer race with collection, symbol publication or JIT
+  compilation. A worker ending the program reports its own collections and
+  shared native code totals. Only the builder reports its heap and roots.
+
+- Handwritten KLambda variables such as `shen-jit.lower.arg1` now retain their
+  values when the compiler introduces temporaries or inlines calls.
+
+- Fixed data races in garbage collection and symbol lookups when the builder evaluates
+  code or an isolate assigns a global for the first time.
+
+- Workers can share data and publish symbols while `--save` waits for file
+  output after taking its snapshot.
+
+- After a primitive returns, its arguments no longer keep otherwise
+  unreachable objects alive or delay the release of guarded pointers.
+
+- The C API now reports misuse if `shen_unroot` would remove automatic
+  argument roots or roots belonging to an enclosing procedure.
+
+- In hand-written bytecode, a backward jump or a predicate that branches
+  through C could cause the JIT to skip a required check. A struct read
+  could then succeed on a vector shorter than the struct.
+
+- A first `set` of a computed global name inside `trap-error` could run the
+  handler and leave the name unbound when the handler ignored the exception.
+- If memory ran short while rebuilding the weak symbol table, a collection
+  could leave names pointing into the old heap. The collector now updates
+  those names even when it has to keep the old table.
+- Isolate startup now reports an allocation failure when preparing shared
+  constants instead of silently leaving a constant out.
+- The compiler could leave a variable unbound when an earlier argument of
+  `shen.bind!` thawed the same frozen continuation passed as its last argument.
+
 ## [0.20] - 2026-12-15
 
 ### Changed

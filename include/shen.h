@@ -229,7 +229,8 @@ static inline shen_value shen_make_pointer(shen_vm *vm, void *address, const cha
    out of range, or the vector is shared (isolate.share), as nothing changes one. Does not allocate. */
 static inline int shen_vector_set(shen_vm *vm, shen_value v, int64_t i, shen_value x) { return (*vm)->vector_set(vm, v, i, x); }
 
-/* Roots for a call: the local must hold a value already, and stays up to date while rooted. */
+/* Roots for a call: the local must hold a value already, and stays up to date while rooted.
+   Pop only locals rooted by this procedure, most recent first. Return drops the rest. */
 static inline void shen_root(shen_vm *vm, shen_value *local) { (*vm)->root(vm, local); }
 static inline void shen_unroot(shen_vm *vm, size_t how_many) { (*vm)->unroot(vm, how_many); }
 

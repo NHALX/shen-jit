@@ -159,6 +159,10 @@ was excluded. The summary counts `parse_metadata_files` and distinct `diagnostic
 exports without this optional metadata still work. Unowned calls distinguish `outside-function`
 from `missing-or-ambiguous-owner` rather than presenting header expressions as graph edges.
 
+The reader accepts both configured parser profiles. Reports for `c-facts-v2` include
+`static_assertions` and `thread_locals` alongside the original three normalization counts.
+Reports for `c-facts-v1` and raw `c` inputs retain their original fields.
+
 The reader validates the extractor's exact record fields, integer ranges, text, source ranges,
 definition/container agreement, versioned linkage/caller fields and per-file syntax flags. Each file
 record must precede its sites. Named version 2/3 caller references are validated against all raw

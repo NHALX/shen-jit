@@ -172,13 +172,14 @@
            (shen-jit.check.norm eval-kl [] (stage0.lower.norm [] X))))
 
 (define shen-jit.check.norm
-  W S [const X] -> (shen-jit.check.assert (not (element? X S)) W "bound variable as a constant" X)
+  W S [const X] -> (shen-jit.check.assert (or (not (shen-jit.symbol? X)) (not (element? X S))) W "bound variable as a constant" X)
   W S [var X] -> (shen-jit.check.assert (element? X S) W "unbound variable" X)
   W S [if C X Y] -> (shen-jit.check.norms W S [C X Y])
   W S [and X Y] -> (shen-jit.check.norms W S [X Y])
   W S [or X Y] -> (shen-jit.check.norms W S [X Y])
   W S [do X Y] -> (shen-jit.check.norms W S [X Y])
-  W S [let X V Body] -> (and (shen-jit.check.binder W X) (shen-jit.check.norm W S V)
+  W S [let Tag [const _] Body] -> (shen-jit.check.norm W S Body) where (element? Tag ["loop" "inlining"])
+  W S [let X V Body] -> (and (or (number? X) (shen-jit.check.binder W X)) (shen-jit.check.norm W S V)
                              (shen-jit.check.norm W [X | S] Body))
   W S [lambda X Body] -> (and (shen-jit.check.binder W X) (shen-jit.check.norm W [X | S] Body))
   W S [freeze X] -> (shen-jit.check.norm W S X)
@@ -188,7 +189,7 @@
   W S [call F Args] -> (and (shen-jit.check.binder W F) (shen-jit.check.norms W S Args))
   W S [apply F] -> (shen-jit.check.norm W S F)
   W S [apply F X] -> (shen-jit.check.norms W S [F X])
-  W S [trap X E H] -> (and (shen-jit.check.norm W S X) (shen-jit.check.binder W E)
+  W S [trap X E H] -> (and (shen-jit.check.norm W S X) (or (number? E) (shen-jit.check.binder W E))
                            (shen-jit.check.norm W [E | S] H))
   W _ X -> (shen-jit.check.fail W "not normalized" X))
 
@@ -356,6 +357,7 @@
   -> (do (map (/. U (shen-jit.check.unit U)) (shen-jit.check.units))
          (shen-jit.check.inline-units)
          (shen-jit.check.thaw-units)
+         (shen-jit.check.frozen-units)
          (map (/. M (shen-jit.check.must-fail M)) (shen-jit.check.malformed))
          (map (/. C (shen-jit.check.must-reject C)) (shen-jit.check.broken))
          (output "unit cases: ~A, malformed cases: ~A, broken codes: ~A~%"
@@ -371,6 +373,35 @@
             [[2 [if C T T]] [-1 [if T T T]] [1 [do C T]] [-1 [do T C]]
              [-1 [call f [C T]]] [-1 [apply T C]] [-1 [apply [var f] T]]
              [0 [call f [C C]]] [-1 [trap C e T]] [-1 [let g C T]]])))
+
+(define shen-jit.check.frozen-units
+  -> (let T [apply [var g]]
+          B [call shen.bind! [T [var y] [var b] [var g]]]
+       (do (map (/. Case (let Body (hd (tl Case))
+                           (shen-jit.check.assert
+                            (= (hd Case) (stage0.lower.frozen-uses g Body [0 | false]))
+                            "unit" "wrong frozen uses" Body)))
+                [[[0 | false] [const B]] [[1 | false] T] [[2 | true] B]
+                 [[3 | true] [if [var x] B T]] [[] [var g]] [[] [lambda g T]]
+                 [[] [let g T B]] [[] [trap T g B]] [[] [do B [var g]]]])
+           (let E [const 7]
+                Bind [call shen.bind! [[var a] [var b] [var c] [var g]]]
+                Nested [freeze [call shen.bind! [T [var b] [var c] [var h]]]]
+             (do (shen-jit.check.assert
+                  (not (stage0.lower.inline-thaw? g E Bind))
+                  "unit" "binding continuation reaches thaw emission" Bind)
+                 (shen-jit.check.assert
+                  (and (stage0.lower.inline-thaw? g E Nested)
+                       (= [freeze [call shen.bind! [E [var b] [var c] [var h]]]]
+                          (stage0.lower.frozen-in g E Nested)))
+                  "unit" "ordinary nested thaw needs only substitution" Nested)))
+           (shen-jit.check.assert
+            (= [word float stage0.lower.bits slot]
+               (stage0.lower.param-kinds [w f b x]
+                [do [let w [type w fixnum] [type w float]]
+                    [f1 [type f word.t] [type f float] [type b word.t]
+                        [lambda type [type b float]] [lambda x [type x fixnum]]]] true))
+            "unit" "wrong parameter kinds" []))))
 
 (define shen-jit.check.unit
   [Form Sealed Expected]

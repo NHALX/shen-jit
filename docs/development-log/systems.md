@@ -594,6 +594,160 @@ procedure as the origin key. It survives collection and an in-flight
 untrack or replacement. The wrapper itself stays out of the trace.
 Record a new path only after installation succeeds.
 
+### One compile stub (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the build with shared instruction descriptions. The first
+track used to allocate a second executable stub and save 32 bytes
+of the shared stub before writing a jump over its entry.
+Now the shared helper checks the procedure under the compile lock.
+The JIT prepares new sites before publishing the body. The redefinition
+callback and patching of existing inline guards and self calls stay as
+before. This saves 82 lines of core code excluding comments and blanks.
+
+A closure made after its body has compiled takes the native entry
+directly. To exercise the stub, fill a vector with a million closures
+capturing distinct numbers before calling any of them. In a separate
+instrumented build the counter reached a million stub entries during
+the first pass. Looking up tracking state for every closure cost 7.2%
+on this pass (4.32 to 4.62 ms), including with seven unrelated functions
+compiled first. Only definitions without captures can be tracked, so
+skip the lookup for closures with captures.
+
+Median elapsed times in ms over 32 alternating pairs after warmup.
+The last column gives the median change within pairs.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| First calls, one million closures | 4.63 | 4.60 | −1.37% |
+| Second pass | 2.32 | 2.29 | −1.46% |
+| Create and store four million captures | 17.22 | 17.35 | +0.55% |
+| Create and invoke four million captures | 26.18 | 26.34 | −0.86% |
+| Track and untrack 100 times | 1.49 | 1.38 | −6.49% |
+
+With the seven extra functions the paired changes were −0.41%, +0.32%,
++0.60%, −0.26% and −8.94%. The 95% bootstrap intervals for all four
+closure timings include zero in both layouts. The compile stub and
+guest SLJIT streams matched after address substitution on the closure
+and tracking probes, contract examples, typed tests and raw numeric code.
+Native sizes can vary with placement.
+
+### Direct redefinition (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the single compile stub above. The redefinition callback
+encoded whether a JIT was attached and whether any procedure was tracked.
+Both facts are already available. Calling `jit_redefine` directly removes
+the callback and the special cases for the first track and last untrack.
+This saves six lines of core code. The root checker now sees the path
+from `program_define` to a possible collection in `stop_tracking`. The
+incoming procedure has already been promoted into program space.
+
+An identical replacement must stop tracking before the code comparison
+but keep the caller's patch linked for a later change. The CLI test
+runs the same caller before tracking, under tracking, after an identical
+replacement and after a different one. The generated SLJIT streams
+matched after address substitution on this test, the closure probe,
+contract examples, typed tests and raw numeric code.
+
+Median elapsed times in ms for definitions installed through `eval-kl`,
+32 alternating pairs after warmup. The last column gives the median
+percentage change within pairs.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 6,000 distinct definitions | 6.52 | 6.60 | +0.85% |
+| 10,000 identical replacements | 8.89 | 8.89 | −0.50% |
+| 3,000 alternating replacements with calls | 7.79 | 7.86 | +0.52% |
+| 10,000 identical replacements while tracking another name | 8.70 | 8.74 | 0.00% |
+| 700 cycles of tracking and replacing a definition | 8.46 | 8.46 | −0.42% |
+
+With seven extra functions compiled first, the paired changes ranged
+from −0.16% to +1.15%. The 95% bootstrap intervals included zero for
+every row in both layouts.
+
+### Sharing native patch writes (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared two changes to the direct redefinition build above. Both share
+the executable write, Apple Silicon write protection and cache flush.
+The first `write_patch` trial saved three core lines. Sharing `swap_patch`
+saved nine but copied the original instruction out and back into a
+record that redefinition immediately unlinks.
+
+A temporary harness compiled callers first, then timed `jit_redefine`
+on their actual patch sites. It checked the live and saved bytes across
+a tracking exchange, restoration and permanent invalidation. It restored
+and relinked the sites outside the timed interval. Median ns per call,
+including timer overhead, over 18 runs per build in rotating order after
+warmup. The x86-64 builds ran under Rosetta.
+
+| Target | Sites | Before | Shared write | Shared swap |
+| --- | ---: | ---: | ---: | ---: |
+| arm64 inline | 1 | 128 | 125 | 137 |
+| arm64 inline | 10 | 1,104 | 1,122 | 1,180 |
+| arm64 inline | 100 | 11,418 | 11,148 | 11,921 |
+| arm64 inline | 1,000 | 116,102 | 116,956 | 119,703 |
+| arm64 self loop | 1 | 128 | 127 | 134 |
+| x86-64 inline | 1 | 33 | 32 | 46 |
+| x86-64 inline | 10 | 74 | 73 | 189 |
+| x86-64 inline | 100 | 523 | 531 | 1,486 |
+| x86-64 inline | 1,000 | 5,364 | 5,306 | 14,487 |
+| x86-64 self loop | 1 | 32 | 32 | 44 |
+
+Rejected the shared swap. For one inline site on arm64 the paired median
+increase was 8.8% (95% bootstrap interval 7.2% to 13.4%). For one self
+loop it was 6.9% (4.8% to 9.4%). On Rosetta the cost was larger. For
+the shared write, the intervals for permanent invalidation included zero
+at all five inline counts including zero, and for the self loop, on both
+targets. Both versions emitted the same SLJIT streams as the baseline
+after address substitution on five workloads.
+
+The first shared write moved the two copies that save the live bytes
+outside the writable interval. With 1,000 compiled callers, tracking and
+untracking 200 times took 1.6% longer in a repeat over 60 rounds (paired
+median, 95% interval +0.3% to +3.1%). Kept the original order instead.
+The inline helper takes a constant `reversible` argument. Only tracking
+saves the old instruction. This saves five core lines. The arm64 runtime
+and closed runner and the x86-64 JIT object had identical machine code
+in their text sections to the baseline. The same 200 cycles took 50.99
+and 50.95 ms over 36 rounds (+0.17%, −1.69% to +0.95%). Each run also
+compiled a fresh caller while tracking and checked both an old and a
+new caller after replacement.
+
+Retiming permanent invalidation on arm64 with the final helper gave
+126 and 126 ns for one guard, 114.1 and 113.8 µs for 1,000. The shared
+swap again took longer, 133 ns and 116.8 µs respectively. Even identical
+probe text sections gave a small difference under Rosetta for one guard
+(32.37 and 32.75 ns). The five independent rounds on arm64 put the kernel
+suite at 155 ms for both builds.
+
+### Direct native sweep (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the shared patch writer above. The native sweep callback
+was set exactly when the JIT was attached. The builder now checks the
+JIT pointer and calls its sweep directly while the old space still holds
+forwarding pointers. The JIT takes the recursive compile lock around the
+same walk as before. This removes three core lines and leaves the collector
+free of compile locking.
+
+Median elapsed times in ms over 32 alternating pairs after warmup.
+The last column gives the median change within pairs.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 120 collections before creating closures | 8.64 | 8.57 | −0.68% |
+| 100 collections with 2,000 live compiled closures | 14.47 | 14.44 | −0.38% |
+| Collect after dropping the closures | 0.39 | 0.37 | −4.52% |
+| 5,000 temporary evaluations calling an open function | 28.49 | 28.65 | +0.34% |
+| 100 builder collections while a worker calls 1,200 fresh definitions | 15.09 | 15.17 | +0.26% |
+
+All five 95% bootstrap intervals included zero. The first four rows ran
+in sequence. Every run checked each surviving closure and ended with
+9,289 native bodies compiled and 9,014 freed. The worker test also kept a
+temporary closure live across the collections. In separate runs dropping
+the 2,000 closures freed exactly 2,000 additional bodies in both builds.
+With profiling or perf maps enabled, both retained all native bodies.
+Six SLJIT streams including
+a forwarding and redefinition test matched after address substitution.
+
 ## Type-error positions without the lowerer (2026-12-14, M3 Max, macOS arm64)
 
 Use the separate study image to opt into longer type errors. The file,
@@ -953,3 +1107,45 @@ lets the handler pushed next pass a trace through when nothing outside would cat
 an evaluation records is. The port's `shen.check-eval-and-print` cleans up through
 `shen-jit.on-error`. A type error that the port recorded is the checker's, and shows no trace, from
 the REPL or the launcher (`shen-jit.module.type-failure?`).
+
+## Launching saved entries (2026-12-17, Apple M3 Max, macOS arm64)
+
+The executable trailer protects a saved program from launcher options and
+image overrides before loading. The loaded entry names what to call. Kept
+these decisions separate. Look up the optional entry slot without interning
+a name. Also tried using the existing saved_entry bit from option parsing
+through invocation and error handling. Kept both changes. The main VM owns
+the program even when source evaluation is unavailable in its closed image.
+
+Median milliseconds over 60 rotating launches, comparing the original
+interning lookup, a slot lookup alone and the shared launch decision.
+HTTP used 18 rotations.
+
+| Work | Original | Slot | Shared decision |
+|---|---:|---:|---:|
+| Evaluate (+ 1 2) | 4.92 | 4.99 | 4.90 |
+| Same with stlib | 5.64 | 5.60 | 5.57 |
+| Saved application | 4.39 | 4.44 | 4.37 |
+| Closed application | 2.10 | 2.17 | 2.13 |
+| Load HTTP response | 90.11 | 90.13 | 90.55 |
+
+Peak heap agreed. Startup images differed only by build ID. Without
+interning the unused entry name, a saved image with one extra definition
+had different symbol positions but the same size and reloaded result.
+With collection at every allocation and an absent image override, the
+application evaluated source and its closed counterpart skipped that arm.
+Both received --stage1 as data. The stripped runner gave the same closed
+result. The closed suite also checks workers, callbacks and traces.
+
+## C11 declarations in configured source analysis (2026-12-17, M3 Max, macOS arm64)
+
+The C grammar treated a header's `_Static_assert` as a call in each of the three reference
+units. The full runtime scan had 17 unowned calls and lost a unit to `_Thread_local`.
+The configured parser now blanks assertions and the storage specifier in its own copy,
+preserving offsets. The compiler still sees both. The new profile counts each kind of
+edit, and the graph reader still accepts the previous profile.
+
+The reference check now requires zero unowned calls and rejects assertion calls even
+inside functions. All 14 units parsed on macOS, covering 154 compiler symbols. With GCC 14
+on Linux arm64 the three reference units passed, and the full scan reported four exclusions
+in system headers (NEON intrinsics and signed typedefs).

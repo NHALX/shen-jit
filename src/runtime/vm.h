@@ -343,9 +343,9 @@ void addr_map_free(AddrMap *m);
 bool program_plan_object(AddrMap *offsets, size_t *total, V v);
 V program_share(VM *vm, AddrMap *offsets, size_t words, V root);
 
-/* Whether this VM is the builder, which alone defines functions: the program's owner, as an isolate's
-   context is not. */
-static inline bool vm_is_builder(const VM *vm) { return vm->program->owner == vm; }
+/* Workers borrow the program. A closed application's main VM owns it too,
+   even though shen-jit.builder? is false there. */
+static inline bool vm_owns_program(const VM *vm) { return vm->program->owner == vm; }
 
 /* Isolates over one program (docs/design.md, "The builder and isolates"): isolate.c, with their
    contexts made in heap.c and the published names and strings they read in objects.c and program.c. */
@@ -371,7 +371,7 @@ bool isolates_running(Program *program);
    so the loader can report a sealed name before checking for workers. */
 static inline const char *builder_error(VM *vm)
 {
-    return vm_is_builder(vm) ? NULL : "only the builder can define functions";
+    return vm_owns_program(vm) ? NULL : "only the builder can define functions";
 }
 
 static inline const char *publication_error(VM *vm)

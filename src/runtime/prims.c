@@ -230,7 +230,7 @@ static void capture_trace(VM *vm)
     size_t n = jit_backtrace(vm, NULL, 0, &evaluated, NULL);
     /* Only the launcher needs an evaluation boundary to distinguish running
        code from errors raised while reading or checking the input. */
-    if ((!evaluated && !vm->saved_entry && vm->program->owner == vm) || n == 0)
+    if ((!evaluated && !vm->saved_entry && vm_owns_program(vm)) || n == 0)
         return; /* not from running code, or raised where it was written */
     size_t k = n < TRACE_FRAMES ? n : TRACE_FRAMES;
     V t = make_vector(vm, 1 + k, V_NIL);
@@ -998,7 +998,7 @@ static V save_executable(VM *vm, bool closed)
 #if SJ_RUNNER
     return sj_raise(vm, "save-executable: only the builder can save");
 #else
-    if (!vm_is_builder(vm))
+    if (!vm_owns_program(vm))
         return sj_raise(vm, "save-executable: only the builder can save");
     if (isolates_running(vm->program))
         return sj_raise(vm, "save-executable: other isolates are running");
@@ -1424,7 +1424,7 @@ bool sj_init_host(VM *vm)
     if ((!home || *home == V_CLEARED) &&
         !sj_set_host_global(vm, "*home-directory*", make_string(vm, "", 0)))
         return false;
-    return sj_set_host_global(vm, "shen-jit.*isolate*", boolean(!vm_is_builder(vm)));
+    return sj_set_host_global(vm, "shen-jit.*isolate*", boolean(!vm_owns_program(vm)));
 }
 
 /* A handler that only cleans up and propagates an error can record the
@@ -1865,13 +1865,13 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
     V a = vm->args[0], b = vm->args[1];
     switch (index) {
     case P_TRACK:
-        if (!vm_is_builder(vm) || !is_symbol(a))
+        if (!vm_owns_program(vm) || !is_symbol(a))
             return sj_raise(vm, "tracking requires a function name in the builder");
         return jit_track(vm, a, b);
     case P_TRACK_DEPTH:
         return fix(vm->trace_base);
     case P_TRACK_BODY: {
-        if (!vm_is_builder(vm) || !is_symbol(a) || !vm->nhandlers ||
+        if (!vm_owns_program(vm) || !is_symbol(a) || !vm->nhandlers ||
             (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) != (size_t)(vm->fp - vm->stack))
             return sj_raise(vm, "missing tracking target");
         V body = jit_track(vm, a, V_CLEARED);

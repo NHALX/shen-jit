@@ -259,6 +259,10 @@ runs partial 'partial function partial-f' partial
 differs=
 differs=yes
 runs asks 'told' asks
+# Both applications use a saved entry. Only the ordinary one can compile.
+if grep -qxF '3' "$dir/asks.sealed.out"; then passed; else
+    failed asks "eval in a saved application" "$dir/asks.sealed.out"
+fi
 runs reader-caches 'none none false false true' reader-caches
 differs=
 refused late 'late -> requires what was not prepared before it was saved' late

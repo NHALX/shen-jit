@@ -4616,7 +4616,7 @@ static void *h_compile(VM *vm)
     for (Track *t = hdr_size(ptr(proc)[0]) ? NULL : jit->tracking; t; t = t->next) {
         if (proc != t->proc)
             continue;
-        if (vm_is_builder(vm)) {
+        if (vm_owns_program(vm)) {
             proc = vm->fp[1] = *ra_at(&vm->program->consts, t->roots);
             wrapper = true;
         } else
@@ -4878,7 +4878,7 @@ bool jit_init(VM *vm)
 void jit_destroy(VM *vm)
 {
 #if !SJ_RUNNER
-    if (vm_is_builder(vm) && vm->program->jit && vm->program->jit->tracking)
+    if (vm_owns_program(vm) && vm->program->jit && vm->program->jit->tracking)
         jit_end_tracking(vm);
 #endif
     if (vm->program->jit) {

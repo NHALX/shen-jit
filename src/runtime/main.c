@@ -400,15 +400,15 @@ static int run(int argc, char **argv)
     vm->max_words = max_heap && max_heap < vm->space_words ? vm->space_words : max_heap;
     /* A binary with an entry point (shen-jit.save-executable) is a program:
        its arguments are all its own, and it runs instead of the launcher. */
-    V entry = intern_cstr(vm, "shen-jit.*entry*");
-    bool program = entry != V_CLEARED && is_symbol(global_value(vm, entry));
+    V *entry = find_global_slot(vm, "shen-jit.*entry*");
+    vm->saved_entry = entry && is_symbol(*entry);
     /* Options before the launcher's arguments, which it does not see:
        sealing of user definitions (shen-jit.seal), also SHEN_JIT_SEAL=1,
        and saving an image. */
     const char *seal = getenv("SHEN_JIT_SEAL"), *save = NULL;
     bool seal_flag = false;
     int first = 1;
-    while (!program) {
+    while (!vm->saved_entry) {
         if (first < argc && strcmp(argv[first], "--seal") == 0) {
             seal_flag = true;
             first++;
@@ -441,9 +441,10 @@ static int run(int argc, char **argv)
         }
         *tracking_slot = vm->program->origins ? V_TRUE : V_FALSE;
     }
-    /* Looked up first: interning a new name may collect, and the list of arguments below is held
-       only in a local until the call. */
-    V launcher = program ? V_NIL : function(vm, "shen.x.launcher.main");
+    /* Resolve before making the argument list. Installed procedures stay
+       in program space across allocations. Only the launcher takes the list
+       as an argument. A saved entry reads it from *argv*. */
+    V start_proc = vm->saved_entry ? *cell_function(vm, symbol_cell(*entry)) : function(vm, "shen.x.launcher.main");
 
     /* The launcher takes the executable's name and the arguments as strings.
        Below them on the stack, where they stay rooted, are *hush* and *argv*
@@ -469,20 +470,15 @@ static int run(int argc, char **argv)
     }
     V list = args[2];
     vm->top = args + 2;
-    V result;
-    if (program) {
-        vm->saved_entry = true;
+    if (vm->saved_entry)
         *argv_slot = list;
-        result = jit_call(vm, *cell_function(vm, symbol_cell(global_value(vm, entry))), 0, NULL);
-    } else {
-        result = jit_call(vm, launcher, 1, &list);
-    }
+    V result = jit_call(vm, start_proc, vm->saved_entry ? 0 : 1, &list);
     fflush(stdout);
     if (result == V_CLEARED) {
-        if (!program && call_with_message(vm, "shen-jit.module.type-failure?") == V_TRUE)
+        if (!vm->saved_entry && call_with_message(vm, "shen-jit.module.type-failure?") == V_TRUE)
             vm->trace = V_NIL;
         sj_report(vm, "uncaught error");
-        if (!program)
+        if (!vm->saved_entry)
             call_with_message(vm, "shen-jit.module.report-uncaught");
         if (vm->program->isolates)
             program_exit(vm, 1);

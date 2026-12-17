@@ -1107,3 +1107,32 @@ lets the handler pushed next pass a trace through when nothing outside would cat
 an evaluation records is. The port's `shen.check-eval-and-print` cleans up through
 `shen-jit.on-error`. A type error that the port recorded is the checker's, and shows no trace, from
 the REPL or the launcher (`shen-jit.module.type-failure?`).
+
+## Launching saved entries (2026-12-17, Apple M3 Max, macOS arm64)
+
+The executable trailer protects a saved program from launcher options and
+image overrides before loading. The loaded entry names what to call. Kept
+these decisions separate. Look up the optional entry slot without interning
+a name. Also tried using the existing saved_entry bit from option parsing
+through invocation and error handling. Kept both changes. The main VM owns
+the program even when source evaluation is unavailable in its closed image.
+
+Median milliseconds over 60 rotating launches, comparing the original
+interning lookup, a slot lookup alone and the shared launch decision.
+HTTP used 18 rotations.
+
+| Work | Original | Slot | Shared decision |
+|---|---:|---:|---:|
+| Evaluate (+ 1 2) | 4.92 | 4.99 | 4.90 |
+| Same with stlib | 5.64 | 5.60 | 5.57 |
+| Saved application | 4.39 | 4.44 | 4.37 |
+| Closed application | 2.10 | 2.17 | 2.13 |
+| Load HTTP response | 90.11 | 90.13 | 90.55 |
+
+Peak heap agreed. Startup images differed only by build ID. Without
+interning the unused entry name, a saved image with one extra definition
+had different symbol positions but the same size and reloaded result.
+With collection at every allocation and an absent image override, the
+application evaluated source and its closed counterpart skipped that arm.
+Both received --stage1 as data. The stripped runner gave the same closed
+result. The closed suite also checks workers, callbacks and traces.

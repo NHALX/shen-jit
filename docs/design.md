@@ -123,9 +123,10 @@ reach, found after the collection that any image starts with:
   in, one it is nested in or one inlined there, which the bytecode marks. A name that came in a message is computed:
   `shen-jit.call-target` calls it, and is taken to be given only what `shen-jit.target` was, where it was sent.
 - **The property table** can go only to `get`, `put` and `unput`, and the image's has the properties that those name.
-- **Compiling** is the builder's, as it is among isolates, and nothing in a closed program is the builder:
-  `shen-jit.*isolate*`, which `(shen-jit.builder?)` reads, is true, also as its code is read, so that what it does
-  only there is not followed.
+- **Source compilation.** A saved entry bypasses the launcher. An ordinary saved application can still
+  evaluate source. In a closed application the main VM still owns the program, but the image sets
+  `shen-jit.*isolate*` to true, so `(shen-jit.builder?)` is false, as in workers. The analysis uses the same
+  value and skips builder-only paths. This holds with either native runtime. Both JIT-compile bytecode.
 - **Replacements:** the kernel's printing of vectors and its error for a partial function need an evaluator, and have
   others in their place (`shen-jit.*closed*`), by identity, so that a program's own definitions of those names are
   left alone.

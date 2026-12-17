@@ -462,7 +462,7 @@ static Isolates *isolates_start(VM *vm)
 {
     if (vm->program->isolates)
         return vm->program->isolates;
-    if (vm->program->owner != vm)
+    if (!vm_owns_program(vm))
         return NULL;
     /* Every symbol becomes the program's, and none is freed from now on: dead ones go first. */
     vm_collect(vm, 0);
@@ -1381,7 +1381,7 @@ V sj_isolate(VM *vm)
     }
     Isolates *ps = isolates_start(vm);
     if (!ps)
-        return sj_raise(vm, vm_is_builder(vm) ? "out of memory" : "isolates start in the builder");
+        return sj_raise(vm, vm_owns_program(vm) ? "out of memory" : "isolates start in the builder");
     V op = vm->args[0], a = vm->args[1], b = vm->args[2]; /* the first use may have collected */
     size_t index;
     uint32_t generation;

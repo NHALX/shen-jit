@@ -239,7 +239,7 @@ bool vm_stack_grow(VM *vm, size_t need_words)
 static bool keep_isolate_heap(VM *vm)
 {
     if (vm->collections || vm->space_words != ISOLATE_HEAP_WORDS ||
-        vm->reserved_words != ISOLATE_RESERVED_WORDS || vm_is_builder(vm) ||
+        vm->reserved_words != ISOLATE_RESERVED_WORDS || vm_owns_program(vm) ||
         __atomic_load_n(&vm->program->spare_heap, __ATOMIC_RELAXED))
         return false;
     memset(vm->area, 0, vm->space_words * sizeof(V));
@@ -662,7 +662,7 @@ static V reach_large(Copy *c, V v)
 static V reach_program(VM *vm, V v)
 {
     uint64_t *p = ptr(v);
-    if (in_symbols(vm, p) && !((p[SYM_CELL] >> PUBLISHED_BIT) & 1) && vm->program->owner == vm)
+    if (in_symbols(vm, p) && !((p[SYM_CELL] >> PUBLISHED_BIT) & 1) && vm_owns_program(vm))
         p[SYM_CELL] |= UINT64_C(1) << MARK_BIT;
     return v;
 }
@@ -897,7 +897,7 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
     /* Function cells hold only what is in the program space (program_promote), and the constant
        slots of top-level code may point into its owner's heap alone, so only its collections
        scan them; another context's heap holds no code (Program). */
-    bool owner = vm->program->owner == vm;
+    bool owner = vm_owns_program(vm);
     for (size_t n = 1, top = __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE); n < top; n++)
         copy_slot(&c, &vm->globals[n]);
     ffi_drain_roots(vm);
@@ -1124,7 +1124,7 @@ bool vm_trim_heap(VM *vm)
     /* Even the new to-space can hold poison from the previous collection. */
     uint64_t *fresh = NULL;
 #ifdef __APPLE__
-    if (vm_is_builder(vm))
+    if (vm_owns_program(vm))
         release_spare_heap(vm->program);
     /* MADV_DONTNEED leaves pages resident. Collect into a fresh reservation
        so a failed mapping cannot punch a hole in any of the three regions. */

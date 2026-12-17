@@ -1018,3 +1018,18 @@ on the failing path only. Raising inside the checks obscured that distinction fo
 Against the inline checks, eight paired runs of the isolate suite took 411 ms at baseline,
 0.5% less with the predicate and 0.4% less with derived states. Definition and typed medians
 were within 1%. The predicate kept normalized native traces and JIT allocation unchanged.
+
+## Isolate operations in closed programs (2026-12-17, Apple M3 Max)
+
+Pin the fifteen numbers the port sends in one enum shared by dispatch and dependency
+analysis. Only spawn takes a worker name. A computed selector still has to be treated as
+a possible spawn. Closed tests check the refusal, an explicit dispatch declaration and
+whether worker startup survives alongside a channel-only control.
+
+Against the private ordinal enum and literal zero in closed.c, six rotations of the isolate
+suite took 394 ms at baseline, +0.3% with the shared enum, +0.7% with just spawn named
+across files and −0.3% with a separate spawn primitive. All three intervals included zero.
+Naming only spawn split the numbering. A dedicated primitive still needed the old path for
+computed selectors and added a second entry in the compiler and runtime. Kept the shared
+enum. Six paired closed builds of depends, shen-git, source-deps and the guide moved between
+−1.0% and +2.6% in median time and produced identical image payloads for each application.

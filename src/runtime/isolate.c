@@ -958,9 +958,6 @@ static Isolate *new_isolate(Isolates *ps, Program *program)
 /* ---------------------------------------------------------------------------------------------
    The primitive: (shen-jit.isolate Op A B), which the port's isolate.spawn and the rest call. */
 
-enum { OP_SPAWN, OP_CHANNEL, OP_SENDER, OP_SEND, OP_RECEIVE, OP_RECEIVE_ANY, OP_CLOSE, OP_GIVE, OP_MONITOR,
-       OP_KILL, OP_SELF, OP_WAIT_ANY, OP_CHECK_KILL, OP_SHARE, OP_SINCE };
-
 static V raise_copy(VM *vm, const char *error, V offender)
 {
     return strstr(error, "~S") ? sj_raise_value(vm, error, offender) : sj_raise(vm, error);
@@ -1362,11 +1359,11 @@ bool sj_isolate_killed(VM *vm)
 
 V sj_isolate(VM *vm)
 {
-    if (vm->args[0] == fix(OP_CHECK_KILL))
+    if (vm->args[0] == fix(ISOLATE_CHECK_KILL))
         return sj_isolate_killed(vm) ? sj_raise(vm, "killed") : V_FALSE;
     /* The REPL marks each input with how many isolates had been spawned, and after a Ctrl-C kills
        those spawned since, but not the caller; neither starts isolates. */
-    if (vm->args[0] == fix(OP_SINCE)) {
+    if (vm->args[0] == fix(ISOLATE_SINCE)) {
         Isolates *ps = vm->program->isolates;
         V mark = vm->args[1];
         if (!ps)
@@ -1386,22 +1383,22 @@ V sj_isolate(VM *vm)
     size_t index;
     uint32_t generation;
     switch (is_fix(op) ? fixval(op) : -1) {
-    case OP_SPAWN: return spawn(vm, ps, a, b);
-    case OP_CHANNEL: {
+    case ISOLATE_SPAWN: return spawn(vm, ps, a, b);
+    case ISOLATE_CHANNEL: {
         if (!is_fix(a) || fixval(a) < 1 || fixval(a) > (1 << 24))
             return sj_raise_value(vm, "channel.new: ~S is not a capacity from 1 to 2^24", a);
         return made(vm, new_receiver(vm, ps, (size_t)fixval(a)));
     }
-    case OP_SENDER:
-    case OP_GIVE:
+    case ISOLATE_SENDER:
+    case ISOLATE_GIVE:
         if (!handle_of(a, ps->tag_receiver, &index, &generation))
-            return sj_raise_value(vm, fixval(op) == OP_SENDER ? "channel.sender: ~S is not a receive endpoint"
-                                                              : "channel.give: ~S is not a receive endpoint", a);
-        return made(vm, handle(vm, fixval(op) == OP_SENDER ? ps->tag_sender : ps->tag_given, index, generation));
-    case OP_SEND: return send(vm, ps, a, b);
-    case OP_RECEIVE: return receive(vm, ps, a, false);
-    case OP_RECEIVE_ANY: return receive(vm, ps, a, true);
-    case OP_CLOSE: {
+            return sj_raise_value(vm, fixval(op) == ISOLATE_SENDER ? "channel.sender: ~S is not a receive endpoint"
+                                                                   : "channel.give: ~S is not a receive endpoint", a);
+        return made(vm, handle(vm, fixval(op) == ISOLATE_SENDER ? ps->tag_sender : ps->tag_given, index, generation));
+    case ISOLATE_SEND: return send(vm, ps, a, b);
+    case ISOLATE_RECEIVE: return receive(vm, ps, a, false);
+    case ISOLATE_RECEIVE_ANY: return receive(vm, ps, a, true);
+    case ISOLATE_CLOSE: {
         bool receiver = handle_of(a, ps->tag_receiver, &index, &generation);
         if (!receiver && !handle_of(a, ps->tag_sender, &index, &generation))
             return sj_raise_value(vm, "channel.close: ~S is not an endpoint", a);
@@ -1418,15 +1415,15 @@ V sj_isolate(VM *vm)
         pthread_mutex_unlock(&ps->lock);
         return a;
     }
-    case OP_MONITOR: return monitor(vm, ps, a);
-    case OP_KILL:
+    case ISOLATE_MONITOR: return monitor(vm, ps, a);
+    case ISOLATE_KILL:
         pthread_mutex_lock(&ps->lock);
         kill_isolate(ps, isolate_at(ps, a));
         pthread_mutex_unlock(&ps->lock);
         return a;
-    case OP_SELF: return made(vm, handle(vm, ps->tag_isolate, vm->isolate->index, vm->isolate->generation));
-    case OP_WAIT_ANY: return wait_any(vm, ps, a, b);
-    case OP_SHARE: return share(vm, a);
+    case ISOLATE_SELF: return made(vm, handle(vm, ps->tag_isolate, vm->isolate->index, vm->isolate->generation));
+    case ISOLATE_WAIT_ANY: return wait_any(vm, ps, a, b);
+    case ISOLATE_SHARE: return share(vm, a);
     default: return sj_raise_value(vm, "shen-jit.isolate: ~S is not an operation", op);
     }
 }

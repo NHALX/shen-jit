@@ -210,6 +210,17 @@ cat > "$dir/closed.shen" <<'EOF'
        (do (isolate.spawn (hd (value c.*workers*)) [(channel.sender Ch) 5]) (output "~A~%" (channel.receive Ch)))))
 (set c.*workers* [square])
 
+\\ A computed operation may spawn. An ordinary channel operation with a computed
+\\ argument must neither ask for dispatch declarations nor keep worker startup.
+(set c.*spawn* 0)
+(define dynamic-op
+  -> (let Ch (channel.new 1)
+       (do (shen-jit.isolate (value c.*spawn*) (hd (value c.*workers*)) [(channel.sender Ch) 6])
+           (output "~A~%" (channel.receive Ch)))))
+(define channel-only
+  -> (let Ch (channel.new 1)
+       (do (channel.send (channel.sender Ch) 42) (output "~A~%" (channel.receive Ch)))))
+
 \\ Prolog, a grammar and reading.
 (defprolog parent a b <--; b c <--;)
 (defprolog ancestor X Y <-- (parent X Y); X Y <-- (parent X Z) (ancestor Z Y);)
@@ -266,6 +277,15 @@ runs printers '#<point x: 1 y: [2 "x"]> shown 7 vector 1 vector 2 <<unprinted 3>
 runs isolates '17 #<point x: 1 y: 2> native <receive endpoint 0>' isolates
 runs at-end 'ended' at-end
 runs computed-worker '25' computed-worker --dispatch computed-worker square
+refused dynamic-op-unknown 'requires a computed function name in shen-jit.isolate' dynamic-op
+runs_reported dynamic-op '36' dynamic-op --dispatch dynamic-op square
+runs_reported channel-only '42' channel-only
+if grep -qF 'function  shen-jit.start-isolate <-' "$dir/dynamic-op.out" &&
+   ! grep -qF 'function  shen-jit.start-isolate ' "$dir/channel-only.out"; then
+    passed
+else
+    failed isolate-start "wrong retained worker startup" "$dir/dynamic-op.out"
+fi
 runs parses '[b 3] 6 [[cons 1 [cons foo [cons [bar x] []]]]]' parses
 
 refused evaluates 'evaluates -> requires eval' evaluates

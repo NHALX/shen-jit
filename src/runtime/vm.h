@@ -350,6 +350,14 @@ static inline bool vm_is_builder(const VM *vm) { return vm->program->owner == vm
    contexts made in heap.c and the published names and strings they read in objects.c and program.c. */
 #define ISOLATE_HEAP_WORDS ((size_t)1 << 14)
 VM *vm_create_context(Program *program, size_t semispace_words, size_t stack_words);
+/* First argument of shen-jit.isolate, fixed in src/port/shen-jit.kl and src/port/kernel/repl.shen.
+   Spawn takes a worker name in the second argument. closed.c follows that name. */
+enum {
+    ISOLATE_SPAWN = 0, ISOLATE_CHANNEL = 1, ISOLATE_SENDER = 2, ISOLATE_SEND = 3,
+    ISOLATE_RECEIVE = 4, ISOLATE_RECEIVE_ANY = 5, ISOLATE_CLOSE = 6, ISOLATE_GIVE = 7,
+    ISOLATE_MONITOR = 8, ISOLATE_KILL = 9, ISOLATE_SELF = 10, ISOLATE_WAIT_ANY = 11,
+    ISOLATE_CHECK_KILL = 12, ISOLATE_SHARE = 13, ISOLATE_SINCE = 14
+};
 V sj_isolate(VM *vm);
 extern const char *const isolate_constants[]; /* the globals every isolate starts with, up to NULL */
 extern const char *const isolate_tags[];      /* the tags of what it makes, up to NULL */

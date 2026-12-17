@@ -588,7 +588,8 @@ static void follow_primitive(const uint32_t *op, Fact first, Fact value)
             if (is_symbol(tag))
                 add_tag(tag);
         }
-        if (!is_fix(first) || first == fix(0)) {
+        /* A computed operation may spawn too. */
+        if (!is_fix(first) || first == fix(ISOLATE_SPAWN)) {
             note(&spawns);
             argument_name(prim, CALLED, operand(args[1]));
         }

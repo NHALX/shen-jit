@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Workers can share data and publish symbols while `--save` waits for file
+  output after taking its snapshot.
+
 - After a primitive returns, its arguments no longer keep otherwise
   unreachable objects alive or delay the release of guarded pointers.
 

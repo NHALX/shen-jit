@@ -548,12 +548,24 @@ static V h_memory_error(VM *vm, V memory, sljit_sw index, sljit_sw how)
 
 /* A sealed call whose target was not defined when its code was installed:
    the slot holds the target's symbol until this binds it, once. */
+static V resolve_slot(VM *vm, V *slot)
+{
+    /* Workers may bind the same slot or read it during an image snapshot.
+       All see the same immutable target while the program is shared. */
+    V name = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (!is_symbol(name))
+        return name;
+    V target = *cell_function(vm, symbol_cell(name));
+    if (!is_proc(target))
+        return name;
+    __atomic_store_n(slot, target, __ATOMIC_RELAXED);
+    return target;
+}
+
 static V h_resolve(VM *vm, V *slot)
 {
-    V target = is_symbol(*slot) ? *cell_function(vm, symbol_cell(*slot)) : *slot;
-    if (!is_proc(target))
-        return sj_raise_value(vm, "undefined function ~S", *slot);
-    return *slot = target;
+    V target = resolve_slot(vm, slot);
+    return is_proc(target) ? target : sj_raise_value(vm, "undefined function ~S", target);
 }
 
 /* Ctrl-C clears check_limit, so the next
@@ -1071,7 +1083,7 @@ static bool self_tail_call(const Emit *e, CallSite site)
     V name = ptr(e->code)[CODE_NAME];
     if (site.kind == 'f' && site.target != symbol_cell(name))
         return false;
-    V f = *call_binding(e->vm, site);
+    V f = __atomic_load_n(call_binding(e->vm, site), __ATOMIC_RELAXED);
     return (site.kind == 'F' && f == name) ||
            (is_proc(f) && hdr_type(ptr(f)[0]) == T_CLOSURE && ptr(f)[CLO_CODE] == e->code);
 }
@@ -1874,10 +1886,9 @@ static void load_callee(Emit *e, CallSite site)
     struct sljit_compiler *c = e->c;
     if (site.kind == 'F') {
         V *slot = call_binding(e->vm, site);
-        if (is_symbol(*slot) && is_proc(*cell_function(e->vm, symbol_cell(*slot))))
-            *slot = *cell_function(e->vm, symbol_cell(*slot)); /* defined since */
+        V target = resolve_slot(e->vm, slot);
         sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)slot);
-        if (!is_proc(*slot)) {
+        if (!is_proc(target)) {
             Slow *s = slow_path(e, SLOW_RESOLVE, tag_cmp(c, SLJIT_NOT_EQUAL, R0, R1, TAG_PROC));
             s->words = (uint64_t)(uintptr_t)slot;
             s->back = sljit_emit_label(c);

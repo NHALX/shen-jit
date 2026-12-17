@@ -2015,3 +2015,23 @@ times and coupled the collector to the primitive table. Kept the arity.
 Forcing every primitive through C made synthetic hash and addition loops
 19% slower with the active count. Under normal compilation both were within
 1% in the ten rotations. Normalized emission and JIT allocation matched.
+
+## Ordinary image output releases the publication lock (2026-12-17, Apple M3 Max)
+
+The ordinary writer already copied the entire image. Take that snapshot while
+holding the shared lock, then serialize from its own allocation. Read words that
+can be published concurrently with relaxed atomic loads and let both JIT binding
+paths resolve a sealed slot from one atomic read. A worker may only bind the same
+stable target. Validate the launch slots before changing home on terminal save.
+
+With the earlier writer blocked after one byte of output to a pipe, a worker
+could reach a share but had to wait for the reader to drain the pipe. With
+the shorter lock it completed the share before draining. Both images reloaded.
+The snapshot alone and the version with atomic reads produced byte-identical
+payloads to the longer lock for six saves at the same executable path.
+
+Over nine rotations, saving 8 MiB of shared data took 10.84, 10.69 and 10.71 ms
+for the old, short and short with atomic reads respectively, all at 30,640 KiB
+peak RSS. The same order for 16 MiB of private bytes was 15.12, 15.43 and
+14.52 ms, all at 55,200 KiB. Kept the atomic version. The closed builder keeps
+its own storage and reporting since saving it ends the process.

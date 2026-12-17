@@ -1036,7 +1036,11 @@ space, so walking the list later stays local even in a graph of many lists.
 Once the graph has passed, the same copier that promotes definitions takes
 one block and fills it directly from the originals, marking each new vector and byte buffer
 shared by bit 7 of its header. It holds the symbol allocation lock from reservation through
-the last write. Saving an image and walking program space at the REPL take that lock too.
+the last write. Walking program space at the REPL takes that lock too.
+For an ordinary image the builder holds it while copying and rebasing the snapshot.
+Workers may still publish native entries, foreign addresses and sealed bindings, so the
+snapshot reads those words atomically and discards process-local addresses. Once all
+six parts are independent, the builder releases the lock before opening the file.
 The shared copy holds no heap pointers. Collections leave it alone, any isolate reads it by
 pointer, and an image saves it with the program. Nothing changes
 it: code that stores into a vector or buffer tests the header's whole low byte, which a shared

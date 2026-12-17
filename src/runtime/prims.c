@@ -1010,14 +1010,17 @@ static V save_executable(VM *vm, bool closed)
         free(temporary);
         return sj_raise_value(vm, "save-executable: cannot write ~S", vm->args[0]);
     }
-    *home = empty; /* where it was built means nothing where it runs */
+    vm_root(vm, &empty);
     V *entry_slot = named_global(vm, "shen-jit.*entry*");
+    vm_unroot(vm, 1);
     if (!entry_slot) {
         sj_remove(temporary);
         free(name);
         free(temporary);
         return sj_raise(vm, "out of memory");
     }
+    /* Only now may the launch state change. No error below returns to Shen. */
+    *home = empty; /* where it was built means nothing where it runs */
     *entry_slot = vm->args[1];
     V *base = vm->stack + vm->launch_base; /* as the launcher's caller keeps them */
     *hush = base[0];

@@ -1361,6 +1361,19 @@ check save-exe-undefined "$dir/bad.out" "nosuch is not a function of no argument
 check save-exe-arity "$dir/bad.out" "two.f is not a function of no arguments"
 check save-exe-unwritable "$dir/bad.out" 'save-executable: cannot write "none/x"'
 check save-exe-goes-on "$dir/bad.out" "still here"
+# Failure after the launch state has changed ends the process. An existing
+# directory cannot be replaced by the new executable.
+mkdir "$dir/existing"
+(cd "$dir" && "$SHEN" eval -e '(shen-jit.save-executable "existing" [])') > "$dir/replace.out" 2>&1
+echo "status $?" >> "$dir/replace.out"
+check save-replace-failed "$dir/replace.out" "status 1"
+contains save-replace-message "$dir/replace.out" "shen-jit: cannot write"
+if [ -d "$dir/existing" ] && [ ! -e "$dir/existing.tmp" ]; then
+    pass=$((pass + 1))
+else
+    fail=$((fail + 1))
+    echo "FAIL save-replace-cleanup"
+fi
 
 # Isolates beside the program (tests/isolates.shen has the rest).
 # An isolate that ends the program while the REPL waits for input.

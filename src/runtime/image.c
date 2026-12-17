@@ -339,10 +339,8 @@ uint64_t image_append_contents(const char *path, const ImageContents *image, boo
 static void copy_slots(const VM *vm, const V *slots, V *out, size_t count)
 {
     for (size_t i = 0; i < count; i++)
-        out[i] = to_image(vm, slots[i]);
+        out[i] = to_image(vm, __atomic_load_n(&slots[i], __ATOMIC_RELAXED));
 }
-
-static bool write_copy(VM *vm, const char *path, const char *mode, bool program);
 
 /* An image holds what the cells, constants and symbol table reach. Drop
    the transient roots, which it does not save, so that a reloaded image
@@ -380,24 +378,9 @@ bool image_collect(VM *vm)
     return true;
 }
 
-static bool write_image(VM *vm, const char *path, const char *mode, bool program)
-{
-    if (!image_collect(vm))
-        return false;
-    /* Isolates still running, as they may be when --save writes the builder's image, add symbols,
-       cells and shared data to the program space under this lock: held while it is copied and
-       written, the image is whole. */
-    bool shared = vm->program->isolates != NULL;
-    if (shared)
-        program_shared_lock();
-    bool ok = write_copy(vm, path, mode, program);
-    if (shared)
-        program_shared_unlock();
-    return ok;
-}
-
-/* The program space and the collected heap, rebased, with the root arrays. */
-static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
+/* Copy all six parts into one allocation. Once rebased, the image holds
+   no reference to the running program. Return the allocation to its writer. */
+static V *snapshot(VM *vm, ImageContents *image)
 {
     Space *p = &vm->program->space;
     ImageContents c = {.words = {[IMAGE_SYMBOLS] = (size_t)(p->symbols_next - p->base),
@@ -412,12 +395,18 @@ static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
         all += c.words[part];
     V *copy = malloc((all ? all : 1) * sizeof *copy);
     if (!copy)
-        return false;
+        return NULL;
     V *next = copy;
     for (size_t part = 0; part < IMAGE_PARTS; next += c.words[part++])
         c.parts[part] = next;
     memcpy(c.parts[IMAGE_SYMBOLS], p->base, c.words[IMAGE_SYMBOLS] * sizeof(V));
-    memcpy(c.parts[IMAGE_PROGRAM], p->objects, c.words[IMAGE_PROGRAM] * sizeof(V));
+    /* Workers can publish native and foreign entry addresses concurrently.
+       These process-local words are discarded during rebasing. */
+    if (vm->program->isolates) {
+        for (size_t i = 0; i < c.words[IMAGE_PROGRAM]; i++)
+            c.parts[IMAGE_PROGRAM][i] = __atomic_load_n(p->objects + i, __ATOMIC_RELAXED);
+    } else
+        memcpy(c.parts[IMAGE_PROGRAM], p->objects, c.words[IMAGE_PROGRAM] * sizeof(V));
     memcpy(c.parts[IMAGE_HEAP], vm->space, c.words[IMAGE_HEAP] * sizeof(V));
     rebase_save_symbols(vm, c.parts[IMAGE_SYMBOLS], c.words[IMAGE_SYMBOLS]);
     rebase_save_objects(vm, c.parts[IMAGE_PROGRAM], c.words[IMAGE_PROGRAM]);
@@ -425,7 +414,25 @@ static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
     copy_slots(vm, vm->program->cells.base, c.parts[IMAGE_CELLS], c.words[IMAGE_CELLS]);
     copy_slots(vm, vm->program->consts.base, c.parts[IMAGE_CONSTS], c.words[IMAGE_CONSTS]);
     copy_slots(vm, vm->globals, c.parts[IMAGE_GLOBALS], c.words[IMAGE_GLOBALS]);
-    bool ok = write_contents(path, mode, &c, program);
+    *image = c;
+    return copy;
+}
+
+static bool write_image(VM *vm, const char *path, const char *mode, bool program)
+{
+    if (!image_collect(vm))
+        return false;
+    /* During --save workers can still publish symbols and shared data.
+       Exclude those changes during the snapshot, then let them continue
+       even if opening or writing the file blocks. */
+    ImageContents image;
+    bool shared = vm->program->isolates != NULL;
+    if (shared)
+        program_shared_lock();
+    V *copy = snapshot(vm, &image);
+    if (shared)
+        program_shared_unlock();
+    bool ok = copy && write_contents(path, mode, &image, program);
     free(copy);
     return ok;
 }

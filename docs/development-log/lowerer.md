@@ -830,3 +830,31 @@ was about 129–737 and 177–785 bytes respectively (301 versus one lowering
 without collection). Both bootstrap hosts passed the lowerer checks and
 agreed on the stage 0 files for each variant. Only the lowerer changed in
 stage 0. All twelve definitions gave identical symbolic bytecode.
+
+## Single thaws and recursive inline state (2026-12-17, Apple M3 Max, macOS arm64)
+
+The earlier count of 88 definitions followed a call that the emitters
+cannot make. They reach frozen-in only after single-thaw? found one thaw
+and no use as a binding continuation. The binding flag never turns back
+to false. Only let-frozen can take the arm calling bound-now and norm.
+A thaw inside another argument of shen.bind! still needs substitution.
+
+Compared the shared walk and named globals with a separate walk for single
+thaws, then also passed [Depth Typed | Within] explicitly. The latter
+removed three dynamic bindings, including the save and restore around
+nested normalization. It added an argument to 23 definitions with 103
+direct calls in the lowerer. The fresh counter, coldness and register
+policy still needed their own state. Keep the shared traversal and the
+named bindings. Splitting duplicated the recursive descent, and explicit
+state still threaded through most normalization rules.
+
+Over twelve balanced rotations, paired median changes for the split and
+explicit versions were −0.08% and +0.85% across twelve lowering batches,
+−1.05% and −0.52% on typed tests and −0.83% and −2.08% loading HTTP.
+Without collection the split used within 4 bytes of the original per
+definition across eight cases. Explicit state added 177 to 785 bytes.
+Both bootstrap hosts agreed for each variant. Only the lowerer changed
+in stage 0. The 3,017 captured typed definitions and their bytecode
+matched, including inlined loops. Of 104,976 generated combinations of
+bindings, shadowing, frozen bodies, loops and branches, single-thaw?
+accepted 15,724. The restricted and general walks agreed on every one.

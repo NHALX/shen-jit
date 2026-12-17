@@ -374,6 +374,9 @@
   X [Y | Ys] Uses -> (let Next (frozen-uses X Y Uses)
                        (if (empty? Next) [] (frozen-uses-each X Ys Next))))
 
+\\ Emission calls frozen-in only under this test. Bind? stays true once
+\\ set, so those calls can never expand a shen.bind! continuation through
+\\ bound-now and re-enter norm. Only let-frozen needs that expansion.
 (define single-thaw?
   G Body -> (= (frozen-uses G Body [0 | false]) [1 | false]))
 

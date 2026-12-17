@@ -383,6 +383,17 @@
                 [[[0 | false] [const B]] [[1 | false] T] [[2 | true] B]
                  [[3 | true] [if [var x] B T]] [[] [var g]] [[] [lambda g T]]
                  [[] [let g T B]] [[] [trap T g B]] [[] [do B [var g]]]])
+           (let E [const 7]
+                Bind [call shen.bind! [[var a] [var b] [var c] [var g]]]
+                Nested [freeze [call shen.bind! [T [var b] [var c] [var h]]]]
+             (do (shen-jit.check.assert
+                  (not (stage0.lower.inline-thaw? g E Bind))
+                  "unit" "binding continuation reaches thaw emission" Bind)
+                 (shen-jit.check.assert
+                  (and (stage0.lower.inline-thaw? g E Nested)
+                       (= [freeze [call shen.bind! [E [var b] [var c] [var h]]]]
+                          (stage0.lower.frozen-in g E Nested)))
+                  "unit" "ordinary nested thaw needs only substitution" Nested)))
            (shen-jit.check.assert
             (= [word float stage0.lower.bits slot]
                (stage0.lower.param-kinds [w f b x]

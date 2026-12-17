@@ -2194,17 +2194,17 @@ V sj_primitive(VM *vm, size_t index)
         V n = is_symbol(a) ? *cell_arity(vm, symbol_cell(a)) : V_CLEARED;
         return n == V_CLEARED ? fix(-1) : n;
     }
-    case P_SET_ARITY:
-        if (!vm_is_builder(vm))
-            return sj_raise(vm, "only the builder can define functions");
-        if (isolates_running(vm->program))
-            return sj_raise(vm, "the program cannot change while other isolates run");
+    case P_SET_ARITY: {
+        const char *error = definition_error(vm);
+        if (error)
+            return sj_raise(vm, error);
         if (!is_symbol(a))
             return sj_raise_value(vm, "shen-jit.set-arity: ~S is not a symbol", a);
         if (!is_fix(b) || fixval(b) < -1 || fixval(b) > 255)
             return sj_raise_value(vm, "shen-jit.set-arity: ~S is not an arity", b);
         *cell_arity(vm, symbol_cell(a)) = fixval(b) < 0 ? V_CLEARED : b;
         return b;
+    }
     case P_FUNCTION: {
         V f = is_symbol(a) ? *cell_function(vm, symbol_cell(a)) : V_CLEARED;
         if (is_proc(f))

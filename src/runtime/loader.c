@@ -546,21 +546,16 @@ V sj_install(VM *vm, V form)
     pthread_once(&tables_once, init_tables);
     LoadStats stats = {0};
     Loader l = {.vm = vm, .stats = &stats};
-    if (!vm_is_builder(vm))
-        return sj_raise(vm, "only the builder can define functions");
-    vm_root(vm, &form);
+    const char *error = builder_error(vm);
+    if (error)
+        return sj_raise(vm, error);
     bool defun = is_defun_form(form);
+    if (defun && symbol_sealed(nth(form, 1)))
+        return sj_raise_value(vm, "~S is sealed and cannot be redefined", nth(form, 1));
+    if (defun && (error = publication_error(vm)))
+        return sj_raise(vm, error);
+    vm_root(vm, &form);
     V result = V_CLEARED;
-    if (defun && symbol_sealed(nth(form, 1))) {
-        V name = nth(form, 1);
-        vm_unroot(vm, 1);
-        return sj_raise_value(vm, "~S is sealed and cannot be redefined", name);
-    }
-    /* The program is fixed while other isolates run, as they run it (isolate.c). */
-    if (defun && isolates_running(vm->program)) {
-        vm_unroot(vm, 1);
-        return sj_raise(vm, "the program cannot change while other isolates run");
-    }
     if (defun) {
         V name = nth(form, 1);
         V f = *cell_function(vm, symbol_cell(name));

@@ -509,10 +509,9 @@ V h_foreign(VM *vm)
 static V define_foreign(VM *vm)
 {
     V name = vm->args[0], desc = vm->args[1];
-    if (!vm_is_builder(vm))
-        return sj_raise(vm, "only the builder can define functions");
-    if (isolates_running(vm->program))
-        return sj_raise(vm, "the program cannot change while other isolates run");
+    const char *error = definition_error(vm);
+    if (error)
+        return sj_raise(vm, error);
     if (!is_symbol(name))
         return sj_raise_value(vm, "shen-jit.foreign: ~S is not a symbol", name);
     if (symbol_sealed(name))

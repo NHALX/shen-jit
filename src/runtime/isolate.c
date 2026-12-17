@@ -89,7 +89,7 @@ static uint64_t *fragment_alloc(Fragment *f, size_t words)
 
 typedef struct Isolate {
     Program *program;
-    VM *vm; /* while it runs */
+    VM *vm; /* from attachment until its context has been destroyed */
     pthread_cond_t wake;
     uint32_t index, generation;
     bool ended; /* its function has returned or raised, or it could not start, and its monitors are told */
@@ -166,6 +166,14 @@ bool isolates_commit_globals(Program *program, size_t n)
         ps->globals = n;
     pthread_mutex_unlock(&ps->lock);
     return ok; /* if not, the global gets no number: a slot made in some is only room */
+}
+
+/* Under the table lock, a worker prevents definitions from reservation through
+   end_now. Its record and the program must outlive context destruction too.
+   An ended worker has already given up its argument, even on a failed spawn. */
+static bool worker_released(const Isolate *p)
+{
+    return p->ended && !p->vm;
 }
 
 /* Whether an isolate other than the builder has not ended. */
@@ -593,13 +601,13 @@ bool isolates_free(Program *program)
     if (!ps)
         return true;
     pthread_mutex_lock(&ps->lock);
-    bool running = false;
+    bool busy = false;
     for (size_t i = 1; i < ps->n; i++)
-        running = running || ps->table[i]->vm || !ps->table[i]->ended;
-    if (running) /* the builder's context goes, as an embedder may end it first: nothing must use it */
+        busy = busy || !worker_released(ps->table[i]);
+    if (busy) /* the builder's context goes, as an embedder may end it first: nothing must use it */
         ps->table[0]->vm = NULL;
     pthread_mutex_unlock(&ps->lock);
-    if (running) {
+    if (busy) {
         program->owner = NULL;
         return false;
     }
@@ -918,7 +926,7 @@ static Isolate *new_isolate(Isolates *ps, Program *program)
 {
     Isolate *p = NULL;
     for (size_t i = 1; i < ps->n && !p; i++)
-        if (ps->table[i]->ended && !ps->table[i]->vm && !ps->table[i]->argument)
+        if (worker_released(ps->table[i]))
             p = ps->table[i];
     if (p) {
         p->generation++;
@@ -1015,7 +1023,7 @@ static V spawn(VM *vm, Isolates *ps, V name, V argument)
     pthread_mutex_unlock(&ps->lock);
     /* Its handle is made before it starts, so that nothing can fail once it runs: one that could
        not be given back would run with nothing to stop it, owning what its argument gave it. The
-       record waits meanwhile, its argument keeping it from being used again. */
+       record counts as running already, even before its VM is attached. */
     V h = p ? handle(vm, ps->tag_isolate, index, generation) : V_CLEARED;
     if (h != V_CLEARED && start_thread(p)) {
         free(given);

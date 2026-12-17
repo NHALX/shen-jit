@@ -244,6 +244,23 @@
        Down (pt.third (channel.receive M))
        _ (eval [define pt.later (intern "X") -> [cons later [cons (intern "X") []]]])
     [Refused Down (pt.later 20)]))
+(pt.check "arity and foreign definitions wait for all workers to end"
+  (let Busy "the program cannot change while other isolates run"
+    [Busy Busy Busy 2 -1])
+  (let P (isolate.spawn pt.block [])
+       Q (isolate.spawn pt.block [])
+       MP (isolate.monitor P)
+       MQ (isolate.monitor Q)
+       Arity (pt.message (freeze (shen-jit.set-arity pt.temp 2)))
+       Foreign (pt.message (freeze (shen-jit.foreign pt.temp 1)))
+       _ (isolate.kill P)
+       _ (channel.receive MP)
+       Still (pt.message (freeze (shen-jit.set-arity pt.temp 2)))
+       _ (isolate.kill Q)
+       _ (channel.receive MQ)
+       Set (shen-jit.set-arity pt.temp 2)
+       Clear (shen-jit.set-arity pt.temp -1)
+    [Arity Foreign Still Set Clear]))
 
 \\ ---------------------------------------------------------------------------------------------
 \\ What crosses: copied, with sharing and cycles kept; symbols and the program's functions as they

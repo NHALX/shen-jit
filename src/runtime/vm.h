@@ -356,6 +356,25 @@ bool sj_isolate_killed(VM *vm);
 bool isolates_commit_globals(Program *program, size_t n);
 bool isolates_free(Program *program);
 bool isolates_running(Program *program);
+/* Installing even anonymous code requires the builder. Only publication
+   also requires every worker to have ended. Keep these checks separate
+   so the loader can report a sealed name before checking for workers. */
+static inline const char *builder_error(VM *vm)
+{
+    return vm_is_builder(vm) ? NULL : "only the builder can define functions";
+}
+
+static inline const char *publication_error(VM *vm)
+{
+    return isolates_running(vm->program) ? "the program cannot change while other isolates run" : NULL;
+}
+
+static inline const char *definition_error(VM *vm)
+{
+    const char *error = builder_error(vm);
+    return error ? error : publication_error(vm);
+}
+
 VM *program_exiting(void);
 void program_compile_lock(VM *vm);
 void program_compile_unlock(VM *vm);

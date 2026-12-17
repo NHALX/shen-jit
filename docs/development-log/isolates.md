@@ -1005,3 +1005,16 @@ Times below are medians of paired changes.
   list on one thread cost about 1.5% more, roughly one nanosecond a
   round trip. Parallel map and worker creation were within 0.2%.
   Kept one send path for these cases.
+
+## When a worker stops blocking definitions (2026-12-17, Apple M3 Max)
+
+A reserved worker counts as running even before attachment. Its end permits another
+definition, while destroying the program or reusing its slot also waits for VM teardown.
+Both exit and spawn failure clear the argument under the lock. One release predicate covers
+both consumers. A four-state classification added names without removing either underlying
+fact. The builder and publication checks return static diagnostics so callers raise errors
+on the failing path only. Raising inside the checks obscured that distinction for check-roots.
+
+Against the inline checks, eight paired runs of the isolate suite took 411 ms at baseline,
+0.5% less with the predicate and 0.4% less with derived states. Definition and typed medians
+were within 1%. The predicate kept normalized native traces and JIT allocation unchanged.

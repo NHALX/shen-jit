@@ -7,6 +7,9 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 static int failures;
 #define CHECK(cond)                                                              \
@@ -1300,13 +1303,33 @@ static void test_file_sweep(void)
     vm_destroy(vm);
 }
 
-/* A failed stdio read must not look like EOF. A write-only file gives a
-   read error on every platform, including those that cannot open directories. */
+static FILE *read_error_file(const char *path)
+{
+#ifdef _WIN32
+    /* Wine's msvcrt can reject a read on a write-only stream without
+       setting ferror. Make the stream readable and fail at the descriptor. */
+    FILE *f = fopen(path, "w+b");
+    if (!f) return NULL;
+    FILE *out = fopen(path, "ab");
+    bool ok = out && _dup2(_fileno(out), _fileno(f)) == 0;
+    if (out) fclose(out);
+    if (!ok) {
+        fclose(f);
+        remove(path);
+        return NULL;
+    }
+    return f;
+#else
+    return fopen(path, "wb");
+#endif
+}
+
+/* A failed stdio read must not look like EOF. */
 static void test_file_read_error(void)
 {
     VM *vm = vm_create(1024, 1024);
     const char *path = "runtime-read-error.tmp";
-    FILE *f = fopen(path, "wb");
+    FILE *f = read_error_file(path);
     CHECK(f);
     if (!f) {
         vm_destroy(vm);
@@ -1321,6 +1344,8 @@ static void test_file_read_error(void)
     } else {
         CHECK(false);
     }
+    /* Wine can report the previous read error again on close. */
+    clearerr(f);
     CHECK(sj_primitive(vm, P_CLOSE) == V_NIL);
     CHECK(remove(path) == 0);
     vm_destroy(vm);

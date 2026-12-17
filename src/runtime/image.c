@@ -162,8 +162,6 @@ static void restore_raw(VM *vm, uint64_t *o, bool in_prog)
     case T_FOREIGN: o[PROC_ENTRY] = (uint64_t)(uintptr_t)vm->program->foreign_stub; break;
     case T_CODE:
         o[CODE_NATIVE] = 0;
-        if (o[CODE_FRAME] > vm->program->max_frame)
-            vm->program->max_frame = o[CODE_FRAME];
         /* Code objects take their constant slots again (heap.c), those of the program for good. */
         vm_track_code(vm->program, o, in_prog ? PROGRAM : OWNED);
         break;

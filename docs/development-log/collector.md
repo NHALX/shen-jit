@@ -2215,3 +2215,26 @@ overlapped. Both image payloads agreed after the header.
 Six rotating clean builds with four jobs took median child CPU times of
 3.90 s for a development build plus stripping its runtime, 5.35 s for
 the previous release recipe and 5.40 s without the loader in the runner.
+
+## Collecting while the builder evaluates code (2026-12-17, Apple M3 Max, macOS arm64)
+
+Named definitions are refused while workers run. Anonymous code can
+still grow the constant table and frame bound. A worker computed the
+tracked slot count before skipping the builder's roots. Both collectors
+could also read a shared symbol's flags while assigning its global number.
+
+With the original shared frame bound, ThreadSanitizer reported four
+races in a probe alternating 768 anonymous installations and global
+assignments with 1,536 worker collections. Two concerned the constant
+count and ownership capacity, one the bound and one the symbol word.
+Skip the bookkeeping in workers and skip weak marking after first
+spawn publishes every symbol. Compared a relaxed atomic frame bound
+with passing the spawning VM's bound to each child. Both ran clean.
+Kept one bound updated when tracking code, including on image reload.
+Only the builder can increase it, and a worker can use the older value
+because the new anonymous code can never run in that worker.
+
+Over twelve rotations, the original, atomic and inherited versions took
+27.69, 27.49 and 27.86 ms for 30 collections with 30,000 private names
+and 5.19, 5.11 and 5.06 ms after publication with four waiting workers.
+The parallel and isolate suites differed by less than 1%.

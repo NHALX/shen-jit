@@ -532,6 +532,10 @@ void vm_consts_release(VM *vm, size_t start, size_t n)
 /* Called at construction, promotion and image restoration. Never allocates. */
 void vm_track_code(Program *p, const V *code, enum ConstantOwner owner)
 {
+    /* Only the program's main VM adds code. Anonymous code can raise this bound
+       while workers collect, but their installed frames already fit. */
+    if (code[CODE_FRAME] > __atomic_load_n(&p->max_frame, __ATOMIC_RELAXED))
+        __atomic_store_n(&p->max_frame, code[CODE_FRAME], __ATOMIC_RELAXED);
     size_t base = code[CODE_CBASE], n = code[CODE_NCONST] + code[CODE_NCODE];
     size_t end = tracked_slots(p);
     if (n && base < end && n <= end - base)
@@ -662,7 +666,9 @@ static V reach_large(Copy *c, V v)
 static V reach_program(VM *vm, V v)
 {
     uint64_t *p = ptr(v);
-    if (in_symbols(vm, p) && !((p[SYM_CELL] >> PUBLISHED_BIT) & 1) && vm_owns_program(vm))
+    /* First spawn publishes every name. Once shared, the flags word
+       may change concurrently and no symbol needs marking. */
+    if (!vm->program->isolates && vm_owns_program(vm) && in_symbols(vm, p) && !symbol_published(v))
         p[SYM_CELL] |= UINT64_C(1) << MARK_BIT;
     return v;
 }
@@ -881,7 +887,7 @@ static V *clear_above_top(const VM *vm, V *stack, size_t words, V *fp, V *top, V
 {
     if (limit > top)
         fill_cleared(top, limit);
-    V *mark = fp + vm->program->max_frame;
+    V *mark = fp + __atomic_load_n(&vm->program->max_frame, __ATOMIC_RELAXED);
     if (mark > stack + words)
         mark = stack + words;
     return mark > top ? mark : top;
@@ -905,7 +911,7 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
         copy_slot(&c, &vm->foreign_roots[i / FOREIGN_ROOT_CHUNK][i % FOREIGN_ROOT_CHUNK].value);
     /* A slot of shared code may be bound by an isolate meanwhile (jit.c, resolving a call), so it is
        written only if what it holds moved, which a value of the program space never does. */
-    size_t tracked = tracked_slots(vm->program);
+    size_t tracked = owner ? tracked_slots(vm->program) : 0;
     for (size_t i = 0; owner && i < vm->program->consts.count; i++) {
         if (i < tracked)
             i = skip_permanent(vm->program, i, tracked);

@@ -92,6 +92,12 @@
 (define pt.grow-globals
   [N Out] -> (channel.send Out (pt.globals N)))
 
+(define pt.collect-worker
+  [S R Out] -> (do (channel.send Out ready)
+                   (shen-jit.collect)
+                   (channel.receive R)
+                   (channel.send Out [S (trap-error (value S) (/. E unbound))])))
+
 (define pt.start
   [_ Out] -> (channel.send Out [(trap-error (value *pt.global*) (/. E unbound))
                                  (do (set *pt.global* mine) (value *pt.global*))
@@ -388,6 +394,22 @@
        Worker (channel.receive R)
        _ (channel.receive M)
     [Worker Builder (pt.ask pt.grow-globals 600)]))
+
+\\ Anonymous installation can grow the frame bound and constant table
+\\ during a worker collection, even though named definitions are refused.
+(pt.check "a worker collects beside anonymous installation and global numbering"
+  [ready 42 [pt.concurrent unbound]]
+  (let R (channel.new 1)
+       G (channel.new 1)
+       P (isolate.spawn pt.collect-worker [pt.concurrent (channel.give G) (channel.sender R)])
+       M (isolate.monitor P)
+       Start (channel.receive R)
+       F (shen-jit.install [code pt.big 0 4096 [42] [[return [const 0]]] []])
+       _ (set pt.concurrent 7)
+       _ (channel.send (channel.sender G) done)
+       Reply (channel.receive R)
+       _ (channel.receive M)
+    [Start (thaw F) Reply]))
 
 (pt.check "Prolog runs in an isolate" [a false] (pt.ask pt.prolog []))
 

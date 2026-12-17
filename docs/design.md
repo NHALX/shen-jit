@@ -865,7 +865,11 @@ the published symbols, function cells with arities, constant slots, global numbe
 with its native code. A `VM` is one context, pointing at its program: heap, stack, handlers, global
 slots, its own symbols and C roots. Emitted code reads only the context through the
 VM register, and reaches cells and constants at addresses that never move. Only the builder's collections scan and
-sweep temporary constants, which can point into its heap.
+sweep temporary constants, which can point into its heap. Only the builder reads their ownership
+metadata. Installing anonymous code can raise the maximum frame size while workers collect.
+The builder alone updates this bound. Workers read it atomically when clearing the stack.
+The previous bound already covers all code they can run, since named definitions cannot
+change while a worker runs.
 
 What a running program needs without the builder's state is program, outside the heap: code and
 symbols in the program space, arities beside function cells, and global numbers. `fn` makes a

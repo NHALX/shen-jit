@@ -1511,7 +1511,7 @@ static V bytes_access(VM *vm, unsigned prim)
     char *base;
     if (!memory_of(b, &base, &length))
         return sj_raise_value(vm, "bytes: ~S is not a byte buffer", b);
-    if (!is_fix(i) || fixval(i) < 0 || (uint64_t)fixval(i) + width > length)
+    if (!byte_index(i, width, length))
         return sj_raise_value(vm, "bytes: ~S is not a valid index", i);
     /* Only a store takes a third argument. */
     if (primitive_table[prim].arity == 3 && is_read_only(b))

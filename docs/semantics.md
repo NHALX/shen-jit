@@ -401,13 +401,14 @@ come before those arguments.
 
 ## 15. Image format
 
-Image format 7 uses a header followed by sections and a trailer, all little-endian.
+Image format 8 uses a header followed by sections and a trailer, all little-endian.
+It stores `float-load` and `float-store` in their four-word form before byte packing.
 
 - **Header:** magic `SJHI`, format version, the executable's build identifier
   (an image loads only into the build that wrote it), word size, the sizes of the
   program space's symbol slots and objects, of the heap and of the root sections,
   the program space's first free symbol slot, and the count and name checksum of
-  the ordinary primitives. Format 7 excludes the two trailing entries
+  the ordinary primitives. The count and checksum exclude the two trailing entries
   `raise-cond` and `shen-jit.field` from both.
 - **Symbols** come first. The header counts the four 64-bit words each symbol occupies
   in memory. On disk a symbol takes 20 bytes, consisting of a packed name reference

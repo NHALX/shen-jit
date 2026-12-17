@@ -5,6 +5,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Image format 8 uses shorter encodings for `float-load` and `float-store`.
+  Rebuild saved images with the new executable. Symbolic instructions are unchanged.
+
 ### Fixed
 
 - The compiler could leave a variable unbound when an earlier argument of

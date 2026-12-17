@@ -15,9 +15,8 @@
 #define SJ_BUILD_ID "development"
 #endif
 
-/* Version 7 counts and checksums the names before the two primitives
-   reserved for the lowerer. */
-enum { IMAGE_VERSION = 7, IMAGE_PRIMITIVES = PRIM_RAISE_COND };
+/* Version 8 stores float-load and float-store in four words each. */
+enum { IMAGE_VERSION = 8, IMAGE_PRIMITIVES = PRIM_RAISE_COND };
 
 typedef struct {
     char magic[4];

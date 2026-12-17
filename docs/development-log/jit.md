@@ -6,6 +6,38 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Engine decisions
 
+- **Fixed-width float accesses with tagged indices** (2026-12-17,
+  Apple M3 Max, macOS arm64, against the build after sharing frozen
+  variable analysis). The loader expanded `float-load` and `float-store`
+  into six and seven words so that an error could dispatch the primitive.
+  A store even repeated the memory operand to fill the value slot. Both
+  now take four words, like their word-indexed counterparts. Only
+  `closure` and `prim` have counted operands. All 116 opcode rows now
+  give the fixed count through the length of their role string. Using
+  that count directly in the JIT and keeping a second byte table were
+  within 0.1 percentage point of each other on the main compilation
+  corpus. Removed the second table.
+
+  Tried rebuilding the primitive instruction while emitting the slow
+  path, passing the tagged index through the word error helper with a
+  special mode, and calling a separate helper taking the memory and
+  tagged index. The last needs no mode and preserves the primitive's
+  error order even for an out-of-range store to read-only memory.
+  It also produced the smallest error paths. For 2,000 copies of a
+  function with two loads and two stores the respective median native
+  sizes were 1,603,584, 1,507,328 and 1,475,264 bytes against 1,603,584
+  before. The packed function shrank from 42 to 28 bytes. In 16 pairs
+  JIT CPU time fell 4.2% and allocation requests fell from 35,238,000
+  to 34,946,000 bytes.
+
+  The 4,724 definitions in the regular corpus had no such accesses.
+  Their packed instructions matched exactly, as did the SLJIT operations
+  after normalising addresses, both normally and with primitives forced
+  to C. Median paired compilation time changed by −0.8% and allocation
+  stayed at 57,832 requests for 127,681,880 bytes. The encoding change
+  requires image format 8. The loader rejects a different version
+  even when both builds carry the same identifier.
+
 - **Whole-function baseline JIT on SLJIT, no interpreter** (2026-11-01, design). Every function compiles at first
   entry and `eval-kl` takes the same path. No mixed execution, since mixed calls are what limited the baseline
   tier of an earlier bytecode VM.

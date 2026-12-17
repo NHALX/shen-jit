@@ -230,7 +230,7 @@
                  Stride (if (or (> Objects 134217728) (> Heap 134217728)) 24 20)
                  Body (+ (* Stride Symbols) (* 8 (+ Objects Heap)))
               [(hd Trailer) (hd Header) (nth 3 Header) (sjhi-header.validate File Start) (+ Start 120)
-               (word.to-fixnum (sjhi-header.word-size H)) (and (= 7 (sjhi-header.version H)) (<= (+ 160 Body) Length))
+               (word.to-fixnum (sjhi-header.word-size H)) (and (= 8 (sjhi-header.version H)) (<= (+ 160 Body) Length))
                (= (codec-test.encoded (sjhi-header.encode H)) [ok (codec-test.bytes (buffer.slice File Start 120))])
                (sjhi-header.validate File (+ Start 1))])))
 

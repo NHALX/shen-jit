@@ -470,7 +470,10 @@ index to get a byte offset. A store has a separate limit so a read-only buffer c
 serve reads. For word indices in bytes the cache holds the exclusive limit for the narrowest
 access. Wider accesses also check the remaining bytes. A loop using only element indices
 can compare directly with the element count. Tagged indices or a mix of units need the full
-byte length. The C primitives check accesses independently.
+byte length. On failure a raw float access passes the memory and tagged
+index directly to the error helper. It shares the byte-index check with
+the C primitives. A bad index takes precedence over write permission for
+tagged indices. For word indices a store checks write permission first.
 
 - **The first argument also travels in a register,** CACHE, which holds the last result. A callee that reads slot 2 before
   its first branch starts with it cached. The slot, not the register, is the root, so whatever may collect

@@ -24,12 +24,12 @@ typedef struct {
 } Loader;
 
 static const char *const op_names[] = {
-#define SJ_OP_NAME(op, name, n, roles, flow) name,
+#define SJ_OP_NAME(op, name, roles, flow) name,
     SJ_OPCODES(SJ_OP_NAME)
 #undef SJ_OP_NAME
 };
 const OpInfo op_info[OP_COUNT] = {
-#define SJ_OP_INFO(op, name, n, roles, flow) [op] = {n, flow, roles},
+#define SJ_OP_INFO(op, name, roles, flow) [op] = {sizeof(roles) - 1, flow, roles},
     SJ_OPCODES(SJ_OP_INFO)
 #undef SJ_OP_INFO
 };
@@ -174,27 +174,10 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
     if (!emit(l, op))
         return false;
     uint64_t x;
-    /* What reads or writes memory is laid out as prim is, in the words the JIT reads: the
-       register, the primitive that raises what is wrong with it, a count and the operands. */
-    if (op == OP_FLOAT_LOAD || op == OP_FLOAT_STORE) {
-        uint64_t reg, m, i;
-        bool store = op == OP_FLOAT_STORE;
-        if (n != 4 || !small_int(nth(insn, store ? 3 : 1), FLOAT_REGISTERS, &reg) ||
-            !operand(nth(insn, store ? 1 : 2), frame, nconst, &m) ||
-            !operand(nth(insn, store ? 2 : 3), frame, nconst, &i))
-            return fail(l, "bad operand");
-        if (!emit(l, reg) || !emit(l, store ? P_SET_F64 : P_F64) || !emit(l, store ? 3 : 2) || !emit(l, m) ||
-            !emit(l, i) || (store && !emit(l, m)))
-            return false;
-        if (m == 1 || i == 1)
-            l->uses_proc = true;
-        l->stats->instructions++;
-        return true;
-    }
     const OpInfo *info = &op_info[op];
     const char *kind = info->roles;
     size_t required = 1 + info->fixed;
-    if (n < required || (n != required && op != OP_CLOSURE && op != OP_PRIM))
+    if (n < required || (n != required && !counted_operands(op)))
         return fail(l, "wrong operand count");
 
     V args = ptr(insn)[1];
@@ -254,7 +237,7 @@ static bool encode(Loader *l, V insn, uint64_t frame, uint64_t nconst, uint64_t 
         if ((uint64_t)(a + 1 + count) >= frame)
             return fail(l, "call window outside the frame");
     }
-    if (op == OP_PRIM || op == OP_CLOSURE) {
+    if (counted_operands(op)) {
         if (op == OP_CLOSURE && n - required > MAX_CAPTURES)
             return fail(l, "closure has more than 4096 captures");
         if (!emit(l, n - required))

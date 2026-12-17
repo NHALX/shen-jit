@@ -905,10 +905,7 @@ static void test_op_info(void)
         CHECK(roles[sizeof info->roles - 1] == 0);
         if (info->fixed >= sizeof info->roles || roles[sizeof info->roles - 1])
             continue;
-        if (op == OP_FLOAT_LOAD || op == OP_FLOAT_STORE)
-            CHECK(info->fixed == 3 && !strcmp(roles, "r"));
-        else
-            CHECK(strlen(roles) == info->fixed);
+        CHECK(strlen(roles) == info->fixed);
         CHECK(strspn(roles, "dsoakcipnfFuLlhbrwWvV") == strlen(roles));
         CHECK(!strchr(roles, 'd') || strrchr(roles, 'd') == roles);
         const char *target = strpbrk(roles, "lb");
@@ -1057,6 +1054,19 @@ static void test_loader(void)
         CHECK(i == 2 ? is_proc(item) : is_type(item, T_CODE));
     }
 
+    /* Both tagged float accesses keep their symbolic operand order. */
+    const char floats[] =
+        "[defun floats [code floats 2 4 [0] [[float-load 63 2 3]"
+        " [float-store 2 [const 0] 63] [return 2]] []]]";
+    CHECK(load_stage0(vm, floats, sizeof floats - 1, &stats, &error));
+    V fn = *cell_function(vm, symbol_cell(intern_cstr(vm, "floats")));
+    V packed = ptr(ptr(fn)[CLO_CODE])[CODE_BYTECODE];
+    const uint32_t expected[] = {OP_FLOAT_LOAD, 63, 2, 3, OP_FLOAT_STORE, 2, OPERAND_CONST, 63, OP_RETURN, 2};
+    uint32_t words[32];
+    CHECK(string_length(packed) <= 32 &&
+          bytecode_unpack((const uint8_t *)string_bytes(packed), string_length(packed), words) == 10 &&
+          !memcmp(words, expected, sizeof expected));
+
     /* Two forward calls in the same load share one new binding. */
     const char forward[] =
         "[defun caller [code caller 0 5 [] [[call-sealed 2 3 later 0]"
@@ -1069,6 +1079,11 @@ static void test_loader(void)
 
     static const char *const bad[] = {
         "[defun f [code f 0 3 [] [[frobnicate 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-load 64 2 2] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-store 2 2 64] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-store 2 [const 0] 0] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-load 0 2 3] [return 2]] []]]",
+        "[defun f [code f 1 3 [] [[float-store 2 2 0 2] [return 2]] []]]",
         "[defun f [code f 0 3 [] [[move 3 2]] []]]",
         "[defun f [code f 0 4 [] [[prim 2 + 2] [return 2]] []]]",
         "[defun f [code f 0 4 [] [[prim 2 raise-cond 2] [return 2]] []]]",

@@ -517,6 +517,19 @@ static V h_too_big(VM *vm, sljit_sw word)
     return sj_raise_text(vm, text);
 }
 
+/* A tagged float access failed. As in bytes_access, even a store
+   to read-only memory reports a bad index first. */
+static V h_float_error(VM *vm, V memory, V index)
+{
+    char *base;
+    size_t length;
+    if (!memory_of(memory, &base, &length))
+        return sj_raise_value(vm, "bytes: ~S is not a byte buffer", memory);
+    if (!byte_index(index, 8, length))
+        return sj_raise_value(vm, "bytes: ~S is not a valid index", index);
+    return sj_raise_value(vm, "bytes: ~S is read only", memory);
+}
+
 /* What is wrong with an access at a word index that failed its check. how is 1 for a store, plus
    twice the shift of an index of elements, which is told as the index of bytes it stands for, as
    an access at that index would have, unless that index is past 64 bits. */
@@ -1234,11 +1247,11 @@ static Access memory_access(const uint32_t *p)
     }
 }
 
-/* Memory and index follow the primitive header for tagged accesses, including
-   float-load and float-store. Otherwise only a load destination precedes them. */
-static unsigned memory_operand(Access a)
+/* A primitive has a counted argument list. Only a destination
+   precedes the memory and index of a raw load. */
+static const uint32_t *memory_args(const uint32_t *p, Access a)
 {
-    return a.tagged ? 4 : a.store ? 1 : 2;
+    return p + (p[0] == OP_PRIM ? 4 : a.store ? 1 : 2);
 }
 
 /* Memory in a loop: a parameter that a loop calling nothing never changes, and reads or stores
@@ -1257,7 +1270,7 @@ static void choose_cached_memory(Emit *e, const uint32_t *words, size_t nwords, 
         Access a = memory_access(words + i);
         if (!a.width)
             continue;
-        uint32_t m = words[i + memory_operand(a)];
+        uint32_t m = memory_args(words + i, a)[0];
         bool usable = !(m & OPERAND_CONST) && m >= 2;
         for (uint32_t k = 0; usable && k < e->nmemory; k++)
             usable = e->memory[k] != m;
@@ -1430,7 +1443,7 @@ static void assign_places(Emit *e, const uint32_t *words, size_t nwords, bool ex
         if (!a.width)
             continue;
         for (uint32_t k = 0; k < e->nmemory; k++)
-            if (e->memory[k] == p[memory_operand(a)]) {
+            if (e->memory[k] == memory_args(p, a)[0]) {
                 uint32_t at = WORD_REGISTERS + 3 * k;
                 /* Tagged indices or mixed units need the original length. Byte
                    offsets of different widths share the narrowest limit. */
@@ -2249,8 +2262,8 @@ static Slow *emit_memory_base(Emit *e, uint32_t memory, SlowKind kind, bool stor
 /* A byte address in R0 and a checked fixnum offset in R1. */
 static Slow *emit_tagged_access(Emit *e, const uint32_t *p, Access a)
 {
-    const uint32_t *args = p + memory_operand(a);
-    Slow *slow = emit_memory_base(e, args[0], SLOW_PRIM, a.store, true);
+    const uint32_t *args = memory_args(p, a);
+    Slow *slow = emit_memory_base(e, args[0], p[0] == OP_PRIM ? SLOW_PRIM : SLOW_MEMORY, a.store, true);
     struct sljit_compiler *c = e->c;
     sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, args[1]));
     sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
@@ -2265,13 +2278,17 @@ static const sljit_s32 memory_move[] = {
     [1] = SLJIT_MOV_U8, [2] = SLJIT_MOV_U16, [4] = SLJIT_MOV_U32, [8] = SLJIT_MOV
 };
 
-/* The check of a word-indexed access, and the operand that makes it, with a slow path that says
-   what is wrong. Memory with a limit takes one comparison, and what is in registers stays there. An
+/* Check a raw memory access and return its address operand. A word index into memory
+   with a limit takes one comparison, and what is in registers stays there. An
    access wider than the limit's width takes a second, of its last byte: the first holds the index
    below the length, so adding the difference in width cannot wrap. */
-static sljit_s32 emit_word_access(Emit *e, const uint32_t *p, Access a)
+static sljit_s32 emit_raw_access(Emit *e, const uint32_t *p, Access a)
 {
-    const uint32_t *args = p + memory_operand(a);
+    if (a.tagged) {
+        emit_tagged_access(e, p, a)->insn = p;
+        return SLJIT_MEM2(SLJIT_R0, SLJIT_R1);
+    }
+    const uint32_t *args = memory_args(p, a);
     uint32_t memory = args[0], index = args[1];
     struct sljit_compiler *c = e->c;
     for (uint32_t k = 0; k < e->nmemory; k++)
@@ -2512,9 +2529,10 @@ static void emit_raw(Emit *e, const uint32_t *p)
         to_label(e, sljit_emit_fcmp(c, unless[p[0] - OP_FLOAT_UNLESS_LT], FLOAT(e, p[1]), FLOAT(e, p[2])), p[3]);
         break;
     }
+    case OP_FLOAT_LOAD: case OP_FLOAT_STORE:
     case OP_FLOAT_LOAD_AT: case OP_FLOAT_STORE_AT:
     case OP_FLOAT_LOAD_INDEX: case OP_FLOAT_STORE_INDEX: {
-        sljit_s32 at = emit_word_access(e, p, access);
+        sljit_s32 at = emit_raw_access(e, p, access);
         if (access.store)
             sljit_emit_fop1(c, SLJIT_MOV_F64, at, access.shift, FLOAT(e, p[3]));
         else
@@ -2566,7 +2584,7 @@ static void emit_raw(Emit *e, const uint32_t *p)
     }
     case OP_VEC_LOAD: case OP_VEC_STORE: {
         /* 16 bytes at a checked index, at any alignment, through an address in R4. */
-        sljit_s32 at = emit_word_access(e, p, access);
+        sljit_s32 at = emit_raw_access(e, p, access);
         sljit_emit_op2(c, SLJIT_ADD, R4, SLJIT_EXTRACT_REG(at), 0, SLJIT_EXTRACT_SECOND_REG(at), 0);
         if (access.store) {
             sljit_s32 s = vector_in(e, p[3], SLJIT_FR0);
@@ -2745,7 +2763,7 @@ static void emit_raw(Emit *e, const uint32_t *p)
     }
     case OP_WORD_LOAD8: case OP_WORD_LOAD16: case OP_WORD_LOAD32: case OP_WORD_LOAD_S32:
     case OP_WORD_LOAD64: case OP_WORD_LOAD_INDEX: {
-        sljit_s32 at = emit_word_access(e, p, access);
+        sljit_s32 at = emit_raw_access(e, p, access);
         sljit_s32 d = raw_register(e, p[1], SLJIT_R0); /* to memory, it would write only its width */
         sljit_emit_op1(c, p[0] == OP_WORD_LOAD_S32 ? SLJIT_MOV_S32 : memory_move[access.width], d, 0, at, access.shift);
         if (d == SLJIT_R0)
@@ -2757,7 +2775,7 @@ static void emit_raw(Emit *e, const uint32_t *p)
            bits with a sign for fix-store-s32, raises "bytes: V does not fit", as shen-jit.u8! and
            the others do: the lowerer stores typed code's fixnums with these. The buffer and the
            index are checked first, as the primitive checks them. */
-        sljit_s32 at = emit_word_access(e, p, access);
+        sljit_s32 at = emit_raw_access(e, p, access);
         sljit_emit_op1(c, SLJIT_MOV, R2, WORD_OPERAND(e, p[3]));
         struct sljit_jump *big;
         if (p[0] == OP_FIX_STORE_S32) {
@@ -2772,21 +2790,12 @@ static void emit_raw(Emit *e, const uint32_t *p)
     }
     case OP_WORD_STORE8: case OP_WORD_STORE16: case OP_WORD_STORE32:
     case OP_WORD_STORE64: case OP_WORD_STORE_INDEX: {
-        sljit_s32 at = emit_word_access(e, p, access);
+        sljit_s32 at = emit_raw_access(e, p, access);
         sljit_s32 s = p[3] & OPERAND_CONST ? SLJIT_R2 : raw_register(e, p[3], SLJIT_R2);
         if (s == SLJIT_R2)
             sljit_emit_op1(c, SLJIT_MOV, R2, WORD_OPERAND(e, p[3]));
         sljit_emit_op1(c, memory_move[access.width], at, access.shift, s, 0);
         break;
-    }
-    default: { /* OP_FLOAT_LOAD, OP_FLOAT_STORE: laid out as prim is */
-        Slow *slow = emit_tagged_access(e, p, access);
-        if (!access.store)
-            sljit_emit_fop1(c, SLJIT_MOV_F64, FLOAT(e, p[1]), SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0);
-        else
-            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0, FLOAT(e, p[1]));
-        slow->insn = p;
-        slow->back = sljit_emit_label(c);
     }
     }
 }
@@ -3724,8 +3733,6 @@ static bool reads_slot(const uint32_t *p, uint32_t s)
     case OP_CAPTURE: return s == 1;
     case OP_CLOSURE:
     case OP_PRIM:
-    case OP_FLOAT_LOAD:
-    case OP_FLOAT_STORE:
         for (uint32_t i = 0; i < p[3]; i++)
             if (p[4 + i] == s)
                 return true;
@@ -3973,15 +3980,14 @@ static void emit_slow_paths(Emit *e)
                     sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(VMR),
                                    (sljit_sw)(offsetof(VM, args) + k * sizeof(V)), OPND(e, p[4 + k]));
                 /* Keep frequent direct calls local. Inlined bodies need their
-                   own return address for backtraces, and raw code only raises. */
-                if (!s->direct && !s->chain && p[0] == OP_PRIM) {
+                   own return address for backtraces. */
+                if (!s->direct && !s->chain) {
                     call_stub(e, e->vm->program->jit->primitive, p[2]);
                 } else {
                     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
                     sljit_emit_op1(c, SLJIT_MOV, R1, IMM(p[2]));
                     call_c_raising(e, s, SLJIT_ARGS2(W, P, W), (void *)h_prim);
-                    /* Raw float operations only come here to raise. */
-                    if (p[0] != OP_PRIM || !falls_through(p)) {
+                    if (!falls_through(p)) {
                         to_unwind(e, sljit_emit_jump(c, SLJIT_JUMP));
                         break;
                     }
@@ -4083,9 +4089,14 @@ static void emit_slow_paths(Emit *e)
             break;
         case SLOW_MEMORY: {
             Access a = raw_access[s->insn[0]];
-            const uint32_t *args = s->insn + memory_operand(a);
+            const uint32_t *args = memory_args(s->insn, a);
             publish(e);
             sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, args[0]));
+            if (a.tagged) {
+                sljit_emit_op1(c, SLJIT_MOV, R2, OPND(e, args[1]));
+                emit_slow_raise(e, s, SLJIT_ARGS3(W, P, W, W), (void *)h_float_error);
+                break;
+            }
             sljit_emit_op1(c, SLJIT_MOV, R2, WORD_OPERAND(e, args[1]));
             sljit_emit_op1(c, SLJIT_MOV, R3, IMM(a.store | a.shift << 1));
             emit_slow_raise(e, s, SLJIT_ARGS4(W, P, W, W, W), (void *)h_memory_error);

@@ -521,6 +521,19 @@
 (native-test.check "a store past the end" [error "bytes: 16 is not a valid index"]
   (freeze (native-test.result (freeze (native-test.float-store (shen-jit.bytes 16) 1 2.5)))))
 
+\\ A tagged index is checked before write permission, after the buffer.
+(define-native native-test.tagged-store (M I)
+  (f64! M I 1.5)
+  (return-float (f64 M I)))
+(native-test.check "unaligned tagged float access" 1.5
+  (freeze (native-test.tagged-store (shen-jit.bytes 9) 1)))
+(native-test.check "tagged float store errors"
+  [[error "bytes: junk is not a byte buffer"] [error "bytes: x is not a valid index"]
+   [error "bytes: -1 is not a valid index"] [error "bytes: 1 is not a valid index"]
+   [error "bytes: c#34;abcdefghc#34; is read only"]]
+  (freeze (map (/. P (native-test.result (freeze (native-test.tagged-store (hd P) (hd (tl P))))))
+               [[junk x] ["abcdefgh" x] ["abcdefgh" -1] ["abcdefgh" 1] ["abcdefgh" 0]])))
+
 \\ Each comparison, NaN making each one false.
 (define-native native-test.float-lt (A B) (jump-unless (< A B) no) (return yes) (label no) (return no))
 (define-native native-test.float-gt (A B) (jump-unless (> A B) no) (return yes) (label no) (return no))

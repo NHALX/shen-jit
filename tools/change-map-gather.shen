@@ -588,7 +588,7 @@
 (define arity-byte?
   B -> (or (digit? B) (= B 45)))
 
-\\ An X(OP_NAME, "name", OPERANDS ...) line, from the last such on it.
+\\ Count the roles in X(OP_NAME, "name", "roles", ...). Older revisions give the count directly.
 (define instruction-line
   L -> (let At (last-op L 0 -1)
          (if (< At 0)
@@ -599,7 +599,10 @@
                   N (if (and (>= Q 0) (< (+ Q 1) (size S)) (= (byte S (+ Q 1)) 44))
                         (let R (after S (+ Q 2)) (after R (run-end R 0 (= 32))))
                         S)
-               [(make-string "~A	~A" Name (part N 0 (run-end N 0 (fn digit?))))]))))
+                  Count (if (and (> (size N) 0) (= (byte N 0) 34))
+                            (- (run-end N 1 (/. B (not (= B 34)))) 1)
+                            (part N 0 (run-end N 0 (fn digit?))))
+               [(make-string "~A	~A" Name Count)]))))
 
 \\ Where the name begins after the last X(OP_NAME, " on L, or -1.
 (define last-op

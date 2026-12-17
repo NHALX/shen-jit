@@ -521,6 +521,11 @@ static inline bool memory_of(V v, char **base, size_t *length)
     return false;
 }
 
+static inline bool byte_index(V i, size_t width, size_t length)
+{
+    return is_fix(i) && fixval(i) >= 0 && (uint64_t)fixval(i) + width <= length;
+}
+
 /* Whether stores to v are refused: a string, which never changes, a shared buffer, or a pointer
    marked so, by the size in its header. */
 static inline bool is_read_only(V v)

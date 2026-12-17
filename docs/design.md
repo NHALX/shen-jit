@@ -156,6 +156,12 @@ run for effect still needs the jump, though its last store need never copy the b
 For an ordinary conditional, `branch-end` decides whether the first branch emitted can fall through.
 Only then does the emitter need a jump over the second branch and a label for that jump.
 
+For a named tail call the emitter walks the arguments in order, starting at slot 2.
+For a loop it keeps each expression paired with its destination and emits one pair at
+a time. Both use the same test for reads of a slot or register, following aliases
+through the environment. The loop scheduler also tells the emitter when a result
+needs a temporary. A named call checks for later reads only if the slot will change.
+
 `into-if` restores both register counts after each branch. Within that scope, `branch-into` calls
 `expr` directly for effect if the branch raises. Returning branches use `into-h` to write the same
 result register directly when possible.

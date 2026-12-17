@@ -49,7 +49,7 @@
   B Env X effect Top -> (value-h B Env X effect Top)
   B Env [call F Args] tail Top
   -> (let N (length Args)
-       (do (loop-args B Env Args (slots-from 2 Args) [] (if (> Top (+ N 2)) Top (+ N 2)) [] [])
+       (do (loop-args B Env Args 2 (if (> Top (+ N 2)) Top (+ N 2)) [] [])
            (emit B (named-call B F tail 0 N))))
   B Env [call F Args] Target Top
   -> (do (window B Env Args (+ Top 2))
@@ -289,24 +289,6 @@
   _ _ [] _ -> skip
   B Env [X | Xs] S -> (do (shen-jit.lower.value B Env X S (+ S 1))
                           (window B Env Xs (+ S 1))))
-
-\\ The parameter slots of Xs, from S up, where a named tail call (window 0) computes its
-\\ arguments, as loop-args does a loop's.
-(define slots-from
-  _ [] -> []
-  S [_ | Xs] -> [S | (slots-from (+ S 1) Xs)])
-
-\\ Whether X has some [var V] with V in slot S, among the variables vars-of finds,
-\\ bound ones included, stopping at the first.
-(define reads?
-  Env [var V] S -> (= (shen-jit.lower.slot V Env) S)
-  _ [const _] _ -> false
-  Env [X | Xs] S -> (or (reads? Env X S) (reads-each? Env Xs S))
-  _ _ _ -> false)
-
-(define reads-each?
-  Env [X | Xs] S -> (or (reads? Env X S) (reads-each? Env Xs S))
-  _ _ _ -> false)
 
 \\ Whether [var X] occurs anywhere in Y, among the variables vars-of finds, stopping at the first.
 (define var-occurs?

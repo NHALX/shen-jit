@@ -1510,43 +1510,49 @@
 
 (define shen-jit.lower.again
   B Env F Args Top
-  -> (let Loop (loop-of F (length Args) (<-address B 13))
-          Layout (hd (tl Loop))
+  -> (let N (length Args)
+          Loop (loop-of F N (<-address B 13))
+          Layout (second Loop)
           Indexed (append (map (/. W [[indexed W] | true]) (byte-indexed-each Env Args))
                           (append (map (/. W [[headed W] | true]) (nth 5 Loop)) Env))
-          Ordered (in-order Indexed (paired Args Layout))
-       (do (loop-args B Indexed (map (/. A (hd A)) Ordered) (map (/. A (second A)) Ordered) Layout
-                                     (if (> Top (+ (length Args) 2)) Top (+ (length Args) 2)) [] [])
+          Pending (paired Args Layout)
+       (do (loop-args B Indexed Pending Layout (if (> Top (+ N 2)) Top (+ N 2)) [] [])
            (emit B [again (hd Loop)]))))
 
 (define paired
   [X | Xs] [Y | Ys] -> [[X Y] | (paired Xs Ys)]
   _ _ -> [])
 
-\\ A loop's own arguments, each [X Place], in the order they are computed. One that cannot raise
-\\ or write (effect-free?) can wait until no other argument reads its place, and is then computed
-\\ into it, not into a new register moved there after: a step read by the sum after it, as a dot
-\\ product's indices are. The others keep their order, left to right, which only they could show.
-(define in-order
-  _ [] -> []
-  Env Args -> (let Next (next-arg Env Args (first-effect Env Args) Args)
-                [Next | (in-order Env (remove Next Args))]))
+\\ A place is a slot number or [Kind R]. Look up the variable, since a let can
+\\ bind another name to the same place. As in vars-of, include bound variables.
+(define reads?
+  Env [var V] Place -> (let Binding (assoc V Env)
+                         (and (cons? Binding) (= (tl Binding) Place)))
+  _ [const _] _ -> false
+  Env [X | Xs] Place -> (or (reads? Env X Place) (reads-each? Env Xs Place))
+  _ _ _ -> false)
 
-\\ The first that may go now, one that is effect-free or the first that is not, whose place no
-\\ other reads; else the first.
-(define next-arg
-  _ All _ [] -> (hd All)
-  Env All First [A | As] -> A where (and (or (= A First) (effect-free? Env A))
-                                         (not (place-read? Env (remove A All) (second A))))
-  Env All First [_ | As] -> (next-arg Env All First As))
+(define reads-each?
+  Env [X | Xs] Place -> (or (reads? Env X Place) (reads-each? Env Xs Place))
+  _ _ _ -> false)
 
-(define first-effect
-  _ [] -> none
-  Env [A | As] -> (if (effect-free? Env A) (first-effect Env As) A))
+\\ The first [X Place] that can be computed directly into Place. Arguments
+\\ that may raise or write keep their order. BeforeEffect is true until the
+\\ first such argument has been passed over. After that only pure ones may
+\\ pass it, as when a sum has to read an index before the index steps.
+(define ready-arg
+  _ _ [] _ -> []
+  Env All [A | As] BeforeEffect
+  -> A where (and (or BeforeEffect (effect-free? Env A))
+                  (not (others-read? Env All A (second A))))
+  Env All [A | As] BeforeEffect
+  -> (ready-arg Env All As (and BeforeEffect (effect-free? Env A))))
 
-(define place-read?
-  Env Args [Kind R] -> (reads-register? Env (map (/. A (hd A)) Args) [Kind R])
-  Env Args S -> (reads? Env (map (/. A (hd A)) Args) S))
+\\ Skip the same pairs that remove will take out when A is chosen.
+(define others-read?
+  _ [] _ _ -> false
+  Env [B | Bs] A Place -> (or (and (not (= B A)) (reads? Env (hd B) Place))
+                              (others-read? Env Bs A Place)))
 
 \\ Whether computing X into Place cannot raise or write: X is a variable already in that slot, or,
 \\ for a register, a variable in a register of its kind, a constant, or a sum, difference or
@@ -1569,42 +1575,50 @@
       where (and (= word (arithmetic-kind Env + X Y)) (= (word-op-of Env + X Y) word+))
   _ _ _ -> false)
 
-\\ Each argument computed into its parameter's place in Layout, a slot or a register, for a loop's
-\\ own call or a named tail call (window 0). An argument already in its slot costs nothing, even
-\\ when a later one reads it, since nothing else writes that slot; one whose slot a later argument
-\\ still reads goes to a temporary at Top, and Moves puts it in place after the last argument. One
-\\ for a register is computed into it at once when no later argument reads that register, as a
-\\ loop's counters and sums are; otherwise into a new register, moved to its parameter's last,
-\\ after every argument has read the parameters. A parameter's own register is then copied, as
-\\ another parameter's move could overwrite it. What reads a register is any variable bound to it,
-\\ as a let of a parameter is. Top starts above every parameter slot.
+\\ A named tail call takes expressions in source order, with the next slot
+\\ starting at 2. A loop takes [X Place] pairs and keeps its full Layout for
+\\ register moves. If none is ready, the first is allowed to run but another
+\\ argument still needs its place. Save its result to break the dependency.
 (define loop-args
-  B _ [] _ _ _ Moves RMoves
+  B _ [] _ _ Moves RMoves
   -> (do (map (/. M (emit B [move | M])) Moves)
          (map (/. M (emit B M)) RMoves))
-  B Env [X | Xs] [[Kind R] | Ls] Layout Top Moves RMoves
+  B Env [X | Xs] S Top Moves RMoves
+  -> (emit-arg B Env X S none Xs (+ S 1) Top Moves RMoves) where (number? S)
+  B Env Args Layout Top Moves RMoves
+  -> (let Ready (ready-arg Env Args Args true)
+          Blocked (empty? Ready)
+          A (if Blocked (hd Args) Ready)
+       (emit-arg B Env (hd A) (second A) Blocked (remove A Args) Layout Top Moves RMoves)))
+
+\\ Blocked says whether another argument still reads the destination.
+\\ For a named call it is none. Check only after ruling out a no-op move.
+\\ A variable already in its slot needs no write. Otherwise a blocked result
+\\ waits above the parameter slots or in a register until all reads finish.
+\\ Copy a source register in Layout first, since another move could write it.
+(define emit-arg
+  B Env X [Kind R] false Xs Layout Top Moves RMoves
   -> (do (into B (step-env Env Kind X R) Kind X R Top)
-         (loop-args B Env Xs Ls Layout Top Moves RMoves))
-      where (not (reads-register? Env Xs [Kind R]))
-  B Env [X | Xs] [[Kind R] | Ls] Layout Top Moves RMoves
+         (loop-args B Env Xs Layout Top Moves RMoves))
+  B Env X [Kind R] true Xs Layout Top Moves RMoves
   -> (let T (register-of B Kind (step-env Env Kind X R) X Top)
           Move (move-op Kind)
           Kept (if (and (element? [Kind T] Layout) (not (= T R)))
                    (let C (result-register B Kind new)
                      (do (emit B [Move C T]) C))
                    T)
-       (loop-args B Env Xs Ls Layout Top Moves
-                                 (if (= Kept R) RMoves [[Move R Kept] | RMoves])))
-  B Env [[var X] | Xs] [S | Ls] Layout Top Moves RMoves
-  -> (loop-args B Env Xs Ls Layout Top Moves RMoves)
+       (loop-args B Env Xs Layout Top Moves
+                  (if (= Kept R) RMoves [[Move R Kept] | RMoves])))
+  B Env [var X] S _ Xs Layout Top Moves RMoves
+  -> (loop-args B Env Xs Layout Top Moves RMoves)
       where (= (shen-jit.lower.slot X Env) S)
-  B Env [X | Xs] [S | Ls] Layout Top Moves RMoves
+  B Env X S Blocked Xs Layout Top Moves RMoves
   -> (do (shen-jit.lower.value B Env X Top (+ Top 1))
-         (loop-args B Env Xs Ls Layout (+ Top 1) [[S Top] | Moves] RMoves))
-      where (reads? Env Xs S)
-  B Env [X | Xs] [S | Ls] Layout Top Moves RMoves
+         (loop-args B Env Xs Layout (+ Top 1) [[S Top] | Moves] RMoves))
+      where (if (= Blocked none) (reads-each? Env Xs S) Blocked)
+  B Env X S _ Xs Layout Top Moves RMoves
   -> (do (shen-jit.lower.value B Env X S Top)
-         (loop-args B Env Xs Ls Layout Top Moves RMoves)))
+         (loop-args B Env Xs Layout Top Moves RMoves)))
 
 \\ The word registers of the variables that Xs read or write bytes at as the index itself, wherever
 \\ they run whatever the tests decide: not in a branch of an if, and or or, nor in a closure.
@@ -1656,19 +1670,6 @@
                            (if (element? [word W] Layout) [W] [])))
                [true false]))
   _ _ _ -> [])
-
-\\ Whether X has some [var V] with V bound to register Kind R, among the variables vars-of
-\\ finds, bound ones included, stopping at the first.
-(define reads-register?
-  Env [var V] KR -> (let Binding (assoc V Env)
-                      (and (cons? Binding) (= (tl Binding) KR)))
-  _ [const _] _ -> false
-  Env [X | Xs] KR -> (or (reads-register? Env X KR) (reads-register-each? Env Xs KR))
-  _ _ _ -> false)
-
-(define reads-register-each?
-  Env [X | Xs] KR -> (or (reads-register? Env X KR) (reads-register-each? Env Xs KR))
-  _ _ _ -> false)
 
 \\ X computed into register R: its last instruction writes R, when it is arithmetic, or it is
 \\ moved there. Its operands are read before R is written. Neither register

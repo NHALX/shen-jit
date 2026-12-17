@@ -536,7 +536,10 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
     their slots as for any named tail call. An argument that cannot raise or write, a variable, a
     constant, a sum, difference or product of floats, or a sum of fixnums left unchecked, waits until
     no other argument reads its register: a dot product's indices step in place after the sum that
-    reads them. The others keep their order, left to right.
+    reads them. The others keep their order, left to right. At each step the lowerer
+    takes the first argument allowed by that order whose destination no other pending
+    argument reads. If there is none, it takes the first pending argument and saves
+    its result until the moves at the end, unless it is already in place.
   - In a loop, an `if` in tail position whose test is `<`, `>`, `<=`, `>=`, `w<` or `w<=` of two fixnums
     or words in registers, past the `let`s of one variable to another that an inlined call makes, and
     whose else branch may go round again while its then branch cannot, is turned round: the test jumps to

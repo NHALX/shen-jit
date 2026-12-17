@@ -2,6 +2,46 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Scheduling arguments (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the build that stores foreign arity in the header. The
+lowerer used to order pairs of expressions and destinations, making a
+list of expressions for each dependency check, then split the ordered
+pairs into two lists to emit them. Keep the pairs and emit each as soon
+as it is chosen. A single walk looks for reads through any name bound to
+the slot or register. The search can stop at the first available
+destination until it passes over an argument that might raise or write.
+Only pure arguments may pass that one.
+
+- Ordering the pairs first and emitting them as chosen initially timed
+  much alike. Emitting immediately lets the search say when a temporary
+  is needed, saving a second scan. Precomputing every expression's
+  bindings helped a chain of dependencies but spent most of the
+  allocation savings on the recursive sample below.
+- Pairing named tail arguments with their slots cost another 192 bytes
+  for six arguments. Instead count the slots from 2. Looking for later
+  reads before checking for an unchanged slot more than doubled the
+  time to lower a call forwarding 16 arguments unchanged. Checking the
+  slot first kept forwarding two to sixteen arguments within 5% of the
+  original time and saved one cons per argument.
+- Over 24 pairs, five passes lowering 340 recursive definitions from
+  the kernel, port, libraries and loop tests took 50.90 ms against
+  53.32 ms. Estimated allocation per pass from occupied heap without
+  collection fell from 7.12 to 6.80 MB. A mixed sample took 2.4% less
+  time and a nonrecursive one changed by less than 1%. A cycle among
+  fixnum registers took 28% less time to lower. One four-argument loop
+  mixing slots and a fixnum took 6.5% longer in the sequence. Run alone
+  with a larger heap and zero, three or seven other definitions compiled
+  first, it took 3–6% less time.
+- Bytecode and normalized SLJIT traces agreed across 4,713 unchanged
+  definitions and 2,358 extra cases with permutations, aliases and
+  effects. Only the lowerer itself changed in the generated files.
+  The first benchmark run took 5% longer overall. Four alternating
+  pairs gave a geometric mean of 1.001 across 65 rows. Creating a
+  large vector took 24% longer in the suite and literal float equality
+  25% less time. Neither difference held in isolation with varying
+  preceding allocations.
+
 ## Classifying register operations (2026-12-16, Apple M3 Max, macOS arm64)
 
 Inferring a sum's kind and emitting it into a fresh or specified register

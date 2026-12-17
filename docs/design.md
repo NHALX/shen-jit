@@ -709,6 +709,9 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
 - **Weak symbols.** A collection drops unpublished symbols that nothing needs. Free symbol slots
   link to each other by cell number. Reusing a slot also reuses its cleared function and arity.
   A free suffix leaves both ranges together, so images omit it. Global numbers are recycled separately.
+  The sweep decides which symbols survive before sizing the replacement table. If that allocation
+  fails it keeps the old table, forwards all its private names and cancels the reuse of global
+  numbers from this sweep.
 - **Other weak things.** Streams nothing reaches are closed. The constant slots of dead code are reused,
   with a free tail excluded from scans and images. A guarded pointer nothing reaches has its value put on a list for Shen.
   That value is a root until then, so nothing has to come back
@@ -914,10 +917,17 @@ defines again. The compile lock guards compiling at a first call, the JIT's tabl
 backtraces read, and the list of native code, which isolates add to; it is recursive, as the
 builder collects while it holds it.
 
-**Symbols.** At the first spawn, the builder's own symbols are published, and from then on every
-symbol is: an isolate interning a name new to the program makes the symbol in the program space,
-with its name, under a lock, so that a name has one symbol in every isolate and symbols cross
-by pointer. The table of published symbols is read without the lock: a lookup reads the
+**Symbols.** Interning reserves room in the destination table before taking a symbol slot.
+The builder can keep a private name on its heap. Publishing the symbol first makes its
+name permanent and sets the published bit, then inserts it into the program's table.
+At the first spawn the builder prepares the isolate tags and constants and reserves
+room for the remaining private symbols together. It discards its weak table only once
+all have been published. If startup fails, a retry keeps the identities of the symbols
+already published.
+
+After that, an isolate interning a new name checks again under the writer lock and
+constructs the symbol with a permanent name. Every isolate sees one symbol for that name,
+so symbols cross by pointer. The table of published symbols is read without the lock. A lookup reads the
 capacity before the array, which growing stores in the other order, keeps the arrays it
 replaces, and returns the symbol its probe read, so a miss is found again under the lock. No
 symbol is freed once isolates exist, so names that come from outside belong in strings. Any

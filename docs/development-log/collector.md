@@ -1766,3 +1766,33 @@ lookup embeds the base and still reads the current value on every use.
   but fell 0.35% in 60 separate pairs (mean up 0.8%). In 24 runs each
   of the typed tests, HTTP and Datalog the median changed by under
   0.3%. Peak occupied heap matched to the KiB on eight workloads.
+
+## Reserving room before publishing symbols (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the runtime after fixed-width tagged float accesses. Private
+and shared interning now use one constructor. Reserving before copying a
+name means the program allocator no longer needs to undo the last copy.
+The collector, image reader and first spawn use the same sizing rule.
+A failed weak table rebuild used to skip forwarding names. Keeping the
+table requires forwarding every private name and cancelling the global
+numbers just returned for reuse.
+
+- Tried sending every new shared symbol through the code that promotes
+  a private one. That saved another five lines but slowed concurrent
+  interning by 5.6%, 10.6% and 6.1% with two, four and six writers in
+  36 pairs. Kept direct construction with the final name and a second
+  lookup under the writer lock. With that version the two and six
+  writer comparisons were inconclusive in 24 pairs each.
+- With 120,000 names in 20 alternating rounds, private creation took
+  11.91 → 11.07 ms, five collections 19.13 → 16.86 ms and first isolate
+  setup 7.70 → 5.92 ms. Reserving once at startup cut calloc and realloc
+  requests in the object, program, heap and isolate code from 14 to 6
+  and requested bytes from 6,292,592 to 4,203,632. This exercises a
+  large private table. Ordinary startup took about 4 ms either way.
+- Across 4,724 definitions the bytecode and normalised SLJIT traces
+  matched, including a second run forcing primitives through C.
+  Compilation took 56.21 → 56.02 ms in 18 pairs with the same 57,832
+  allocation requests for 127,681,880 bytes. The suite geometric mean
+  was 1.00 over 66 timed rows. In 16 pairs the application and compiler
+  workloads moved by at most 1% in either direction. Peak occupied
+  heap matched to within 1 KiB on nine workloads.

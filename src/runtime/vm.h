@@ -323,13 +323,9 @@ static inline bool in_symbols(const VM *vm, const void *at)
 }
 bool program_init(Space *p);
 void program_release(Space *p);
-uint64_t *program_alloc(VM *vm, size_t words);
-void program_unalloc(VM *vm, uint64_t *at, size_t words);
 uint64_t *program_symbol_slot(VM *vm);
 void program_free_symbol(VM *vm, uint64_t *slot);
 bool program_reserve(VM *vm, size_t symbol_words, size_t object_words);
-bool program_publish(VM *vm, V sym);
-bool program_publish_all(VM *vm);
 V program_promote(VM *vm, V closure, const char **why);
 V program_promote_foreign(VM *vm, V proc, const char **why);
 bool program_install(VM *vm, V name, V proc);
@@ -451,7 +447,6 @@ bool symbol_sealed(V sym);
 void symbol_seal(V sym);
 void symbol_unseal(V sym);
 void symbol_mark_called(V sym);
-bool symbol_needed(VM *vm, V sym);
 /* The word at SYM_CELL holds the function cell's index in its low CELL_BITS, the global's
    number above that, and flags from bit 56 (objects.c). A published symbol is never dropped, and
    its name is in the program space; a collection marks the others it reaches. */
@@ -482,7 +477,10 @@ static inline V *named_global(VM *vm, const char *name)
     return sym == V_CLEARED ? NULL : global_slot_new(vm, sym);
 }
 bool vm_globals_commit(VM *vm, size_t n);
-bool symbol_table_put(SymbolTable *t, V sym);
+bool program_publish(VM *vm, V sym);
+bool program_publish_all(VM *vm);
+bool symbol_table_reserve(SymbolTable *t, size_t count);
+void symbol_table_put(SymbolTable *t, V sym);
 uint64_t hash_bytes(const void *bytes, size_t len);
 uint64_t hash_xxh64(const void *bytes, size_t len);
 

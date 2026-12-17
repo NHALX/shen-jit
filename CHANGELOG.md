@@ -12,6 +12,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- If memory ran short while rebuilding the weak symbol table, a collection
+  could leave names pointing into the old heap. The collector now updates
+  those names even when it has to keep the old table.
+- Isolate startup now reports an allocation failure when preparing shared
+  constants instead of silently leaving a constant out.
 - The compiler could leave a variable unbound when an earlier argument of
   `shen.bind!` thawed the same frozen continuation passed as its last argument.
 

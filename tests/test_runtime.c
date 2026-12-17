@@ -709,6 +709,39 @@ static void test_symbol_cell_while_collecting(void)
     vm_destroy(vm);
 }
 
+static void test_symbol_publication(void)
+{
+    VM *vm = vm_create(1024, 64);
+    Program *p = vm->program;
+    V discarded = intern_cstr(vm, "discarded");
+    CHECK(global_slot_new(vm, discarded) != NULL);
+    size_t hole = symbol_global(discarded);
+    V kept = intern_cstr(vm, "kept");
+    *global_slot_new(vm, kept) = fix(42);
+    CHECK(program_publish(vm, kept));
+    V *after = p->space.objects_next;
+    CHECK(program_publish(vm, kept) && p->space.objects_next == after && p->published.count == 1);
+    vm_collect(vm, 0);
+    CHECK(symbol_find(vm, "discarded", 9) == V_NIL);
+    V next = intern_cstr(vm, "next");
+    CHECK(global_slot_new(vm, next) != NULL && symbol_global(next) == hole);
+    CHECK(global_value(vm, next) == V_CLEARED);
+    *global_slot_new(vm, next) = fix(17);
+
+    /* No room for the next name. The builder can still collect and retry. */
+    V *end = p->space.end;
+    p->space.end = after;
+    CHECK(!program_publish_all(vm) && !p->published.shared);
+    CHECK(!symbol_published(next) && !published_find(vm, "next", 4));
+    CHECK(!in_program(vm, ptr(ptr(next)[SYM_NAME])));
+    p->space.end = end;
+    vm_collect(vm, 0);
+    CHECK(program_publish_all(vm) && p->published.shared && !vm->own.slots);
+    CHECK(published_find(vm, "next", 4) == next && in_program(vm, ptr(ptr(next)[SYM_NAME])));
+    CHECK(global_value(vm, next) == fix(17) && global_value(vm, kept) == fix(42));
+    vm_destroy(vm);
+}
+
 static bool same_file(const char *a, const char *b)
 {
     FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
@@ -1194,6 +1227,7 @@ int main(void)
     test_symbols();
     test_symbol_cells_trimmed();
     test_symbol_cell_while_collecting();
+    test_symbol_publication();
     test_runner_delta();
     test_image_round_trip();
     test_image_ranges();

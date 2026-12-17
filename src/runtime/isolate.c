@@ -451,8 +451,6 @@ static Isolates *isolates_start(VM *vm)
         return NULL;
     /* Every symbol becomes the program's, and none is freed from now on: dead ones go first. */
     vm_collect(vm, 0);
-    if (!program_publish_all(vm))
-        return NULL;
     Isolates *ps = calloc(1, sizeof *ps);
     Isolate *self = calloc(1, sizeof *self);
     Isolate **table = malloc(16 * sizeof *table);
@@ -473,24 +471,33 @@ static Isolates *isolates_start(VM *vm)
     ps->normal = publish(vm, "normal");
     ps->killed = publish(vm, "killed");
     ps->ended = publish(vm, "ended");
-    ps->start = published_find(vm, "shen-jit.start-isolate", 22);
-    ps->ending = published_find(vm, "shen-jit.isolate-ending", 23);
-    ps->run = published_find(vm, "shen-jit.run-at-end", 19);
-    ps->sweepers = published_find(vm, "shen-jit.*guards-dead*", 22);
-    for (size_t i = 0; isolate_constants[i]; i++) {
-        V s = publish(vm, isolate_constants[i]);
-        V value = s == V_CLEARED ? V_CLEARED : global_value(vm, s);
-        if (is_object(value) && obj_type(value) == T_STRING)
-            value = program_copy_string(vm, value);
-        if (s != V_CLEARED && value != V_CLEARED && (!is_ptr(value) || in_program(vm, ptr(value)))) {
-            ps->constant_symbols[ps->nconstants] = s;
-            ps->constant_values[ps->nconstants++] = value;
-        }
-    }
     if (ps->tag_isolate == V_CLEARED || ps->tag_receiver == V_CLEARED || ps->tag_sender == V_CLEARED ||
         ps->tag_given == V_CLEARED || ps->end == V_CLEARED || ps->down == V_CLEARED || ps->normal == V_CLEARED ||
         ps->killed == V_CLEARED || ps->ended == V_CLEARED)
         goto fail;
+    for (size_t i = 0; isolate_constants[i]; i++) {
+        V s = publish(vm, isolate_constants[i]);
+        if (s == V_CLEARED)
+            goto fail;
+        V value = global_value(vm, s);
+        if (is_object(value) && obj_type(value) == T_STRING) {
+            value = program_copy_string(vm, value);
+            if (value == V_CLEARED)
+                goto fail;
+        }
+        if (value != V_CLEARED && (!is_ptr(value) || in_program(vm, ptr(value)))) {
+            ps->constant_symbols[ps->nconstants] = s;
+            ps->constant_values[ps->nconstants++] = value;
+        }
+    }
+    /* Publish the remaining names, including any private entry points,
+       only after preparing everything that can fail. */
+    if (!program_publish_all(vm))
+        goto fail;
+    ps->start = published_find(vm, "shen-jit.start-isolate", 22);
+    ps->ending = published_find(vm, "shen-jit.isolate-ending", 23);
+    ps->run = published_find(vm, "shen-jit.run-at-end", 19);
+    ps->sweepers = published_find(vm, "shen-jit.*guards-dead*", 22);
     pthread_mutexattr_t recursive;
     pthread_mutexattr_init(&recursive);
     pthread_mutexattr_settype(&recursive, PTHREAD_MUTEX_RECURSIVE);

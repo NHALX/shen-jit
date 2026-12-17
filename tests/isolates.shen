@@ -64,6 +64,13 @@
 (define pt.symbols
   [S Out] -> (channel.send Out [S (shen-jit.same? S (intern (str S))) (intern "pt-made-in-a-isolate")]))
 
+(define pt.names
+  0 Acc -> Acc
+  N Acc -> (pt.names (- N 1) [(intern (cn "pt.concurrent." (str N))) | Acc]))
+
+(define pt.intern
+  Out -> (channel.send Out (pt.names 5000 [])))
+
 (define pt.twice
   X -> (* 2 X))
 
@@ -305,6 +312,15 @@
   (let S (gensym pt-sym)
        Got (pt.ask pt.symbols S)
     [(shen-jit.same? (hd Got) S) (hd (tl Got)) (shen-jit.same? (pt.third Got) (intern "pt-made-in-a-isolate"))]))
+
+(pt.check "concurrent interning across table growth" true
+  (let R (channel.new 1)
+       P (isolate.spawn pt.intern (channel.sender R))
+       M (isolate.monitor P)
+       Here (pt.names 5000 [])
+       There (channel.receive R)
+       _ (channel.receive M)
+    (= Here There)))
 
 (pt.check "a function goes by its name" [42 [2 4] [6]] (pt.ask pt.call pt.twice))
 

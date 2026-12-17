@@ -55,7 +55,7 @@ static bool commit_to(uint64_t **committed, uint64_t *want, uint64_t *limit)
     return true;
 }
 
-uint64_t *program_alloc(VM *vm, size_t words)
+static uint64_t *program_alloc(VM *vm, size_t words)
 {
     Space *p = &vm->program->space;
     if (words > (size_t)(p->end - p->objects_next) ||
@@ -64,16 +64,6 @@ uint64_t *program_alloc(VM *vm, size_t words)
     uint64_t *at = p->objects_next;
     p->objects_next += words;
     return at;
-}
-
-/* Gives back what the last program_alloc took, before anything was written there, as a step after
-   it failed: a save and the REPL's walk read every word of the space, and zeros taken for an odd
-   number of words would be read as pairs, out of step with what follows. */
-void program_unalloc(VM *vm, uint64_t *at, size_t words)
-{
-    Space *p = &vm->program->space;
-    if (at + words == p->objects_next)
-        p->objects_next = at;
 }
 
 /* A symbol's cell is its slot index plus one. The free list uses that
@@ -118,42 +108,6 @@ bool program_reserve(VM *vm, size_t symbol_words, size_t object_words)
         return false;
     p->symbols_next = p->base + symbol_words;
     p->objects_next = p->objects + object_words;
-    return true;
-}
-
-/* A published symbol is never dropped, so its name moves here, where nothing points into
-   the heap. */
-bool program_publish(VM *vm, V sym)
-{
-    uint64_t *s = ptr(sym);
-    if (symbol_published(sym))
-        return true;
-    V name = program_copy_string(vm, s[SYM_NAME]);
-    if (name == V_CLEARED)
-        return false;
-    s[SYM_NAME] = name;
-    if (!symbol_table_put(&vm->program->published, sym))
-        return false;
-    s[SYM_CELL] = (s[SYM_CELL] & ~(UINT64_C(1) << MARK_BIT)) | UINT64_C(1) << PUBLISHED_BIT;
-    if (symbol_global(sym) >= vm->program->published_global_top)
-        vm->program->published_global_top = symbol_global(sym) + 1;
-    return true;
-}
-
-/* At the first spawn, the builder's own symbols are published, with their names, and from then
-   on the published table is shared (objects.c): no symbol is freed again. */
-bool program_publish_all(VM *vm)
-{
-    SymbolTable own = vm->own;
-    bool ok = true;
-    for (size_t i = 0; ok && i < own.cap; i++)
-        if (own.slots[i] && !symbol_published(own.slots[i]))
-            ok = program_publish(vm, own.slots[i]);
-    if (!ok)
-        return false;
-    free(own.slots);
-    vm->own = (SymbolTable){NULL, 0, 0, false, NULL, 0};
-    vm->program->published.shared = true;
     return true;
 }
 

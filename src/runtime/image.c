@@ -558,21 +558,6 @@ static bool read_slots(Roots *r, V *out, size_t count)
     }
 }
 
-static bool symbol_table_reserve(SymbolTable *t, size_t count)
-{
-    if (!count)
-        return true;
-    size_t cap = 1024;
-    while (2 * count > cap)
-        cap *= 2;
-    V *slots = calloc(cap, sizeof *slots);
-    if (!slots)
-        return false;
-    t->slots = slots;
-    t->cap = cap;
-    return true;
-}
-
 static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t stride)
 {
     Space *p = &vm->program->space;
@@ -619,8 +604,7 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
             continue;
         V sym = tagged(s, TAG_SYMBOL);
         bool pub = symbol_published(sym);
-        if (!symbol_table_put(pub ? &vm->program->published : &vm->own, sym))
-            return false;
+        symbol_table_put(pub ? &vm->program->published : &vm->own, sym);
         if (pub && symbol_global(sym) >= vm->program->published_global_top)
             vm->program->published_global_top = symbol_global(sym) + 1;
     }

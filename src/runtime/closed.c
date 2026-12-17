@@ -546,6 +546,7 @@ static void argument_name(unsigned prim, Use use, Fact value)
 
 static void follow_primitive(const uint32_t *op, Fact first, Fact value)
 {
+    _Static_assert(P_COUNT == 149, "review result and follow_primitive for new closed dependencies");
     unsigned prim = op[2];
     const uint32_t *args = op + 4;
     switch (prim) {

@@ -805,7 +805,7 @@ put src/runtime/prims.c << 'EOF'
 typedef struct { const char *name; int arity; void *code; } Primitive;
 
 const Primitive primitive_table[] = {
-    {"+", 2, NULL}, {"shen-jit.wobble", 1, NULL}, {"shen-jit.emit", 1, NULL},
+    [P_ADD] = {"+", 2, NULL}, [P_WOBBLE] = {"shen-jit.wobble", 1, NULL}, [P_EMIT] = {"shen-jit.emit", 1, NULL},
 };
 
 int arith(int index, int x)

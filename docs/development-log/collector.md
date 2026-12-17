@@ -2074,3 +2074,23 @@ path strings took 5,184 and 4,275 bytes respectively. Neither case increased
 the permanent native body count over one load. The loop changing and calling
 one definition did, from 262 permanent bodies for one call to 30,261 for
 30,000 calls. The two kinds of growth do not call for the same remedy.
+
+## Identify primitive rows by their bytecode numbers (2026-12-17, Apple M3 Max)
+
+The loader checks arity and sj_primitive uses it to tell the collector which
+arguments are live. A length check allowed two rows of different arities to
+trade places. Index each initializer by its enum label. Swapping the + and
+number? rows now produces the same startup image. Check for gaps and oversized
+argument lists in the runtime tests. The change map reads the labels directly
+and still understands positional tables from earlier revisions.
+
+A single macro list also worked, but would hide the enum and initializers from
+the tools that read C syntax. Both alternatives and the original positional
+table gave identical executable text and startup image with a common build
+ID. In ten rotating rounds, designated and macro rows moved typed load time
+by +1.1% and +0.8% and HTTP by −2.2% and −0.2%, all within noise.
+
+Changing the primitive count now requires reviewing what a closed program
+can reach. Adding a trial primitive tripped the assertion. This reminder
+cannot check a change of semantics. An exhaustive switch would also need
+124 labels for primitives with no special action in follow_primitive.

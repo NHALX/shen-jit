@@ -981,6 +981,11 @@ static void test_op_info(void)
                      op == OP_TAIL_CALL || op == OP_TAIL_CALL_SEALED || op == OP_TAIL_CALL_VALUE;
         CHECK(!!(info->flow & FLOW_NEXT) == !stops);
     }
+    /* A missing designator leaves a hole. Primitive roots must fit in args. */
+    for (unsigned i = 0; i < P_COUNT; i++) {
+        CHECK(primitive_table[i].name && *primitive_table[i].name);
+        CHECK(primitive_table[i].arity <= sizeof ((VM *)0)->args / sizeof(V));
+    }
     /* Absolute references are renumbered when closing a program. */
     CHECK(!strcmp(op_info[OP_INLINE].roles, "fu"));
     CHECK(!strcmp(op_info[OP_CALL].roles, "dafn"));

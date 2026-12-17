@@ -252,7 +252,7 @@ static inline size_t bytecode_unpack(const uint8_t *in, size_t n, uint32_t *w)
     return k;
 }
 
-/* Primitive operands index primitive_table in prims.c, in this order. */
+/* Primitive numbers are part of the image format. Keep this order. */
 enum Prim {
     P_ADD, P_SUB, P_MUL, P_DIV, P_LT, P_GT, P_LE, P_GE, P_EQ, P_NUMBERP,
     P_CONS, P_HD, P_TL, P_CONSP, P_CN, P_POS, P_TLSTR, P_STR, P_STRINGP,

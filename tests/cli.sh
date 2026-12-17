@@ -1405,6 +1405,10 @@ check saved-endpoint-stale "$dir/ends.out" "channel closed x"
 # An isolate that ends the program reports statistics without counting the builder's heap.
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(define ex X -> (shen-jit.exit 0))' -e '(isolate.spawn ex 0)' -e '(channel.receive (channel.new 1))' > "$dir/exstats.out" 2>&1 < /dev/null
 contains isolate-exit-statistics "$dir/exstats.out" "live heap not counted, as an isolate ended the program"
+contains isolate-exit-collections "$dir/exstats.out" "shen-jit: exiting isolate: "
+absent isolate-exit-roots "$dir/exstats.out" "shen-jit: roots:"
+absent isolate-exit-space "$dir/exstats.out" "shen-jit: program space:"
+contains isolate-exit-native "$dir/exstats.out" "shen-jit: native code generated:"
 # Isolates ending the program at once: the first reports, once, and the others wait for the end. Two
 # once ran the reports together, which printed them twice or not at all in about one run in ten.
 printf '(define quit X -> (shen-jit.exit 3))\n(map (/. X (isolate.spawn quit X)) [1 2 3 4 5 6 7 8])\n(channel.receive (channel.new 1))\n' > "$dir/exits.shen"
@@ -1885,7 +1889,8 @@ EOF
 "$SHEN" script "$dir/isolate-traces.shen" > "$dir/isolate-traces.out" 2>&1
 contains isolate-own-backtrace "$dir/isolate-traces.out" "  in trace-second"
 SHEN_JIT_STATS=1 "$SHEN" eval -e '(define one X -> X)' -e '(isolate.spawn one 1)' > "$dir/isolate-stats.out" 2>&1
-contains isolate-statistics "$dir/isolate-stats.out" "shen-jit: live heap"
+contains isolate-statistics "$dir/isolate-stats.out" "shen-jit: live heap "
+contains isolate-root-count "$dir/isolate-stats.out" "shen-jit: roots:"
 if [ "$posix" = yes ]; then
     SHEN_JIT_PROFILE=1 "$SHEN" eval -e '(define one X -> X)' -e '(isolate.spawn one 1)' > "$dir/isolate-profile.out" 2>&1
     contains isolate-profile "$dir/isolate-profile.out" "shen-jit: profile of"

@@ -1079,3 +1079,23 @@ build ID matched across all three.
 With a reader paused across three resizes, the split lookup missed an existing
 symbol on its first probe. The single pointer found it. Both passed duplicate
 insertion and failed growth followed by retry under ASan and TSan.
+
+## Statistics from the exiting VM (2026-12-17, Apple M3 Max, macOS arm64)
+
+ThreadSanitizer caught a worker ending the program reading collection counts
+as the builder collected, and native code counts as another worker compiled.
+It also caught the builder reading shared counts while a worker interned names.
+Skipping the builder's heap census alone left all three reads exposed.
+
+Compared passing the exiting VM through a report registry with calling the
+profiler directly and passing the VM to one optional statistics function.
+Both passed all three cases, simultaneous exits and exit with the builder
+blocked reading stdin. The latter also printed the worker's output and one
+profile. The single function removes the registry and the separate query
+for the exiting VM. Reporting uses the existing publication and compilation
+locks in turn, with neither held during output.
+
+In 24 rotating trials with statistics enabled, the old reports, single
+function and registry took 4.55 / 4.49 / 4.54 ms on normal return,
+4.76 / 4.83 / 4.80 ms on explicit exit, 6.33 / 6.40 / 6.38 ms for competing
+exits and 59.43 / 59.57 / 59.46 ms on typed tests. No clear speed difference.

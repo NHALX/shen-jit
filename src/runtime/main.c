@@ -203,55 +203,62 @@ static int stage1(const char *dir, const char *image)
     return 0;
 }
 
-/* SHEN_JIT_STATS prints collection statistics when the process ends,
-   however it ends. */
-static VM *stats_vm;
-
+/* SHEN_JIT_STATS reports the exiting VM. Only the builder can count its
+   live heap and read the program roots it owns. */
 static size_t words_kb(size_t words) { return words * sizeof(V) / 1024; }
 
-static void print_stats(void)
+static void builder_stats(VM *vm)
 {
-    double cpu = (double)clock() / CLOCKS_PER_SEC;
-    if (stats_vm->ncroots)
-        fprintf(stderr, "shen-jit: %zu C roots still registered\n", stats_vm->ncroots);
-    fprintf(stderr, "shen-jit: %zu collections, %.3f s of %.3f s CPU (%.1f%%), longest %.2f ms; "
-            "semispace %zu KB\n", stats_vm->collections, stats_vm->gc_seconds, cpu,
-            cpu > 0 ? 100 * stats_vm->gc_seconds / cpu : 0, 1000 * stats_vm->gc_longest,
-            words_kb(stats_vm->space_words));
     /* What stays live, by type, to help find memory growth. */
     static const char *const names[] = {"pairs", "strings", "bytecode", "symbols", "floats",
                                         "absvectors", "closures", "foreign functions", "code",
                                         "exceptions", "streams", "pointers"};
     _Static_assert(sizeof names / sizeof *names == T_LIMIT, "missing object census name");
     size_t count[T_LIMIT] = {0}, words[T_LIMIT] = {0}, total = 0;
-    VM *exiting = program_exiting();
-    if (exiting && exiting != stats_vm) { /* the builder may be running: its heap is its own */
-        fprintf(stderr, "shen-jit: live heap not counted, as an isolate ended the program");
-    } else {
-        vm_census(stats_vm, count, words);
-        for (int t = 0; t < T_LIMIT; t++)
-            total += words[t];
-        size_t small = (size_t)(stats_vm->live_end - stats_vm->space);
-        size_t large = total - small;
-        fprintf(stderr, "shen-jit: peak occupied heap %zu KB: %zu KB small, %zu KB large including spares\n"
-                "shen-jit: after GC: %zu KB small, %zu KB large, %zu KB spare; stack capacity %zu KB\n"
-                "shen-jit: live heap %zu KB:",
-                words_kb(stats_vm->peak_heap_words), words_kb(stats_vm->peak_heap_words - stats_vm->large_at_peak),
-                words_kb(stats_vm->large_at_peak), words_kb(small), words_kb(large),
-                words_kb(stats_vm->large_words - large), words_kb(stats_vm->stack_words), words_kb(total));
-        for (int t = 0; t < T_LIMIT; t++)
-            if (count[t])
-                fprintf(stderr, " %s %zu (%zu KB)%s", names[t], count[t], words_kb(words[t]),
-                        t + 1 < T_LIMIT ? "," : "");
-    }
+    vm_census(vm, count, words);
+    for (int t = 0; t < T_LIMIT; t++)
+        total += words[t];
+    size_t small = (size_t)(vm->live_end - vm->space);
+    size_t large = total - small;
+    fprintf(stderr, "shen-jit: peak occupied heap %zu KB: %zu KB small, %zu KB large including spares\n"
+            "shen-jit: after GC: %zu KB small, %zu KB large, %zu KB spare; stack capacity %zu KB\n"
+            "shen-jit: live heap %zu KB:",
+            words_kb(vm->peak_heap_words), words_kb(vm->peak_heap_words - vm->large_at_peak),
+            words_kb(vm->large_at_peak), words_kb(small), words_kb(large),
+            words_kb(vm->large_words - large), words_kb(vm->stack_words), words_kb(total));
+    for (int t = 0; t < T_LIMIT; t++)
+        if (count[t])
+            fprintf(stderr, " %s %zu (%zu KB)%s", names[t], count[t], words_kb(words[t]),
+                    t + 1 < T_LIMIT ? "," : "");
+
+    /* Snapshot publication under its writer lock, without holding it for I/O. */
+    Program *p = vm->program;
+    program_shared_lock();
+    size_t published = p->published.count, cells = p->cells.count / 2, globals = p->nglobals - 1;
+    size_t objects = p->space.objects_next - p->space.objects;
+    size_t symbols = p->space.symbols_next - p->space.base;
+    program_shared_unlock();
     fprintf(stderr, "\nshen-jit: roots: %zu symbols, %zu function cells, %zu global slots, %zu constant slots\n",
-            stats_vm->program->published.count + stats_vm->own.count, stats_vm->program->cells.count / 2, stats_vm->program->nglobals - 1, stats_vm->program->consts.count);
-    const Space *p = &stats_vm->program->space;
+            published + vm->own.count, cells, globals, p->consts.count);
     fprintf(stderr, "shen-jit: program space: %zu KB of objects, %zu symbols published, %zu KB of symbol slots\n",
-            (size_t)(p->objects_next - p->objects) * sizeof(uint64_t) / 1024, stats_vm->program->published.count,
-            (size_t)(p->symbols_next - p->base) * sizeof(uint64_t) / 1024);
+            words_kb(objects), published, words_kb(symbols));
+}
+
+static void print_stats(VM *vm)
+{
+    double cpu = (double)clock() / CLOCKS_PER_SEC;
+    if (vm_owns_program(vm) && vm->ncroots)
+        fprintf(stderr, "shen-jit: %zu C roots still registered\n", vm->ncroots);
+    fprintf(stderr, "shen-jit: %s%zu collections, %.3f s of %.3f s CPU (%.1f%%), longest %.2f ms; "
+            "semispace %zu KB\n", vm_owns_program(vm) ? "" : "exiting isolate: ", vm->collections, vm->gc_seconds, cpu,
+            cpu > 0 ? 100 * vm->gc_seconds / cpu : 0, 1000 * vm->gc_longest,
+            words_kb(vm->space_words));
+    if (vm_owns_program(vm))
+        builder_stats(vm);
+    else
+        fprintf(stderr, "shen-jit: live heap not counted, as an isolate ended the program\n");
     size_t compiled, freed, bytes;
-    jit_stats(stats_vm, &compiled, &freed, &bytes);
+    jit_stats(vm, &compiled, &freed, &bytes);
     fprintf(stderr, "shen-jit: native code generated: %zu KB total\n"
             "shen-jit: native code: %zu code objects compiled, %zu freed\n", bytes / 1024, compiled, freed);
 }
@@ -420,12 +427,11 @@ static int run(int argc, char **argv)
         }
     }
     vm->seal_user = (seal && *seal && strcmp(seal, "0") != 0) || seal_flag;
-    if (getenv("SHEN_JIT_STATS")) {
-        stats_vm = vm;
-        at_program_exit(print_stats);
-    }
     if (getenv("SHEN_JIT_PROFILE") && !profile_start())
         fprintf(stderr, "shen-jit: cannot start the profiler\n");
+    bool stats = getenv("SHEN_JIT_STATS") != NULL;
+    if (stats || profile_running())
+        at_program_exit(vm, stats ? print_stats : NULL);
     /* Set the switch afresh even for an image saved during a debug run. */
     V *tracking_slot = find_global_slot(vm, "shen-jit.module.*track-sources*");
     if (tracking_slot) {

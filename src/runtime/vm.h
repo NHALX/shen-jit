@@ -289,7 +289,7 @@ size_t vm_semispace_for(size_t live_words);
    which flushes what was written and leaves without waiting for them. */
 void vm_note_main_stack(VM *vm);
 void vm_note_thread_stack(VM *vm);
-void at_program_exit(void (*report)(void));
+void at_program_exit(VM *vm, void (*report)(VM *));
 void program_exit(VM *vm, int status);
 void vm_destroy(VM *vm);
 static inline V *ra_at(RootArray *ra, size_t i) { return ra->base + i; }
@@ -387,7 +387,6 @@ static inline const char *definition_error(VM *vm)
     return error ? error : publication_error(vm);
 }
 
-VM *program_exiting(void);
 void program_compile_lock(VM *vm);
 void program_compile_unlock(VM *vm);
 void program_shared_lock(void);
@@ -400,6 +399,7 @@ void vm_root(VM *vm, V *slot);
 static inline void vm_unroot(VM *vm, size_t n) { vm->ncroots -= n; }
 
 /* profile.c: SHEN_JIT_PROFILE. */
+void profile_report(void);
 bool profile_start(void);
 bool profile_running(void);
 void profile_code(const void *start, size_t size, const char *name, size_t len);

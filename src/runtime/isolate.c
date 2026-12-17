@@ -1450,49 +1450,36 @@ void vm_note_thread_stack(VM *vm)
     vm->c_stack_limit = c_stack_limit(C_STACK_BYTES);
 }
 
-/* Reports for the end of the program, SHEN_JIT_STATS's and the profiler's: at exit, and from
-   program_exit, whose _exit skips what atexit registers. */
-static void (*reports[4])(void);
-static size_t nreports;
-
-/* The first exit takes this and keeps it until the process ends, so that another, from an isolate
-   ending the program at once, waits for it rather than running the reports too. */
+/* The first exit holds the lock until the process ends. Only the thread
+   registering atexit can supply the builder there. An explicit exit
+   supplies the VM that called it, even if the builder is still running. */
 static pthread_mutex_t exit_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local VM *builder;
+static void (*stats)(VM *);
 
-static void reports_run(void)
-{
-    while (nreports)
-        reports[--nreports]();
-}
-
-static void run_reports(void)
+static void run_reports(VM *vm)
 {
     pthread_mutex_lock(&exit_lock);
-    reports_run();
+    if (profile_running())
+        profile_report();
+    if (stats && vm)
+        stats(vm);
 }
 
-void at_program_exit(void (*report)(void))
+static void normal_exit(void) { run_reports(builder); }
+
+void at_program_exit(VM *vm, void (*report)(VM *))
 {
-    if (nreports == sizeof reports / sizeof reports[0])
-        return;
-    if (!nreports)
-        atexit(run_reports);
-    reports[nreports++] = report;
+    builder = vm;
+    stats = report;
+    atexit(normal_exit);
 }
-
-static VM *exiting;
-
-/* The VM that ended the program, if one did through program_exit, for reports that must not
-   touch another's heap while it may run. */
-VM *program_exiting(void) { return exiting; }
 
 /* Ends the program while isolates may run. exit would flush every stream, waiting on any that
    another isolate is blocked reading, so this flushes what this one wrote and goes. */
 void program_exit(VM *vm, int status)
 {
-    pthread_mutex_lock(&exit_lock);
-    exiting = vm;
-    reports_run();
+    run_reports(vm);
     fflush(stdout);
     fflush(stderr);
     for (size_t i = 0; i < vm->nfiles; i++) {

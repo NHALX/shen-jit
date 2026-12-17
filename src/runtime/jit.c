@@ -4818,9 +4818,11 @@ void jit_sweep_native(VM *vm)
 
 void jit_stats(VM *vm, size_t *compiled, size_t *freed, size_t *bytes)
 {
+    program_compile_lock(vm);
     *compiled = vm->program->jit ? vm->program->jit->ncompiled : 0;
     *freed = vm->program->jit ? vm->program->jit->nfreed : 0;
     *bytes = vm->program->jit ? vm->program->jit->generated_bytes : 0;
+    program_compile_unlock(vm);
 }
 
 static void uncompile(VM *vm, uint64_t *from, uint64_t *to)

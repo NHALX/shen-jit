@@ -12,6 +12,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Exit statistics no longer race with collection, symbol publication or JIT
+  compilation. A worker ending the program reports its own collections and
+  shared native code totals. Only the builder reports its heap and roots.
+
 - Handwritten KLambda variables such as `shen-jit.lower.arg1` now retain their
   values when the compiler introduces temporaries or inlines calls.
 

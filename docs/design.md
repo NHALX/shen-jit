@@ -1022,6 +1022,13 @@ and flags share that word, so even readers of those fields load it atomically. C
 the number acquires the publication. Native code uses the loaded number directly in the
 slot address.
 
+The first thread to end the process runs the profiler and statistics reports once.
+An explicit exit passes its VM directly. At normal exit only the registering thread
+has a reference to the builder for reporting. Only the builder counts its live heap
+and roots. It copies the shared counts under the publication lock. Each VM can read
+the native code totals under the compilation lock. Both locks are released before
+printing those counts.
+
 **Grammars** compile their loops once the functions their guards call exist, which is after
 the form defining the rule has run: the kernel expands a whole file before it evaluates any of
 it, so a loop compiles at its first call. An isolate cannot compile, so a program that parses

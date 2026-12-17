@@ -487,6 +487,37 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+**Inline spans and temporary emission records** (2026-12-16, Apple M3 Max,
+macOS arm64, against the preceding build). A marker counts original instructions,
+including other markers. Both the JIT and closed builds walked each body
+again to find its end. Count instructions as they go by instead. Only the
+JIT needs to translate those ends to word offsets after removing the
+markers. The loader, closed builds and JIT share the scan that sizes the
+label table. In the lowerer, trying a mutable box per marker to avoid
+appending the body changed twelve lowering batches by +0.44% over ten
+pairs and saved allocation on only some. Kept the list builder.
+
+Keep each label's position and target with its incoming facts. The old
+six jumps per instruction was a bound that depended on every emitter.
+A growing array and a list per label performed about alike. One list
+of actual jumps avoids scanning sparse labels to resolve them. Use
+SLJIT's compiler storage for these and for the two other kinds of
+pending records, return sites and patches. A failed allocation leaves
+the compiler in error. Injecting each of the three failures published
+no body and recompiling succeeded.
+
+Over 32 alternating pairs the median time in the JIT for 3,017 typed
+definitions went from 40.77 to 37.50 ms and for 1,565 stage 0 definitions
+from 17.71 to 16.95 ms. Counting allocation requests separately, including
+SLJIT compiler buffers and excluding executable mappings, the totals fell
+from 105.5 to 83.4 MB and 52.5 to 40.5 MB. The same 4,654 bodies gave the
+same SLJIT instructions after normalizing addresses in both normal and
+forced-C builds. Over ten pairs, 30,000 evaluations took 19% less time
+and 30,000 changing definitions 9% less. The 65 timed benchmark rows had
+a geometric mean of 1.00. Twelve lowering batches and ten runtime loops
+were 0.55% and 0.15% slower over 44 pairs. Compiling unrelated functions
+first gave +0.03% and +0.08% over 24 more pairs. No general runtime gain.
+
 **One description per opcode** (2026-12-16, macOS arm64, against `af39109d`).
 The loader and JIT each listed operand kinds, and closed builds had to list the
 absolute references again for relocation. That last list once missed float

@@ -712,9 +712,9 @@ static void read_through(const uint32_t *words, size_t length, bool follow)
     if (reading == root && !codes[reading].escapes)
         for (size_t i = 0; i < (code[CODE_ARITY] & UINT32_MAX) && i < PARAMETERS; i++)
             now[2 + i] = parameter(i);
-    for (size_t i = 0; i < length; i += insn_length(words + i)) {
+    for (size_t i = 0, pc = 0; i < length; i += insn_length(words + i), pc++) {
         const uint32_t *op = words + i;
-        while (ninlined && inlined[ninlined - 1].end <= i)
+        while (ninlined && inlined[ninlined - 1].end <= pc)
             ninlined--;
         if (op[0] == OP_LABEL || op[0] == OP_LOOP) {
             size_t others = 0;
@@ -729,12 +729,8 @@ static void read_through(const uint32_t *words, size_t length, bool follow)
         } else if (live) {
             read_instruction(op, follow);
         }
-        if (follow && op[0] == OP_INLINE) {
-            size_t after = i + insn_length(op);
-            for (uint32_t n = op[2]; n && after < length; n--)
-                after += insn_length(words + after);
-            inlined[ninlined++] = (Inline){cell_names[op[1]], after};
-        }
+        if (follow && op[0] == OP_INLINE)
+            inlined[ninlined++] = (Inline){cell_names[op[1]], pc + 1 + op[2]};
     }
     ninlined = 0;
 }
@@ -757,14 +753,10 @@ static void read_code(size_t place)
     node = codes[place].node;
     code = ptr(object(node)->value);
     frame = code[CODE_FRAME];
-    size_t length, labels = 0, pushes = 0, marks = 0;
+    size_t length;
     uint32_t *words = unpack(code[CODE_BYTECODE], &length);
-    for (size_t i = 0; i < length; i += insn_length(words + i)) {
-        if ((words[i] == OP_LABEL || words[i] == OP_LOOP) && words[i + 1] >= labels)
-            labels = words[i + 1] + 1;
-        pushes += words[i] == OP_PUSH_HANDLER;
-        marks += words[i] == OP_INLINE;
-    }
+    CodeShape shape = code_shape(words, length);
+    size_t labels = shape.labels, pushes = shape.pushes, marks = shape.marks;
     now = memory(calloc((labels + 1) * frame, sizeof *now));
     at_labels = now + frame;
     reached = labels ? memory(calloc(labels, sizeof *reached)) : NULL;

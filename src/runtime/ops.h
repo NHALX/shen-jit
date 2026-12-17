@@ -158,6 +158,24 @@ static inline size_t insn_length(const uint32_t *p)
     return 1 + fixed[p[0]];
 }
 
+/* Size the per-definition tables before removing any inline markers. */
+typedef struct {
+    size_t instructions, labels, pushes, marks;
+} CodeShape;
+
+static inline CodeShape code_shape(const uint32_t *words, size_t length)
+{
+    CodeShape shape = {0};
+    for (size_t i = 0; i < length; i += insn_length(words + i)) {
+        if ((words[i] == OP_LABEL || words[i] == OP_LOOP) && words[i + 1] >= shape.labels)
+            shape.labels = (size_t)words[i + 1] + 1;
+        shape.pushes += words[i] == OP_PUSH_HANDLER;
+        shape.marks += words[i] == OP_INLINE;
+        shape.instructions++;
+    }
+    return shape;
+}
+
 /* The registers of code written by hand (docs/bytecode.md). */
 #define FLOAT_REGISTERS 64
 #define WORD_REGISTERS 16

@@ -281,10 +281,7 @@ static bool finish_instructions(Loader *l, size_t codes, size_t ncode)
     enum { UNUSED, EMPTY, CAPTURES };
     const uint32_t *buf = l->buf;
     size_t len = l->len, last = 0;
-    uint32_t nlabels = 0;
-    for (size_t i = 0; i < len; i += insn_length(buf + i))
-        if ((buf[i] == OP_LABEL || buf[i] == OP_LOOP) && buf[i + 1] >= nlabels)
-            nlabels = buf[i + 1] + 1;
+    size_t nlabels = code_shape(buf, len).labels;
     if (nlabels > (1u << 20))
         return fail(l, "too many labels");
     unsigned char small[256];

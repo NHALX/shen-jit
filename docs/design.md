@@ -435,6 +435,18 @@ calls use it. At the end of the load it binds the slots and removes any
 unresolved entries from the shared cache. Stage 0 requires every target to
 be defined. A stage 0 definition is sealed, and with `--seal` a user's too.
 
+The loader, closed-program analysis and JIT count labels in the same pass
+over the unpacked instructions. An inline marker counts the instructions
+that follow it, including nested markers. Closed builds use that count
+directly. The JIT removes the markers and maps each span to word offsets
+in the remaining instructions before looking for instructions to fuse.
+
+Each label holds its bytecode position, native target and the facts that
+agree on entry. Pending jumps, return sites and patches live in SLJIT's
+compiler storage. After code generation the JIT keeps the resolved sites
+and patches with the native body and releases the temporary records
+with the compiler.
+
 The JIT scans the instructions once for calls, handlers, alternate entries and the first explicit
 `loop`. The stack check, loop alignment and choice of slots and memory addresses to keep in
 registers share that information. A self tail call also makes the body a loop head. If it copies

@@ -588,6 +588,28 @@ typedef enum { SLOW_PRIM, SLOW_ALLOC, SLOW_BOOLEAN, SLOW_NOT_PROC, SLOW_GROW, SL
                SLOW_RETURN, SLOW_POINTER, SLOW_NOT_NUMBER, SLOW_NOT_INTEGER, SLOW_TOO_BIG, SLOW_MEMORY,
                SLOW_OVERFLOW, SLOW_FOREIGN, SLOW_DIVIDE, SLOW_FIT, SLOW_SHIFT, SLOW_PUSH_HANDLER } SlowKind;
 
+/* These small records live until sljit_free_compiler. Failure to allocate
+   one sets the compiler error, so a partial list is never published. */
+typedef struct PendingSite {
+    struct PendingSite *next;
+    struct sljit_label *back;
+    uint32_t window, chain;
+} PendingSite;
+
+typedef struct Fixup {
+    struct Fixup *next;
+    uint32_t label;
+    struct sljit_jump *jump;
+} Fixup;
+
+typedef struct PendingPatch {
+    struct PendingPatch *next;
+    size_t cell;
+    struct sljit_label *label; /* destination for a self jump, nop for a guard */
+    struct sljit_jump *jump;
+    struct Slow *stub;
+} PendingPatch;
+
 enum { SLOW_BLOCK = 64 };
 
 typedef struct Slow {
@@ -630,34 +652,20 @@ typedef struct {
     uint8_t vector_place[VECTOR_REGISTERS];
     sljit_s32 float_fprs, vector_fprs;
     uint64_t frame, arity, cbase, nconst;
-    struct sljit_label **labels;
-    struct {
-        struct sljit_jump *jump;
-        uint32_t label;
-    } *fixups;
-    size_t nfixups;
+    Fixup *fixups;
     /* Slow paths in blocks of SLOW_BLOCK, which never move, as slow paths point at each other:
        slow path i is slow[i / SLOW_BLOCK][i % SLOW_BLOCK]. */
     Slow **slow;
     size_t nslow, slow_blocks;
     V code;                    /* the code object being compiled */
     struct sljit_label *body;  /* after the entry checks */
-    struct {
-        struct sljit_label *back; /* the return address of a call */
-        uint32_t window, chain;
-    } *calls;
-    size_t ncalls;
+    PendingSite *sites;
+    size_t nsites;
     /* The bodies inlined around the instruction being compiled (OP_INLINE),
        innermost last: each callee's cell and the offset where it ends; and
        its index in the current compilation's chains, or 0 for none or not yet. */
     size_t inl_cell[8], inl_end[8];
     uint32_t ninl, chain;
-    /* Where slow paths inside inlined bodies call helpers that may raise. */
-    struct {
-        struct sljit_label *ret;
-        uint32_t chain;
-    } *raises;
-    size_t nraises, raises_cap;
     /* The last result kept in a register: before an instruction, CACHE holds slot `cached`, which every
        operand read of that slot uses; an instruction sets `post` to the slot
        CACHE holds after it. Slots are still written, so a slow path can read
@@ -690,18 +698,19 @@ typedef struct {
        read finds a struct, and kept and cleared as the pairs are. A struct read of a slot known
        to be long enough needs no test. */
     uint16_t lengths[64];
-    /* What the jumps to each label agree on. Jumps only go forward, so all
+    /* Position, native target and incoming facts. Jumps only go forward, so all
        those from the code before a label are known where it is placed; with
        falling through, they decide what CACHE and the pairs hold there.
        Slow paths come later and load CACHE before jumping. */
     struct {
+        size_t pos;
+        struct sljit_label *native;
         bool seen;
         uint32_t cached;
         uint32_t kept[KEPT];
         uint64_t pairs;
         uint16_t lengths[64];
     } *at_label;
-    const size_t *label_pos; /* each label's offset in the bytecode */
     /* Scratch buffers shared by dead_after's walks of this code. */
     size_t *todo;
     unsigned char *seen;
@@ -711,20 +720,20 @@ typedef struct {
     size_t nhandlers;
     /* Words a run of conses has checked room for and not yet taken. */
     size_t reserved;
-    /* Open self tail calls: the jump back, and the code that replaces it. */
-    struct {
-        struct sljit_jump *jump;
-        struct sljit_label *other;
-    } *selfs;
-    size_t nselfs;
-    /* Inlined open callees: the nop, its stub, and the callee's cell. */
-    struct {
-        struct sljit_label *at;
-        Slow *stub;
-        size_t cell;
-    } *guards;
-    size_t nguards;
+    PendingPatch *patches;
+    size_t npatches;
 } Emit;
+
+static void record_patch(Emit *e, PendingPatch patch)
+{
+    PendingPatch *p = sljit_alloc_memory(e->c, sizeof *p);
+    if (!p)
+        return; /* compiler error */
+    *p = patch;
+    p->next = e->patches;
+    e->patches = p;
+    e->npatches++;
+}
 
 static sljit_s32 float_kind(const Emit *e, uint32_t n)
 {
@@ -824,10 +833,18 @@ static void reach_label(Emit *e, uint32_t label)
     }
 }
 
+static void fixup(Emit *e, struct sljit_jump *jump, uint32_t label)
+{
+    Fixup *f = sljit_alloc_memory(e->c, sizeof *f);
+    if (!f)
+        return;
+    *f = (Fixup){e->fixups, label, jump};
+    e->fixups = f;
+}
+
 static void to_label(Emit *e, struct sljit_jump *jump, uint32_t label)
 {
-    e->fixups[e->nfixups].jump = jump;
-    e->fixups[e->nfixups++].label = label;
+    fixup(e, jump, label);
     reach_label(e, label);
 }
 
@@ -954,8 +971,7 @@ static uint32_t quiet_catch(const Emit *e)
 static void jump_to_catch(Emit *e, uint32_t label)
 {
     sljit_emit_op2(e->c, SLJIT_SUB, VMF(nhandlers), VMF(nhandlers), IMM(1));
-    e->fixups[e->nfixups].jump = sljit_emit_jump(e->c, SLJIT_JUMP);
-    e->fixups[e->nfixups++].label = label;
+    fixup(e, sljit_emit_jump(e->c, SLJIT_JUMP), label);
 }
 
 /* The bodies inlined at this point, interned once per stack. */
@@ -1727,6 +1743,18 @@ static void call_c(struct sljit_compiler *c, sljit_s32 arg_types, void *fn)
     sljit_emit_op1(c, SLJIT_MOV, HP, VMF(hp));
 }
 
+/* Ordinary calls need the frame window. A raising helper in an inlined
+   body needs only its chain of names, with a zero window. */
+static void record_site(Emit *e, struct sljit_label *back, uint32_t window, uint32_t chain)
+{
+    PendingSite *s = sljit_alloc_memory(e->c, sizeof *s);
+    if (!s)
+        return;
+    *s = (PendingSite){e->sites, back, window, chain};
+    e->sites = s;
+    e->nsites++;
+}
+
 /* call_c from a slow path to a helper that may raise: inside an inlined
    body, the call's return address goes to vm->site for the call, and in
    the site table with that body's names, for backtraces. */
@@ -1739,12 +1767,7 @@ static void call_c_raising(Emit *e, const Slow *s, sljit_s32 arg_types, void *fn
     if (site) {
         struct sljit_label *ret = sljit_emit_label(c);
         sljit_set_label(site, ret);
-        void *raises = grow_array(e->raises, &e->raises_cap, e->nraises, sizeof *e->raises, 16);
-        if (!raises)
-            fatal("out of memory");
-        e->raises = raises;
-        e->raises[e->nraises].ret = ret;
-        e->raises[e->nraises++].chain = s->chain;
+        record_site(e, ret, 0, s->chain);
         sljit_emit_op1(c, SLJIT_MOV, VMF(site), IMM(0));
     }
     sljit_emit_op1(c, SLJIT_MOV, HP, VMF(hp));
@@ -1872,9 +1895,7 @@ static void emit_call(Emit *e, const uint32_t *p)
     /* Return labels are 4-byte aligned, so they scan as fixnums. */
     struct sljit_label *back = sljit_emit_aligned_label(c, SLJIT_LABEL_ALIGN_4, NULL);
     sljit_set_label(ret, back);
-    e->calls[e->ncalls].back = back;
-    e->calls[e->ncalls].chain = inline_chain(e);
-    e->calls[e->ncalls++].window = a;
+    record_site(e, back, a, inline_chain(e));
     sljit_emit_op2(c, SLJIT_SUB, FP, 0, FP, 0, IMM(a * sizeof(V)));
     e->cached = NONE; /* the callee's now */
     if (kept) {
@@ -1934,8 +1955,7 @@ static void emit_tail_call(Emit *e, const uint32_t *p)
         emit_loop_check(e);
         struct sljit_jump *back = sljit_emit_jump(c, SLJIT_JUMP);
         sljit_set_label(back, e->body);
-        e->selfs[e->nselfs].jump = back;
-        e->selfs[e->nselfs++].other = sljit_emit_label(c);
+        record_patch(e, (PendingPatch){.cell = p[2], .jump = back, .label = sljit_emit_label(c)});
         sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM0(), (sljit_sw)cell_function(e->vm, p[2]));
         check_proc(e, p[2]);
     } else if (open_self) {
@@ -2880,12 +2900,11 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
             to_label(e, sljit_emit_jump(c, SLJIT_JUMP), label);
         } else if (PATCH_SELF) {
             reach_label(e, label);
-            e->guards[e->nguards].at = sljit_emit_label(c);
+            struct sljit_label *at = sljit_emit_label(c);
             emit_patch_nop(c);
             Slow *stub = slow_path(e, SLOW_GUARD, NULL);
             stub->branch = label;
-            e->guards[e->nguards].stub = stub;
-            e->guards[e->nguards++].cell = cell;
+            record_patch(e, (PendingPatch){.cell = cell, .label = at, .stub = stub});
         } else {
             struct sljit_jump *no[3];
             emit_inlined_test(e, cell, arg[1], no);
@@ -3759,7 +3778,6 @@ static bool falls_through(const uint32_t *p)
 static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
 {
     const uint32_t *w = e->words;
-    const size_t *label_pos = e->label_pos;
     size_t n = e->nwords, *todo = e->todo, ntodo = 0;
     unsigned char *seen = e->seen;
     bool dead = seen && todo;
@@ -3767,7 +3785,7 @@ static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
         memset(seen, 0, n);
         todo[ntodo++] = after;
         if (target != NONE)
-            todo[ntodo++] = label_pos[target];
+            todo[ntodo++] = e->at_label[target].pos;
     }
     while (dead && ntodo) {
         size_t i = todo[--ntodo];
@@ -3782,7 +3800,7 @@ static bool dead_after(Emit *e, size_t after, uint32_t target, uint32_t s)
             if (falls_through(p))
                 todo[ntodo++] = i + insn_length(p);
             if (info->flow & FLOW_JUMP)
-                todo[ntodo++] = label_pos[p[info->fixed]];
+                todo[ntodo++] = e->at_label[p[info->fixed]].pos;
             if (ntodo > n)
                 dead = false; /* the stack is full, so assume the worst */
         }
@@ -4137,52 +4155,43 @@ static void emit_slow_paths(Emit *e)
     }
 }
 
-/* Takes the (inline F N) markers out of the n words, compacting them, and
-   returns their regions in the code that remains, in the order of their
-   starts (outer first): {start, end, cell} each, in a malloc'd *out. */
-static size_t strip_marks(uint32_t *words, size_t *n, void **out)
+typedef struct {
+    size_t start, end, cell;
+} InlineSpan;
+
+/* An inline span counts original instructions, including nested markers.
+   Map their boundaries to word offsets in the compacted stream, so that
+   analyses and fused instructions see only the executable code. */
+static InlineSpan *strip_marks(uint32_t *words, size_t *length, CodeShape shape)
 {
-    size_t count = 0;
-    for (size_t i = 0; i < *n; i += insn_length(words + i))
-        count += words[i] == OP_INLINE;
-    *out = NULL;
-    if (!count)
-        return 0;
-    size_t *marks = malloc(3 * count * sizeof *marks), *ends = malloc(count * sizeof *ends);
-    uint32_t *to = malloc((*n + 1) * sizeof *to); /* each old offset's new one */
-    if (!marks || !ends || !to) {
-        free(marks), free(ends), free(to);
-        return 0; /* the markers then stay, which only slows the code */
+    if (!shape.marks)
+        return NULL;
+    InlineSpan *marks = malloc(shape.marks * sizeof *marks);
+    size_t *offset = malloc((shape.instructions + 1) * sizeof *offset);
+    if (!marks || !offset) {
+        free(marks);
+        free(offset);
+        return NULL; /* leave the markers in place */
     }
-    size_t k = 0, kept = 0;
-    for (size_t i = 0; i < *n; i += insn_length(words + i))
-        if (words[i] == OP_INLINE) { /* its region ends N instructions on */
-            size_t end = i + insn_length(words + i);
-            for (uint32_t j = 0; j < words[i + 2] && end < *n; j++)
-                end += insn_length(words + end);
-            marks[3 * k + 2] = words[i + 1];
-            ends[k++] = end;
-        }
-    k = 0;
-    for (size_t i = 0; i < *n;) {
+    size_t kept = 0, n = 0, pc = 0;
+    for (size_t i = 0; i < *length; pc++) {
         size_t len = insn_length(words + i);
-        to[i] = (uint32_t)kept;
-        if (words[i] == OP_INLINE)
-            marks[3 * k++] = kept;
-        else {
+        offset[pc] = kept;
+        if (words[i] == OP_INLINE) {
+            size_t end = pc + 1 + words[i + 2];
+            marks[n++] = (InlineSpan){kept, end < shape.instructions ? end : shape.instructions, words[i + 1]};
+        } else {
             memmove(words + kept, words + i, len * sizeof *words);
             kept += len;
         }
         i += len;
     }
-    to[*n] = (uint32_t)kept;
-    for (size_t j = 0; j < count; j++)
-        marks[3 * j + 1] = to[ends[j]];
-    *n = kept;
-    free(ends);
-    free(to);
-    *out = marks;
-    return count;
+    offset[pc] = kept;
+    for (size_t i = 0; i < n; i++)
+        marks[i].end = offset[marks[i].end];
+    free(offset);
+    *length = kept;
+    return marks;
 }
 
 static void *compile_code(VM *vm, V code, bool wrapper)
@@ -4195,44 +4204,28 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     if (!words)
         return NULL;
     size_t nwords = bytecode_unpack((const uint8_t *)string_bytes(bytecode), string_length(bytecode), words);
-    /* (inline F N) marks out inlined bodies for backtraces: they are taken
-       out, so that every analysis sees the code as without them, and kept
-       as regions of the instructions that remain. */
-    struct {
-        size_t start, end, cell;
-    } *marks = NULL;
-    size_t nmarks = strip_marks(words, &nwords, (void **)&marks);
-
-    uint32_t nlabels = 0;
-    size_t ninsns = 0;
-    for (size_t i = 0; i < nwords; i += insn_length(words + i), ninsns++)
-        if ((words[i] == OP_LABEL || words[i] == OP_LOOP) && words[i + 1] + 1 > nlabels)
-            nlabels = words[i + 1] + 1;
-    size_t *label_pos = calloc(nlabels + 1, sizeof *label_pos);
-    if (label_pos)
-        for (size_t i = 0; i < nwords; i += insn_length(words + i))
-            if (words[i] == OP_LABEL || words[i] == OP_LOOP)
-                label_pos[words[i + 1]] = i;
+    CodeShape shape = code_shape(words, nwords);
+    InlineSpan *marks = strip_marks(words, &nwords, shape);
+    size_t nmarks = marks ? shape.marks : 0;
+    size_t nlabels = shape.labels;
 
     Emit e = {.vm = vm, .c = sljit_create_compiler(NULL), .slow_prims = vm->program->jit->slow_prims,
               .frame = co[CODE_FRAME],
               .arity = co[CODE_ARITY] & UINT32_MAX, .cbase = co[CODE_CBASE], .nconst = co[CODE_NCONST],
               .code = code, .cached = NONE, .post = NONE, .kept = {NONE, NONE}, .kept_post = {NONE, NONE},
-              .entry = NONE, .label_pos = label_pos, .float_fprs = FLOAT_FPRS};
+              .entry = NONE, .float_fprs = FLOAT_FPRS};
     e.seen = calloc(nwords + 1, sizeof *e.seen);
     e.todo = malloc((nwords + 2) * sizeof *e.todo);
-    e.labels = calloc(nlabels + 1, sizeof *e.labels);
-    e.fixups = calloc(6 * ninsns + 2, sizeof *e.fixups);
-    e.handlers = calloc(ninsns + 1, sizeof *e.handlers);
-    e.calls = calloc(ninsns + 1, sizeof *e.calls);
-    e.selfs = calloc(ninsns + 1, sizeof *e.selfs);
-    e.guards = calloc(ninsns + 1, sizeof *e.guards);
-    e.at_label = calloc(nlabels + 1, sizeof *e.at_label);
+    e.handlers = shape.pushes ? malloc(shape.pushes * sizeof *e.handlers) : NULL;
+    e.at_label = nlabels ? calloc(nlabels, sizeof *e.at_label) : NULL;
     struct sljit_compiler *c = e.c;
     void *native = NULL, *generated = NULL;
-    if (!c || !e.labels || !e.fixups || !e.calls || !label_pos || !e.at_label || !e.handlers || !e.selfs ||
-        !e.guards)
+    if (!c || (nlabels && !e.at_label) || (shape.pushes && !e.handlers))
         goto done;
+    if (nlabels)
+        for (size_t i = 0; i < nwords; i += insn_length(words + i))
+            if (words[i] == OP_LABEL || words[i] == OP_LOOP)
+                e.at_label[words[i + 1]].pos = i;
     sljit_set_context(c, 0, ARG_TYPES, SCRATCHES, SAVEDS, LOCALS);
 
     /* Entry: check the argument count and that the frame fits. A lambda
@@ -4409,7 +4402,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             break;
         }
         case OP_LABEL:
-            e.labels[p[1]] = sljit_emit_label(c);
+            e.at_label[p[1]].native = sljit_emit_label(c);
             if (falls)
                 reach_label(&e, p[1]);
             e.post = e.at_label[p[1]].seen ? e.at_label[p[1]].cached : NONE;
@@ -4427,12 +4420,12 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         case OP_INLINE: /* left only if strip_marks could not allocate */
             break;
         case OP_LOOP: /* nothing is assumed of CACHE here, as a jump back has it as it may */
-            e.labels[p[1]] = sljit_emit_aligned_label(c, LOOP_ALIGN, NULL);
+            e.at_label[p[1]].native = sljit_emit_aligned_label(c, LOOP_ALIGN, NULL);
             e.post = NONE;
             break;
         case OP_AGAIN:
             emit_loop_check(&e);
-            sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), e.labels[p[1]]);
+            sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), e.at_label[p[1]].native);
             break;
         default:
             emit_raw(&e, p);
@@ -4490,7 +4483,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         case OP_PUSH_HANDLER: {
             /* Inline while the handler array has room; C grows it. A handler
                whose code does not start with exception never reads it. */
-            const uint32_t *h = words + label_pos[p[1]];
+            const uint32_t *h = words + e.at_label[p[1]].pos;
             h += insn_length(h);
             size_t quiet = h >= words + nwords || h[0] != OP_EXCEPTION;
             e.handlers[e.nhandlers++] = quiet ? p[1] : NONE;
@@ -4592,12 +4585,12 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     e.cached = NONE; /* slow paths read operands from their slots */
     e.kept[0] = e.kept[1] = NONE;
     emit_slow_paths(&e);
-    for (size_t i = 0; i < e.nfixups; i++) {
-        if (e.fixups[i].label >= nlabels || !e.labels[e.fixups[i].label]) {
-            fprintf(stderr, "shen-jit: jump to undefined label %u\n", e.fixups[i].label);
+    for (Fixup *f = e.fixups; f; f = f->next) {
+        if (f->label >= nlabels || !e.at_label[f->label].native) {
+            fprintf(stderr, "shen-jit: jump to undefined label %u\n", f->label);
             goto done;
         }
-        sljit_set_label(e.fixups[i].jump, e.labels[e.fixups[i].label]);
+        sljit_set_label(f->jump, e.at_label[f->label].native);
     }
     if (sljit_get_compiler_error(c) != SLJIT_SUCCESS)
         fprintf(stderr, "shen-jit: SLJIT error %d\n", sljit_get_compiler_error(c));
@@ -4607,7 +4600,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         vm->program->jit->generated_bytes += sljit_get_generated_code_size(c);
     }
     if (native) {
-        size_t sites = e.ncalls + e.nraises, patches = e.nselfs + e.nguards;
+        size_t sites = e.nsites, patches = e.npatches;
         size_t bytes = sizeof(Native) + sites * sizeof(Site) + patches * sizeof(Patch) + jit->nchains * sizeof(uint32_t);
         Native *body = bytes <= UINT32_MAX ? malloc(bytes) : NULL;
         if (!body)
@@ -4620,16 +4613,15 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         uint32_t *chains = (uint32_t *)(patch + patches);
         if (jit->nchains)
             memcpy(chains, jit->chains, jit->nchains * sizeof *chains);
-        for (size_t i = 0; i < e.ncalls; i++)
-            site_put(jit, site++, sljit_get_label_addr(e.calls[i].back), e.calls[i].window, e.calls[i].chain, chains);
-        for (size_t i = 0; i < e.nraises; i++)
-            site_put(jit, site++, sljit_get_label_addr(e.raises[i].ret), 0, e.raises[i].chain, chains);
-        for (size_t i = 0; i < e.nselfs; i++)
-            patch_put(vm, patch++, symbol_cell(co[CODE_NAME]), JUMP_INSN(e.selfs[i].jump),
-                      sljit_get_label_addr(e.selfs[i].other));
-        for (size_t i = 0; i < e.nguards; i++)
-            patch_put(vm, patch++, e.guards[i].cell, sljit_get_label_addr(e.guards[i].at),
-                      sljit_get_label_addr(e.guards[i].stub->start));
+        for (PendingSite *s = e.sites; s; s = s->next)
+            site_put(jit, site++, sljit_get_label_addr(s->back), s->window, s->chain, chains);
+        for (PendingPatch *p = e.patches; p; p = p->next) {
+            sljit_uw label = sljit_get_label_addr(p->label);
+            if (p->stub)
+                patch_put(vm, patch++, p->cell, label, sljit_get_label_addr(p->stub->start));
+            else
+                patch_put(vm, patch++, p->cell, JUMP_INSN(p->jump), label);
+        }
 #if !SJ_RUNNER
         if (jit->tracking)
             track_compiled(jit, body, wrapper);
@@ -4650,18 +4642,11 @@ done:
     if (c)
         sljit_free_compiler(c);
     free(words);
-    free(label_pos);
-    free(e.labels);
-    free(e.fixups);
-    free(e.calls);
     for (size_t i = 0; i < e.slow_blocks; i++)
         free(e.slow[i]);
     free(e.slow);
     free(e.at_label);
     free(e.handlers);
-    free(e.selfs);
-    free(e.guards);
-    free(e.raises);
     free(e.seen);
     free(e.todo);
     free(marks);

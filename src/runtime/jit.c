@@ -4134,34 +4134,28 @@ typedef struct {
 /* An inline span counts original instructions, including nested markers.
    Map their boundaries to word offsets in the compacted stream, so that
    analyses and fused instructions see only the executable code. */
-static InlineSpan *strip_marks(uint32_t *words, size_t *length, CodeShape shape)
+static InlineSpan *strip_marks(uint32_t *words, size_t *length, size_t nmarks, size_t *offset)
 {
-    if (!shape.marks)
+    if (!nmarks || !offset)
         return NULL;
-    InlineSpan *marks = malloc(shape.marks * sizeof *marks);
-    size_t *offset = malloc((shape.instructions + 1) * sizeof *offset);
-    if (!marks || !offset) {
-        free(marks);
-        free(offset);
+    InlineSpan *marks = malloc(nmarks * sizeof *marks);
+    if (!marks)
         return NULL; /* leave the markers in place */
-    }
     size_t kept = 0, n = 0, pc = 0;
     for (size_t i = 0; i < *length; pc++) {
         size_t len = insn_length(words + i);
         offset[pc] = kept;
         if (words[i] == OP_INLINE) {
             size_t end = pc + 1 + words[i + 2];
-            marks[n++] = (InlineSpan){kept, end < shape.instructions ? end : shape.instructions, words[i + 1]};
+            marks[n++] = (InlineSpan){kept, end, words[i + 1]};
         } else {
             memmove(words + kept, words + i, len * sizeof *words);
             kept += len;
         }
         i += len;
     }
-    offset[pc] = kept;
     for (size_t i = 0; i < n; i++)
-        marks[i].end = offset[marks[i].end];
-    free(offset);
+        marks[i].end = marks[i].end < pc ? offset[marks[i].end] : kept;
     *length = kept;
     return marks;
 }
@@ -4224,7 +4218,10 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         return NULL;
     size_t nwords = bytecode_unpack((const uint8_t *)string_bytes(bytecode), string_length(bytecode), words);
     CodeShape shape = code_shape(words, nwords);
-    InlineSpan *marks = strip_marks(words, &nwords, shape);
+    /* The branch worklist is idle during compaction. One word per
+       instruction suffices for the temporary map of PCs to offsets. */
+    size_t *todo = malloc((nwords + 2) * sizeof *todo);
+    InlineSpan *marks = strip_marks(words, &nwords, shape.marks, todo);
     size_t nmarks = marks ? shape.marks : 0;
     size_t nlabels = shape.labels;
 
@@ -4235,7 +4232,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
               .entry = NONE, .float_fprs = FLOAT_FPRS};
     e.next_slow = &e.slow;
     e.seen = calloc(nwords + 1, sizeof *e.seen);
-    e.todo = malloc((nwords + 2) * sizeof *e.todo);
+    e.todo = todo;
     e.handlers = shape.pushes ? malloc(shape.pushes * sizeof *e.handlers) : NULL;
     e.at_label = nlabels ? calloc(nlabels, sizeof *e.at_label) : NULL;
     struct sljit_compiler *c = e.c;

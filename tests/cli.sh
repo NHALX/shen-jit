@@ -204,6 +204,16 @@ contains type-error-input-next "$dir/type-error-input.out" "3 : number"
     > "$dir/sealed.out" 2>&1
 check sealed-chain "$dir/sealed.out" "  in g"
 check sealed-chain-outer "$dir/sealed.out" "  in f"
+# The predicate and branch may fuse. An inline span ending between them
+# must be gone at the error, while both enclosing spans remain.
+"$SHEN" eval -e '(shen-jit.install [defun span-test
+    [code span-test 1 4 []
+      [[inline span-outer 7] [inline span-inner 4] [inline span-test-only 1]
+       [prim 3 number? 2] [jump-if-false 3 0] [prim 3 hd 2]
+       [label 0] [return 2]] []]])' -e '(span-test 1)' > "$dir/spans" 2>&1
+check span-inner "$dir/spans" "  in span-inner"
+check span-outer "$dir/spans" "  in span-outer"
+absent span-ended "$dir/spans" "  in span-test-only"
 # Live origins require neither a source index nor a parser installation.
 echo '(define origin-inner X -> (hd X))' > "$dir/inner.shen"
 echo '(define origin-outer X -> (+ 1 (origin-inner X)))' > "$dir/outer.shen"

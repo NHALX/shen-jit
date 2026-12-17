@@ -1169,3 +1169,19 @@ calls took 0.3% and 0.4% less time. Cleanup on success and on an error took
 +1.0% respectively. Both preserved the trace when a saved program caught
 one error, then another crossed apply and a failing cleanup. The selected
 version matched normalized JIT emission and compiler allocation.
+
+## Reuse branch scratch while translating inline spans (2026-12-17, Apple M3 Max)
+
+The lowerer counts instructions including inline markers. Native emission needs
+positions in the compacted stream, while closed analysis still needs the original
+names and paths. Before branch analysis starts its worklist can hold one offset
+per instruction. A span at or beyond the end maps directly to the compacted length.
+This removes the separate offset allocation and the instruction count in CodeShape.
+
+Against a separate map, 3,017 typed definitions needed 31,341 instead of 34,022
+JIT and compiler allocation requests, 618,608 fewer bytes. Median compilation
+CPU over sixteen rotations went from 36.29 to 35.99 ms, startup from 15.81 to
+16.08 ms. Moving runs of instructions or filling offsets in the shape scan
+took 35.89 and 36.25 ms on typed input with the same allocation, so kept the
+simpler translation. All three matched normalized emission. Eight rotations
+of typed tests, HTTP and kernel moved by at most 0.4% for the selected version.

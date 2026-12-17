@@ -190,7 +190,7 @@ static inline size_t insn_length(const uint32_t *p)
 
 /* Size the per-definition tables before removing any inline markers. */
 typedef struct {
-    size_t instructions, labels, pushes, marks;
+    size_t labels, pushes, marks;
 } CodeShape;
 
 static inline CodeShape code_shape(const uint32_t *words, size_t length)
@@ -201,7 +201,6 @@ static inline CodeShape code_shape(const uint32_t *words, size_t length)
             shape.labels = (size_t)words[i + 1] + 1;
         shape.pushes += words[i] == OP_PUSH_HANDLER;
         shape.marks += words[i] == OP_INLINE;
-        shape.instructions++;
     }
     return shape;
 }

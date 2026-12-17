@@ -43,7 +43,7 @@
 \\ (shen-jit.inlined?), which compiled code makes a nop until the name is
 \\ redefined; the arguments go to fresh variables first, for either branch.
 (define open-call
-  F Inline Args -> (let Vars (map (/. A (shen-jit.lower.fresh arg)) Args)
+  F Inline Args -> (let Vars (map (/. A (shen-jit.lower.fresh)) Args)
                         Refs (map (/. V [var V]) Vars)
                      (lets Vars Args
                                             [if [prim shen-jit.inlined? [[const F] [const Inline]]]
@@ -187,10 +187,10 @@
   F _ _ Normal Qs Bs
   -> (let Params (reverse Qs)
           Args (reverse Bs)
-          Fresh (map (/. P (shen-jit.lower.fresh arg)) Params)
+          Fresh (map (/. P (shen-jit.lower.fresh)) Params)
        (lets Fresh Args
                               (lets Params (map (/. X [var X]) Fresh)
-                                                     [let inlining [const F] Normal]))))
+                                                     [let "inlining" [const F] Normal]))))
 
 (define lambda-in?
   P V Normal Bound

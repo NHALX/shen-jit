@@ -172,13 +172,14 @@
            (shen-jit.check.norm eval-kl [] (stage0.lower.norm [] X))))
 
 (define shen-jit.check.norm
-  W S [const X] -> (shen-jit.check.assert (not (element? X S)) W "bound variable as a constant" X)
+  W S [const X] -> (shen-jit.check.assert (or (not (shen-jit.symbol? X)) (not (element? X S))) W "bound variable as a constant" X)
   W S [var X] -> (shen-jit.check.assert (element? X S) W "unbound variable" X)
   W S [if C X Y] -> (shen-jit.check.norms W S [C X Y])
   W S [and X Y] -> (shen-jit.check.norms W S [X Y])
   W S [or X Y] -> (shen-jit.check.norms W S [X Y])
   W S [do X Y] -> (shen-jit.check.norms W S [X Y])
-  W S [let X V Body] -> (and (shen-jit.check.binder W X) (shen-jit.check.norm W S V)
+  W S [let Tag [const _] Body] -> (shen-jit.check.norm W S Body) where (element? Tag ["loop" "inlining"])
+  W S [let X V Body] -> (and (or (number? X) (shen-jit.check.binder W X)) (shen-jit.check.norm W S V)
                              (shen-jit.check.norm W [X | S] Body))
   W S [lambda X Body] -> (and (shen-jit.check.binder W X) (shen-jit.check.norm W [X | S] Body))
   W S [freeze X] -> (shen-jit.check.norm W S X)
@@ -188,7 +189,7 @@
   W S [call F Args] -> (and (shen-jit.check.binder W F) (shen-jit.check.norms W S Args))
   W S [apply F] -> (shen-jit.check.norm W S F)
   W S [apply F X] -> (shen-jit.check.norms W S [F X])
-  W S [trap X E H] -> (and (shen-jit.check.norm W S X) (shen-jit.check.binder W E)
+  W S [trap X E H] -> (and (shen-jit.check.norm W S X) (or (number? E) (shen-jit.check.binder W E))
                            (shen-jit.check.norm W [E | S] H))
   W _ X -> (shen-jit.check.fail W "not normalized" X))
 

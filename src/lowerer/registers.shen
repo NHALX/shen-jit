@@ -174,9 +174,9 @@
   _ _ -> [])
 
 (define hoisted-in
-  Env F N Kept Budget [let inlining G Body]
+  Env F N Kept Budget [let "inlining" G Body]
   -> (let Hoisted (hoisted-in Env F N Kept Budget Body)
-       (if (cons? Hoisted) [(hd Hoisted) [let inlining G (second Hoisted)]] []))
+       (if (cons? Hoisted) [(hd Hoisted) [let "inlining" G (second Hoisted)]] []))
   Env F N Kept Budget [if C X Y]
   -> (let Round [(cons? (self-calls F N X)) (cons? (self-calls F N Y))]
        (cond ((not (test-only? Env [] C)) [])
@@ -235,7 +235,7 @@
           Ls (index-checks Index Inv [] Branch [])
           Fallback (Rebuild Branch)
        (if (cons? Ls)
-           (let Lim (shen-jit.lower.fresh limit)
+           (let Lim (shen-jit.lower.fresh)
              [[Lim N Ls] | [if [shen-jit.lower.within I C Lim] (unchecked Index Ls [] Branch) Fallback]])
            [[] | Fallback]))
       where (and (cons? (word-of Env I)) (inv-operand? Inv N))
@@ -258,7 +258,7 @@
 \\ Through the lets of inlining, find [I K Limit] for narrowing. Either I is below
 \\ Limit, or every I at or above the nonnegative K takes this branch.
 (define narrowing-head
-  As [let inlining _ C] Truth -> (narrowing-head As C Truth)
+  As [let "inlining" _ C] Truth -> (narrowing-head As C Truth)
   As [let X [var Y] C] Truth -> (narrowing-head [[X | (alias-root Y As)] | As] C Truth)
   As C Truth -> (narrowing-relation As (signed-relation C Truth)))
 
@@ -288,7 +288,7 @@
           Found (if (and (not (empty? L)) (limit-in? Inv L) (not (element? L Ls)) (raises? Y)) [L | Ls] Ls)
        (index-checks Index Inv As Y (index-checks Index Inv As X Found)))
   _ _ _ [const _] Ls -> Ls
-  _ _ _ [let shen-jit.lower.loop _ _] Ls -> Ls
+  _ _ _ [let "loop" _ _] Ls -> Ls
   _ _ _ [lambda _ _] Ls -> Ls
   Index Inv As [let X V Body] Ls
   -> (index-checks Index Inv [[X | (index-bound As X V)] | As] Body (index-checks Index Inv As V Ls))
@@ -307,7 +307,7 @@
 
 \\ As index-check, past lets of I less a constant, and Ls, those of what L is.
 (define index-check-in
-  Index As Ls [let inlining _ T] -> (index-check-in Index As Ls T)
+  Index As Ls [let "inlining" _ T] -> (index-check-in Index As Ls T)
   Index As Ls [let X [var Y] T] -> (index-check-in Index [[X | (alias-root Y As)] | As] Ls T)
   Index As Ls [let X V T]
   -> (let Less (less-of As V)
@@ -329,7 +329,7 @@
 \\ Whether G, through the lets of inlining, tests that X is at least a constant, K + 1 or less, where
 \\ L is [less X K]: W at most K, or W less 1 is K, as K + 1 is past the fixnums for the greatest.
 (define guards?
-  As [let inlining _ G] L -> (guards? As G L)
+  As [let "inlining" _ G] L -> (guards? As G L)
   As [let Z [var Y] G] L -> (guards? [[Z | (alias-root Y As)] | As] G L)
   As [prim <= [[const W] [var Z]]] [less X K] -> (and (integer? W) (or (<= W K) (= (- W 1) K)) (= (alias-root Z As) X))
   As [prim >= [[var Z] [const W]]] [less X K] -> (and (integer? W) (or (<= W K) (= (- W 1) K)) (= (alias-root Z As) X))
@@ -345,7 +345,7 @@
   As X V -> (let Less (less-of As V) (if (cons? Less) Less (bound-as As X V))))
 
 (define less-of
-  As [let inlining _ V] -> (less-of As V)
+  As [let "inlining" _ V] -> (less-of As V)
   As [let X [var Y] V] -> (less-of [[X | (alias-root Y As)] | As] V)
   As [prim - [[var Y] [const C]]] -> [less (alias-root Y As) C]
       where (and (integer? C) (> C 0) (shen-jit.fixnum? C))
@@ -355,7 +355,7 @@
 (define unchecked
   Index Ls As [if T X Y] -> (unchecked Index Ls As X) where (element? (index-check Index As T) Ls)
   _ _ _ [const K] -> [const K]
-  _ _ _ [let shen-jit.lower.loop Info Body] -> [let shen-jit.lower.loop Info Body]
+  _ _ _ [let "loop" Info Body] -> [let "loop" Info Body]
   _ _ _ [lambda X Body] -> [lambda X Body]
   Index Ls As [let X V Body]
   -> [let X (unchecked Index Ls As V) (unchecked Index Ls [[X | (index-bound As X V)] | As] Body)]
@@ -377,14 +377,14 @@
 \\   field: collects each [X Op I] field read of P once in State and replaces it with [var X].
 \\   inv: replaces each hoisted invariant word op in State with its variable.
 (define before-call
-  _ _ _ State [let shen-jit.lower.loop Info Body] -> [State | [let shen-jit.lower.loop Info Body]]
-  check P As G [let _ [var Y] [let inlining [const G] _]] -> [G | [var Y]]
+  _ _ _ State [let "loop" Info Body] -> [State | [let "loop" Info Body]]
+  check P As G [let _ [var Y] [let "inlining" [const G] _]] -> [G | [var Y]]
       where (= (alias-root Y As) P)
   field P As Fields [prim Op [[var Y] [const I]]]
   -> (let Found (replacement Op I none Fields)
        (if (cons? Found)
            [Fields | Found]
-           (let X (shen-jit.lower.fresh field)
+           (let X (shen-jit.lower.fresh)
              [[[X Op I] | Fields] | [var X]])))
       where (and (element? Op [shen-jit.field shen-jit.field-word]) (= (alias-root Y As) P))
   inv P As Invs [prim Op [A B]]
@@ -525,12 +525,12 @@
        (place-fields B Env P Fields At Free [[X word W] | Bound])))
 
 (define check-of
-  [let _ _ [let inlining [const G] _]] -> G)
+  [let _ _ [let "inlining" [const G] _]] -> G)
 
 \\ Whether test C can neither raise nor write: a comparison of fixnums in word registers or constants,
 \\ through the lets of inlining. As holds what each let's variable is another name of.
 (define test-only?
-  Env As [let inlining _ C] -> (test-only? Env As C)
+  Env As [let "inlining" _ C] -> (test-only? Env As C)
   Env As [let X [var Y] C] -> (test-only? Env [[X | (alias-root Y As)] | As] C)
   Env As [prim Op [X Y]] -> (and (element? Op [< > <= >= =]) (word-operand? Env As X) (word-operand? Env As Y))
   _ _ _ -> false)
@@ -553,8 +553,8 @@
 \\ The variable V's value names through renaming lets (and checks, when Guards is true), or [].
 (define root-of
   As _ [var Y] -> (alias-root Y As)
-  As true [let _ [var Y] [let inlining [const G] _]] -> (alias-root Y As) where (guard? G)
-  As Guards [let inlining _ V] -> (root-of As Guards V)
+  As true [let _ [var Y] [let "inlining" [const G] _]] -> (alias-root Y As) where (guard? G)
+  As Guards [let "inlining" _ V] -> (root-of As Guards V)
   As Guards [let X [var Y] V] -> (root-of [[X | (alias-root Y As)] | As] Guards V)
   _ _ _ -> [])
 
@@ -576,12 +576,12 @@
 (define pure-prefix
   _ _ _ _ _ State [var _] -> [pure none State]
   _ _ _ _ _ State [const _] -> [pure none State]
-  check _ _ _ As [Steps _] [let X [var Y] [let inlining [const G] Body]]
+  check _ _ _ As [Steps _] [let X [var Y] [let "inlining" [const G] Body]]
   -> (let P (alias-root Y As)
-       [stop none [Steps [P [let X [var P] [let inlining [const G] Body]]]]])
+       [stop none [Steps [P [let X [var P] [let "inlining" [const G] Body]]]]])
       where (guard? G)
-  _ _ _ _ _ State [let shen-jit.lower.loop _ _] -> [stop none State]
-  Mode F Env W As State [let inlining _ Body] -> (pure-prefix Mode F Env W As State Body)
+  _ _ _ _ _ State [let "loop" _ _] -> [stop none State]
+  Mode F Env W As State [let "inlining" _ Body] -> (pure-prefix Mode F Env W As State Body)
   Mode F Env W As State [let X V Body]
   -> (let RV (pure-prefix Mode F Env W As State V)
        (if (= (hd RV) pure)
@@ -596,7 +596,7 @@
            (let Found (replacement Op A1 B1 Invs)
              (cond ((cons? Found) [pure (second Found) [Inv Invs Limit]])
                    ((< (length Invs) Limit)
-                    (let Z (shen-jit.lower.fresh inv)
+                    (let Z (shen-jit.lower.fresh)
                       [pure Z [[Z | Inv] [[Z Op A1 B1] | Invs] Limit]]))
                    (true [stop none [Inv Invs Limit]])))
            (pure-prefix-prim Mode F Env W As [Inv Invs Limit] Op [A B])))
@@ -653,7 +653,7 @@
            RA)))
 
 (define steps-headed?
-  Env W As [let inlining _ A] -> (steps-headed? Env W As A)
+  Env W As [let "inlining" _ A] -> (steps-headed? Env W As A)
   Env W As [let X [var Y] A] -> (steps-headed? Env W [[X | (alias-root Y As)] | As] A)
   Env W As [prim + [[var X] [const K]]] -> (and (shen-jit.fixnum? K) (>= K 0) (= (word-of Env (alias-root X As)) [W]))
   Env W As [prim + [[const K] [var X]]] -> (and (shen-jit.fixnum? K) (>= K 0) (= (word-of Env (alias-root X As)) [W]))
@@ -934,8 +934,8 @@
   _ [prim shen-jit.sqrt _] -> float
   Env [prim Op [X Y]] -> (arithmetic-kind Env Op X Y)
   _ [call F Args] -> (if (foreign-float? F Args) float slot)
-  Env [let inlining _ Body] -> (kind Env Body)
-  _ [let shen-jit.lower.loop [const Info] _] -> (loop-result Info)
+  Env [let "inlining" _ Body] -> (kind Env Body)
+  _ [let "loop" [const Info] _] -> (loop-result Info)
   Env [let G [freeze E] Body] -> (kind [[G frozen (kind Env E)] | Env] Body)
   Env [apply [var G]] -> (frozen-kind (assoc G Env)) where (in-kind? frozen G Env)
   Env [let X V Body] -> (kind [[X | (kind-of Env V)] | Env] Body)
@@ -1190,12 +1190,12 @@
 \\ branches both give it. Anything else is converted (converted).
 (define in-register
   _ Kind Env [var X] _ -> (hd (tl (tl (assoc X Env)))) where (in-kind? Kind X Env)
-  B Kind Env [let inlining [const F] Body] Top -> (mark B F (freeze (register-of B Kind Env Body Top)))
-  B Kind Env [let shen-jit.lower.loop [const Info] Body] Top
+  B Kind Env [let "inlining" [const F] Body] Top -> (mark B F (freeze (register-of B Kind Env Body Top)))
+  B Kind Env [let "loop" [const Info] Body] Top
   -> (let R (result-register B Kind new)
        (do (loop-value B Env Info Body Kind R Top) R))
       where (= (loop-result Info) Kind)
-  B Kind Env [let shen-jit.lower.loop C Body] Top -> (converted B Kind Env [let shen-jit.lower.loop C Body] Top)
+  B Kind Env [let "loop" C Body] Top -> (converted B Kind Env [let "loop" C Body] Top)
   B Kind Env [let G [freeze E] Body] Top -> (register-of B Kind Env (frozen-in G E Body) Top)
       where (inline-thaw? G E Body)
   B Kind Env [let G [freeze E] Body] Top
@@ -1239,7 +1239,7 @@
   B Env true [prim * [[const 8] X]] Top -> (shen-jit.lower.word B Env X Top)
   B Env false [prim Op [X Y]] Top -> (word-instruction-to B Env (if (= Op +) word+ word-) X Y Top new)
       where (and (element? Op [+ -]) (word-kind? Env X) (word-kind? Env Y))
-  B Env Scaled [let inlining [const F] I] Top -> (mark B F (freeze (index-of B Env Scaled I Top)))
+  B Env Scaled [let "inlining" [const F] I] Top -> (mark B F (freeze (index-of B Env Scaled I Top)))
   B Env Scaled [let X V I] Top -> (index-of B (bound-to B Env X V Top) Scaled I Top)
       where (unboxed? B Env V)
   B Env Scaled [let X [var Y] I] Top -> (index-of B [[X | (shen-jit.lower.slot Y Env)] | Env] Scaled I Top)
@@ -1255,7 +1255,7 @@
 (define scaled-index?
   B Env [prim * [X [const 8]]] -> (word-kind? Env X)
   B Env [prim * [[const 8] X]] -> (word-kind? Env X)
-  B Env [let inlining _ I] -> (scaled-index? B Env I)
+  B Env [let "inlining" _ I] -> (scaled-index? B Env I)
   B Env [let X V I] -> (let Kind (kind-of Env V)
                          (scaled-index? B [[X | (if (cons? Kind) [(hd Kind) none] none)] | Env] I))
       where (unboxed? B Env V)
@@ -1470,7 +1470,7 @@
 \\ it goes round. A call under and or or is tested, not gone round with.
 (define goes-round-in?
   F N [if _ X Y] -> (or (goes-round-in? F N X) (goes-round-in? F N Y))
-  _ _ [let shen-jit.lower.loop _ _] -> false
+  _ _ [let "loop" _ _] -> false
   F N [let _ [freeze E] Body] -> (or (goes-round-in? F N E) (goes-round-in? F N Body))
   F N [let _ _ Body] -> (goes-round-in? F N Body)
   F N [do _ Y] -> (goes-round-in? F N Y)
@@ -1586,7 +1586,7 @@
 (define computes-purely?
   Env Kind [var V] -> (in-kind? Kind V Env)
   _ _ [const _] -> true
-  Env Kind [let inlining [const _] Body] -> (computes-purely? Env Kind Body)
+  Env Kind [let "inlining" [const _] Body] -> (computes-purely? Env Kind Body)
   Env Kind [let X [var Y] Body] -> (computes-purely? [[X | (tl (assoc Y Env))] | Env] Kind Body)
       where (or (in-kind? float Y Env) (in-kind? word Y Env))
   Env float [prim Op [X Y]] -> (and (computes-purely? Env float X) (computes-purely? Env float Y))
@@ -1671,7 +1671,7 @@
   Env _ _ _ -> Env)
 
 (define step-shape?
-  [let inlining _ X] -> (step-shape? X)
+  [let "inlining" _ X] -> (step-shape? X)
   [let _ [var _] X] -> (step-shape? X)
   [prim + [[var _] [const _]]] -> true
   [prim + [[const _] [var _]]] -> true
@@ -1683,7 +1683,7 @@
 \\ The word registers in Layout, a loop's, of the parameters that the test at the head of its Body,
 \\ which runs before anything else of it, finds below a fixnum, either way.
 (define head-tested
-  Env [let inlining _ Body] Layout -> (head-tested Env Body Layout)
+  Env [let "inlining" _ Body] Layout -> (head-tested Env Body Layout)
   Env [if C _ _] Layout
   -> (let T (tested Env C)
        (mapcan (/. Truth (let W (shen-jit.lower.below T Truth)
@@ -1704,7 +1704,7 @@
   B Env word [prim Op [X Y]] R Top
   -> (word-arithmetic-to B Env Op X Y Top R)
       where (= word (arithmetic-kind Env Op X Y))
-  B Env Kind [let inlining [const F] Body] R Top
+  B Env Kind [let "inlining" [const F] Body] R Top
   -> (mark B F (freeze (into-h B Env Kind Body R Top)))
   B Env Kind [let G [freeze E] Body] R Top -> (into-h B Env Kind (frozen-in G E Body) R Top)
       where (inline-thaw? G E Body)
@@ -1813,7 +1813,7 @@
 
 \\ A loop inlined: the arguments go to fresh variables and the parameters to those, as for any
 \\ body, and the body, normalised in its own scope with its calls of F left as calls, goes under
-\\ [let shen-jit.lower.loop [const Info] Body], which the emitter makes a loop of the caller's
+\\ [let "loop" [const Info] Body], which the emitter makes a loop of the caller's
 \\ (inlined-loop). Info is [F Kinds Result Params], giving the layout and result kind.
 \\ The emitter finds which parameters pass unchanged when it analyses the body for steps.
 \\ A number argument stays an argument, as the loop changes it. A
@@ -1824,12 +1824,12 @@
   F [Params Body loop Kinds] Args
   -> (let N (length Params)
           Normal (inlined-norm F Params (fix-kl F N (fixed-flags F N Params Args 1 Body) Body))
-          Fresh (map (/. P (shen-jit.lower.fresh arg)) Params)
+          Fresh (map (/. P (shen-jit.lower.fresh)) Params)
           Result (result-kind (exits F (kinds-env Params Kinds) Normal))
           Info [F Kinds Result Params]
        (lets Fresh Args
                             (lets Params (map (/. X [var X]) Fresh)
-                                                 [let shen-jit.lower.loop [const Info] Normal]))))
+                                                 [let "loop" [const Info] Normal]))))
 
 \\ Each parameter that every call of F with N arguments in Body passes on as it is, given true or
 \\ false in Args, as [I P C]: its position, its name and the constant.
@@ -1882,8 +1882,8 @@
 \\ and nor does shen.f-error, which raises.
 (define exits
   F Env [if _ X Y] -> (union (exits F Env X) (exits F Env Y))
-  F Env [let inlining _ X] -> (exits F Env X)
-  _ _ [let shen-jit.lower.loop [const Info] _] -> [(loop-result Info)]
+  F Env [let "inlining" _ X] -> (exits F Env X)
+  _ _ [let "loop" [const Info] _] -> [(loop-result Info)]
   F Env [let G [freeze E] X] -> (union (exits F Env E)
                                        (exits F [[G frozen] | Env] X))
   _ Env [apply [var G]] -> [] where (in-kind? frozen G Env)
@@ -2003,7 +2003,7 @@
 \\ C past the lets of inlined calls, [Env | C], Env with what each let's variable is: the register
 \\ of the variable it is bound to, or a kind of its own where it is exact (exact?).
 (define tested
-  Env [let inlining _ C] -> (tested Env C)
+  Env [let "inlining" _ C] -> (tested Env C)
   Env [let X [var Y] C] -> (let Binding (assoc Y Env)
                              (tested [[X | (if (cons? Binding) (tl Binding) none)] | Env] C))
   Env [let X V C] -> (let Kind (kind-of Env V)
@@ -2056,7 +2056,7 @@
   _ [const _] -> true
   _ [call _ _] -> true
   _ [prim Op _] -> (not (or (= Op +) (passes-bits? Op)))
-  _ [let shen-jit.lower.loop _ _] -> false
+  _ [let "loop" _ _] -> false
   P [let P _ Body] -> (step-exact? [] Body)
   P [let _ _ Body] -> (step-exact? P Body)
   P [do _ Y] -> (step-exact? P Y)
@@ -2100,7 +2100,7 @@
   _ [prim _ _] _ -> true
   Env [do _ Y] Branch -> (exact-in? Env Y Branch)
   Env [if _ X Y] _ -> (and (exact-in? Env X true) (exact-in? Env Y true))
-  _ [let shen-jit.lower.loop _ _] _ -> false
+  _ [let "loop" _ _] _ -> false
   Env [let G [freeze E] Body] Branch -> (and (exact-in? Env E Branch) (exact-in? [[G frozen] | Env] Body Branch))
   Env [apply [var G]] _ -> true where (in-kind? frozen G Env)
   Env [let X V Body] Branch
@@ -2116,7 +2116,7 @@
 \\ shares, as let-bound binds it; else [].
 (define alias-of
   [var Y] -> Y
-  [let inlining _ E] -> (alias-of E)
+  [let "inlining" _ E] -> (alias-of E)
   [do _ E] -> (alias-of E)
   _ -> [])
 

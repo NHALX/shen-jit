@@ -889,3 +889,22 @@ than 1%. In a separate 16-pair comparison with the original, net/tcp
 moved −0.35%, smt +0.79% and git +0.31%. Keep the current fallback.
 The small saving in repeated lowering does not justify another piece
 of state linking inline choices to the emitter.
+
+## Names introduced by the compiler (2026-12-17, Apple M3 Max, macOS arm64)
+
+A handwritten parameter called `shen-jit.lower.arg1` could turn a call that
+returns its second argument into one that returns its first. Handler names,
+curried applications and the two markers encoded as lets had similar collisions.
+Checking names at individual sites cost 3.5–4% in a twelve-case compile batch
+and still left sites to cover. Gathering variables allocated 16% more on retry.
+
+Use integers for temporaries in normalised code and strings for the two
+markers. Normalise the arguments of an open `fn` call before binding them.
+Only the rewrite that shares an else arm still needs a fresh KLambda symbol.
+Check the test and then arm there, since the else arm is outside the binding.
+
+Against the symbol-based compiler, eight alternating pairs moved the batch
+by −0.3%, typed tests by −1.1% and HTTP response loading by −0.6%. Allocation
+fell in all eight probes, from 19,432 to 19,237 bytes for a plain compile.
+The 3,017 typed definitions captured from libraries and programs gave the
+same bytecode. Both bootstrap hosts agreed.

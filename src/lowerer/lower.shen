@@ -99,7 +99,7 @@
                               (reuse X Spine []))
                   (if (= Then X)
                       [if C (share X) (share Y)]
-                      (let G (shen-jit.lower.fresh else)
+                      (let G (else-name C Then)
                         [let G [freeze (share Y)]
                              (unchain C (share Then) G)])))
   [let X V Body] -> [let X V (share Body)]
@@ -162,10 +162,14 @@
   -> (do (start-lowering Sealed [] false false)
          (code-form (boxed-builder eval-kl [] (norm [] (untyped [] X)) Sealed))))
 
-\\ A variable of the lowerer's own, fresh within the definition being lowered.
-\\ The count restarts with each definition, so the same few names come back:
-\\ gensym would intern a new symbol every time.
+\\ Source binders are symbols. In normalized code compiler temporaries are
+\\ integers and the two marker lets use strings. None becomes a source name.
 (define shen-jit.lower.fresh
-  Prefix -> (let N (+ (value *fresh*) 1)
-                 Count (set *fresh* N)
-              (concat Prefix N))))
+  -> (set *fresh* (+ (value *fresh*) 1)))
+
+\\ share still builds KLambda. Its let needs a symbol absent from its body.
+(define else-name
+  C Then -> (let G (concat else (shen-jit.lower.fresh))
+              (if (or (shen-jit.lower.occurs? G C) (shen-jit.lower.occurs? G Then))
+                  (else-name C Then)
+                  G))))

@@ -30,13 +30,13 @@
       where (and (number? D) (> (thaws G Body true) 0))
   B Env [apply [var G]] Target _ -> (emit B [jump (goto-label G Env)])
       where (and (final? Target) (in-kind? goto G Env))
-  B Env [let inlining [const F] Body] Target Top
+  B Env [let "inlining" [const F] Body] Target Top
   -> (mark B F (freeze (expr B Env Body Target Top)))
-  B Env [let shen-jit.lower.loop [const Info] Body] Target Top
+  B Env [let "loop" [const Info] Body] Target Top
   -> (released B (freeze (inlined-loop B Env Info Body Target Top)))
       where (final? Target)
-  B Env [let shen-jit.lower.loop [const Info] Body] effect Top -> (loop-value B Env Info Body effect none Top)
-  B Env [let shen-jit.lower.loop [const Info] Body] D Top -> (loop-value B Env Info Body slot D Top)
+  B Env [let "loop" [const Info] Body] effect Top -> (loop-value B Env Info Body effect none Top)
+  B Env [let "loop" [const Info] Body] D Top -> (loop-value B Env Info Body slot D Top)
   B Env [let X V Body] Target Top -> (let Bound (let-bound B Env X V Top) (expr B (hd Bound) Body Target (tl Bound)))
   B Env [do X Y] Target Top
   -> (do (shen-jit.lower.effect B Env X Top)
@@ -83,7 +83,7 @@
 \\ (including the alternate one from finish-closure), else apply one by one.
 (define apply-all
   B Env [Head | Args] Target Top
-  -> (let H (shen-jit.lower.fresh shen-jit.lower.head)
+  -> (let H (shen-jit.lower.fresh)
           S (head-slot B Env Head Top)
           Env1 [[H | S] | Env]
           W (if (= S Top) (+ Top 1) Top)
@@ -110,7 +110,7 @@
 (define apply-each
   B Env F [A] Target Top -> (apply-value B Env F [A] Target Top)
   B Env F [A | As] Target Top
-  -> (let R (shen-jit.lower.fresh partial)
+  -> (let R (shen-jit.lower.fresh)
        (do (apply-value B Env F [A] Top (+ Top 1))
            (apply-each B [[R | Top] | Env] [var R] As Target (+ Top 1)))))
 
@@ -374,7 +374,7 @@
 \\ Whether X, in tail position, may go round the loop again.
 (define goes-round?
   B [if _ X Y] -> (or (goes-round? B X) (goes-round? B Y))
-  _ [let shen-jit.lower.loop _ _] -> false
+  _ [let "loop" _ _] -> false
   B [let _ _ Body] -> (goes-round? B Body)
   B [do _ Y] -> (goes-round? B Y)
   B [call F Args] -> (loops? B F Args)
@@ -385,7 +385,7 @@
 \\ neither below nor at or above another, and = and the unsigned orders, which no instruction turns
 \\ round, but for = of a fixnum and 0, which is the fixnum below 1 as unsigned words.
 (define negatable?
-  B Env [let inlining _ C] -> (negatable? B Env C)
+  B Env [let "inlining" _ C] -> (negatable? B Env C)
   B Env [let X [var Y] C] -> (let Binding (assoc Y Env)
                                (negatable? B [[X | (if (cons? Binding) (tl Binding) none)] | Env] C))
   B Env [prim = [X [const 0]]] -> (fixnum-operand? B Env X)
@@ -399,7 +399,7 @@
 \\ Fall through when C, which negatable? takes, is false; continue at Else when it is true. Its
 \\ operands are computed in the same order.
 (define test-false
-  B Env [let inlining [const F] C] Else Top -> (mark B F (freeze (test-false B Env C Else Top)))
+  B Env [let "inlining" [const F] C] Else Top -> (mark B F (freeze (test-false B Env C Else Top)))
   B Env [let X V C] Else Top -> (let Bound (let-bound B Env X V Top) (test-false B (hd Bound) C Else (tl Bound)))
   B Env [prim = [X [const 0]]] Else Top -> (unboxed-test B Env u>= X [const 1] Else Top)
   B Env [prim = [[const 0] X]] Else Top -> (unboxed-test B Env u>= X [const 1] Else Top)
@@ -454,10 +454,10 @@
       where (not (or (constant? X) (constant? Y)))
   \\ The factoriser binds each selector with a let inside the and that
   \\ tests it: the body is a test too, rather than a Boolean to test again.
-  B Env [let inlining [const F] Body] Else Top
+  B Env [let "inlining" [const F] Body] Else Top
   -> (mark B F (freeze (test B Env Body Else Top)))
-  B Env [let shen-jit.lower.loop C Body] Else Top
-  -> (emit B [jump-if-false (operand B Env [let shen-jit.lower.loop C Body] Top) Else])
+  B Env [let "loop" C Body] Else Top
+  -> (emit B [jump-if-false (operand B Env [let "loop" C Body] Top) Else])
   B Env [shen-jit.lower.within I C Lim] Else Top
   -> (released B
        (freeze (let Index (if (= C 0)

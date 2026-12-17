@@ -124,7 +124,7 @@
   \\ which also curries and raises "fn: F is undefined". The arguments are
   \\ evaluated before fn, which shows when F is undefined, and before F is
   \\ applied to the first when it takes fewer (docs/semantics.md).
-  Scope [[fn F] | Args] -> (norm Scope (fn-call F Args))
+  Scope [[fn F] | Args] -> (fn-call F (norm-list Scope Args))
       where (and (shen-jit.symbol? F) (cons? Args) (or (not (shen-jit.sealed? F)) (= (arity F) -1))
                  (not (fixed? F))
                  (empty? (intersection [fn F let if shen-jit.arity?] Scope)))
@@ -211,7 +211,7 @@
   Scope [trap-error X [lambda E H]] -> [trap (norm Scope X) E
                                              (norm [E | Scope] H)]
       where (and (shen-jit.symbol? E) (not (element? lambda Scope)))
-  Scope [trap-error X H] -> (let E (shen-jit.lower.fresh shen-jit.lower.exception)
+  Scope [trap-error X H] -> (let E (shen-jit.lower.fresh)
                               [trap (norm Scope X) E
                                     [apply (norm Scope H) [var E]]])
   _ [defun | X] -> (shen-jit.lower.fail "defun not at top level" [defun | X])
@@ -244,14 +244,9 @@
   -> (newpv-run B Inner [X | Vars]) where (newpv-next? B [let X [shen.newpv B] [shen.gc B Inner]] Vars)
   _ Inner Vars -> [(reverse Vars) Inner])
 
-\\ A fresh variable that is none of Scope, which handwritten KLambda may name.
-(define fresh-avoiding
-  Prefix Scope -> (let V (shen-jit.lower.fresh Prefix)
-                    (if (element? V Scope) (fresh-avoiding Prefix Scope) V)))
-
 (define norm-newpvs
   Scope B [Vars Inner]
-  -> (let First (fresh-avoiding ticket (append Vars Scope))
+  -> (let First (shen-jit.lower.fresh)
           Count (length Vars)
        [let First [prim shen-jit.reserve-pvars [[var B] [const shen.-null-] [const Count]]]
          (newpv-lets Vars First 0
@@ -285,11 +280,11 @@
 
 \\ is and is! with their continuation in place.
 (define unified-now
-  Unify X Y B E -> (let Left (shen-jit.lower.fresh arg)
-                        Right (shen-jit.lower.fresh arg)
-                        Bindings (shen-jit.lower.fresh arg)
-                        Trail (shen-jit.lower.fresh arg)
-                        Result (shen-jit.lower.fresh arg)
+  Unify X Y B E -> (let Left (shen-jit.lower.fresh)
+                        Right (shen-jit.lower.fresh)
+                        Bindings (shen-jit.lower.fresh)
+                        Trail (shen-jit.lower.fresh)
+                        Result (shen-jit.lower.fresh)
                         Scope [Left Right Bindings Trail Result]
                      [let Left X
                        [let Right Y
@@ -307,10 +302,10 @@
 \\ shen.bind! with its continuation in place: E, normalised, where the kernel's
 \\ thaws the closure.
 (define bound-now
-  X Y B E -> (let Var (shen-jit.lower.fresh arg)
-                  Value (shen-jit.lower.fresh arg)
-                  Bindings (shen-jit.lower.fresh arg)
-                  Result (shen-jit.lower.fresh arg)
+  X Y B E -> (let Var (shen-jit.lower.fresh)
+                  Value (shen-jit.lower.fresh)
+                  Bindings (shen-jit.lower.fresh)
+                  Result (shen-jit.lower.fresh)
                   Scope [Var Value Bindings Result]
                [let Var X
                  [let Value Y
@@ -476,12 +471,13 @@
   _ -> [])
 
 (define fn-call
-  F Args -> (let Vars (map (/. A (shen-jit.lower.fresh arg)) Args)
-                 G (shen-jit.lower.fresh arg)
+  F Args -> (let Vars (map (/. A (shen-jit.lower.fresh)) Args)
+                 Refs (map (/. V [var V]) Vars)
+                 G (shen-jit.lower.fresh)
               (lets Vars Args
-                                     [if [shen-jit.arity? F (length Args)]
-                                         [F | Vars]
-                                         [let G [fn F] [G | Vars]]])))
+                [if (norm [] [shen-jit.arity? F (length Args)])
+                    (shen-jit.lower.call F Refs)
+                    [let G (norm [] [fn F]) (norm-apply [var G] Refs)]])))
 
 (define norm-list
   _ [] -> []
@@ -581,8 +577,8 @@
 \\ The test that not's inlined body negates, or none. Where its argument may give something other
 \\ than a Boolean, the test of its value keeps not's mark, so that the error names not, as it did.
 (define negated-test
-  [let A P [let V [var A] [let inlining [const not] [if [var V] [const false] [const true]]]]]
-  -> (if (boolean-valued? P) P [let A P [let V [var A] [let inlining [const not] [var V]]]])
+  [let A P [let V [var A] [let "inlining" [const not] [if [var V] [const false] [const true]]]]]
+  -> (if (boolean-valued? P) P [let A P [let V [var A] [let "inlining" [const not] [var V]]]])
   _ -> none)
 
 \\ Whether X, normalised, gives a Boolean whenever it gives a value: the primitives listed are the

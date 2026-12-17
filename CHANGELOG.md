@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Handwritten KLambda variables such as `shen-jit.lower.arg1` now retain their
+  values when the compiler introduces temporaries or inlines calls.
+
 - Fixed data races during garbage collection when the builder evaluates
   code or an isolate assigns a global for the first time.
 

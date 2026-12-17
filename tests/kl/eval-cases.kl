@@ -1534,6 +1534,31 @@ same captures, including the repeated read of B. A shadowed parameter needs ordi
 (value 2 (let F (((((lambda B (lambda L (lambda K (lambda C (freeze (<-address B 1)))))) (shen.prolog-vector)) 0) 0) 0) (let B2 (shen.prolog-vector) (do (address-> B2 1 99) (thaw F)))))
 "A query's lock, key and continuation are evaluated outside its own variables."
 (value true (let B 7 (((((lambda B (lambda L (lambda K (lambda C (number? L))))) (shen.prolog-vector)) B) 0) 0)))
+"Compiler temporaries cannot hide KLambda variables. The arguments of an open call
+retain their values both in its inlined body and after redefinition."
+(value 17 (let shen-jit.lower.inlining 17 shen-jit.lower.inlining))
+(value 17 (let shen-jit.lower.loop 17 shen-jit.lower.loop))
+(value 17 (let shen-jit.lower.inlining 17 (thaw (freeze shen-jit.lower.inlining))))
+(value t.pick-last (defun t.pick-last (X Y) Y))
+(value 17 (let shen-jit.lower.arg1 17 ((fn t.pick-last) 23 shen-jit.lower.arg1)))
+(value 17 (let shen-jit.lower.arg1 17 (t.pick-last 23 shen-jit.lower.arg1)))
+(value t.open-pick (defun t.open-pick (A shen-jit.lower.arg3) (t.pick-last A shen-jit.lower.arg3)))
+(value 17 (t.open-pick 23 17))
+(value t.pick-last (defun t.pick-last (X Y) (+ X Y)))
+(value 40 (t.open-pick 23 17))
+(value true (shen-jit.sealing true))
+(value t.sealed-pick (defun t.sealed-pick (X Y) Y))
+(value false (shen-jit.sealing false))
+(value 17 (let shen-jit.lower.arg1 17 (let a 23 (t.sealed-pick a shen-jit.lower.arg1))))
+(value 17 (let shen-jit.lower.arg1 17 (thaw (t.sealed-pick (hd (cons 23 ())) (freeze shen-jit.lower.arg1)))))
+(value 17 (let shen-jit.lower.exception1 (lambda E 17) (trap-error (simple-error "boom") shen-jit.lower.exception1)))
+(value t.cross (defun t.cross (shen-jit.lower.else1 X) (if (let Y (hd X) (= Y 1)) (+ (hd X) shen-jit.lower.else1) 0)))
+(value 18 (t.cross 17 (cons 1 ())))
+(value t.multi (defun t.multi (F shen-jit.lower.head5) ((F 23) shen-jit.lower.head5)))
+(value 17 (t.multi (lambda X (lambda Y Y)) 17))
+(value t.slow (defun t.slow (F shen-jit.lower.partial6) ((F 23) shen-jit.lower.partial6)))
+(value 17 (t.slow (lambda X (do 1 (lambda Y Y))) 17))
+
 "Inlined sealed bodies: a parameter bound again, a literal shaped like lowered code, and a parameter named lambda."
 (value true (shen-jit.sealing true))
 (value t.lower-frozen (defun t.lower-frozen (P) (let P (freeze 2) (thaw P))))

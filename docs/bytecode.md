@@ -28,6 +28,11 @@ In particular, `float-load F M I` and `float-store M I F` each take four
 words including the opcode. Both check the memory and tagged byte index.
 The store then checks write permission.
 
+During normalisation, source bindings keep their symbols. Compiler temporaries
+use integer identities local to the definition, distinct from numeric literals
+in constant nodes. The markers for inlining and loops use strings in the binder
+position. These identities disappear when the lowerer assigns slots.
+
 ## Frames
 
 A frame is a run of slots on the guest stack, numbered from 0 at the frame

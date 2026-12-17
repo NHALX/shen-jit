@@ -86,7 +86,7 @@
         [[prim = [K I]] false none [] [i 4 [const Max]]]
         [[prim = [I [const Max]]] false none [] []]
         [[prim >= [I [const -1]]] true none [1 -1] [i 0 [const Max]]]
-        [[let shen-jit.lower.inlining [const f] [let j I [prim > [K [var j]]]]] true 1 [] [i 0 K]]]))
+        [[let "inlining" [const f] [let j I [prim > [K [var j]]]]] true 1 [] [i 0 K]]]))
 
 \\ Record the branch environment, instructions and constants in a fresh builder.
 (define typed.enter-branch

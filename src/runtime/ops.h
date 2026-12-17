@@ -346,6 +346,7 @@ V sj_dict_find(VM *vm);
 V sj_dict_put(VM *vm);
 V sj_dict_remove(VM *vm);
 V sj_dict_entries(VM *vm);
+V sj_printer(VM *vm, V tag);
 V sj_primitive(VM *vm, size_t index);
 bool sj_init_host(VM *vm);
 bool sj_set_host_global(VM *vm, const char *name, V value);

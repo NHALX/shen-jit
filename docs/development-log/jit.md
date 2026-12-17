@@ -1125,7 +1125,7 @@ Mac (8.73 → 8.71 ms).
 
 ## Returning from C with a live frame (2026-12-17, Apple M3 Max, arm64)
 
-Against 6761d3f0, make a returning runtime call responsible for the
+Against the build after the typed kernel experiments, make a returning runtime call responsible for the
 exception check and successful resumption. Publish before setting up the
 arguments because publication takes R3. Shared stubs check their own result.
 Entry growth has only a window, a terminal raise never resumes, and a

@@ -1940,7 +1940,7 @@ concurrent numbering, isolate growth and image reload.
 
 ## Borrowed code on reinstallation (2026-12-17, Apple M3 Max)
 
-Against ee205f14, the loader now passes the code it approved for reuse to
+Against the build with separate sum permission, the loader now passes the code it approved for reuse to
 promotion. The plan identifies the new header borrowing the old range
 instead of inferring ownership from the address of its bytes. Promotion
 also attaches the native entry. Forced reservation failure with a new
@@ -1952,7 +1952,7 @@ used the same 6,777 KiB of permanent objects.
 
 ## One pass of the closed builder (2026-12-17, Apple M3 Max)
 
-Against 083fd34a, tried a control-flow context per code body and one per
+Against the build with explicit code reuse, tried a control-flow context per code body and one per
 pass. Kept the latter. Each scan starts live with no handlers and returns
 whether a label gained facts. Graph discovery has its own progress flag.
 The one-shot builder still owns the scratch arrays. No new allocation
@@ -1966,7 +1966,7 @@ on the kernel gave the same output.
 
 ## Checking object coverage (2026-12-17, Apple M3 Max)
 
-Against e7055d61, added compile-time guards on the type field and census
+Against the build with per-pass flow, added compile-time guards on the type field and census
 and a direct example of every family in the collection and image fixture.
 A spare test tag without a census name failed compilation. The normal
 common-ID image matched. The fixture checks that an inline body and an
@@ -1979,3 +1979,21 @@ traces a pointer owner that saving an image must drop. Monitor messages
 must survive reuse of the terminated isolate's record. A shared fragment
 would complicate transfer of large blocks, and materializing on receive
 would move allocation failure to the receiver. Kept the current ownership.
+
+## Which vector printers survive closing (2026-12-17, Apple M3 Max)
+
+Compared the build with object coverage checks, a shared function in
+prims.c and an inline definition in ops.h. Keep the function in prims.c.
+The closed builder depends on the same declared unary arity and binding
+as shen-jit.printer. Keeping a binary function by mistake can pull eval
+into a closed program. Test the lookup directly because the full kernel
+writer tries any bound function on an ordinary symbol tag.
+
+Four application images matched with a common build ID. Over six rotating
+rounds the shared function moved median build times for depends, shen-git,
+source-deps and the guide by less than 2 ms each. Both versions took about
+15% less time in a twelve-round lookup loop, with no corresponding claim
+for application speed. A scratch unary identity primitive needed an enum
+entry, a name and arity, a C case and lowerer recognition. Both ordinary
+and forced C dispatch worked without another JIT rule. Keeping the lookup
+in C lets the builder use it without running guest code while closing.

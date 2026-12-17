@@ -179,12 +179,15 @@ cat > "$dir/closed.shen" <<'EOF'
 (define show-point V -> (cn "shown " (str (<-address V 1))))
 (defstruct unsafe-point value (printer show-unsafely))
 (define show-unsafely V -> (eval [cn "unsafe" "ly"]))
+\\ Keeping this binary function as a printer would make the program require eval.
+(define not-unary X Y -> (eval [cons X Y]))
 (define show-vector V -> (cn "vector " (str (<-address V 1))))
 (define tagged Tag X -> (address-> (address-> (absvector 2) 0 Tag) 1 X))
 (set c.*vector* (tagged show-vector 1))
+(set c.*binary* (tagged not-unary 4))
 (define printers
-  -> (output "~S ~S ~A ~A ~A~%" (point.make 1 [2 "x"]) (shown-point.make 7) (value c.*vector*) (tagged show-vector 2)
-             (tagged unprinted 3)))
+  -> (output "~S ~S ~A ~A ~A ~A~%" (point.make 1 [2 "x"]) (shown-point.make 7) (value c.*vector*) (tagged show-vector 2)
+             (tagged unprinted 3) (= [] (shen-jit.printer (<-address (value c.*binary*) 0)))))
 (define unsafe-printer -> (output "~A~%" (unsafe-point.make 1)))
 
 \\ Isolates, with what they run in a lambda, through a scope, or computed.
@@ -259,7 +262,7 @@ runs inlined '[20 30]' inlined --dispatch inlined-call double --dispatch inlined
 runs chosen '42' chosen --dispatch chosen double
 runs properties '[2 3] 5 [2 attribute blue not found for shapes' properties
 runs no-property '[attribute at-all not found for nothing' no-property
-runs printers '#<point x: 1 y: [2 "x"]> shown 7 vector 1 vector 2 <<unprinted 3>>' printers
+runs printers '#<point x: 1 y: [2 "x"]> shown 7 vector 1 vector 2 <<unprinted 3>> true' printers
 runs isolates '17 #<point x: 1 y: 2> native <receive endpoint 0>' isolates
 runs at-end 'ended' at-end
 runs computed-worker '25' computed-worker --dispatch computed-worker square

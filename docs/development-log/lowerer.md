@@ -747,7 +747,7 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Returning guest calls and whole-loop inlining (2026-12-17, Apple M3 Max)
 
-Against cb29182b, checked both backward proofs on 108 branch shapes.
+Against the build with shared helper resumption, checked both backward proofs on 108 branch shapes.
 The lowerer permits a boxed continuation after a guest call in register
 code. Handwritten code has a stricter rule. The callee can overwrite the
 raw registers and their native spill slots in either case.
@@ -764,7 +764,7 @@ source of cache information to the bytecode.
 
 ## Register exhaustion belongs to one attempt (2026-12-17, Apple M3 Max)
 
-Against 85acc947, passed the shared source directly instead of freezing
+Against the build with the guest-call checks, passed the shared source directly instead of freezing
 normalization. Also tried giving each builder its own exhaustion marker.
 Kept both. An error with the same text reaching another attempt propagates.
 A retry with fewer invariants happens outside the first attempt's handler.
@@ -777,7 +777,7 @@ typed bytecode matched and both hosts regenerated the same files.
 
 ## Proofs before opcode selection (2026-12-17, Apple M3 Max)
 
-Against aa5853b1, separated permission to emit an unchecked addition from
+Against the build with per-attempt exhaustion, separated permission to emit an unchecked addition from
 the fact that a sum fits. Scheduling and exactness no longer inspect the
 opcode chosen by the emitter. Also shared the check on forming a strict
 lower bound. Added solver checks for a unit step, a larger step that can

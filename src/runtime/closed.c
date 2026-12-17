@@ -932,7 +932,7 @@ static void keep_isolates(void)
 static void keep_printers(void)
 {
     for (size_t i = 0; i < ntags; i++)
-        if (is_proc(binding(tags[i])) && *cell_arity(vm, symbol_cell(tags[i])) == fix(1)) {
+        if (sj_printer(vm, tags[i]) != V_NIL) {
             node = object_id(tags[i]);
             keep_function(tags[i]);
         }

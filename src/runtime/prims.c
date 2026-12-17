@@ -1879,6 +1879,17 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
 }
 #endif
 
+/* A vector's tag names its printer by declared Shen arity. A closed
+   program must keep exactly the printers the runtime can select. */
+V sj_printer(VM *vm, V tag)
+{
+    if (!is_symbol(tag))
+        return V_NIL;
+    size_t cell = symbol_cell(tag);
+    V proc = *cell_function(vm, cell);
+    return is_proc(proc) && *cell_arity(vm, cell) == fix(1) ? proc : V_NIL;
+}
+
 V sj_primitive(VM *vm, size_t index)
 {
     V a = vm->args[0], b = vm->args[1];
@@ -2080,9 +2091,7 @@ V sj_primitive(VM *vm, size_t index)
         exit((int)fixval(a)); /* flushes every open stream */
     case P_SAVE_EXECUTABLE: return save_executable(vm, false);
     case P_SAVE_CLOSED: return save_executable(vm, true);
-    case P_PRINTER:
-        return is_symbol(a) && is_proc(*cell_function(vm, symbol_cell(a))) && *cell_arity(vm, symbol_cell(a)) == fix(1)
-            ? *cell_function(vm, symbol_cell(a)) : V_NIL;
+    case P_PRINTER: return sj_printer(vm, a);
     case P_BYTESP: return boolean(is_type(a, T_BYTES));
     case P_BYTES: case P_BYTES_LENGTH: case P_STRING_BYTES: case P_BYTES_STRING: case P_COPY_BYTES:
         return bytes_primitive(vm, (unsigned)index);

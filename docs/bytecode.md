@@ -35,6 +35,7 @@ position. These identities disappear when the lowerer assigns slots.
 
 ## Frames
 
+The loader accepts up to 255 parameters or call arguments and fewer than 2^20 slots per frame.
 A frame is a run of slots on the guest stack, numbered from 0 at the frame
 pointer:
 
@@ -46,7 +47,7 @@ pointer:
 | above | Let-bound variables and temporaries, allocated by the lowerer. |
 
 A **call window** at offset `A` occupies slots `A` (return address), `A+1`
-(callee) and `A+2 .. A+1+N` (arguments). The lowerer places every window above
+(callee) and `A+2 .. A+1+N` (arguments). The lowerer places each returning call window above
 every slot that is live across the call, and evaluates arguments directly into
 the window. Evaluating argument `i` may itself use windows, which then start
 above `A+2+i`. A code object's frame size is the highest slot it uses plus one,
@@ -76,15 +77,16 @@ such as an unchanged parameter, costs nothing.
 - `Instructions`: a list of the forms below.
 - `Codes`: nested code objects for the `lambda` and `freeze` forms in this
   body, referred to by index.
-- `Inline`: for a `defun`, `(Params Body)` when the definition can be inlined
-  where it is called sealed (see the lowering rules), and `()` otherwise.
-  Other code objects leave it out.
+- `Inline`: a definition carries `()` or an inline candidate. The basic form is
+  `(Params Body)`. The lowerer can append `contained`, `typed`, `calling` or
+  `loop Kinds` to describe where and how to inline it (see the lowering rules).
+  Both open and sealed calls can inline. Other code objects omit this field.
 
 A stage 0 file is a sequence of `(defun Name Code)` forms, one per line, in
 ASCII. Lists use parentheses; strings escape `"` and `\` with a backslash and
 every byte outside 32–126 as `\xHH`; floats always contain `.` or `e`; and no
-symbol is printed in a form that reads as a number. A non-`defun` expression
-lowered for `eval-kl` is a code object of arity 0 named `eval-kl`.
+symbol is printed in a form that reads as a number. For an expression that `eval-kl` sends to the lowerer,
+the result is a code object of arity 0 named `eval-kl`.
 
 ## Instructions
 
@@ -100,14 +102,14 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(move D S)` | Slot D := slot S. |
 | `(const D K)` | D := constant K. |
 | `(capture D I)` | D := capture I of the running closure (slot 1). I is zero-based and at most 4095. |
-| `(closure D C S1 ... Sn)` | D := a new closure of code C capturing up to 4096 slots S1..Sn, in that order. With no slots, D := the one closure of C, which the loader made as it built the code, so that it allocates nothing and gives the same closure each time. |
+| `(closure D C S1 ... Sn)` | D := a closure of code C capturing up to 4096 slots S1..Sn, in that order. If every use of C captures nothing, the loader makes one shared closure. If any use captures slots, each execution allocates a closure, even at a site with no captures. |
 | `(prim D Op O1 ... On)` | D := primitive Op (a KLambda primitive name) applied to O1..On. N must equal Op's arity. |
 | `(label L)` | Marks L. Ordinary jumps can reach it from either direction. |
 | `(jump L)` | Continue at L. |
 | `(jump-if-false O L)` | If O is `false`, continue at L; if `true`, fall through; otherwise raise "X is not a boolean". |
 | `(call D A F N)` | Open named call: the callee is F's function binding, the arguments are in A+2..A+1+N, the result goes to D. |
-| `(call-sealed D A F N)` | As `call`, but F is a stage 0 definition and the target is fixed when the code is installed. |
-| `(call-value D A N)` | Dynamic call: the callee is already in A+1. N is 0 or 1, or more after `jump-unless-entry`. |
+| `(call-sealed D A F N)` | Read the procedure from a constant slot. The loader binds it if possible. The JIT resolves forward references when compiling the call or on execution. |
+| `(call-value D A N)` | Dynamic call: the callee is already in A+1. The lowerer uses N = 0 or 1, or a larger count after `jump-unless-entry`. |
 | `(tail-call A F N)` | Open named tail call; the arguments are in A+2..A+1+N and move to slots 2..N+1, or are already there when A is 0. |
 | `(tail-call-sealed A F N)` | Sealed named tail call. |
 | `(tail-call-value A N)` | Dynamic tail call; the callee is in A+1. |
@@ -116,7 +118,7 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(pop-handler)` | Remove the innermost handler. |
 | `(exception D)` | D := the exception being handled; the first instruction at a handler label. |
 | `(entry N L)` | First, in a `lambda` that returns lambdas: a call with N arguments, more than the arity, continues at L with them in slots 2..N+1. |
-| `(jump-unless-entry S N L)` | Continue at L unless slot S holds a procedure that takes N arguments at once: a closure whose code has `(entry N _)` or takes exactly N, which only a definition's does, or a foreign function of N. Applied one argument at a time, the last two would fail. |
+| `(jump-unless-entry S N L)` | Continue at L unless slot S holds a procedure that takes N arguments at once: a closure whose code has `(entry N _)` or whose ordinary arity is N, or a foreign function of arity N. |
 | `(inline F N)` | The next N instructions are a body of F inlined here: no code, but backtraces name F for errors raised in them. Not in stage 0 code. |
 
 The operand of `prim` names an entry in `primitive_table` in `prims.c`.
@@ -125,8 +127,8 @@ The loader checks its arity and encodes its index, the corresponding
 separate lookups. The lowerer's own arity table also runs on bootstrap
 hosts and includes only primitives callable by name.
 
-Primitive names are the 39 KLambda primitives, except `eval-kl` (see below),
-plus:
+The lowerer uses `prim` for 38 of the 39 KLambda primitives. The `eval-kl` entry
+raises an error if invoked directly. Additional primitives are listed below.
 
 - `raise-cond`: arity 0, raises the "no clause applies" error for `cond`;
 - `shen-jit.field`: arity 2, `(prim D shen-jit.field O (const K))`, element K of the vector in O, read
@@ -210,11 +212,16 @@ plus:
   record one, lets the next handler pushed pass it too; the second puts back what the
   first gave. `shen-jit.finally` and `shen-jit.on-error` push their handler between
   them.
-- `shen-jit.sealed?` (arity 1), `shen-jit.sealing` (1) and
-  `shen-jit.inline-body` (1): whether calls to a name may be sealed, turning
-  sealing of new definitions on or off, and a sealed definition's `Inline`
-  body. The lowerer uses the first and last; the port's `shen-jit.seal`
-  uses `shen-jit.sealing`.
+- `shen-jit.track` (arity 2) installs a tracing wrapper for an open definition
+  or removes it when given `[]`. Inside the wrapper, `shen-jit.track-depth` (0)
+  returns the current backtrace handler boundary, `shen-jit.track-body` (1)
+  returns the private closure that bypasses tracking, and `shen-jit.track-exit` (3)
+  restores the boundary and returns the result or propagates the exception.
+- `shen-jit.sealed?` (arity 1) tests whether a name can be called sealed.
+  `shen-jit.sealing` (1) takes a Boolean to switch sealing of new definitions
+  on or off, or a name to unseal after a failed module load.
+  `shen-jit.inline-body` (1) returns the current closure's `Inline` field
+  even for an open name, or `()` if none is available.
 - `shen-jit.exit`: arity 1, ends the process with the given status, from 0
   to 255, after flushing every open stream. The REPL uses it at end of input.
 - `shen-jit.save-executable`: arity 2, the path and an entry point or `[]`. It
@@ -672,7 +679,7 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
 - When every argument of such a call is a variable or a constant,
   evaluating them early changes nothing. F is evaluated first, then
   `jump-unless-entry` tests it: a closure that takes all N arguments at
-  once gets one `call-value` (or `tail-call-value`) with N arguments, and
+  once or a foreign function of arity N gets one `call-value` (or `tail-call-value`) with N arguments, and
   anything else is applied one argument at a time, reading the same slots
   again.
 - `(lambda X1 ... (lambda Xn Body))`, n >= 2, with X1..Xn distinct, lowered at runtime (not at
@@ -689,12 +696,14 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   arguments, or a malformed `cond` clause, is a lowering error.
 - Any other symbol head is a named call: `call-sealed` when the name is
   sealed, `call` otherwise.
-  - At stage 0, every name defined in the stage 0 input is sealed.
-  - In Shen/JIT, so are the kernel, port and lowerer definitions, and,
-    while sealing is on (`shen-jit.seal`), every definition installed then.
+  - Stage 0 treats all definitions in its input as sealed for lowering.
+    Stage 1 seals the kernel, port and lowerer bindings. The seven extensions
+    remain redefinable. Calls already bound to them keep their original targets.
+  - At runtime, `shen-jit.seal` controls sealing of new definitions.
     Redefining a sealed name raises "F is sealed and cannot be redefined".
-  - Sealing also allows a name not defined yet: its call's constant slot
-    holds the symbol until the first call binds it.
+    With sealing on, a call to an undefined name gets a slot holding the
+    symbol. The JIT tries to bind it when compiling the call and, if still
+    unresolved, when executing it. Once bound, the slot keeps that procedure.
 - A sealed call with as many arguments as the callee's parameters is inlined
   when the callee's code carries an `Inline` body. A body qualifies when it
   is at most 15 nodes, or 48 when it calls only primitives and such bodies, which it may then be at any
@@ -761,9 +770,9 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   A write keeps its check, which also refuses a vector shared between
   isolates, and so does a read in an untyped body inlined into typed code.
 - `(eval-kl X)` is a sealed call to the port's `shen-jit.eval-kl`
-  (`src/port/shen-jit.kl`), which lowers X in guest code, installs it with
-  `shen-jit.install` and, for an expression, runs it. It cannot be a C
-  primitive, because C never calls guest code.
+  (`src/port/shen-jit.kl`). It returns non-pairs unchanged. In the builder it
+  lowers a pair and passes the result to `shen-jit.install`. A definition
+  returns its name. For an expression the port calls the resulting closure.
 - `(protect X)` is X. The kernel defines `protect` as the identity, and
   backends treat it as one, as the kernel's own CL backend does.
 - `(cons A B)` where A and B are constants and B is a proper list, of fewer
@@ -792,19 +801,22 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
 
 ## Guarantees of lowered code
 
-The lowerer's output also satisfies the following, which `src/lowerer/check.shen`
-verifies and the JIT may rely on:
+The lowerer's output follows these rules. `src/lowerer/check.shen` checks
+stage 0 output using the verifier in `lib/native.shen`.
 
-- Jumps only go forward; lowered code has no loops other than calls, but for a definition with
-  unboxed floats, whose own tail calls go back to its `loop` with `again`, as do those of the loops it
-  inlines, each a `loop` of its own, which stage 0 never makes.
-- There is no unreachable code, and code never falls off the end.
-- Slots 0 and 1 are never written. A parameter slot is written only by a
-  named tail call's arguments, and is not read afterwards except by that tail
-  call.
+- Ordinary jumps go forward. Stage 0 expresses loops through calls. At
+  runtime, register code can also use `loop` and `again` for sealed self
+  tail calls and inlined loops, including loops over fixnums and words.
+- Stage 0 has no unreachable instructions in the checker's control-flow graph.
+  Code cannot fall off the end.
+- Instructions never assign a result to slot 0 or 1. In stage 0, a write
+  to a parameter slot prepares a named tail call. Only that call may read
+  the new value. Register code can also update parameters for the next
+  iteration before `again`.
 - Each nested code object is created by exactly one `closure` instruction.
-- Every slot is written on all paths before it is read, counting a call as
-  overwriting every slot from its window up.
+- Every slot read has a value on all incoming paths. Parameters start
+  with their argument values. A returning call invalidates every slot
+  from its window up before writing the result.
 - Handler pushes and pops are balanced on every path; no handler is active at
   a `return` or tail call.
 
@@ -814,7 +826,7 @@ them that way, and a handler reads no slot written since its push, since it may 
 store a result that the code after it never reads. The lowerer's other habits, such
 as leaving parameters alone, are its own: code written by hand need not share them.
 
-Slot assignment is scope-based, so windows sit above every variable in scope
+Slot assignment is scope-based, so returning calls' windows sit above every variable in scope
 and every pending temporary. A chain of `cons` with constant heads takes one slot
 (see the lowering rules), and most frames are 16 slots or fewer. The lowerer also
 keeps a call's result slot below its window, which is not checked.

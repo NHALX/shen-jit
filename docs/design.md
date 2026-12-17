@@ -10,7 +10,7 @@ larger or harder to follow needs clear evidence that it is worth the cost.
 | Area | Decision |
 | --- | --- |
 | Execution format | Register bytecode, with resolved lexical slots and explicit control flow |
-| Execution engine | A baseline JIT that compiles each function at its first call. There is no interpreter |
+| Execution engine | A baseline JIT that compiles whole bodies on demand. There is no interpreter |
 | Frontend | A lowerer written in Shen, run by another Shen at stage 0 and as guest code afterwards |
 | Boot artifact | A heap image written at build time, holding no native code |
 | Collector | A Cheney copying collector with inline bump allocation into one reused area, and no write barriers |
@@ -27,7 +27,7 @@ and types, and records arities and lambda forms. Shen/JIT avoids recording those
 itself and saving the result.
 
 **Stage 0,** under a host, lowers the kernel's KLambda, leaving out what the port overrides, then the port
-(`build/port/shen-jit.kl`) and the lowerer itself. `tokl.shen` compiles the lowerer, its files
+(`build/port/shen-jit.kl`), the lowerer itself and seven kernel extensions. `tokl.shen` compiles the lowerer, its files
 joined into one, and the port's Shen sources to KLambda first. The build appends the compiled
 `struct.shen`, `module.shen` and the [composed overrides](building.md#updating-composed-overrides)
 to `src/port/shen-jit.kl` to form the port. The output is
@@ -91,8 +91,11 @@ ownership of those slots. Loading also applies these rules:
   good. File streams load closed.
 - **Pointers from C** keep their kind and load dead, with no owner and zero address and length.
 
-An image is tied to the exact build that wrote it by a build identifier.
-The loader also checks the count and name checksum of the ordinary primitives.
+The loader checks the image format version, word size, build identifier and the
+count and name checksum of the ordinary primitives. The Makefile derives the
+identifier from the first 16 hexadecimal digits of the SHA-256 hash of the
+concatenated runtime sources and headers in `RUNTIME_SRC` and `RUNTIME_HDR`.
+It does not hash the executable or its compiler flags.
 
 A root array is stored as the ranges of its slots that are in use, and the loader clears the others. An image
 of a program, one with an entry point, is marked in its trailer, so that the executable that ends with it starts
@@ -142,10 +145,10 @@ left out because only the lowerer and guards of open calls read them, and a guar
 ## The lowerer and code objects
 
 The lowerer does normalisation, tail positions, closure conversion, slot and call-window assignment, and
-emission, and works on plain Shen lists. At runtime `eval-kl` is ordinary guest code: it runs the lowerer, calls the
-`install` primitive, which publishes the definition only once it is built, and then runs the result. So the
-executable has no KLambda reader or lowerer in C, and the installer and the JIT translate instructions
-mechanically.
+emission, and works on plain Shen lists. The port implements `eval-kl` in KLambda.
+It returns a non-pair unchanged. For a pair, the builder runs the lowerer and passes
+the result to `shen-jit.install`. A `defun` publishes a procedure and returns its name.
+For an expression the installer returns a zero-argument closure, which the port calls.
 
 Each emission attempt has its own builder. Exhausting a register bank marks that builder
 before raising. Only the attempt with the mark may fall back. A retry without hoisted
@@ -198,7 +201,7 @@ and without captures. In that case the slot keeps the code object.
 When reinstalling a definition, the loader compares it with the current binding after checking and
 packing the instructions. It packs into the unused tail of the instruction buffer. Reuse requires
 the same name, arity, frame size, packed bytes and constants by identity. It excludes nested code,
-captures, inline marks and inline guards. The only guest call allowed is a named tail call to the
+captures, inline marks, inline guards and `shen-jit.apply`. The only guest call allowed is an open named tail call to the
 same function at its own arity. Such a loop also requires the same inline body and no explicit use
 of slot 1, since an old closure could otherwise observe the change of procedure on the next iteration.
 
@@ -281,9 +284,10 @@ In `build`, a descriptor's `(typed)` loads the program under `(optimise +)` too,
 typed module loads, what it requires loads sealed, then its sources sealed and under `(optimise +)`, and the
 caller's modes come back after (`load-module`, `load-sources`). A library that comes with Shen/JIT (`library?`)
 loads its sources sealed wherever it loads, so that typed code over it inlines its calls whichever module loaded
-it first. A load that fails unseals what it defined, which
-`shen.record-and-evaluate` reports to the loader (`note-definition`, `unsealed-unless-loaded`), so that the next
-try can define it again.
+it first. While sealing is on, `program_install` in `program.c` records each name in
+the innermost module's `shen-jit.module.*defined*` list before publication.
+If the load fails, `unsealed-unless-loaded` unseals those names so a retry
+can redefine them. A dependency that loaded successfully keeps its own bindings.
 
 ### Typed definitions
 
@@ -417,12 +421,12 @@ for a named call. An indirect call omits the target operand and reads its
 procedure from slot `A+1`, even with no arguments. The count always comes last.
 The decoded fields are temporary and take no space in a code object.
 
-Calls use overlapping windows, as in Lua. For each call, the lowerer chooses a window offset `A` above every
+Calls use overlapping windows, as in Lua. For each returning call, the lowerer chooses a window offset `A` above every
 slot live across the call, and evaluates the arguments directly into the window, so an ordinary call copies no
 arguments. A function's frame covers its largest outgoing window, so a caller only ever writes inside its own
 frame. Two invariants follow:
 
-- At a call, every caller slot at or above `A` is dead, except the window itself, which becomes the callee's.
+- At a returning call, every caller slot at or above `A` is dead, except the window itself, which becomes the callee's.
 - Every slot live across a call lies below `A`.
 
 A tail call puts the new procedure and arguments in slots 1 to n+1, the arguments of a named one computed there in
@@ -430,8 +434,10 @@ place where they can be, keeps the frame pointer and return address, and transfe
 out of tail position, so a tail call never replaces a frame whose handler is active.
 
 Language arity is apart from the physical entry. A named call with the wrong argument count raises an error, and
-applying a closure to extra arguments is nested application, except that when they are all variables or constants, a
-closure whose code has `(entry N L)` takes all N in one call, as such code accepts two counts. There is no
+dynamic application normally takes one argument at a time. When the arguments are all variables
+or constants, `jump-unless-entry` tests whether the procedure can take the entire group.
+It checks the ordinary arity of a closure or foreign function and, for a closure, the
+alternate count in `(entry N L)` if present. There is no
 partial-application object.
 
 ### Native calling convention
@@ -446,6 +452,8 @@ that may allocate. S4 and up hold what the refinements below keep, and the argum
 
 The callee checks the argument count, passed in a register. So uncompiled functions and foreign functions are just
 other entry addresses, and call sites need no checks of that kind.
+Here is an open call with a single entry. Stack sizes are in words. The
+64-word margin covers small callees that omit their own stack check.
 
 ```text
 call f (arguments already in slots A+2..A+n+1):
@@ -456,7 +464,7 @@ call f (arguments already in slots A+2..A+n+1):
   jump to P's entry
 return label:  FP -= A; store the result in its destination slot
 entry:         if COUNT != n, jump to the arity stub
-               if FP + frame size > limit, jump to the stack-growth path
+               if checked and FP + frame size + 64 > check_limit, take the slow path
 return:        result to the return register; jump through [FP]
 tail call:     load and check P; move P and the arguments into
                slots 1..n+1; COUNT = n; jump to P's entry
@@ -473,9 +481,15 @@ The loader records each new slot once. It initially holds the target
 symbol. At the end of a successful load the loader replaces that symbol
 with its procedure. On failure or for an unresolved target it clears
 the cache entry so a later load cannot bind this load's forward call.
-The first call can still bind its own slot. Stage 0 requires every
-target to be defined. A stage 0 definition is sealed, and with
-`--seal` a user's too.
+The JIT tries to bind a forward slot when compiling the call. If the
+name is still undefined, the generated call checks the slot and takes a
+slow path to resolve it at runtime.
+
+Stage 0 lowers calls to all definitions in its input as sealed and requires
+every sealed target to resolve by the end of the batch. Stage 1 seals the
+kernel, port and lowerer bindings. The seven extension files listed in
+`stage0.h` stay open for redefinition. Calls already bound to the originals
+keep them. At runtime `--seal` seals newly installed user definitions.
 
 The loader, closed-program analysis and JIT count labels in the same pass
 over the unpacked instructions. An inline marker counts the instructions
@@ -557,8 +571,10 @@ tagged indices. For word indices a store checks write permission first.
   reserves 64 words beyond its own frame, and `jit_call` reserves as much, so a leaf's frame is always in checked space.
   Tail calls do not count against a leaf, except in code compiled once something needs interrupts seen, since
   functions that call each other in tail position loop, and only their entry checks see an interrupt.
-- **Loops keep their slots in registers.** Code that loops through a self tail call, makes no call but named tail calls and has no
-  handlers, or has a `loop` and calls only on its way out, as an error's message is made, keeps slots 2 and up in registers when they fit: six on arm64 and four on x86-64. Those are saved registers, except for two
+- **Loops keep their slots in registers.** The JIT considers a self tail loop with no returning
+  calls, or a function with an explicit `loop`. Handlers, alternate entries and dynamic tail calls
+  rule this out. Slots from 2 up must fit in six registers on arm64 or four on x86-64.
+  The JIT can ignore trailing slots used only for fused tests. It uses saved registers except for two
   of the four on x86-64 outside Windows, which are scratch registers, unless code written by hand uses them, and wait in the frame around any call to C. Code written by hand
   with more raw values than scratch registers gives them the saved ones instead ([bytecode.md](bytecode.md), "Float and word registers"). It stores them back before any call
   into C that may collect or raise, or call of a function, and loads them again after a collection or the call, so the frame's words
@@ -618,7 +634,7 @@ a function is tracked.
 
 ### Stubs
 
-Shared stubs and one slow path run before a callee's frame exists: compile-on-first-call, arity mismatch, each function's own stack growth and
+Shared stubs and one slow path run before a callee's frame exists: compile-on-first-call, arity mismatch, stack growth for functions that check the stack and
 foreign functions' entry. Any of them may collect. At each one, the frame pointer is already the callee's, and the
 published scanned extent ends after the window, so the procedure and arguments are rooted in the window, and nothing
 managed is held only in a register.
@@ -852,7 +868,9 @@ The stack is scanned linearly, from its base to the published top, which three r
 - **Return addresses scan as fixnums.** Return labels are aligned to 4 bytes, so their low bits match the zero tag.
 
 Under `SHEN_JIT_GC_STRESS` the collector also overwrites where objects were, and new objects go past those words for as long as they
-fit, so that a stale pointer fails at once. `SHEN_JIT_SLOW_PRIMS` compiles every primitive as a call to C, so that `make test-differential` can compare what the JIT inlines with the C versions.
+fit, so that a stale pointer fails at once. `SHEN_JIT_SLOW_PRIMS` sends primitive operations to C for
+`make test-differential`. The JIT still fuses `shen-jit.inlined?` guards with
+their branches so redefinition and tracking can patch them.
 
 ## The builder and isolates
 
@@ -926,7 +944,7 @@ The heap checks the limit, reserves large block entries and allocates the copied
 collect. The receiver then takes the blocks and uses the collector's forwarding routine on the
 fragment without collecting again. It frees the fragment afterward. Both copy a list's spine together and link consecutive pairs as they go.
 A collection follows pairs inside the old space. A receive follows pairs outside program space.
-A byte buffer or string of 256 KB or more, which a fragment keeps in a block of its own,
+A byte buffer or string whose object size reaches 256 KiB has its own block in the fragment. It
 is not copied in: the block becomes one of the receiver's large objects as it is, so a big
 message costs one copy, in the sender, and the receiver's collections never copy it. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
 `channel.give`, which hands its channel to the child.
@@ -1031,7 +1049,7 @@ printing those counts.
 
 **Grammars** compile their loops once the functions their guards call exist, which is after
 the form defining the rule has run: the kernel expands a whole file before it evaluates any of
-it, so a loop compiles at its first call. An isolate cannot compile, so a program that parses
+it, so a loop compiles at its first call. Worker isolates can JIT-compile installed code but cannot install new definitions. A program that parses
 in isolates calls `grammar.finish` in the builder before it spawns them, as `http.listen` does,
 which compiles the loops still pending and prepares the streaming variants of the rules that
 reads name; an image saved after it carries them made. In an isolate, a loop or variant never
@@ -1039,8 +1057,8 @@ made is refused, saying to call it. The stub that stands for a loop until then i
 sealing off, as the loop replaces it, so code compiled against it reaches the loop by name; the
 loop is sealed if sealing is on when it is made. A typed rule and a read variant have stubs of the
 same kind. A typed rule's is defined before `<rule>.parse` and the other functions typed code
-calls it through: compiled first, while sealing is on, they would bind the stub at their first
-call and keep calling it, as a sealed call to a function not defined yet does.
+calls it through: compiled first, while sealing is on, a forward sealed call could bind to the stub during JIT
+compilation or execution and keep calling it after replacement.
 
 A function goes to an isolate by its name, a published symbol, and the isolate gets it with
 `fn`; what `fn` makes is a closure in a heap, which does not cross. A foreign function found at

@@ -129,9 +129,9 @@ footer.band{font-size:14px;color:var(--mute)}
   <div class="intro">
     <a class="logo" href="index.html" aria-label="Shen/JIT guide home">[shen<b>/</b>jit]</a>
     <h1>How Shen/JIT turns Shen into native code</h1>
-    <div class="introcols"><p class="lead">Shen/JIT is an implementation of Shen with its own runtime, written in C. Every definition takes the same road: the kernel, Shen's own implementation written in Shen, turns it into KLambda, a small Lisp; a lowerer written in Shen turns KLambda into register bytecode; and a baseline JIT compiles that bytecode to machine code the first time the function is called.</p>
+    <div class="introcols"><p class="lead">Shen/JIT is an implementation of Shen with its own runtime, written in C. For an ordinary Shen definition, the kernel translates Shen to KLambda, a small Lisp. The lowerer, also written in Shen, turns KLambda into register bytecode. The JIT compiles a whole body to machine code on demand.</p>
     <ul class="facts">
-      <li><b>No interpreter.</b> Every function is compiled, whole, at its first call.</li>
+      <li><b>No interpreter.</b> The first call compiles a body if it has no native entry yet. Closures of the same code share that entry.</li>
       <li><b>The lowerer is Shen.</b> The runtime receives symbolic instructions. C packs them into bytecode and compiles them to machine code.</li>
       <li><b>Starts from an image.</b> Loading the kernel happened at build time and was saved in the executable.</li>
     </ul></div>
@@ -217,8 +217,7 @@ footer.band{font-size:14px;color:var(--mute)}
     <div class="two code-first">
       <pre><code><span class="c">;; code len, arity 2, frame 5 slots
 ;; constants: 0 = [], 1 = 1, 2 = len
-;; destination first; bare numbers
-;; are slots, [const K] constants</span>
+;; destination first; [const K] reads constant K</span>
 [prim 4 = [const 0] 2]   <span class="c">; s4 := (s2 = [])</span>
 [jump-if-false 4 0]
 [return 3]              <span class="c">; empty: Acc</span>
@@ -280,7 +279,7 @@ footer.band{font-size:14px;color:var(--mute)}
   </div>
   <div class="try">
     <h3>Try it</h3>
-    <p class="prose">At the REPL, inspect the two intermediate forms and run the function. The last expression gives <code>3</code>.</p>
+    <p class="prose">At the REPL, inspect the two intermediate forms and run the function. <code>ps</code> shows the saved KLambda. <code>shen-jit.code</code> lowers it again, so later changes to definitions or compiler settings can affect what you see. The last expression gives <code>3</code>.</p>
     <div class="copy"><button type="button" data-copy="c3">Copy</button></div>
     <pre id="c3"><code>(define len
   [] Acc -> Acc
@@ -305,8 +304,8 @@ footer.band{font-size:14px;color:var(--mute)}
   <h2>Built in stages, started from an image</h2>
   <p class="prose">Loading Shen source does more than install definitions: it sets globals, registers packages, installs macros and types, and records arities. Shen/JIT avoids replaying all that at every start by running it once, at build time, and saving the resulting heap.</p>
   <ol class="flow big">
-    <li><b>Stage 0, under a host</b><span>A host, the previous Shen/JIT release or Shen/Scheme, which gives identical output, lowers the kernel's KLambda less the functions the port replaces, the port (Shen/JIT's own Shen code), the lowerer itself, and seven kernel extensions such as namespaces and type annotations. The output is text files of code objects, described below, in <code>build/stage0</code>. Their hashes are in <code>generated.sha256</code>; release tarballs carry them, so a C compiler alone can build.</span></li>
-    <li><b>Stage 1, the runtime alone</b><span>Installs every stage 0 definition (no guest code runs yet), sets host globals such as <code>*os*</code>, calls <code>shen.initialise</code> and the port's initialiser, then writes the image.</span></li>
+    <li><b>Stage 0, under a host</b><span>A host, the pinned earlier Shen/JIT release or Shen/Scheme, which gives identical output, lowers the kernel's KLambda less the functions the port replaces, the port (Shen/JIT's own Shen code), the lowerer itself, and seven kernel extensions such as namespaces and type annotations. The output is text files of code objects, described below, in <code>build/stage0</code>. Their hashes are in <code>generated.sha256</code>; release tarballs carry them, so a C compiler alone can build.</span></li>
+    <li><b>Stage 1, the runtime alone</b><span>Installs every stage 0 definition (no guest code runs yet), sets host globals such as <code>*os*</code>, calls <code>shen.initialise</code>, initialises features, programmable pattern matching and namespaces, then calls <code>shen-jit.initialise</code>, then writes the image.</span></li>
     <li class="acc"><b>One file</b><span>The image is appended to the runtime to make <code>build/shen-jit</code>. Saved executables and <code>make stlib</code> work the same way, through <code>shen-jit.save-executable</code>.</span></li>
     <li><b>Startup</b><span>Reads the image from the end of its own file, or from <code>SHEN_JIT_IMAGE</code>: program space first, then the heap, relocating pointers. No native code is ever saved.</span></li>
   </ol>
@@ -323,8 +322,8 @@ footer.band{font-size:14px;color:var(--mute)}
     </div>
     <div>
       <h3>Closed programs</h3>
-      <p><code>build --closed</code> writes an image of only what the entry point can reach. It reads installed bytecode to follow calls, constants and what primitives look up, including names passed on as arguments, and refuses a name it cannot work out unless <code>--dispatch</code> declares it. From a release build the result runs on a smaller runtime with no bootstrap, image writer or loader of definitions; a release stores that runtime as a checked list of differences from the full one.</p>
-      <p>An image is tied by a build identifier to the exact executable that wrote it.</p>
+      <p><code>build --closed</code> writes an image of what the entry point and any functions named by <code>--keep</code> can reach. It reads installed bytecode to follow calls, constants and what primitives look up, including names passed on as arguments, and refuses a name it cannot work out unless <code>--dispatch</code> declares it. From a release build the result runs on a smaller runtime with no bootstrap, image writer or loader of definitions; a release stores that runtime as a checked list of differences from the full one.</p>
+      <p>The loader checks the image format, word size, primitive table and a build identifier derived from the runtime’s sources and headers.</p>
     </div>
   </div>
 </div>
@@ -333,13 +332,13 @@ footer.band{font-size:14px;color:var(--mute)}
 <section class="band" id="lowerer">
 <div class="in">
   <h2>The lowerer: KLambda to register bytecode</h2>
-  <p class="prose">The lowerer is about six files of Shen in <code>src/lowerer/</code>, in the namespace <code>shen-jit.lower</code>, working on plain lists. At runtime <code>eval-kl</code> is ordinary guest code: it runs the lowerer, hands the result to the <code>install</code> primitive and runs it. So the executable has no KLambda reader or compiler in C.</p>
+  <p class="prose">Six Shen files in <code>src/lowerer/</code> implement the lowerer. The port’s <code>eval-kl</code> returns atoms unchanged. For a pair, the builder lowers the form and passes it to <code>shen-jit.install</code>. Installing a definition returns its name. Installing an expression returns a closure, which the port calls.</p>
   <ol class="flow">
     <li><b>Prepare</b><span>Type forms dropped, pattern chains shared, small functions inlined</span></li>
     <li><b>Normalise</b><span>Fixed names, temporaries numbered</span></li>
     <li><b>Tail positions</b><span>Which calls replace the frame</span></li>
     <li><b>Closures</b><span>Captured variables made explicit</span></li>
-    <li><b>Slots &amp; windows</b><span>Each variable gets a frame slot; each call a window</span></li>
+    <li><b>Slots &amp; windows</b><span>Variables can share slots or live in registers. Calls use windows.</span></li>
     <li class="acc"><b>Emit</b><span>Instructions, constants, nested code</span></li>
   </ol>
 
@@ -349,7 +348,7 @@ footer.band{font-size:14px;color:var(--mute)}
       <pre><code>(code Name Arity FrameSize
       Constants Instructions
       Codes Inline)</code></pre>
-      <p style="margin-top:14px">Constants are literal values referred to by index; <code>Codes</code> are nested <code>lambda</code> and <code>freeze</code> bodies; <code>Inline</code> is <code>(Params Body)</code> when callers may inline the definition. Each Shen closure points to its code object. Slot 1 of a running frame holds the procedure.</p>
+      <p style="margin-top:14px">Instructions refer to constants and nested code by index. Only definitions carry <code>Inline</code>. It holds an empty list or a candidate body with its parameters and, sometimes, a tag describing how to inline it. Each Shen closure points to its code object. Slot 1 of a running frame holds the procedure.</p>
     </div>
     <div>
       <h3 style="margin-top:0">The instruction set</h3>
@@ -357,7 +356,7 @@ footer.band{font-size:14px;color:var(--mute)}
         <thead><tr><th>Group</th><th>Instructions</th></tr></thead>
         <tbody>
           <tr><td>Data</td><td><code>move</code> <code>const</code> <code>capture</code> <code>closure</code></td></tr>
-          <tr><td>Work</td><td><code>prim</code>, one instruction for every primitive</td></tr>
+          <tr><td>Work</td><td><code>prim</code>, one opcode with a primitive index</td></tr>
           <tr><td>Control</td><td><code>label</code> <code>jump</code> <code>jump-if-false</code> <code>return</code></td></tr>
           <tr><td>Calls</td><td><code>call</code> <code>call-sealed</code> <code>call-value</code> and their three tail forms</td></tr>
           <tr><td>Errors</td><td><code>push-handler</code> <code>pop-handler</code> <code>exception</code></td></tr>
@@ -370,12 +369,12 @@ footer.band{font-size:14px;color:var(--mute)}
   </div>
 
   <h3>Sealed and open</h3>
-  <p class="prose">Stage 1 seals the kernel, port and lowerer. It leaves the seven extensions open so their tests can reload them. Use <code>--seal</code> to seal user definitions. A sealed call keeps its target in a constant slot and the lowerer may inline it. An ordinary open call reads the current binding from a function cell. An inlined open call or a direct self jump must respect that binding too. On arm64 and x86-64 the JIT patches these sites when the binding changes.</p>
+  <p class="prose">Stage 0 treats calls within its input as sealed. Stage 1 seals the kernel, port and lowerer bindings but leaves the seven extensions open for redefinition. Calls already bound to an extension keep their original targets. Use <code>--seal</code> to seal user definitions. A sealed call keeps its target in a constant slot. For a forward reference the slot holds the name until the JIT resolves it during compilation or execution. An ordinary open call reads the current binding from a function cell. An inlined open call or a direct self jump must respect that binding too. On arm64 and x86-64 the JIT patches these sites when the binding changes.</p>
   <h3>Typed code in registers</h3>
-  <p class="prose">Under <code>(optimise +)</code>, a typechecked definition with <code>float</code>, <code>fixnum</code> or 64-bit word parameters is lowered first with those values unboxed in float and word registers and its sealed self tail calls as a loop. If that cannot work (a register value still needed after a call, a handler, too few registers) it is lowered again as usual. The JIT still checks floats read from slots. For a sealed struct reader the lowerer can also use the declared field position to emit a direct load.</p>
+  <p class="prose">Under <code>(optimise +)</code>, the lowerer tries to keep floats, fixnums and 64-bit words in registers when it sees their types or reads a numeric struct field in annotated code. It can turn sealed self tail calls into a loop. If registers run out, it can retry with less work moved outside the loop or fall back to boxed code. The JIT still checks floats read from slots. For a sealed struct reader the lowerer can also use the declared field position to emit a direct load.</p>
   <h3>The loader</h3>
-  <p class="prose"><code>loader.c</code> checks structure: operand shapes and ranges, windows, labels and how the code ends. It trusts the lowerer for the rest, so wrong code given to the <code>install</code> primitive can crash; code written by hand goes through the stricter checker in <code>lib/native.shen</code> first, which holds the rules lowered code is tested against. The loader then packs the words, makes one shared closure for code that captures nothing, and promotes the definition into the program space.</p>
-  <p class="prose">Reinstallation always makes a fresh closure. For a simple leaf or self loop the loader can reuse the previous bytecode, constants and compiled entry. It checks the name, arity, frame size, packed instructions and identity of the constants. Nested code, captures and inline marks or guards rule out reuse. A loop must call itself by name in tail position at the same arity, keep the same inline body and make no explicit use of the procedure in slot 1.</p>
+  <p class="prose"><code>loader.c</code> checks structure: operand shapes and ranges, windows, labels and how the code ends. It trusts the lowerer for the rest, so wrong code given to the <code>install</code> primitive can crash; code written by hand goes through the stricter checker in <code>lib/native.shen</code> first, which holds the rules lowered code is tested against. The loader then packs the words, makes one shared closure for each nested body whose uses all capture nothing, and promotes installed definitions into program space.</p>
+  <p class="prose">Reinstallation always makes a fresh closure. For a simple leaf or self loop the loader can reuse the previous bytecode, constants and compiled entry. It checks the name, arity, frame size, packed instructions and identity of the constants. Nested code, captures, inline marks, inline guards and <code>shen-jit.apply</code> rule out reuse. Reuse permits only open self tail calls at the same arity. In that case the inline body must be identical and the code must make no explicit use of slot 1.</p>
 </div>
 </section>
 
@@ -456,7 +455,7 @@ closure             <span class="c">the procedure</span>
         <tbody>
           <tr><td>S0</td><td>Frame pointer</td></tr>
           <tr><td>S1</td><td>The VM context</td></tr>
-          <tr><td>S2</td><td>CACHE: the last result, and the first argument on entry</td></tr>
+          <tr><td>S2</td><td>CACHE for a recent result or the first argument</td></tr>
           <tr><td>S3</td><td>Heap pointer, written back around C calls that may allocate</td></tr>
           <tr><td>S4+</td><td>Slots kept in registers: loops, results read again soon</td></tr>
           <tr><td>R2</td><td>Argument count (COUNT below)</td></tr>
@@ -476,11 +475,13 @@ closure             <span class="c">the procedure</span>
   FP -= A; store R0 in the call's destination slot
 <span class="c">entry:</span>
   if COUNT != n: jump to the arity stub
-  if FP + frame > limit: grow the stack
+  if checked and FP + frame + 64 &gt; check_limit:
+    take the slow path
 <span class="c">return:</span>
   result to R0
   jump through [FP]</code></pre>
-      <p style="margin-top:14px;font-size:15px">Because the callee checks its own arity, an uncompiled function or a foreign function is just another entry address. There is no partial-application object: a named call with the wrong count raises. Extra arguments to a closure are applied one at a time, except that when they are all variables or constants, a closure whose code starts with <code>(entry N L)</code>, as the lowerer makes for a lambda that returns lambdas, takes all N in one call; <code>jump-unless-entry</code> tests for it.</p>
+      <p style="margin-top:14px;font-size:15px">This example shows an open call to a function with one entry. The callee checks the argument count. When it checks the stack, it reserves 64 extra words so small leaves can skip their own check. A wrong count on a named call raises an error.</p>
+      <p style="margin-top:14px;font-size:15px">For a chain of applications with variable or constant arguments, <code>jump-unless-entry</code> checks whether the procedure accepts the whole group at once. It can match the ordinary arity or an alternate <code>(entry N L)</code> on a lambda that returns lambdas. Otherwise the caller applies one argument at a time.</p>
     </div>
   </div>
   <p class="prose" style="margin-top:20px">The stack reserves 1 GiB of address space per VM and grows in place, doubling its writable part, so a frame's address never changes. The shared stubs and the stack-growth path that run before a callee's frame exists (compile, arity mismatch, stack growth, foreign entry) find the procedure and arguments already rooted in the window.</p>
@@ -493,17 +494,17 @@ closure             <span class="c">the procedure</span>
   <p class="prose">After scanning for labels, calls and handlers, <code>jit.c</code> emits each body in one pass using SLJIT. The common path stays short. Less frequent cases branch to code after the body, which can call C when needed.</p>
   <p class="prose">When the REPL first enables Ctrl-C handling, the JIT resets previously compiled entries to the compilation stub. Their next call generates code with interrupt checks, including checks in loops. Active frames can still use the earlier machine code.</p>
   <div class="figs">
-    <div><span class="num">1st call</span>when a function is compiled, one at a time under a lock</div>
+    <div><span class="num">1st call</span>when a new body is compiled, under the JIT lock</div>
     <div><span class="num">64</span>slots per function whose shape the JIT tracks</div>
     <div><span class="num">6 / 4</span>loop slots kept in registers: 6 on arm64, 4 on x86-64</div>
   </div>
   <div class="cols">
-    <div class="box"><h3>Facts at labels</h3><p>For each of the first 64 slots the JIT can know that it holds a pair, or a vector of at least some length, and whether a store into it is known to be allowed. Where paths join at a label, only facts true on every path survive. After <code>cons?</code>, <code>hd</code> and <code>tl</code> need no test; a struct's checked reader tests its length once, so the next reads of that struct are one load each. In typed code the lowerer can replace a sealed field reader with an unchecked field load. Unboxing a numeric value can still require a type check.</p></div>
-    <div class="box"><h3>The CACHE register</h3><p>The last result stays in a register. A result whose one reader takes it from CACHE is not written to its slot when nothing in between could collect. The slot, not the register, is the root, so a collection reloads CACHE from it.</p></div>
-    <div class="box"><h3>Loops in registers</h3><p>Code that loops through a self tail call, calls nothing except in tail position and has no handlers, or has a <code>loop</code> that calls only on its way out, keeps slots 2 and up in registers when they fit, storing them back before anything that may collect. In other code, two more registers hold results read again soon.</p></div>
+    <div class="box"><h3>Facts at labels</h3><p>For each of the first 64 slots the JIT can know that it holds a pair, or a vector of at least some length, and whether a store into it is known to be allowed. Where paths join at a label, only facts true on every path survive. On the true branch of <code>cons?</code>, while the pair fact holds, <code>hd</code> and <code>tl</code> need no test; a struct's checked reader tests its length once, so the next reads of that struct are one load each. In typed code the lowerer can replace a sealed field reader with an unchecked field load. Unboxing a numeric value can still require a type check.</p></div>
+    <div class="box"><h3>The CACHE register</h3><p>The JIT can keep a recent result in a register. A result whose one reader takes it from CACHE is not written to its slot when nothing in between could collect. The slot, not the register, is the root, so a collection reloads CACHE from it.</p></div>
+    <div class="box"><h3>Loops in registers</h3><p>The JIT can keep slots from 2 up in registers for a self tail loop without returning calls or for an explicit <code>loop</code>. Handlers, alternate entries and dynamic tail calls rule this out. Before a collection the JIT writes live values back to the frame.</p></div>
     <div class="box"><h3>Patches</h3><p>On arm64 and x86-64, inline guards for open functions and open self tail calls are patched in place when a name is redefined; elsewhere the guard is a test each time. Shen's <code>(track F)</code>, which traces calls, flips the same sites to their fallback calls, which reach a printing wrapper.</p></div>
-    <div class="box"><h3>Tests branch</h3><p>A predicate whose result only feeds its jump branches directly, storing no Boolean. In a loop, an equality with a constant whose true branch only returns jumps out of line, as in the <code>len</code> example.</p></div>
-    <div class="box"><h3>Stubs</h3><p>Shared stubs cover compile-on-first-call, arity mismatch, foreign entry, allocation and the primitive dispatcher; each function has its own stack-growth path. Each may collect, so each runs with every live value rooted in a slot.</p></div>
+    <div class="box"><h3>Tests branch</h3><p>For supported predicates, the JIT can combine the test with the following jump when the Boolean is dead on both paths. In a loop, an equality with a constant whose true branch only returns jumps out of line, as in the <code>len</code> example.</p></div>
+    <div class="box"><h3>Stubs</h3><p>Shared stubs cover compile-on-first-call, arity mismatch, foreign entry, allocation and the primitive dispatcher; functions that need a stack check have their own growth path. Each may collect, so each runs with every live value rooted in a slot.</p></div>
   </div>
 </div>
 </section>
@@ -627,7 +628,7 @@ closure             <span class="c">the procedure</span>
   </div>
   <div class="two">
     <ul class="pts">
-      <li><b>Messages are copied.</b> A value is copied out of the sender's heap into a fragment, a buffer outside every heap, preserving sharing and cycles, then into the receiver's heap. A string or buffer of 256 KB or more moves as a block: one copy in all.</li>
+      <li><b>Messages are copied.</b> A value is copied out of the sender's heap into a fragment, a buffer outside every heap, preserving sharing and cycles, then into the receiver's heap. For strings and byte buffers whose object size reaches 256 KiB, the receiver takes over the fragment’s block. Only the sender copies the bytes.</li>
       <li><b>Functions travel by name.</b> Symbols, constants and program functions cross by pointer; a closure in a heap does not cross. Send a name, and the isolate gets it with <code>fn</code>.</li>
       <li><b>Shared storage.</b> <code>isolate.share</code> copies a value into the program space once; every isolate reads it by pointer, and stores into it are refused by a header bit that costs nothing on reads.</li>
     </ul>

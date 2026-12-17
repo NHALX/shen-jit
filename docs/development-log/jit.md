@@ -1122,3 +1122,21 @@ It kept 12,410 constant slots instead of 72,316. Peak RSS fell from
 reloads compiled 301 bodies instead of 400. An apparent slowdown on
 the short deep-stack control disappeared over 51 further pairs on the
 Mac (8.73 → 8.71 ms).
+
+## Returning from C with a live frame (2026-12-17, Apple M3 Max, arm64)
+
+Against 6761d3f0, make a returning runtime call responsible for the
+exception check and successful resumption. Publish before setting up the
+arguments because publication takes R3. Shared stubs check their own result.
+Entry growth has only a window, a terminal raise never resumes, and a
+guest call can destroy raw registers. Keep those paths distinct. A single
+transfer walks the same physical placements in both directions. This avoids
+two definitions of what survives without another live-register list.
+
+With a common build ID the image matched. Across 1,559 stage 0 and 3,017
+typed definitions normalized SLJIT output matched. JIT and SLJIT allocation
+probes counted the same 14,222 and 34,022 requests and the same requested
+bytes. Median compilation CPU over 16 alternating pairs was 15.38 to 15.44
+and 34.30 to 34.61 ms. Over ten pairs, typed loading, sealed HTTP loading,
+JSON decoding and encoding and Datalog reachability moved between −1.1%
+and +0.4%, with every paired interval including zero.

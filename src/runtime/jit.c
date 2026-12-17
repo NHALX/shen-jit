@@ -1239,7 +1239,7 @@ static const uint32_t *memory_args(const uint32_t *p, Access a)
 
 /* Memory in a loop: a parameter that a loop calling nothing never changes, and reads or stores
    through, has its base and lengths worked out once, on the way in. They hold until C runs, as
-   only C can collect or kill a pointer, and fill works them out again after that, and after a
+   only C can collect or kill a pointer, and resume_runtime works them out again after that, and after a
    call, which register code, with a loop instruction, may make (home_count). So does a slot of
    register code that one move or primitive writes, before the first loop and not into a test
    of it that could take it along (fusion), as a view's storage read before the loop that reads
@@ -1663,51 +1663,48 @@ static uint16_t result_fact(const Emit *e, const uint32_t *p)
     return 0;
 }
 
-/* A loop that keeps its slots in registers stores them to the frame before
-   C may collect or raise, and loads them again after a collection, which
-   may have moved what they point to. The frame words always hold valid
-   values: those from entry or from the last store. */
-static void spill(Emit *e)
+/* Homes hold managed values. A leaf call needs only the volatile suffix
+   saved. Guest calls and safepoints need all homes in the frame, both as
+   roots and so we can recover moved values on return. */
+static void spill_homes(Emit *e, uint32_t first)
 {
-    for (uint32_t k = 0; k < e->homes; k++)
+    for (uint32_t k = first; k < e->homes; k++)
         sljit_emit_op1(e->c, SLJIT_MOV, SLOT(2 + k), HOME_REG((sljit_s32)k), 0);
 }
 
-/* C keeps few float registers, so all of them wait in the frame, and it keeps no scratch integer
-   register, memory kept for a loop among them. */
-static void save_raw(Emit *e)
+static void reload_homes(Emit *e, uint32_t first)
 {
-    for (uint32_t k = 0; k < e->floats; k++)
-        if (e->float_place[k] < e->float_fprs)
-            sljit_emit_fop1(e->c, SLJIT_MOV_F64, FLOAT_SAVED(e->float_place[k]), FLOAT(e, k));
-    for (uint32_t k = 0; k < e->vectors; k++)
-        if (vector_machine(e, k))
-            sljit_emit_simd_mov(e->c, VECTOR_TYPE | SLJIT_SIMD_STORE, vector_machine(e, k), VECTOR_HOME(k));
-    for (uint32_t k = 0; k < WORD_REGISTERS + 3 * e->nmemory; k++)
-        if ((k < e->word_regs || k >= WORD_REGISTERS) && raw_scratch(e->raw_place[k]))
-            sljit_emit_op1(e->c, SLJIT_MOV, RAW_SAVED(e->raw_place[k]), RAW(e, k));
-}
-
-static void load_raw(Emit *e)
-{
-    for (uint32_t k = 0; k < e->floats; k++)
-        if (e->float_place[k] < e->float_fprs)
-            sljit_emit_fop1(e->c, SLJIT_MOV_F64, FLOAT(e, k), FLOAT_SAVED(e->float_place[k]));
-    for (uint32_t k = 0; k < e->vectors; k++)
-        if (vector_machine(e, k))
-            sljit_emit_simd_mov(e->c, VECTOR_TYPE | SLJIT_SIMD_LOAD, vector_machine(e, k), VECTOR_HOME(k));
-    for (uint32_t k = 0; k < WORD_REGISTERS + 3 * e->nmemory; k++)
-        if ((k < e->word_regs || k >= WORD_REGISTERS) && raw_scratch(e->raw_place[k]))
-            sljit_emit_op1(e->c, SLJIT_MOV, RAW(e, k), RAW_SAVED(e->raw_place[k]));
-}
-
-/* R0 may hold what C returned. */
-static void fill(Emit *e)
-{
-    for (uint32_t k = 0; k < e->homes; k++)
+    for (uint32_t k = first; k < e->homes; k++)
         sljit_emit_op1(e->c, SLJIT_MOV, HOME_REG((sljit_s32)k), 0, SLOT(2 + k));
-    load_raw(e);
-    emit_memory_caches(e);
+}
+
+/* Raw values live across C calls only. Save and restore the same physical
+   registers in the native frame, including loop memory held in scratch
+   registers. After a possible collection we also rebuild memory caches. */
+typedef enum { SAVE_RAW, RESTORE_RAW } RawTransfer;
+
+static void transfer_raw(Emit *e, RawTransfer direction)
+{
+    for (uint32_t k = 0; k < e->floats; k++) {
+        if (e->float_place[k] >= e->float_fprs)
+            continue;
+        if (direction == SAVE_RAW)
+            sljit_emit_fop1(e->c, SLJIT_MOV_F64, FLOAT_SAVED(e->float_place[k]), FLOAT(e, k));
+        else
+            sljit_emit_fop1(e->c, SLJIT_MOV_F64, FLOAT(e, k), FLOAT_SAVED(e->float_place[k]));
+    }
+    sljit_s32 move = direction == SAVE_RAW ? SLJIT_SIMD_STORE : SLJIT_SIMD_LOAD;
+    for (uint32_t k = 0; k < e->vectors; k++)
+        if (vector_machine(e, k))
+            sljit_emit_simd_mov(e->c, VECTOR_TYPE | move, vector_machine(e, k), VECTOR_HOME(k));
+    for (uint32_t k = 0; k < WORD_REGISTERS + 3 * e->nmemory; k++) {
+        if ((k >= e->word_regs && k < WORD_REGISTERS) || !raw_scratch(e->raw_place[k]))
+            continue;
+        if (direction == SAVE_RAW)
+            sljit_emit_op1(e->c, SLJIT_MOV, RAW_SAVED(e->raw_place[k]), RAW(e, k));
+        else
+            sljit_emit_op1(e->c, SLJIT_MOV, RAW(e, k), RAW_SAVED(e->raw_place[k]));
+    }
 }
 
 /* At entry only the arguments are loaded; the other slots are written
@@ -1724,13 +1721,15 @@ static void enter(Emit *e)
             sljit_emit_op1(e->c, SLJIT_MOV, HOME_REG((sljit_s32)k), 0, IMM(V_NIL));
 }
 
-/* Publish the frame pointer and the scanned top before a call into C that
-   may collect, grow the stack or raise. */
+/* A runtime call from a live body starts here, before setting up C
+   arguments (publication uses R3). Finish with call_runtime for a
+   returning helper, emit_slow_raise for an error, or call_stub for a
+   shared stub. Entry growth has only an argument window to publish. */
 static void publish(Emit *e)
 {
     struct sljit_compiler *c = e->c;
-    spill(e);
-    save_raw(e);
+    spill_homes(e, 0);
+    transfer_raw(e, SAVE_RAW);
     sljit_emit_op1(c, SLJIT_MOV, VMF(fp), FP, 0);
     sljit_emit_op2(c, SLJIT_ADD, R3, FP, 0, IMM(e->frame * sizeof(V)));
     sljit_emit_op1(c, SLJIT_MOV, VMF(top), R3);
@@ -1758,16 +1757,20 @@ static void record_site(Emit *e, struct sljit_label *back, uint32_t window, uint
 /* call_c from a slow path to a helper that may raise: inside an inlined
    body, the call's return address goes to vm->site for the call, and in
    the site table with that body's names, for backtraces. */
-static void call_c_raising(Emit *e, const Slow *s, sljit_s32 arg_types, void *fn)
+static void call_at_site(Emit *e, uint32_t chain, sljit_s32 arg_types, void *fn)
 {
     struct sljit_compiler *c = e->c;
-    struct sljit_jump *site = s->chain ? sljit_emit_op_addr(c, SLJIT_MOV_ADDR, VMF(site)) : NULL;
+    if (!chain) {
+        call_c(c, arg_types, fn);
+        return;
+    }
+    struct sljit_jump *site = sljit_emit_op_addr(c, SLJIT_MOV_ADDR, VMF(site));
     sljit_emit_op1(c, SLJIT_MOV, VMF(hp), HP);
     sljit_emit_icall(c, SLJIT_CALL, arg_types, SLJIT_IMM, SLJIT_FUNC_ADDR(fn));
     if (site) {
         struct sljit_label *ret = sljit_emit_label(c);
         sljit_set_label(site, ret);
-        record_site(e, ret, 0, s->chain);
+        record_site(e, ret, 0, chain);
         sljit_emit_op1(c, SLJIT_MOV, VMF(site), IMM(0));
     }
     sljit_emit_op1(c, SLJIT_MOV, HP, VMF(hp));
@@ -1778,9 +1781,8 @@ static void call_c_raising(Emit *e, const Slow *s, sljit_s32 arg_types, void *fn
    a loop that calls would wait on it. */
 static void save_leaf(Emit *e)
 {
-    for (sljit_s32 k = SAVED_HOMES; k < (sljit_s32)e->homes; k++)
-        sljit_emit_op1(e->c, SLJIT_MOV, SLOT(2 + k), HOME_REG(k), 0);
-    save_raw(e);
+    spill_homes(e, SAVED_HOMES);
+    transfer_raw(e, SAVE_RAW);
 }
 
 static void load_leaf(Emit *e)
@@ -1789,9 +1791,8 @@ static void load_leaf(Emit *e)
     if (e->vm->stress)
         for (sljit_s32 k = SAVED_HOMES; k < HOMES; k++)
             sljit_emit_op1(e->c, SLJIT_MOV, HOME_REG(k), 0, IMM(UINT64_C(0xDEADDEADDEADDEAD)));
-    load_raw(e);
-    for (sljit_s32 k = SAVED_HOMES; k < (sljit_s32)e->homes; k++)
-        sljit_emit_op1(e->c, SLJIT_MOV, HOME_REG(k), 0, SLOT(2 + k));
+    transfer_raw(e, RESTORE_RAW);
+    reload_homes(e, SAVED_HOMES);
 }
 
 static void call_leaf(Emit *e, sljit_s32 arg_types, void *fn)
@@ -1804,6 +1805,23 @@ static void call_leaf(Emit *e, sljit_s32 arg_types, void *fn)
 static void check_raise(Emit *e)
 {
     to_unwind(e, sljit_emit_cmp(e->c, SLJIT_EQUAL, R0, IMM(V_CLEARED)));
+}
+
+/* Only a successful return needs the published frame again. R0 holds
+   the result throughout restoration. Shared stubs check for errors
+   before returning to their caller. */
+static void resume_runtime(Emit *e)
+{
+    reload_homes(e, 0);
+    transfer_raw(e, RESTORE_RAW);
+    emit_memory_caches(e);
+}
+
+static void call_runtime(Emit *e, uint32_t chain, sljit_s32 arg_types, void *fn)
+{
+    call_at_site(e, chain, arg_types, fn);
+    check_raise(e);
+    resume_runtime(e);
 }
 
 static void store_boolean_from_flags(Emit *e, sljit_s32 type, uint32_t dst)
@@ -1882,7 +1900,7 @@ static void emit_call(Emit *e, uint32_t dst, CallSite site)
        call (lib/native.shen). */
     bool kept = e->homes || e->nmemory;
     if (kept)
-        spill(e);
+        spill_homes(e, 0);
     load_callee(e, site);
     sljit_emit_op1(c, SLJIT_MOV, SLOT(a + 1), R1);
     struct sljit_jump *ret = sljit_emit_op_addr(c, SLJIT_MOV_ADDR, SLOT(a));
@@ -1898,8 +1916,7 @@ static void emit_call(Emit *e, uint32_t dst, CallSite site)
     sljit_emit_op2(c, SLJIT_SUB, FP, 0, FP, 0, IMM(a * sizeof(V)));
     e->cache.slot = NONE; /* the callee's now */
     if (kept) {
-        for (uint32_t k = 0; k < e->homes; k++)
-            sljit_emit_op1(c, SLJIT_MOV, HOME_REG((sljit_s32)k), 0, SLOT(2 + k));
+        reload_homes(e, 0);
         emit_memory_caches(e); /* keeps R0, the result */
     }
     store_result(e, dst);
@@ -1966,7 +1983,7 @@ static void emit_tail_call(Emit *e, CallSite site)
     }
     if (n && !via_cache && (a || e->cache.slot != 2)) /* another callee, after all */
         sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, 2));
-    spill(e); /* the callee reads its arguments from the frame */
+    spill_homes(e, 0); /* the callee reads its arguments from the frame */
     sljit_emit_op1(c, SLJIT_MOV, SLOT(1), R1);
     sljit_emit_op1(c, SLJIT_MOV, R2, IMM(n));
     sljit_emit_ijump(c, SLJIT_JUMP, ENTRY_OF(SLJIT_R1));
@@ -3783,7 +3800,7 @@ static void go_back(Emit *e, const Slow *s)
 static void emit_slow_raise(Emit *e, const Slow *s, sljit_s32 arg_types, void *fn)
 {
     sljit_emit_op1(e->c, SLJIT_MOV, R0, VMR, 0);
-    call_c_raising(e, s, arg_types, fn);
+    call_at_site(e, s->chain, arg_types, fn);
     to_unwind(e, sljit_emit_jump(e->c, SLJIT_JUMP));
 }
 
@@ -3796,6 +3813,7 @@ static void call_stub(Emit *e, void *stub, size_t arg)
     struct sljit_jump *back = sljit_emit_op_addr(c, SLJIT_MOV_ADDR, CACHE);
     sljit_set_target(sljit_emit_jump(c, SLJIT_JUMP), (sljit_uw)stub);
     sljit_set_label(back, sljit_emit_label(c));
+    resume_runtime(e);
 }
 
 static void emit_slow_paths(Emit *e)
@@ -3950,14 +3968,13 @@ static void emit_slow_paths(Emit *e)
                 } else {
                     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
                     sljit_emit_op1(c, SLJIT_MOV, R1, IMM(p[2]));
-                    call_c_raising(e, s, SLJIT_ARGS2(W, P, W), (void *)h_prim);
                     if (!falls_through(p)) {
+                        call_at_site(e, s->chain, SLJIT_ARGS2(W, P, W), (void *)h_prim);
                         to_unwind(e, sljit_emit_jump(c, SLJIT_JUMP));
                         break;
                     }
-                    check_raise(e);
+                    call_runtime(e, s->chain, SLJIT_ARGS2(W, P, W), (void *)h_prim);
                 }
-                fill(e);
             }
             if (s->branch == UINT32_MAX)
                 sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), R0);
@@ -3994,16 +4011,14 @@ static void emit_slow_paths(Emit *e)
             publish(e);
             sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
             sljit_emit_op1(c, SLJIT_MOV, R1, IMM(s->words));
-            call_c(c, SLJIT_ARGS2(W, P, P), s->kind == SLOW_FOREIGN ? (void *)h_foreign_address : (void *)h_resolve);
-            check_raise(e);
-            fill(e);
+            call_runtime(e, 0, SLJIT_ARGS2(W, P, P),
+                         s->kind == SLOW_FOREIGN ? (void *)h_foreign_address : (void *)h_resolve);
             sljit_emit_op1(c, SLJIT_MOV, R1, R0);
             sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), s->back);
             break;
         case SLOW_ALLOC:
             publish(e);
             call_stub(e, e->vm->program->jit->alloc, s->words);
-            fill(e);
             go_back(e, s);
             break;
         case SLOW_PUSH_HANDLER:
@@ -4011,9 +4026,7 @@ static void emit_slow_paths(Emit *e)
             fixup(e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), s->branch);
             sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
             sljit_emit_op1(c, SLJIT_MOV, R2, IMM(s->words));
-            call_c_raising(e, s, SLJIT_ARGS3(W, P, P, W), (void *)h_push_handler);
-            check_raise(e);
-            fill(e);
+            call_runtime(e, s->chain, SLJIT_ARGS3(W, P, P, W), (void *)h_push_handler);
             go_back(e, s);
             break;
         case SLOW_BOOLEAN:
@@ -4102,9 +4115,7 @@ static void emit_slow_paths(Emit *e)
             publish(e);
             sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
             sljit_emit_op1(c, SLJIT_MOV, R1, IMM(e->frame + LEAF_FRAME));
-            call_c(c, SLJIT_ARGS2(W, P, W), (void *)h_grow);
-            check_raise(e);
-            fill(e);
+            call_runtime(e, 0, SLJIT_ARGS2(W, P, W), (void *)h_grow);
             if (e->entry == 2)
                 sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, 2));
             sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), s->back);

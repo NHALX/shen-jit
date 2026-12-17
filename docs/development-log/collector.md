@@ -1714,3 +1714,55 @@ installed instructions agreed after resolving cell numbers to names.
   disappeared with the run order reversed and with the JIT linked first.
   Isolated JIT compilation was within 0.6% over 20 pairs, with unchanged
   median allocation requests and native code size.
+
+## Stable root addresses without directories (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared with the 4,096-slot chunks after symbols and function cells
+began sharing a number. Generated code keeps slot addresses. The old
+directories could move, so a program kept every previous directory
+until its last isolate exited. Reserving both arrays once lets ordinary
+growth and image restoration share one operation. The dynamic function
+lookup embeds the base and still reads the current value on every use.
+
+- Compared contiguous cells alone, both arrays contiguous, fixed chunk
+  directories and the existing directories with shared bulk growth.
+  With only cells contiguous the runtime had to handle two representations.
+  Fixed directories kept the extra lookup and needed space for the
+  largest supported arrays of chunk pointers. Bulk growth with the old
+  directories sped up allocation but kept directory retirement and
+  ranges split across chunks in the image reader.
+- In nine rotating rounds, extending by eight slots 131,072 times took
+  2.59 ms originally, 2.69 with only cells contiguous, 1.15 with both
+  contiguous, 1.34 with fixed directories and 1.43 with shared chunk
+  growth. Committing 1 MiB at a time cut 1.15 to 1.06 ms. Kept 64 KiB
+  increments to limit unused committed memory, particularly on Windows.
+- Reserve the heap first. The additional root reservations are 1 GiB
+  for cells and 32 GiB for constants per program, shared across isolates.
+  A reservation failure halves that request. The resulting capacity
+  bounds later growth. The smallest range covering every cell (512 MiB
+  plus one page increment) repeatedly changed code placement for the
+  worse. In 40 pairs median native size for 3,089 typed bodies rose from
+  9.19 to 9.85 MB and compilation from 38.21 to 38.96 ms. With 1 GiB,
+  a further 25 pairs gave 9.19 and 9.15 MB, 36.50 and 36.43 ms.
+- On default image reload, allocation requests in the heap, program
+  and image sources fell from 14 to 6. The 196,768 fewer requested
+  bytes include storage now supplied by 196,608 bytes of newly committed
+  pages. With 2,097,153 constant slots the same counts fell from 525
+  to 11. A Windows 10 x86-64 VirtualAlloc probe reserved both full
+  ranges together and committed three successive 64 KiB increments in
+  each, preserving earlier values.
+- With the final layout, 16 pairs gave 2.59 → 1.20 ms for small
+  appends and 2.65 → 0.72 ms for a million slots at once. Default
+  image load and teardown took 0.582 → 0.610 ms. Saving a sparse
+  two-million-slot image took 10.96 → 10.12 ms and loading it took
+  3.93 → 4.08 ms. Both suite runs gave a geometric mean of 1.01.
+  Independent startup was 1.03 at about 4 ms, other rows 0.99–1.01.
+  Alternating two function targets for four million calls took 7%
+  less time, also with the JIT linked first.
+- Across 4,659 bodies only the 26 dynamic lookup sequences changed,
+  each four SLJIT operations shorter. Compilation times were within
+  0.3% over 24 pairs. Machine code size still varies with placement.
+  Median typed size grew 5.4% in 20 allocation-instrumented pairs,
+  but fell 0.35% in 60 separate pairs (mean up 0.8%). In 24 runs each
+  of the typed tests, HTTP and Datalog the median changed by under
+  0.3%. Peak occupied heap matched to the KiB on eight workloads.

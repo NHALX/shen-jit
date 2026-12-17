@@ -314,6 +314,27 @@ static void test_constant_tail(void)
     vm_destroy(vm);
 }
 
+/* Native code can keep addresses across growth. A failed extension
+   must leave those addresses, the contents and the next index intact. */
+static void test_root_growth(void)
+{
+    VM *vm = vm_create(1024, 64);
+    RootArray *a = &vm->program->consts;
+    size_t slot;
+    CHECK(ra_push(a, fix(7), &slot) && slot == 0);
+    V *first = ra_at(a, slot);
+    size_t before = a->committed;
+    CHECK(ra_extend(a, before));
+    CHECK(a->committed > before && a->count == before + 1);
+    CHECK(ra_at(a, 0) == first && *first == fix(7));
+    CHECK(*ra_at(a, before - 1) == V_CLEARED && *ra_at(a, before) == V_CLEARED);
+    CHECK(!ra_extend(a, SIZE_MAX));
+    CHECK(!ra_extend(a, a->limit - a->count + 1));
+    CHECK(ra_push(a, fix(8), &slot) && slot == before + 1);
+    CHECK(*first == fix(7) && *ra_at(a, slot) == fix(8));
+    vm_destroy(vm);
+}
+
 /* Holes on either side of dead code form one run. Cleared slots still
    being filled by the loader must survive a GC, including after reuse. */
 static void test_constant_holes(void)
@@ -798,11 +819,11 @@ static void test_image_round_trip(void)
     vm_destroy(loaded);
 }
 
-/* A root array is stored as the ranges in use, one of which may cross its chunks, with short gaps. */
+/* A saved range can cross a page boundary and include short gaps. */
 static void test_image_ranges(void)
 {
     static char stub;
-    enum { CONSTS = RA_CHUNK + 4 };
+    enum { BOUNDARY = 65536 / sizeof(V), CONSTS = BOUNDARY + 4 };
     V cells[] = {V_CLEARED, V_CLEARED}, globals[] = {V_CLEARED, V_CLEARED, fix(42)};
     V *constants = malloc(CONSTS * sizeof *constants);
     CHECK(constants != NULL);
@@ -824,9 +845,9 @@ static void test_image_ranges(void)
     constants[9] = fix(FIX_MIN);
     for (size_t i = 12; i < 400; i++)
         constants[i] = fix(-(int64_t)i); /* crosses the writer's buffer */
-    constants[RA_CHUNK - 1] = fix(7);
-    constants[RA_CHUNK] = fix(-1);
-    constants[RA_CHUNK + 1] = V_NIL;
+    constants[BOUNDARY - 1] = fix(7);
+    constants[BOUNDARY] = fix(-1);
+    constants[BOUNDARY + 1] = V_NIL;
     ImageContents contents = {.parts = {[IMAGE_CELLS] = cells, [IMAGE_CONSTS] = constants, [IMAGE_GLOBALS] = globals},
                               .words = {[IMAGE_CELLS] = 2, [IMAGE_CONSTS] = CONSTS, [IMAGE_GLOBALS] = 3}};
     remove("test-ranges.img");
@@ -857,7 +878,7 @@ static void test_image_ranges(void)
         CHECK(image != NULL);
         if (!image)
             return;
-        CHECK(fseek(image, 0, SEEK_END) == 0 && ftell(image) < (long)(RA_CHUNK * sizeof(V) / 2));
+        CHECK(fseek(image, 0, SEEK_END) == 0 && ftell(image) < (long)(BOUNDARY * sizeof(V) / 2));
         CHECK(fseek(image, -16 - (long)sizeof bad[i], SEEK_END) == 0);
         CHECK(fwrite(bad[i], sizeof bad[i], 1, image) == 1);
         CHECK(fclose(image) == 0);
@@ -1144,6 +1165,7 @@ int main(void)
     test_isolate_reservation();
 #endif
     test_constant_tail();
+    test_root_growth();
     test_constant_holes();
     test_long_list();
     test_large_growth();

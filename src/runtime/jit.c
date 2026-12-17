@@ -3174,20 +3174,13 @@ static void emit_prim(Emit *e, const uint32_t *p)
         break;
     }
     case P_FUNCTION: {
-        /* The procedure in a symbol's function cell, through its index and the chunk
-           directory, which may move: fn's templates make their last call with it, so that a
-           redefinition is seen. Anything else, or a cell with no procedure, goes to C, which
-           raises. */
+        /* Read the live binding so fn templates see redefinitions. */
         sljit_s32 r = operand_reg(e, arg[0]);
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R1, r, 0, TAG_SYMBOL));
         sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM1(r), SYM_CELL * sizeof(V) - TAG_SYMBOL);
         sljit_emit_op2(c, SLJIT_AND, R1, R1, IMM(CELL_MASK));
         sljit_emit_op2(c, SLJIT_SHL, R1, R1, IMM(1)); /* the function entry, 2 * index */
-        sljit_emit_op2(c, SLJIT_LSHR, R2, R1, IMM(RA_CHUNK_BITS));
-        sljit_emit_op2(c, SLJIT_AND, R1, R1, IMM(RA_CHUNK - 1));
-        sljit_emit_op1(c, SLJIT_MOV, R3, SLJIT_MEM1(VMR), (sljit_sw)offsetof(VM, program));
-        sljit_emit_op1(c, SLJIT_MOV, R3, SLJIT_MEM1(SLJIT_R3), (sljit_sw)offsetof(Program, cells.chunks));
-        sljit_emit_op1(c, SLJIT_MOV, R3, SLJIT_MEM2(SLJIT_R3, SLJIT_R2), 3);
+        sljit_emit_op1(c, SLJIT_MOV, R3, IMM((sljit_sw)e->vm->program->cells.base));
         sljit_emit_op1(c, SLJIT_MOV, R0, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 3);
         slow->from[1] = tag_cmp(c, SLJIT_NOT_EQUAL, R1, SLJIT_R0, 0, TAG_PROC);
         slow->catch_label = quiet_catch(e);

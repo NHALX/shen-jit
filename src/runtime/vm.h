@@ -35,18 +35,10 @@ static inline void *grow_array(void *array, size_t *cap, size_t n, size_t size, 
     return grow_to(array, cap, n + 1, size, first);
 }
 
-/* Root arrays: values outside the heap whose cells never move. They grow by
-   adding chunks; the chunk directory is replaced when it fills, and the old one
-   is kept, since another isolate may still read it (heap.c). */
-#define RA_CHUNK_BITS 12
-#define RA_CHUNK (1u << RA_CHUNK_BITS)
-
+/* Native code embeds addresses in these arrays. The base never moves. */
 typedef struct {
-    V **chunks;
-    size_t nchunks, chunks_cap;
-    size_t count;
-    V ***retired; /* directories replaced, freed with the array */
-    size_t nretired;
+    V *base;
+    size_t count, committed, limit; /* in slots */
 } RootArray;
 
 /* Roots C keeps beyond a call (ffi.c), where they never move: what include/shen.h calls a
@@ -108,7 +100,7 @@ typedef struct Program {
     Space space;
     SymbolTable published;
     /* Roots: function cells, with the function's arity beside each (two entries per symbol),
-       and constant slots. They grow by adding chunks, so none ever moves. */
+       and constant slots. Both grow in place. */
     RootArray cells;
     RootArray consts;
     size_t max_frame; /* largest frame size of any code object */
@@ -305,7 +297,8 @@ void vm_note_thread_stack(VM *vm);
 void at_program_exit(void (*report)(void));
 void program_exit(VM *vm, int status);
 void vm_destroy(VM *vm);
-V *ra_at(RootArray *ra, size_t i);
+static inline V *ra_at(RootArray *ra, size_t i) { return ra->base + i; }
+bool ra_extend(RootArray *ra, size_t n); /* append n cleared slots or leave the array unchanged */
 bool ra_push(RootArray *ra, V v, size_t *index);
 static inline V *cell_function(VM *vm, size_t cell) { return ra_at(&vm->program->cells, 2 * cell); }
 /* A name's arity, a fixnum, or V_CLEARED for none: program, as functions are. */

@@ -80,8 +80,9 @@ is published as it is made, and none is dropped. `(intern "true")` and `(intern 
 return the Boolean specials.
 
 Function cells, with the function's arity beside each, two entries per symbol,
-and constant slots live in root arrays outside the heap. The arrays grow by adding fixed-size chunks, so no cell moves. The heap
-refers to cells only by index; emitted code embeds cell addresses. A code object
+and constant slots live in root arrays outside the heap. The arrays grow in place
+by committing pages in reserved address ranges. The heap refers to cells
+by index. Emitted code can embed their addresses. A code object
 owns its range of constant slots: the collector copies them with it, and reuses
 them once it is dead (heap.c).
 

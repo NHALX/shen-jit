@@ -336,11 +336,11 @@ uint64_t image_append_contents(const char *path, const ImageContents *image, boo
     return write_contents(path, "ab", image, program);
 }
 
-/* The root array, or the globals without one, rebased. */
-static void copy_slots(const VM *vm, RootArray *ra, V *out, size_t count)
+/* Rebase a range of cells, constants or globals. */
+static void copy_slots(const VM *vm, const V *slots, V *out, size_t count)
 {
     for (size_t i = 0; i < count; i++)
-        out[i] = to_image(vm, ra ? *ra_at(ra, i) : vm->globals[i]);
+        out[i] = to_image(vm, slots[i]);
 }
 
 static bool write_copy(VM *vm, const char *path, const char *mode, bool program);
@@ -424,9 +424,9 @@ static bool write_copy(VM *vm, const char *path, const char *mode, bool program)
     rebase_save_symbols(vm, c.parts[IMAGE_SYMBOLS], c.words[IMAGE_SYMBOLS]);
     rebase_save_objects(vm, c.parts[IMAGE_PROGRAM], c.words[IMAGE_PROGRAM]);
     rebase_save_objects(vm, c.parts[IMAGE_HEAP], c.words[IMAGE_HEAP]);
-    copy_slots(vm, &vm->program->cells, c.parts[IMAGE_CELLS], c.words[IMAGE_CELLS]);
-    copy_slots(vm, &vm->program->consts, c.parts[IMAGE_CONSTS], c.words[IMAGE_CONSTS]);
-    copy_slots(vm, NULL, c.parts[IMAGE_GLOBALS], c.words[IMAGE_GLOBALS]);
+    copy_slots(vm, vm->program->cells.base, c.parts[IMAGE_CELLS], c.words[IMAGE_CELLS]);
+    copy_slots(vm, vm->program->consts.base, c.parts[IMAGE_CONSTS], c.words[IMAGE_CONSTS]);
+    copy_slots(vm, vm->globals, c.parts[IMAGE_GLOBALS], c.words[IMAGE_GLOBALS]);
     bool ok = write_contents(path, mode, &c, program);
     free(copy);
     return ok;
@@ -526,9 +526,8 @@ static bool unpack_wide(const Roots *r, V v, V *out)
     return unpack(r, image_base(v), v & ~(IMAGE_IN_SYMBOLS | IMAGE_IN_OBJECTS), out);
 }
 
-/* A range can cross chunks. Check for the escape's extra words at the
-   value itself, since they are not included in the range's slot count. */
-static bool read_slots(Roots *r, VM *vm, RootArray *ra, size_t count)
+/* Check the extra words of an escape as it is read. The range counts slots. */
+static bool read_slots(Roots *r, V *out, size_t count)
 {
     const uint32_t *p = r->next;
     for (size_t at = 0;;) {
@@ -541,53 +540,23 @@ static bool read_slots(Roots *r, VM *vm, RootArray *ra, size_t count)
         }
         if (start < at || start > count || n > count - start)
             return false;
-        at = start;
-        while (n) {
-            size_t chunk = RA_CHUNK - (at & (RA_CHUNK - 1));
-            size_t take = ra && chunk < n ? chunk : n;
-            V *out = ra ? ra_at(ra, at) : vm->globals + at;
-            for (size_t i = 0; i < take; i++) {
-                if (p == r->end)
+        at = start + n;
+        for (size_t i = start; i < at; i++) {
+            if (p == r->end)
+                return false;
+            uint32_t x = *p++;
+            if (x == ESCAPE) {
+                if (r->end - p < 2)
                     return false;
-                uint32_t x = *p++;
-                if (x == ESCAPE) {
-                    if (r->end - p < 2)
-                        return false;
-                    V v;
-                    memcpy(&v, p, sizeof v);
-                    p += 2;
-                    if (!unpack_wide(r, v, &out[i]))
-                        return false;
-                } else if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &out[i]))
+                V v;
+                memcpy(&v, p, sizeof v);
+                p += 2;
+                if (!unpack_wide(r, v, &out[i]))
                     return false;
-            }
-            n -= take;
-            at += take;
+            } else if (!unpack(r, x >> OFFSET_BITS, x & ESCAPE, &out[i]))
+                return false;
         }
     }
-}
-
-static bool read_root_array(Roots *r, VM *vm, RootArray *ra, size_t count)
-{
-    size_t nchunks = (count + RA_CHUNK - 1) / RA_CHUNK;
-    size_t cap = 8;
-    while (cap < nchunks)
-        cap *= 2;
-    V **chunks = count ? malloc(cap * sizeof *chunks) : NULL;
-    if (count && !chunks)
-        return false;
-    ra->chunks = chunks;
-    ra->chunks_cap = count ? cap : 0;
-    for (size_t c = 0; c < nchunks; c++) {
-        V *chunk = malloc(RA_CHUNK * sizeof *chunk);
-        if (!chunk)
-            return false;
-        for (size_t i = 0; i < RA_CHUNK; i++)
-            chunk[i] = V_CLEARED;
-        ra->chunks[ra->nchunks++] = chunk;
-    }
-    ra->count = count;
-    return read_slots(r, vm, ra, count);
 }
 
 static bool symbol_table_reserve(SymbolTable *t, size_t count)
@@ -718,9 +687,11 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     Roots r = {buf, buf + left / sizeof *buf,
                {0, (V)(uintptr_t)vm->space, (V)(uintptr_t)p->objects, (V)(uintptr_t)p->base},
                {ESCAPE, h.heap_words * sizeof(V), h.program_words * sizeof(V), h.symbol_words * sizeof(V)}};
-    if (!read_root_array(&r, vm, &vm->program->cells, h.cell_entries) ||
-        !read_root_array(&r, vm, &vm->program->consts, h.const_entries) ||
-        !read_slots(&r, vm, NULL, h.global_entries) || r.next != r.end ||
+    if (!ra_extend(&vm->program->cells, h.cell_entries) ||
+        !ra_extend(&vm->program->consts, h.const_entries) ||
+        !read_slots(&r, vm->program->cells.base, h.cell_entries) ||
+        !read_slots(&r, vm->program->consts.base, h.const_entries) ||
+        !read_slots(&r, vm->globals, h.global_entries) || r.next != r.end ||
         !restore_symbols(vm, &h, &r, stride))
         goto fail;
     free(buf);

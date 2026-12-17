@@ -20,5 +20,4 @@ flag ffi_lib.c allocated_past before: stale on purpose, for the tests that the r
 
 skip ffi.c call_double: read by hand; calls C with raw words and doubles, no Shen value
 skip ffi.c call_word: read by hand; calls C with raw words and doubles, no Shen value
-skip jit.c emit_prim: read by hand; emits code, holds no Shen value, and calls nothing that may collect
 skip ops.h insn_length: read by hand; arithmetic on bytecode words

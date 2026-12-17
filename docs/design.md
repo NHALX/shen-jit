@@ -632,9 +632,17 @@ Symbols live in the program space (see "Collection"), in slots that never move, 
 stores its name hash and its one-based slot number. That number also identifies its function cell, so
 a call target gives the symbol's address directly. Cell zero is reserved. A symbol gets a separate global
 number once code names it as a global or it is set. The global slots lie after the VM in its own block of address space,
-so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2). Function cells and constant slots
-live outside the heap, in root arrays that grow by adding chunks, so none ever moves, and emitted code embeds their addresses and never a
-heap address.
+so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2).
+
+Function cells and constants live outside the heap in two contiguous arrays shared by the program's
+isolates. Each has a fixed base, so emitted code can embed a slot address or index from the base
+to read a symbol's current binding. A collection can change what a constant slot holds.
+
+After reserving the heap, the builder requests 1 GiB of address space for function cells and
+arities and 32 GiB for constants with 32-bit indices. If a reservation fails,
+it tries successively smaller ranges. Only the pages needed are committed, in 64 KiB increments.
+Growth clears new slots before publishing the count. A request beyond the reserved range or a
+failed commit leaves the existing slots in place and reports allocation failure.
 
 Each constant slot has an ownership tag. A range starts as roots, even while
 the loader is still filling it. The finished code takes ownership. Promotion

@@ -77,8 +77,8 @@ void program_unalloc(VM *vm, uint64_t *at, size_t words)
 }
 
 /* A symbol's cell is its slot index plus one. The free list uses that
-   same number, with zero reserved for the end. Function and arity stay
-   together in one chunk, so only the first push can need allocation. */
+   same number, with zero reserved for the end. Reserve the function and
+   arity together before advancing the symbol frontier. */
 uint64_t *program_symbol_slot(VM *vm)
 {
     Space *p = &vm->program->space;
@@ -92,13 +92,11 @@ uint64_t *program_symbol_slot(VM *vm)
         !commit_to(&p->symbols_committed, p->symbols_next + SYM_WORDS, p->objects))
         return NULL;
     RootArray *cells = &vm->program->cells;
-    size_t unused, end = cells->count ? cells->count + 2 : 4;
-    while (cells->count < end)
-        if (!ra_push(cells, V_CLEARED, &unused))
-            return NULL;
+    if (!ra_extend(cells, cells->count ? 2 : 4))
+        return NULL;
     uint64_t *slot = p->symbols_next;
     p->symbols_next += SYM_WORDS;
-    slot[SYM_CELL] = end / 2 - 1;
+    slot[SYM_CELL] = cells->count / 2 - 1;
     return slot;
 }
 

@@ -298,19 +298,45 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
     return vm;
 }
 
+/* Reserve stable addresses for native code. Commit pages only as slots
+   are added. On a constrained host try successively smaller ranges. */
+static bool ra_init(RootArray *ra, size_t bytes)
+{
+    for (; bytes >= 65536; bytes /= 2) {
+        if ((ra->base = reserve_pages(bytes))) {
+            ra->limit = bytes / sizeof(V);
+            return true;
+        }
+    }
+    return false;
+}
+
 VM *vm_create(size_t semispace_words, size_t stack_words)
 {
     VM *vm = vm_block();
     if (!vm)
         return NULL;
     /* A VM made here owns a program of its own, as the builder does. */
-    if (!(vm->program = calloc(1, sizeof *vm->program)) || !program_init(&vm->program->space)) {
+    if (!(vm->program = calloc(1, sizeof *vm->program))) {
         vm_destroy(vm);
         return NULL;
     }
     vm->program->owner = vm;
     vm->program->nglobals = 1;
-    return vm_heap(vm, semispace_words, stack_words, RESERVED_WORDS);
+    if (!program_init(&vm->program->space)) {
+        vm_destroy(vm);
+        return NULL;
+    }
+    if (!vm_heap(vm, semispace_words, stack_words, RESERVED_WORDS))
+        return NULL;
+    /* Reserve roots last. One GiB covers every symbol and cell zero.
+       Constants use 32-bit slot indices. */
+    if (!ra_init(&vm->program->cells, (size_t)1 << 30) ||
+        !ra_init(&vm->program->consts, (size_t)32 << 30)) {
+        vm_destroy(vm);
+        return NULL;
+    }
+    return vm;
 }
 
 /* A context of a program another VM owns: an isolate's (isolate.c). It may not define. */
@@ -331,12 +357,8 @@ VM *vm_create_context(Program *program, size_t semispace_words, size_t stack_wor
 
 static void ra_free(RootArray *ra)
 {
-    for (size_t i = 0; i < ra->nchunks; i++)
-        free(ra->chunks[i]);
-    free(ra->chunks);
-    for (size_t i = 0; i < ra->nretired; i++)
-        free(ra->retired[i]);
-    free(ra->retired);
+    if (ra->base)
+        release_pages(ra->base, ra->limit * sizeof(V));
 }
 
 void vm_destroy(VM *vm)
@@ -390,39 +412,27 @@ void vm_destroy(VM *vm)
     release_pages(vm, vm->block_bytes);
 }
 
-V *ra_at(RootArray *ra, size_t i)
+bool ra_extend(RootArray *ra, size_t n)
 {
-    return &ra->chunks[i >> RA_CHUNK_BITS][i & (RA_CHUNK - 1)];
+    if (n > ra->limit - ra->count)
+        return false;
+    size_t end = ra->count + n;
+    if (end > ra->committed) {
+        size_t to = page_round(end * sizeof(V)) / sizeof(V);
+        if (!commit_pages(ra->base + ra->committed, (to - ra->committed) * sizeof(V)))
+            return false;
+        ra->committed = to;
+    }
+    fill_cleared(ra->base + ra->count, ra->base + end);
+    ra->count = end;
+    return true;
 }
 
-/* A full directory is replaced by one twice its size and kept: an isolate may be reading it
-   (cell_function, or emitted code through the program), and it holds the same chunks. */
 bool ra_push(RootArray *ra, V v, size_t *index)
 {
-    if (ra->count == ra->nchunks * RA_CHUNK) {
-        if (ra->nchunks == ra->chunks_cap) {
-            size_t cap = ra->chunks_cap ? 2 * ra->chunks_cap : 8;
-            if (ra->chunks) { /* kept as soon as it moves, whatever fails next */
-                V ***retired = realloc(ra->retired, (ra->nretired + 1) * sizeof *retired);
-                if (!retired)
-                    return false;
-                ra->retired = retired;
-            }
-            V **chunks = malloc(cap * sizeof *chunks);
-            if (!chunks)
-                return false;
-            if (ra->nchunks)
-                memcpy(chunks, ra->chunks, ra->nchunks * sizeof *chunks);
-            if (ra->chunks)
-                ra->retired[ra->nretired++] = ra->chunks;
-            __atomic_store_n(&ra->chunks, chunks, __ATOMIC_RELEASE);
-            ra->chunks_cap = cap;
-        }
-        if (!(ra->chunks[ra->nchunks] = malloc(RA_CHUNK * sizeof(V))))
-            return false;
-        ra->nchunks++;
-    }
-    *index = ra->count++;
+    if (!ra_extend(ra, 1))
+        return false;
+    *index = ra->count - 1;
     *ra_at(ra, *index) = v;
     return true;
 }
@@ -506,14 +516,11 @@ size_t vm_consts_alloc(VM *vm, size_t n)
         memset(p->owned + start, ROOT_SLOT, n);
         return start;
     }
-    size_t start = p->consts.count, slot;
-    if (n && start + n > p->owned_cap)
-        vm_reserve_owners(p, start + n);
-    for (size_t i = 0; i < n; i++)
-        if (!ra_push(&p->consts, V_CLEARED, &slot)) {
-            p->consts.count = start;
-            return SIZE_MAX;
-        }
+    size_t start = p->consts.count;
+    if (!ra_extend(&p->consts, n))
+        return SIZE_MAX;
+    if (p->consts.count > p->owned_cap)
+        vm_reserve_owners(p, p->consts.count);
     return start;
 }
 
@@ -560,7 +567,7 @@ static bool free_slot(Program *p, size_t i, bool image)
 }
 
 /* After GC, unmarked code joins the holes already free. Keep the
-   chunks for reuse, but drop a free suffix from scans and images. */
+   pages for reuse, but drop a free suffix from scans and images. */
 static void sweep_code(Program *p, bool image)
 {
     size_t n = tracked_slots(p);

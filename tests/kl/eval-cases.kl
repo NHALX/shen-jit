@@ -1267,6 +1267,13 @@ goes through the stub, and a function that cannot be found raises as anything do
 (value () (p.dead))
 (value true (let H (shen-jit.pointer-guard (p.make 1) r) (let D (p.dead) (do (shen-jit.pointer-address H) (= D ())))))
 (value ((kept)) (do (p.guard 30 (cons kept ())) (p.dead)))
+"A narrow call must not keep the previous dictionary insertion's third operand rooted."
+(value p.drop (defun p.drop (N)
+  (if (= N 0)
+      (do (shen-jit.dict-put (shen-jit.absvector3 d 0 (shen-jit.filled-vector 1 ())) k
+                             (shen-jit.pointer-guard (p.make 1) dropped)) 0)
+      (let R (p.drop (- N 1)) (if (= N -1) 0 R)))))
+(value (dropped) (do (p.drop 30) (p.dead)))
 (value r.add (defun r.add (A B) (+ A B)))
 (value r.sub (defun r.sub (A B) (- A B)))
 (value r.mul (defun r.mul (A B) (* A B)))

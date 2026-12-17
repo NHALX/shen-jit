@@ -782,13 +782,10 @@ static void isolate_end(Isolate *p, V reason)
    another unreached, or make one. Run releases what is on the dead list, through the functions in
    sweepers. What a collection during a release puts there waits for the next round; the batch
    they were given, if they left it there, is dropped, so that a sweeper that takes nothing ends
-   the rounds. Before each collection, what a release left in the argument slots of a call to C,
-   or the error it caught, is cleared, as it is dead. */
+   the rounds. Before each collection, clear any error caught by a release. */
 static void release_rounds(VM *vm, V run, V *sweepers)
 {
     for (;;) {
-        for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
-            vm->args[i] = V_NIL;
         vm->exception = V_NIL;
         vm_collect(vm, 0);
         if (vm->dead == V_NIL)

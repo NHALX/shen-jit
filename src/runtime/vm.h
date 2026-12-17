@@ -137,7 +137,7 @@ typedef struct VM {
                           frame is not below it, go through the growth stub:
                           stack_limit, or NULL while an interrupt is pending */
     size_t count;      /* argument count passed through C */
-    V args[5];         /* operands passed to C helpers; scanned as roots */
+    V args[5];         /* primitive operands, rooted up to nargs_active */
 
     /* Handler stack: frame offsets and catch addresses, no values. */
     struct Handler *handlers;
@@ -204,6 +204,7 @@ typedef struct VM {
     const char **trace_files; /* captured paths for this VM only */
     size_t trace_floor;
     size_t trace_base; /* length of the handler prefix that permits trace capture */
+    unsigned nargs_active; /* live prefix of args during primitive dispatch */
     bool saved_entry; /* main called a saved program directly, without the launcher */
     bool seal_user; /* definitions installed now are sealed (shen-jit.seal) */
     /* The executable's file, or NULL when not started from one; and where on

@@ -627,6 +627,11 @@ through that register, and the caller reloads any live cached value from the fra
 goes to C keeps its own call to avoid the extra jumps. Calls inside inlined bodies also keep their own
 sites so a backtrace can identify the body.
 
+The dispatcher roots only the current primitive's operands in the VM argument array.
+It drops them on return, including an error. The one primitive that calls Shen,
+`shen-jit.apply`, gives up those slots before re-entry. Its arguments pass into
+the new guest window before any collection on the successful path.
+
 ### Exceptions
 
 There is a handler stack with direct resumption. A handler record holds a frame offset and a catch address, and no

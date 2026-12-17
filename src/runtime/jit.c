@@ -572,8 +572,6 @@ static V h_alloc(VM *vm, size_t words)
     return vm_make_room(vm, words) ? V_NIL : sj_raise(vm, "out of memory");
 }
 
-static V h_prim(VM *vm, size_t index) { return sj_primitive(vm, index); }
-
 /* = where the inline tests could not settle it. Equality allocates nothing on
    the heap and does not raise, so it needs no published frame. */
 static V h_equal(V a, V b) { return sj_equal(a, b) ? V_TRUE : V_FALSE; }
@@ -3974,11 +3972,11 @@ static void emit_slow_paths(Emit *e)
                     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
                     sljit_emit_op1(c, SLJIT_MOV, R1, IMM(p[2]));
                     if (!falls_through(p)) {
-                        call_at_site(e, s->chain, SLJIT_ARGS2(W, P, W), (void *)h_prim);
+                        call_at_site(e, s->chain, SLJIT_ARGS2(W, P, W), (void *)sj_primitive);
                         to_unwind(e, sljit_emit_jump(c, SLJIT_JUMP));
                         break;
                     }
-                    call_runtime(e, s->chain, SLJIT_ARGS2(W, P, W), (void *)h_prim);
+                    call_runtime(e, s->chain, SLJIT_ARGS2(W, P, W), (void *)sj_primitive);
                 }
             }
             if (s->branch == UINT32_MAX)
@@ -4699,7 +4697,7 @@ Jit *jit_create(void)
     sljit_set_label(sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(0)), error_exit);
     sljit_emit_ijump(c, SLJIT_JUMP, R0);
 
-    struct sljit_label *primitive = emit_stub(c, unwind, (void *)h_prim);
+    struct sljit_label *primitive = emit_stub(c, unwind, (void *)sj_primitive);
     struct sljit_label *alloc = emit_stub(c, unwind, (void *)h_alloc);
 
     struct sljit_label *arity = sljit_emit_label(c);

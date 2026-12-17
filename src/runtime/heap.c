@@ -923,7 +923,7 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
     }
     for (size_t i = 0; i < vm->ncroots; i++)
         copy_slot(&c, vm->croots[i]);
-    for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
+    for (size_t i = 0; i < vm->nargs_active; i++)
         copy_slot(&c, &vm->args[i]);
     copy_slot(&c, &vm->exception);
     copy_slot(&c, &vm->fail);

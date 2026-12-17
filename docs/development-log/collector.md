@@ -1997,3 +1997,21 @@ for application speed. A scratch unary identity primitive needed an enum
 entry, a name and arity, a C case and lowerer recognition. Both ordinary
 and forced C dispatch worked without another JIT rule. Keeping the lookup
 in C lets the builder use it without running guest code while closing.
+
+## Root primitive operands for the duration of the call (2026-12-17, Apple M3 Max)
+
+A dictionary insertion followed by a two-argument hash left the inserted value
+in the third argument slot. After unwinding the guest frames and collecting,
+a discarded 8 MiB buffer was still live and a guarded pointer in its place
+missed the release round. Limiting the scan to the active arity released both.
+The large allocation became reusable spare storage. Apply hands its inputs to
+the guest window and never resumes reading them.
+
+Against scanning all five slots, clearing all five on return cost 5.8% on the
+kernel suite and 11% on JSON decoding over ten rotations. Recording the active
+arity instead cost 0.8% and 1.8% respectively, with HTTP +0.7% and typed tests
+−1.4%. Looking up arity at collection from a saved primitive index gave similar
+times and coupled the collector to the primitive table. Kept the arity.
+Forcing every primitive through C made synthetic hash and addition loops
+19% slower with the active count. Under normal compilation both were within
+1% in the ten rotations. Normalized emission and JIT allocation matched.

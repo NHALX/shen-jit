@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- After a primitive returns, its arguments no longer keep otherwise
+  unreachable objects alive or delay the release of guarded pointers.
+
 - The C API now reports misuse if `shen_unroot` would remove automatic
   argument roots or roots belonging to an enclosing procedure.
 

@@ -1448,6 +1448,7 @@ static V apply_function(VM *vm, V f, V list)
     size_t base = vm->trace_base;
     if (!trace_caught(vm, vm->nhandlers))
         vm->trace_base = vm->nhandlers + 1;
+    vm->nargs_active = 0;
     V result = jit_call_nested(vm, proc, n, args);
     vm->trace_base = base;
     return result;
@@ -1890,7 +1891,7 @@ V sj_printer(VM *vm, V tag)
     return is_proc(proc) && *cell_arity(vm, cell) == fix(1) ? proc : V_NIL;
 }
 
-V sj_primitive(VM *vm, size_t index)
+static V run_primitive(VM *vm, size_t index)
 {
     V a = vm->args[0], b = vm->args[1];
     switch (index) {
@@ -2242,4 +2243,15 @@ V sj_primitive(VM *vm, size_t index)
     case PRIM_RAISE_COND: return sj_raise(vm, "cond: no clause applies");
     default: return sj_raise(vm, "unknown primitive");
     }
+}
+
+/* A narrower call must not keep earlier operands alive. Only apply can
+   re-enter guest code. It hands its inputs to the new frame and never
+   reads args again, so there is no outer prefix to restore. */
+V sj_primitive(VM *vm, size_t index)
+{
+    vm->nargs_active = index < P_COUNT ? primitive_table[index].arity : 0;
+    V result = run_primitive(vm, index);
+    vm->nargs_active = 0;
+    return result;
 }

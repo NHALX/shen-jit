@@ -355,8 +355,7 @@ bool image_collect(VM *vm)
     if (!jit_end_tracking(vm))
         return false;
 #endif
-    for (size_t i = 0; i < sizeof vm->args / sizeof vm->args[0]; i++)
-        vm->args[i] = V_NIL;
+    vm->nargs_active = 0;
     vm->exception = V_NIL;
     vm->fail = V_NIL; /* found again when needed */
     vm->chars = V_NIL;

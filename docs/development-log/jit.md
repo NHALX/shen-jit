@@ -541,6 +541,35 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Compile time and code memory
 
+**Slow paths belong to the compiler** (2026-12-17, Apple M3 Max, macOS
+arm64, against the build with sealed calls cached in the symbol header).
+The directory of 64-record blocks kept addresses stable for paths that
+refer to earlier ones. Of 4,724 definitions, 2,861 needed at most eight
+paths. Linking the blocks saved the directory but still reserved most
+of that first block unused for small bodies. SLJIT already provides
+stable storage with exactly the lifetime needed. Append paths in emission
+order and link only their actual incoming jumps. This removes the need
+for each emitter to number the jumps and agree on a maximum of five.
+Keep the three cached slots together so restarts and continuations take
+one snapshot apiece.
+
+The corpus had 81,993 paths and 112,475 incoming jumps. Cumulative
+allocation requests from the JIT and compiler buffers, excluding
+executable mappings, fell from 127.7 MB to 125.2 MB with linked blocks,
+95.0 MB with compiler storage and five jump slots, and 94.4 MB with
+linked jumps. Numbering or counting the five slots showed no consistent
+timing advantage. Over 30 alternating pairs the chosen version took
+55.74 ms against 56.39 ms to compile the corpus (median paired change
+−1.75%). The normalized SLJIT traces agreed both normally and with
+primitives forced through C. Injecting failures at 48 path and jump
+allocations left no compiled body published. Retrying succeeded.
+
+The geometric mean over 65 timed benchmark rows was unchanged. Repeated
+definitions took about 3% less time. A loop evaluating 30,000 tiny
+additions through `eval-kl` took about 1% more (0.4 ms over the loop,
+48 pairs). Fixed jump slots also showed that cost. An initial 2.7%
+increase on the Datalog call graph disappeared over 48 further pairs.
+
 **Inline spans and temporary emission records** (2026-12-16, Apple M3 Max,
 macOS arm64, against the preceding build). A marker counts original instructions,
 including other markers. Both the JIT and closed builds walked each body

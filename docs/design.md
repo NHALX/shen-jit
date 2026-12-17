@@ -460,10 +460,17 @@ directly. The JIT removes the markers and maps each span to word offsets
 in the remaining instructions before looking for instructions to fuse.
 
 Each label holds its bytecode position, native target and the facts that
-agree on entry. Pending jumps, return sites and patches live in SLJIT's
-compiler storage. After code generation the JIT keeps the resolved sites
-and patches with the native body and releases the temporary records
-with the compiler.
+agree on entry. SLJIT's compiler owns the pending jumps, return sites,
+patches and slow paths. Each slow path collects its incoming jumps.
+The JIT emits the paths in creation order so a pointer access can fall
+back to an earlier primitive path and an exit test can reach its return.
+After code generation the JIT keeps the resolved sites and patches with
+the native body and releases the temporary records with the compiler.
+
+The JIT records which slots the three cache registers hold at each label
+and which to reload when returning from a slow path. An allocation that
+restarts the instruction needs the slots from before it. A primitive
+or handler push that continues past it needs the slots from after it.
 
 The JIT scans the instructions once for calls, handlers, alternate entries and the first explicit
 `loop`. The stack check, loop alignment and choice of slots and memory addresses to keep in

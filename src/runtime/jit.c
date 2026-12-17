@@ -623,24 +623,35 @@ typedef struct PendingPatch {
     struct Slow *stub;
 } PendingPatch;
 
-enum { SLOW_BLOCK = 64 };
+typedef struct SlowJump {
+    struct SlowJump *next;
+    struct sljit_jump *jump;
+} SlowJump;
+
+/* Slots held in CACHE and the two extra registers. Slots are still
+   written, so after a collection a slow path can reload all three. */
+typedef struct {
+    uint32_t slot, kept[KEPT];
+} SlotCache;
+
+static const SlotCache empty_cache = {NONE, {NONE, NONE}};
 
 typedef struct Slow {
+    struct Slow *next;
     SlowKind kind;
-    struct sljit_jump *from[5];
+    uint32_t chain; /* bodies inlined at this instruction */
+    SlowJump *from;
     struct sljit_label *back;
     const uint32_t *insn; /* the instruction that took this slow path */
     uint64_t words;       /* for SLOW_ALLOC; the slot's address for SLOW_RESOLVE */
     uint32_t branch;      /* for a fused SLOW_PRIM: the label to take on false */
-    uint32_t restore;     /* the slot CACHE holds again before going back, or NONE */
+    SlotCache restore;    /* what to reload before returning */
     uint32_t catch_label; /* for SLOW_PRIM: a quiet handler of this code to jump to, or NONE */
-    struct sljit_label *start; /* where the slow path's code begins */
-    uint32_t chain;            /* the bodies inlined where it comes from */
-    struct Slow *exit;         /* for an exit test's SLOW_PRIM: its return, taken on true */
-    struct Slow *prim;         /* for SLOW_POINTER: the slow path of the instruction, emitted before it */
     bool direct;               /* no inline path for this primitive */
     bool store;                /* for SLOW_POINTER: the access is a store */
-    uint32_t kept[KEPT];  /* what the kept registers hold again before going back */
+    struct sljit_label *start; /* where the slow path's code begins */
+    struct Slow *exit;         /* for an exit test's SLOW_PRIM: its return, taken on true */
+    struct Slow *prim;         /* for SLOW_POINTER: the slow path of the instruction, emitted before it */
 } Slow;
 
 typedef struct {
@@ -666,10 +677,10 @@ typedef struct {
     sljit_s32 float_fprs, vector_fprs;
     uint64_t frame, arity, cbase, nconst;
     Fixup *fixups;
-    /* Slow paths in blocks of SLOW_BLOCK, which never move, as slow paths point at each other:
-       slow path i is slow[i / SLOW_BLOCK][i % SLOW_BLOCK]. */
-    Slow **slow;
-    size_t nslow, slow_blocks;
+    /* Emit in creation order. A pointer fallback or an exit test can
+       jump to an earlier slow path. next_slow points at the trailing NULL. */
+    Slow *slow, **next_slow;
+    Slow failed; /* unlinked scratch record after a compiler error */
     V code;                    /* the code object being compiled */
     struct sljit_label *body;  /* after the entry checks */
     PendingSite *sites;
@@ -679,17 +690,10 @@ typedef struct {
        its index in the current compilation's chains, or 0 for none or not yet. */
     size_t inl_cell[8], inl_end[8];
     uint32_t ninl, chain;
-    /* The last result kept in a register: before an instruction, CACHE holds slot `cached`, which every
-       operand read of that slot uses; an instruction sets `post` to the slot
-       CACHE holds after it. Slots are still written, so a slow path can read
-       them, and it loads CACHE again before going back, since a collection
-       may have moved the value. */
-    uint32_t cached, post;
-    /* Two more registers the same way, for code that keeps no slots in registers and has no raw
-       values: the slot each holds before this instruction and after it, or NONE. Slots are still
-       written, as for CACHE. A label keeps what all the ways into it agree on, and a call drops them. A
-       slow path that may have collected loads them again, and reads operands from their slots. */
-    uint32_t kept[KEPT], kept_post[KEPT];
+    /* Operand reads use cache. Each instruction computes post for its
+       successor. A label keeps only bindings all paths agree on. The
+       extra registers are available without register homes or raw values. */
+    SlotCache cache, post;
     bool keeps;
     /* Callers leave the first argument in CACHE too; the body starts with
        slot 2 cached only if it reads it soon. Self tail calls skip the load
@@ -719,8 +723,7 @@ typedef struct {
         size_t pos;
         struct sljit_label *native;
         bool seen;
-        uint32_t cached;
-        uint32_t kept[KEPT];
+        SlotCache cache;
         uint64_t pairs;
         uint16_t lengths[64];
     } *at_label;
@@ -826,17 +829,15 @@ static void reach_label(Emit *e, uint32_t label)
 {
     if (!e->at_label[label].seen) {
         e->at_label[label].seen = true;
-        e->at_label[label].cached = e->cached;
+        e->at_label[label].cache = e->cache;
         e->at_label[label].pairs = e->pairs;
         memcpy(e->at_label[label].lengths, e->lengths, sizeof e->lengths);
-        for (int k = 0; k < KEPT; k++)
-            e->at_label[label].kept[k] = e->kept[k];
     } else {
-        if (e->at_label[label].cached != e->cached)
-            e->at_label[label].cached = NONE;
+        if (e->at_label[label].cache.slot != e->cache.slot)
+            e->at_label[label].cache.slot = NONE;
         for (int k = 0; k < KEPT; k++)
-            if (e->at_label[label].kept[k] != e->kept[k])
-                e->at_label[label].kept[k] = NONE;
+            if (e->at_label[label].cache.kept[k] != e->cache.kept[k])
+                e->at_label[label].cache.kept[k] = NONE;
         e->at_label[label].pairs &= e->pairs;
         for (int k = 0; k < 64; k++) {
             uint16_t a = e->at_label[label].lengths[k], b = e->lengths[k];
@@ -861,15 +862,13 @@ static void to_label(Emit *e, struct sljit_jump *jump, uint32_t label)
     reach_label(e, label);
 }
 
-/* Before a jump from a slow path, where CACHE may be stale: load what the
-   label expects. */
-static void load_for_label(Emit *e, uint32_t label)
+static void reload_cache(Emit *e, SlotCache cache)
 {
-    if (e->at_label[label].cached != NONE)
-        sljit_emit_op1(e->c, SLJIT_MOV, CACHE, SLJIT_MEM1(FP), (sljit_sw)e->at_label[label].cached * WORD);
+    if (cache.slot != NONE)
+        sljit_emit_op1(e->c, SLJIT_MOV, CACHE, SLOT(cache.slot));
     for (int k = 0; k < KEPT; k++)
-        if (e->at_label[label].kept[k] != NONE)
-            sljit_emit_op1(e->c, SLJIT_MOV, KEPT_REG(k), 0, SLJIT_MEM1(FP), (sljit_sw)e->at_label[label].kept[k] * WORD);
+        if (cache.kept[k] != NONE)
+            sljit_emit_op1(e->c, SLJIT_MOV, KEPT_REG(k), 0, SLOT(cache.kept[k]));
 }
 
 static void to_unwind(Emit *e, struct sljit_jump *jump)
@@ -902,10 +901,10 @@ static V *operand_cell(const Emit *e, uint32_t x)
 
 static sljit_s32 operand_kind(const Emit *e, uint32_t x)
 {
-    if (x == e->cached)
+    if (x == e->cache.slot)
         return SLJIT_S2;
     for (int k = 0; k < KEPT; k++)
-        if (x == e->kept[k])
+        if (x == e->cache.kept[k])
             return KEPT_REG(k);
     if (!(x & OPERAND_CONST))
         return slot_kind(e, x);
@@ -914,7 +913,7 @@ static sljit_s32 operand_kind(const Emit *e, uint32_t x)
 
 static sljit_sw operand_offset(const Emit *e, uint32_t x)
 {
-    if (x == e->cached || x == e->kept[0] || x == e->kept[1])
+    if (x == e->cache.slot || x == e->cache.kept[0] || x == e->cache.kept[1])
         return 0;
     if (!(x & OPERAND_CONST))
         return slot_offset(e, x);
@@ -1014,25 +1013,31 @@ static uint32_t inline_chain(Emit *e)
     return e->chain;
 }
 
-static Slow *slow_at(Emit *e, size_t i)
+_Static_assert(sizeof(Slow) <= 128, "slow path must fit sljit_alloc_memory");
+
+static void slow_jump(struct sljit_compiler *c, Slow *s, struct sljit_jump *jump)
 {
-    return &e->slow[i / SLOW_BLOCK][i % SLOW_BLOCK];
+    if (!jump)
+        return;
+    SlowJump *in = sljit_alloc_memory(c, sizeof *in);
+    if (in) {
+        *in = (SlowJump){s->from, jump};
+        s->from = in;
+    }
 }
 
-/* An instruction makes as many as it needs, copy-bytes four, so they are not counted ahead. */
+/* Callers fill in the instruction-specific fields. On allocation
+   failure they can still do so, but SLJIT will reject the compilation. */
 static Slow *slow_path(Emit *e, SlowKind kind, struct sljit_jump *from)
 {
-    if (e->nslow == e->slow_blocks * SLOW_BLOCK) {
-        Slow **blocks = realloc(e->slow, (e->slow_blocks + 1) * sizeof *blocks);
-        if (blocks)
-            e->slow = blocks;
-        if (!blocks || !(blocks[e->slow_blocks] = malloc(SLOW_BLOCK * sizeof **blocks)))
-            fatal("out of memory");
-        e->slow_blocks++;
-    }
-    Slow *s = slow_at(e, e->nslow++);
-    *s = (Slow){.kind = kind, .from = {from}, .branch = UINT32_MAX, .restore = NONE,
-                .catch_label = NONE, .chain = inline_chain(e), .kept = {NONE, NONE}};
+    Slow *s = sljit_alloc_memory(e->c, sizeof *s);
+    if (!s)
+        return &e->failed;
+    *s = (Slow){.kind = kind, .branch = UINT32_MAX, .restore = empty_cache,
+                .catch_label = NONE, .chain = inline_chain(e)};
+    *e->next_slow = s;
+    e->next_slow = &s->next;
+    slow_jump(e->c, s, from);
     return s;
 }
 
@@ -1532,9 +1537,9 @@ static int kept_for(const Emit *e, uint32_t s)
         return -1;
     int free = -1;
     for (int k = 0; k < KEPT; k++) {
-        if (e->kept_post[k] == s)
+        if (e->post.kept[k] == s)
             return k;
-        if (free < 0 && (e->kept_post[k] == NONE || !read_ahead(e, e->kept_post[k], KEEP)))
+        if (free < 0 && (e->post.kept[k] == NONE || !read_ahead(e, e->post.kept[k], KEEP)))
             free = k;
     }
     return free;
@@ -1615,20 +1620,20 @@ static void put_result(Emit *e, uint32_t dst, sljit_s32 k, sljit_sw w)
         }
         sljit_emit_op1(e->c, SLJIT_MOV, KEPT_REG(to), 0, k, w);
         sljit_emit_op1(e->c, SLJIT_MOV, HOME(e, dst), KEPT_REG(to), 0);
-        e->kept_post[to] = dst;
+        e->post.kept[to] = dst;
         return;
     }
     /* CACHE is about to change: what it holds moves to a kept register if it is read again. */
-    if (e->cached != NONE && e->cached != dst) {
-        int to = kept_for(e, e->cached);
-        if (to >= 0 && e->kept_post[to] != e->cached) {
+    if (e->cache.slot != NONE && e->cache.slot != dst) {
+        int to = kept_for(e, e->cache.slot);
+        if (to >= 0 && e->post.kept[to] != e->cache.slot) {
             if (k == KEPT_REG(to) || k == SLJIT_MEM1(KEPT_REG(to))) { /* what this reads, before that goes */
                 sljit_emit_op1(e->c, SLJIT_MOV, R0, k, w);
                 k = SLJIT_R0;
                 w = 0;
             }
             sljit_emit_op1(e->c, SLJIT_MOV, KEPT_REG(to), 0, CACHE);
-            e->kept_post[to] = e->cached;
+            e->post.kept[to] = e->cache.slot;
         }
     }
     if (k == SLJIT_MEM1(SLJIT_S2)) {
@@ -1640,7 +1645,7 @@ static void put_result(Emit *e, uint32_t dst, sljit_s32 k, sljit_sw w)
         sljit_emit_op1(e->c, SLJIT_MOV, CACHE, k, w);
     if (!(dead_store(e, dst) || consumed_next(e, dst)))
         sljit_emit_op1(e->c, SLJIT_MOV, HOME(e, dst), CACHE);
-    e->post = dst;
+    e->post.slot = dst;
 }
 
 /* The same for R0, the result. */
@@ -1901,7 +1906,7 @@ static void emit_call(Emit *e, const uint32_t *p)
     sljit_emit_op1(c, SLJIT_MOV, SLOT(a + 1), R1);
     struct sljit_jump *ret = sljit_emit_op_addr(c, SLJIT_MOV_ADDR, SLOT(a));
     sljit_emit_op2(c, SLJIT_ADD, FP, 0, FP, 0, IMM(a * sizeof(V)));
-    if (n && e->cached != a + 2)
+    if (n && e->cache.slot != a + 2)
         sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(2));
     sljit_emit_op1(c, SLJIT_MOV, R2, IMM(n));
     sljit_emit_ijump(c, SLJIT_JUMP, ENTRY_OF(SLJIT_R1));
@@ -1910,7 +1915,7 @@ static void emit_call(Emit *e, const uint32_t *p)
     sljit_set_label(ret, back);
     record_site(e, back, a, inline_chain(e));
     sljit_emit_op2(c, SLJIT_SUB, FP, 0, FP, 0, IMM(a * sizeof(V)));
-    e->cached = NONE; /* the callee's now */
+    e->cache.slot = NONE; /* the callee's now */
     if (kept) {
         for (uint32_t k = 0; k < e->homes; k++)
             sljit_emit_op1(c, SLJIT_MOV, HOME_REG((sljit_s32)k), 0, SLOT(2 + k));
@@ -1948,7 +1953,7 @@ static void emit_tail_call(Emit *e, const uint32_t *p)
        through CACHE, where callees expect it; this code's own body may not
        (e->entry), and then a loop does not load it. */
     bool via_cache = n && (!(sealed_self || open_self) || e->entry == 2);
-    if (via_cache && e->cached != a + 2)
+    if (via_cache && e->cache.slot != a + 2)
         sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, a + 2));
     for (uint32_t i = 0; a && i < n; i++) {
         if (i == 0 && via_cache)
@@ -1981,7 +1986,7 @@ static void emit_tail_call(Emit *e, const uint32_t *p)
         sljit_set_label(other, sljit_emit_label(c));
         check_proc(e, p[2]);
     }
-    if (n && !via_cache && (a || e->cached != 2)) /* another callee, after all */
+    if (n && !via_cache && (a || e->cache.slot != 2)) /* another callee, after all */
         sljit_emit_op1(c, SLJIT_MOV, CACHE, HOME(e, 2));
     spill(e); /* the callee reads its arguments from the frame */
     sljit_emit_op1(c, SLJIT_MOV, SLOT(1), R1);
@@ -2267,10 +2272,10 @@ static Slow *emit_tagged_access(Emit *e, const uint32_t *p, Access a)
     struct sljit_compiler *c = e->c;
     sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, args[1]));
     sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
-    slow->from[2] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+    slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
     sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(2)); /* a negative index becomes huge */
     sljit_emit_op2(c, SLJIT_ADD, R3, R1, IMM(a.width - 1));
-    slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2);
+    slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2));
     return slow;
 }
 
@@ -2301,10 +2306,10 @@ static sljit_s32 emit_raw_access(Emit *e, const uint32_t *p, Access a)
             sljit_s32 base = raw_register(e, at, SLJIT_R0);
             if (i == SLJIT_R1)
                 sljit_emit_op1(c, SLJIT_MOV, R1, WORD_OPERAND(e, index));
-            slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, i, 0, RAW(e, limit));
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, i, 0, RAW(e, limit)));
             if (a.width > e->limit[k].width) {
                 sljit_emit_op2(c, SLJIT_ADD, R3, i, 0, IMM(a.width - e->limit[k].width));
-                slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, RAW(e, limit));
+                slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, RAW(e, limit)));
             }
             if (base == SLJIT_R0)
                 sljit_emit_op1(c, SLJIT_MOV, R0, RAW(e, at));
@@ -2315,10 +2320,10 @@ static sljit_s32 emit_raw_access(Emit *e, const uint32_t *p, Access a)
     sljit_emit_op1(c, SLJIT_MOV, R1, WORD_OPERAND(e, index));
     if (a.shift)
         sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(a.shift));
-    slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, R2);
+    slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, R2));
     if (!a.shift && a.width > 1) {
         sljit_emit_op2(c, SLJIT_ADD, R3, R1, IMM(a.width - 1));
-        slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2);
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2));
     }
     return SLJIT_MEM2(SLJIT_R0, SLJIT_R1);
 }
@@ -2470,7 +2475,7 @@ static void emit_raw(Emit *e, const uint32_t *p)
             struct sljit_jump *other[2];
             load_number(e, p[2], f, other, NULL);
             Slow *s = slow_path(e, SLOW_NOT_NUMBER, other[0]);
-            s->from[1] = other[1];
+            slow_jump(c, s, other[1]);
             s->insn = p;
         }
         if (f == SLJIT_FR0)
@@ -2549,7 +2554,7 @@ static void emit_raw(Emit *e, const uint32_t *p)
         Slow *s = slow_path(e, SLOW_OVERFLOW,
                             sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_LESS, FLOAT(e, p[2]), SLJIT_FR1, 0));
         sljit_emit_fset64(c, SLJIT_FR1, 0x1p61);
-        s->from[1] = sljit_emit_fcmp(c, SLJIT_ORDERED_GREATER_EQUAL, FLOAT(e, p[2]), SLJIT_FR1, 0);
+        slow_jump(c, s, sljit_emit_fcmp(c, SLJIT_ORDERED_GREATER_EQUAL, FLOAT(e, p[2]), SLJIT_FR1, 0));
         s->insn = p;
         sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, RAW(e, p[1]), FLOAT(e, p[2]));
         break;
@@ -2690,7 +2695,7 @@ static void emit_raw(Emit *e, const uint32_t *p)
         sljit_emit_op2(c, SLJIT_ASHR, R2, R0, IMM(2));
         struct sljit_jump *big = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R2, R1);
         if (s)
-            s->from[1] = big;
+            slow_jump(c, s, big);
         else
             s = slow_path(e, SLOW_OVERFLOW, big);
         s->insn = p;
@@ -2883,9 +2888,9 @@ static Slow *emit_predicate(Emit *e, const uint32_t *p, uint32_t label, const ui
     if (type_test(prim)) {
         /* A slot read again right after the test, as hd and tl read the pair
            cons? tested, stays in CACHE instead of being loaded each time. */
-        if (label != NONE && !(arg[0] & OPERAND_CONST) && arg[0] != e->cached && read_ahead(e, arg[0], CACHE_LOCAL)) {
+        if (label != NONE && !(arg[0] & OPERAND_CONST) && arg[0] != e->cache.slot && read_ahead(e, arg[0], CACHE_LOCAL)) {
             sljit_emit_op1(c, SLJIT_MOV, CACHE, SLOT(arg[0]));
-            e->cached = e->post = arg[0];
+            e->cache.slot = e->post.slot = arg[0];
         }
         Test t = emit_type_test(e, prim, arg);
         finish_test(e, dst, label, t.yes, t.no, 4);
@@ -2952,10 +2957,10 @@ static void emit_string_alloc(struct sljit_compiler *c, Slow *slow)
     struct sljit_jump *two = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(2 * sizeof(V)));
     sljit_emit_op1(c, SLJIT_MOV, R3, IMM(2 * sizeof(V))); /* at least two words */
     sljit_set_label(two, sljit_emit_label(c));
-    slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(LARGE_WORDS * sizeof(V)));
+    slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, IMM(LARGE_WORDS * sizeof(V))));
     sljit_emit_op1(c, SLJIT_MOV, R4, HP);
     sljit_emit_op2(c, SLJIT_ADD, R3, R3, HP);
-    slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER, R3, VMF(hlimit));
+    slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER, R3, VMF(hlimit)));
     sljit_emit_op1(c, SLJIT_MOV, HP, R3);
     sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R4), 0, R2);
 }
@@ -2992,7 +2997,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             sljit_emit_op2(c, SLJIT_ASHR, R0, R0, IMM(2));
         static const sljit_s32 op[] = {[P_ADD] = SLJIT_ADD, [P_SUB] = SLJIT_SUB, [P_MUL] = SLJIT_MUL};
         sljit_emit_op2(c, op[prim] | SLJIT_SET_OVERFLOW, R0, R0, bk, bw);
-        slow->from[1] = sljit_emit_jump(c, SLJIT_OVERFLOW);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_OVERFLOW));
         store_result(e, dst);
         break;
     }
@@ -3025,7 +3030,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op2(c, SLJIT_OR, R4, R4, R3);
         sljit_emit_op2(c, SLJIT_XOR, R4, R4, IMM(T_STRING << 3 | TAG_HEADER));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R4, IMM(0xFF));
-        slow->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_AND, R3, R3, IMM(~(sljit_sw)0xFF));
         sljit_emit_op2(c, SLJIT_ADD, R2, R2, R3); /* the result's header */
         emit_string_alloc(c, slow);
@@ -3075,7 +3080,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             sljit_emit_op2(c, SLJIT_ADD, R2, R0, IMM(words * sizeof(V)));
             struct sljit_jump *full = sljit_emit_cmp(c, SLJIT_GREATER, R2, VMF(hlimit));
             if (slow)
-                slow->from[1] = full;
+                slow_jump(c, slow, full);
             else
                 slow = slow_path(e, SLOW_PRIM, full);
             sljit_emit_op1(c, SLJIT_MOV, HP, R2);
@@ -3096,10 +3101,10 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[0]));
         slow = slow_path(e, SLOW_PRIM, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, IMM((uint64_t)(LARGE_WORDS - 1) << 2)));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
-        slow->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         if (prim == P_ABSVECTOR) {
             sljit_emit_op1(c, SLJIT_MOV, R3, VMF(fail));
-            slow->from[2] = sljit_emit_cmp(c, SLJIT_EQUAL, R3, IMM(V_NIL));
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_EQUAL, R3, IMM(V_NIL)));
         } else {
             sljit_emit_op1(c, SLJIT_MOV, R3, OPND(e, arg[1]));
         }
@@ -3111,7 +3116,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_set_label(nonempty, sljit_emit_label(c));
         sljit_emit_op2(c, SLJIT_ADD, R2, R2, R0);
         sljit_emit_op2(c, SLJIT_ADD, R2, R2, IMM(sizeof(V)));
-        slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER, R2, VMF(hlimit));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER, R2, VMF(hlimit)));
         sljit_emit_op1(c, SLJIT_MOV, HP, R2);
         sljit_emit_op2(c, SLJIT_SHL, R1, R1, IMM(6));
         sljit_emit_op2(c, SLJIT_OR, R1, R1, IMM(T_VECTOR << 3 | TAG_HEADER));
@@ -3158,7 +3163,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
                only a store must not land there. */
             if (prim == P_SET) {
                 sljit_emit_op2(c, SLJIT_AND | SLJIT_SET_Z, R1, R1, IMM(CELL_MASK));
-                slow->from[1] = sljit_emit_jump(c, SLJIT_ZERO);
+                slow_jump(c, slow, sljit_emit_jump(c, SLJIT_ZERO));
             } else {
                 sljit_emit_op2(c, SLJIT_AND, R1, R1, IMM(CELL_MASK));
             }
@@ -3170,7 +3175,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             sljit_emit_op1(c, SLJIT_MOV, R0, cell, at);
             struct sljit_jump *unbound = sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(V_CLEARED));
             if (slow)
-                slow->from[2] = unbound;
+                slow_jump(c, slow, unbound);
             else
                 slow = slow_path(e, SLOW_PRIM, unbound);
         } else {
@@ -3191,7 +3196,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op2(c, SLJIT_SHL, R1, R1, IMM(1)); /* the function entry, 2 * index */
         sljit_emit_op1(c, SLJIT_MOV, R3, IMM((sljit_sw)e->vm->program->cells.base));
         sljit_emit_op1(c, SLJIT_MOV, R0, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 3);
-        slow->from[1] = tag_cmp(c, SLJIT_NOT_EQUAL, R1, SLJIT_R0, 0, TAG_PROC);
+        slow_jump(c, slow, tag_cmp(c, SLJIT_NOT_EQUAL, R1, SLJIT_R0, 0, TAG_PROC));
         slow->catch_label = quiet_catch(e);
         store_result(e, dst);
         break;
@@ -3220,7 +3225,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, arg[0]));
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R1, R0, TAG_OBJECT));
         sljit_emit_op1(c, SLJIT_MOV_U8, R1, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
-        slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_FLOAT << 3 | TAG_HEADER));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_FLOAT << 3 | TAG_HEADER)));
         store_result(e, dst);
         break;
     case P_SIMPLE_ERROR:
@@ -3253,23 +3258,23 @@ static void emit_prim(Emit *e, const uint32_t *p)
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R0, TAG_OBJECT));
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
         sljit_emit_op2(c, SLJIT_AND, R3, R2, IMM(0xFF));
-        slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_STRING << 3 | TAG_HEADER));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_STRING << 3 | TAG_HEADER)));
         sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8)); /* the length */
         sljit_emit_op2(c, SLJIT_ADD, R0, R0, IMM(sizeof(V) - TAG_OBJECT));
         if (prim == P_STRING_N) {
-            slow->from[2] = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0));
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(0)));
             sljit_emit_op1(c, SLJIT_MOV_U8, R0, SLJIT_MEM1(SLJIT_R0), 0);
             sljit_emit_op2(c, SLJIT_SHL, HOME(e, dst), R0, IMM(2));
             break;
         }
         sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
-        slow->from[2] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(2)); /* a negative index becomes huge */
-        slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, R2);
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, R2));
         sljit_emit_op1(c, SLJIT_MOV_U8, R0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0);
         sljit_emit_op1(c, SLJIT_MOV, R2, VMF(chars));
-        slow->from[4] = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(V_NIL));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(V_NIL)));
         sljit_emit_op2(c, SLJIT_ADD, R2, R2, IMM(sizeof(V) - TAG_OBJECT));
         sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), SLJIT_MEM2(SLJIT_R2, SLJIT_R0), 3);
         break;
@@ -3280,8 +3285,8 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R0, TAG_SYMBOL));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
-        slow->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
-        slow->from[2] = sljit_emit_cmp(c, SLJIT_SIG_LESS_EQUAL, R1, IMM(0));
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_SIG_LESS_EQUAL, R1, IMM(0)));
         sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(2));
         sljit_emit_op1(c, SLJIT_MOV, R0, SLJIT_MEM1(SLJIT_R0), SYM_HASH * sizeof(V) - TAG_SYMBOL);
         sljit_emit_op0(c, SLJIT_DIVMOD_UW);
@@ -3308,7 +3313,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, t, 0, r, 0, TAG_OBJECT));
             slow->catch_label = quiet_catch(e);
             sljit_emit_op1(c, SLJIT_MOV, t, 0, SLJIT_MEM1(r), -TAG_OBJECT);
-            slow->from[1] = unless_longer_vector(c, t, n - 1, true);
+            slow_jump(c, slow, unless_longer_vector(c, t, n - 1, true));
             if (slot)
                 e->lengths[arg[0]] = (uint16_t)n | (e->lengths[arg[0]] & LENGTH_UNSHARED);
         }
@@ -3333,7 +3338,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
                 slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, t, 0, r, 0, TAG_OBJECT));
                 slow->catch_label = quiet_catch(e);
                 sljit_emit_op1(c, SLJIT_MOV, t, 0, SLJIT_MEM1(r), -TAG_OBJECT);
-                slow->from[1] = unless_longer_vector(c, t, i, prim == P_GET_ADDRESS);
+                slow_jump(c, slow, unless_longer_vector(c, t, i, prim == P_GET_ADDRESS));
                 if (slot) {
                     uint16_t cur = e->lengths[arg[0]];
                     uint16_t len = (cur & LENGTH_MASK) > (uint16_t)(i + 1) ? (cur & LENGTH_MASK) : (uint16_t)(i + 1);
@@ -3357,13 +3362,13 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
         /* A read takes a shared vector too; a store sends one to C, which refuses it. */
         sljit_emit_op2(c, SLJIT_AND, R3, R2, IMM(prim == P_GET_ADDRESS ? 0xFF & ~SHARED_BIT : 0xFF));
-        slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER)));
         sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
         sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
-        slow->from[2] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_SHL, R2, R2, IMM(2));
-        slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, R2);
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R1, R2));
         sljit_emit_op2(c, SLJIT_ADD, R0, R0, IMM(sizeof(V) - TAG_OBJECT));
         if (prim == P_GET_ADDRESS) {
             put_result(e, dst, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 1);
@@ -3388,7 +3393,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
             /* A float holds the word as it is in memory, so this takes no floating point. With
                no room for one, the slow path reads it again and collects. */
             sljit_emit_op2(c, SLJIT_ADD, R3, HP, IMM(FLOAT_WORDS * sizeof(V)));
-            slow->from[4] = sljit_emit_cmp(c, SLJIT_GREATER, R3, VMF(hlimit));
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER, R3, VMF(hlimit)));
             sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S3), 0, IMM(HEADER(T_FLOAT, 0)));
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S3), FLOAT_VALUE * sizeof(V), R1);
@@ -3397,9 +3402,9 @@ static void emit_prim(Emit *e, const uint32_t *p)
             store_result(e, dst);
         } else if (prim == P_SET_F64) {
             sljit_emit_op1(c, SLJIT_MOV, R2, OPND(e, arg[2]));
-            slow->from[1] = tag_cmp(c, SLJIT_NOT_EQUAL, R3, R2, TAG_OBJECT);
+            slow_jump(c, slow, tag_cmp(c, SLJIT_NOT_EQUAL, R3, R2, TAG_OBJECT));
             sljit_emit_op1(c, SLJIT_MOV_U8, R3, SLJIT_MEM1(SLJIT_R2), -TAG_OBJECT);
-            slow->from[4] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_FLOAT << 3 | TAG_HEADER));
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_FLOAT << 3 | TAG_HEADER)));
             sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R2), FLOAT_VALUE * WORD - TAG_OBJECT);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0, R2);
             sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), OPND(e, arg[0]));
@@ -3410,7 +3415,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         } else {
             sljit_emit_op1(c, SLJIT_MOV, R2, OPND(e, arg[2]));
             sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R2, IMM((sljit_sw)~(((UINT64_C(1) << (8 * a.width)) - 1) << 2)));
-            slow->from[4] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+            slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
             sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(2));
             sljit_emit_op1(c, memory_move[a.width], SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0, R2);
             sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), OPND(e, arg[0]));
@@ -3429,20 +3434,20 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, R4, OPND(e, arg[4]));
         sljit_emit_op2(c, SLJIT_OR, R3, R1, R4);
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R3, IMM(3));
-        slow->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(2)); /* a negative start or count becomes huge */
         sljit_emit_op2(c, SLJIT_LSHR, R4, R4, IMM(2));
         sljit_emit_op2(c, SLJIT_ADD, R3, R1, R4);
-        slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER, R3, R2);
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER, R3, R2));
         sljit_emit_op2(c, SLJIT_ADD, R1, R0, R1);
         Slow *read = emit_memory_base(e, arg[2], SLOW_PRIM, false, false);
         sljit_emit_op1(c, SLJIT_MOV, R3, OPND(e, arg[3]));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R3, IMM(3));
-        read->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, read, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_LSHR, R3, R3, IMM(2));
         sljit_emit_op2(c, SLJIT_ADD, R0, R0, R3);
         sljit_emit_op2(c, SLJIT_ADD, R3, R3, R4);
-        read->from[2] = sljit_emit_cmp(c, SLJIT_GREATER, R3, R2);
+        slow_jump(c, read, sljit_emit_cmp(c, SLJIT_GREATER, R3, R2));
         sljit_emit_op1(c, SLJIT_MOV, R2, R4);
         sljit_emit_op1(c, SLJIT_MOV, R3, R0);
         sljit_emit_op1(c, SLJIT_MOV, R0, R1);
@@ -3484,10 +3489,10 @@ static void emit_prim(Emit *e, const uint32_t *p)
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R1, TAG_OBJECT));
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R1), -TAG_OBJECT);
         sljit_emit_op2(c, SLJIT_AND, R3, R2, IMM(0xFF));
-        slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER)));
         sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
         sljit_emit_op2(c, SLJIT_LSHR, R3, R0, IMM(8));
-        slow->from[2] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2);
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2));
         sljit_emit_op2(c, SLJIT_ADD, R1, R1, IMM(sizeof(V) - TAG_OBJECT));
         sljit_emit_op1(c, SLJIT_MOV, R1, SLJIT_MEM2(SLJIT_R1, SLJIT_R3), 3);
         struct sljit_jump *unbound = sljit_emit_cmp(c, SLJIT_EQUAL, R1, OPND(e, arg[2]));
@@ -3520,18 +3525,18 @@ static void emit_prim(Emit *e, const uint32_t *p)
             slow->catch_label = quiet_catch(e);
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R1), -TAG_OBJECT);
         sljit_emit_op2(c, SLJIT_AND, R3, R2, IMM(0xFF));
-        slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER)));
         sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
-        slow->from[4] = sljit_emit_cmp(c, SLJIT_LESS, R2, IMM(2));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_LESS, R2, IMM(2)));
         sljit_emit_op1(c, SLJIT_MOV, R0, SLJIT_MEM1(SLJIT_R1), 2 * WORD - TAG_OBJECT);
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R0, IMM(3));
-        slow->from[2] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_LSHR, R3, R0, IMM(2));
         if (prim == P_NEWPV) {
-            slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2);
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R3, R2));
         } else {
             sljit_emit_op2(c, SLJIT_ADD, R4, R3, IMM(count));
-            slow->from[3] = sljit_emit_cmp(c, SLJIT_GREATER, R4, R2);
+            slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_GREATER, R4, R2));
         }
         sljit_emit_op2(c, SLJIT_SHL, R3, R3, IMM(3));
         sljit_emit_op2(c, SLJIT_ADD, R2, R1, R3);
@@ -3562,10 +3567,10 @@ static void emit_prim(Emit *e, const uint32_t *p)
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R1, TAG_OBJECT));
         slow->catch_label = quiet_catch(e); /* C raises wherever this fails */
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R1), -TAG_OBJECT);
-        slow->from[1] = unless_longer_vector(c, SLJIT_R2, 1, false);
+        slow_jump(c, slow, unless_longer_vector(c, SLJIT_R2, 1, false));
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R1), 2 * WORD - TAG_OBJECT);
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R2, IMM(3));
-        slow->from[3] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_SUB, R2, R2, IMM(count));
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R1), 2 * WORD - TAG_OBJECT, R2);
         sljit_set_label(kept, sljit_emit_label(c));
@@ -3626,7 +3631,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         slow = slow_path(e, SLOW_PRIM, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(~(sljit_sw)(63 << 2)));
-        slow->from[1] = sljit_emit_jump(c, SLJIT_NOT_ZERO);
+        slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
         sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(2));
         if (prim == P_SHIFT_LEFT) {
             sljit_emit_op2(c, SLJIT_SHL, R0, R0, R1);
@@ -3690,8 +3695,8 @@ static void emit_prim(Emit *e, const uint32_t *p)
         slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R1, R0, TAG_OBJECT));
         sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
         sljit_emit_op2(c, SLJIT_AND, R1, R2, IMM(0xFF));
-        slow->from[1] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_STRING << 3 | TAG_HEADER));
-        slow->from[4] = sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(HEADER(T_STRING, 0)));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(T_STRING << 3 | TAG_HEADER)));
+        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_EQUAL, R2, IMM(HEADER(T_STRING, 0))));
         sljit_emit_op2(c, SLJIT_SUB, R2, R2, IMM(1 << 8)); /* shorten the string by one byte */
         emit_string_alloc(c, slow);
         sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8)); /* m */
@@ -3806,11 +3811,7 @@ static void go_back(Emit *e, const Slow *s)
         sljit_set_label(sljit_emit_jump(e->c, SLJIT_JUMP), s->exit->start);
         return;
     }
-    if (s->restore != NONE)
-        sljit_emit_op1(e->c, SLJIT_MOV, CACHE, SLOT(s->restore));
-    for (int k = 0; k < KEPT; k++)
-        if (s->kept[k] != NONE)
-            sljit_emit_op1(e->c, SLJIT_MOV, KEPT_REG(k), 0, SLOT(s->kept[k]));
+    reload_cache(e, s->restore);
     sljit_set_label(sljit_emit_jump(e->c, SLJIT_JUMP), s->back);
 }
 
@@ -3835,12 +3836,10 @@ static void call_stub(Emit *e, void *stub, size_t arg)
 static void emit_slow_paths(Emit *e)
 {
     struct sljit_compiler *c = e->c;
-    for (size_t i = 0; i < e->nslow; i++) {
-        Slow *s = slow_at(e, i);
+    for (Slow *s = e->slow; s; s = s->next) {
         struct sljit_label *here = s->start = sljit_emit_label(c);
-        for (int j = 0; j < 5; j++)
-            if (s->from[j])
-                sljit_set_label(s->from[j], here);
+        for (SlowJump *in = s->from; in; in = in->next)
+            sljit_set_label(in->jump, here);
         switch (s->kind) {
         case SLOW_POINTER: {
             /* Not a byte buffer, nor for a read a string, with its header in R2, and its low byte
@@ -3998,7 +3997,7 @@ static void emit_slow_paths(Emit *e)
             if (s->branch == UINT32_MAX)
                 sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), R0);
             else { /* fused with a branch: these primitives return Booleans */
-                load_for_label(e, s->branch);
+                reload_cache(e, e->at_label[s->branch].cache);
                 to_label(e, sljit_emit_cmp(c, SLJIT_EQUAL, R0, IMM(V_FALSE)), s->branch);
             }
             go_back(e, s);
@@ -4019,7 +4018,7 @@ static void emit_slow_paths(Emit *e)
                     sljit_emit_op1(c, SLJIT_MOV, HOME(e, p[1]), IMM(V_FALSE));
                     go_back(e, s);
                 } else {
-                    load_for_label(e, s->branch);
+                    reload_cache(e, e->at_label[s->branch].cache);
                     to_label(e, sljit_emit_jump(c, SLJIT_JUMP), s->branch);
                 }
             }
@@ -4114,7 +4113,7 @@ static void emit_slow_paths(Emit *e)
             break;
         case SLOW_GUARD:
             /* The inlined callee was redefined: take the call. */
-            load_for_label(e, s->branch);
+            reload_cache(e, e->at_label[s->branch].cache);
             to_label(e, sljit_emit_jump(c, SLJIT_JUMP), s->branch);
             break;
         case SLOW_GROW:
@@ -4206,8 +4205,9 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     Emit e = {.vm = vm, .c = sljit_create_compiler(NULL), .slow_prims = vm->program->jit->slow_prims,
               .frame = co[CODE_FRAME],
               .arity = co[CODE_ARITY] & UINT32_MAX, .cbase = co[CODE_CBASE], .nconst = co[CODE_NCONST],
-              .code = code, .cached = NONE, .post = NONE, .kept = {NONE, NONE}, .kept_post = {NONE, NONE},
+              .code = code, .cache = empty_cache, .post = empty_cache,
               .entry = NONE, .float_fprs = FLOAT_FPRS};
+    e.next_slow = &e.slow;
     e.seen = calloc(nwords + 1, sizeof *e.seen);
     e.todo = malloc((nwords + 2) * sizeof *e.todo);
     e.handlers = shape.pushes ? malloc(shape.pushes * sizeof *e.handlers) : NULL;
@@ -4236,7 +4236,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         Slow *s = slow_path(&e, SLOW_GROW, sljit_emit_cmp(c, SLJIT_GREATER, R0, VMF(check_limit)));
         s->words = all;
         s->back = sljit_emit_label(c);
-        e.cached = NONE;
+        e.cache.slot = NONE;
         to_label(&e, sljit_emit_jump(c, SLJIT_JUMP), (uint32_t)words[2]);
         sljit_set_label(one, sljit_emit_label(c));
     } else {
@@ -4281,7 +4281,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     e.next = 0;
     /* Not past a branch: the first branch of a loop usually leads to its
        exit, and what that reads does not count. */
-    e.cached = e.entry = e.arity && !explicit_loop && read_ahead(&e, 2, CACHE_LOCAL) ? 2 : NONE;
+    e.cache.slot = e.entry = e.arity && !explicit_loop && read_ahead(&e, 2, CACHE_LOCAL) ? 2 : NONE;
     bool falls = true;
     size_t mark = 0;
     for (size_t i = 0; i < nwords; i += insn_length(words + i)) {
@@ -4291,8 +4291,8 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                 e.refreshed |= 1u << k;
                 emit_memory_caches(&e);
             }
-        uint32_t pre = e.cached;
-        size_t first_slow = e.nslow;
+        const SlotCache pre = e.cache;
+        Slow **first_slow = e.next_slow; /* paths created by this instruction */
         while (e.ninl && e.inl_end[e.ninl - 1] <= i) { /* past the end of an inlined body */
             e.ninl--;
             e.chain = 0;
@@ -4303,11 +4303,10 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                 e.inl_end[e.ninl++] = marks[mark].end;
                 e.chain = 0;
             }
-        e.post = NONE;
+        e.post.slot = NONE;
         e.next = i + insn_length(p);
         for (int k = 0; k < KEPT; k++)
-            e.kept_post[k] = keeps_cache(p) && !writes_slot(p, e.kept[k]) ? e.kept[k] : NONE;
-        const uint32_t kept_pre[KEPT] = {e.kept[0], e.kept[1]};
+            e.post.kept[k] = keeps_cache(p) && !writes_slot(p, e.cache.kept[k]) ? e.cache.kept[k] : NONE;
         switch (p[0]) {
         case OP_MOVE:
             put_result(&e, p[1], OPND(&e, p[2]));
@@ -4381,7 +4380,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                         slow->back = sljit_emit_label(c);
                 }
                 if (exit) {
-                    e.post = e.cached;
+                    e.post.slot = e.cache.slot;
                     i = ret_at;
                     break;
                 }
@@ -4399,9 +4398,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             e.at_label[p[1]].native = sljit_emit_label(c);
             if (falls)
                 reach_label(&e, p[1]);
-            e.post = e.at_label[p[1]].seen ? e.at_label[p[1]].cached : NONE;
-            for (int k = 0; k < KEPT; k++)
-                e.kept_post[k] = e.at_label[p[1]].seen ? e.at_label[p[1]].kept[k] : NONE;
+            e.post = e.at_label[p[1]].seen ? e.at_label[p[1]].cache : empty_cache;
             break;
         /* A jump or return after a raise has no other way in.
            Branches enter at labels and loops. */
@@ -4415,7 +4412,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             break;
         case OP_LOOP: /* nothing is assumed of CACHE here, as a jump back has it as it may */
             e.at_label[p[1]].native = sljit_emit_aligned_label(c, LOOP_ALIGN, NULL);
-            e.post = NONE;
+            e.post.slot = NONE;
             break;
         case OP_AGAIN:
             emit_loop_check(&e);
@@ -4496,8 +4493,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                 sljit_emit_op2(c, SLJIT_OR, R1, R1, IMM(1));
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), offsetof(Handler, fp_offset), R1);
             to_label(&e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), p[1]);
-            e.at_label[p[1]].cached = NONE; /* reached by unwinding */
-            e.at_label[p[1]].kept[0] = e.at_label[p[1]].kept[1] = NONE;
+            e.at_label[p[1]].cache = empty_cache; /* reached by unwinding */
             e.at_label[p[1]].pairs = 0;
             memset(e.at_label[p[1]].lengths, 0, sizeof e.lengths);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), offsetof(Handler, catch_addr), R1);
@@ -4513,8 +4509,8 @@ static void *compile_code(VM *vm, V code, bool wrapper)
             sljit_emit_op1(c, SLJIT_MOV, HOME(&e, p[1]), VMF(exception));
             break;
         }
-        if (e.post == NONE && pre != NONE && keeps_cache(p) && !writes_slot(p, pre))
-            e.post = pre;
+        if (e.post.slot == NONE && pre.slot != NONE && keeps_cache(p) && !writes_slot(p, pre.slot))
+            e.post.slot = pre.slot;
         if (p[0] == OP_LABEL) {
             e.pairs = e.at_label[p[1]].seen ? e.at_label[p[1]].pairs : 0;
             if (e.at_label[p[1]].seen)
@@ -4560,24 +4556,15 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         /* A restart after a collection runs the instruction again from the
            state before it; going back after a slow path continues from the
            state after it. Other slow paths raise, or come before a call. */
-        for (size_t k = first_slow; k < e.nslow; k++) {
-            Slow *s = slow_at(&e, k);
-            if (s->kind == SLOW_ALLOC) {
+        for (Slow *s = *first_slow; s; s = s->next) {
+            if (s->kind == SLOW_ALLOC)
                 s->restore = pre;
-                s->kept[0] = kept_pre[0];
-                s->kept[1] = kept_pre[1];
-            } else if (s->kind == SLOW_PRIM || s->kind == SLOW_PUSH_HANDLER) {
+            else if (s->kind == SLOW_PRIM || s->kind == SLOW_PUSH_HANDLER)
                 s->restore = e.post;
-                s->kept[0] = e.kept_post[0];
-                s->kept[1] = e.kept_post[1];
-            }
         }
-        e.cached = e.post;
-        e.kept[0] = e.kept_post[0];
-        e.kept[1] = e.kept_post[1];
+        e.cache = e.post;
     }
-    e.cached = NONE; /* slow paths read operands from their slots */
-    e.kept[0] = e.kept[1] = NONE;
+    e.cache = empty_cache; /* slow paths read operands from their slots */
     emit_slow_paths(&e);
     for (Fixup *f = e.fixups; f; f = f->next) {
         if (f->label >= nlabels || !e.at_label[f->label].native) {
@@ -4636,9 +4623,6 @@ done:
     if (c)
         sljit_free_compiler(c);
     free(words);
-    for (size_t i = 0; i < e.slow_blocks; i++)
-        free(e.slow[i]);
-    free(e.slow);
     free(e.at_label);
     free(e.handlers);
     free(e.seen);

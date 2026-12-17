@@ -380,7 +380,7 @@
           B1 (inv-operand As B)
           Found (if (and (cons? A1) (cons? B1)) (replacement Op A1 B1 Invs) [])
        (if (cons? Found) [Invs | Found] (before-args inv P As Invs prim Op [A B])))
-      where (inv-op? Op)
+      where (word-arithmetic? Op)
   Mode P As State [let X [var Y] Body]
   -> (let R (before-call Mode P [[X | (alias-root Y As)] | As] State Body)
        [(hd R) | [let X [var Y] (tl R)]])
@@ -588,7 +588,7 @@
                       [pure Z [[Z | Inv] [[Z Op A1 B1] | Invs] Limit]]))
                    (true [stop none [Inv Invs Limit]])))
            (pure-prefix-prim Mode F Env W As [Inv Invs Limit] Op [A B])))
-      where (and (element? Mode [inv own]) (inv-op? Op) (not (and (= Mode own) (= Op +))))
+      where (and (element? Mode [inv own]) (word-arithmetic? Op) (not (and (= Mode own) (= Op +))))
   Mode F Env W As State [prim Op Args] -> (pure-prefix-prim Mode F Env W As State Op Args)
   Mode F Env W As State [do X Y]
   -> (let RX (pure-prefix Mode F Env W As State X)
@@ -656,8 +656,8 @@
   _ [] -> []
   Env [K | Kept] -> (if (cons? (word-of Env K)) [K | (kept-words Env Kept)] (kept-words Env Kept)))
 
-(define inv-op?
-  Op -> (element? Op [+ - * shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor]))
+(define word-arithmetic?
+  Op -> (not (= none (word-op Op))))
 
 (define inv-operand
   As [var X] -> [var (alias-root X As)]
@@ -842,16 +842,13 @@
   B Env X -> (and (registers? B) (not (constant? X))
                   (not (= slot (kind Env X)))))
 
-\\ Whether a double's index of bytes is a fixnum, read as a word with no tag to test: in a
-\\ register, or a constant, as a field's offset in a record of floats is.
-(define word-index?
+\\ A fixnum usable without a tag test, in a register or as a constant.
+(define fixnum-operand?
   B Env I -> (and (registers? B) (word-kind? Env I)))
 
-\\ What a variable bound to X is bound to: [float R] or [word W].
+\\ A nonconstant accepted by unboxed? binds its kind and its register.
 (define unbox
-  B Env X Top -> [float (shen-jit.lower.float B Env X Top)] where (float-kind? Env X)
-  B Env X Top -> [bits (shen-jit.lower.word B Env X Top)] where (= bits (kind Env X))
-  B Env X Top -> [word (shen-jit.lower.word B Env X Top)])
+  B Env X Top -> (let K (kind Env X) [K (register-of B K Env X Top)]))
 
 (define box
   B Env X D Top -> (released B (freeze (emit-to-slot B D (unbox B Env X Top)))))
@@ -882,17 +879,24 @@
 (define kind-of
   Env V -> (let K (kind Env V) (if (= K slot) 0 [K 0])))
 
+\\ Fixnums and raw 64-bit values use the same register bank.
+(define word-register-kind?
+  K -> (element? K [word bits]))
+
+(define register-binding?
+  Binding -> (and (cons? Binding) (cons? (tl Binding)) (element? (hd (tl Binding)) [float word bits])))
+
 (define float-kind?
   Env X -> (= float (kind Env X)))
 
 (define word-kind?
   Env X -> (= word (kind Env X)))
 
-\\ What X gives, float, word or slot, in one walk over X. A float: a float literal or variable,
+\\ What X gives, float, word, bits or slot, in one walk over X. A float: a float literal or variable,
 \\ arithmetic of two floats, a float read from bytes, shen-jit.float, shen-jit.sqrt, a C function of
 \\ doubles or a typed struct's float field. A word, a fixnum known to be one: a fixnum literal or
 \\ variable, +, -, * and the bit operations over two of them, an integer read from bytes, a shift by a
-\\ constant, a float truncated, a typed struct's fixnum field, or the length of bytes. Arithmetic
+\\ fixnum, a float truncated, a typed struct's fixnum field, or the length of bytes. Arithmetic
 \\ mixing a float with an integer is a slot: it is done as + does it, boxed, so that an integer
 \\ operand that is itself a sum keeps its exact value and its overflow check, and only the result
 \\ becomes a float.
@@ -901,29 +905,19 @@
                        ((number? X) float)
                        (true slot))
   Env [var X] -> (let Binding (assoc X Env)
-                   (if (and (cons? Binding) (cons? (tl Binding))
-                            (element? (hd (tl Binding)) [float word bits]))
-                       (hd (tl Binding))
-                       slot))
+                   (if (register-binding? Binding) (hd (tl Binding)) slot))
   Env [prim shen-jit.word-op [[const Op] X Y]] -> (word-op-kind Env Op X Y)
-  Env [prim Op [X Y]] -> (let KX (kind Env X)
-                           (cond ((and (= KX float) (= float (kind Env Y))) float)
-                                 ((and (= KX word) (not (= Op /)) (= word (kind Env Y))) word)
-                                 (true slot)))
-      where (element? Op [+ - * /])
-  Env [prim Op [X Y]] -> (if (and (= word (kind Env X)) (= word (kind Env Y))) word slot)
-      where (element? Op [shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor])
-  _ [prim Op [_ _]] -> word where (element? Op [shen-jit.u8 shen-jit.u16 shen-jit.u32 shen-jit.s32])
+  _ [prim Op [_ _]] -> word where (not (= none (word-load Op)))
   _ [prim Op _] -> word where (element? Op [shen-jit.field-word shen-jit.bytes-length])
   _ [prim shen-jit.field-float _] -> float
   Env [prim Op [X [const K]]] -> (if (= word (kind Env X)) word slot) where (shift? Op K)
-  Env [prim Op [X Y]] -> (if (and (= word (kind Env X)) (= word (kind Env Y))) word slot)
-      where (element? Op [shen-jit.shift-left shen-jit.shift-right])
-  Env [prim Op [X]] -> (if (= word (kind Env X)) word slot) where (bit-count? Op)
+  Env [prim Op [X Y]] -> word where (word-shift? Env Op X Y)
+  Env [prim Op [X]] -> (if (= word (kind Env X)) word slot) where (not (= none (bit-count Op)))
   _ [prim shen-jit.f64 _] -> float
   Env [prim shen-jit.truncate [X]] -> (if (= float (kind Env X)) word slot)
   _ [prim shen-jit.float _] -> float
   _ [prim shen-jit.sqrt _] -> float
+  Env [prim Op [X Y]] -> (arithmetic-kind Env Op X Y)
   _ [call F Args] -> (if (foreign-float? F Args) float slot)
   Env [let inlining _ Body] -> (kind Env Body)
   _ [let shen-jit.lower.loop [const Info] _] -> (loop-result Info)
@@ -933,9 +927,22 @@
   Env [do _ Y] -> (kind Env Y)
   Env [if _ X Y] -> (kind Env Y) where (raises? X)
   Env [if _ X Y] -> (kind Env X) where (raises? Y)
-  Env [if _ X Y] -> (let KX (kind Env X)
-                      (if (and (not (= KX slot)) (= KX (kind Env Y))) KX slot))
+  Env [if _ X Y] -> (common-kind Env X Y)
   _ _ -> slot)
+
+(define common-kind
+  Env X Y -> (let K (kind Env X)
+               (if (and (not (= K slot)) (= K (kind Env Y))) K slot)))
+
+\\ Use the same rule for inference and for either destination. Mixed
+\\ arithmetic stays boxed. Only floats have an unboxed division.
+(define arithmetic-kind
+  Env Op X Y -> (let Word (word-arithmetic? Op)
+                     Float (not (= none (float-op Op)))
+                  (if (or Word Float)
+                      (let K (common-kind Env X Y)
+                        (if (or (and Word (= K word)) (and Float (= K float))) K slot))
+                      slot)))
 
 \\ What thawing a frozen value gives: what it gives.
 (define frozen-kind
@@ -970,27 +977,25 @@
   Env wget _ I -> (if (= word (kind Env I)) bits slot)
   Env Op X Y -> (if (and (= bits (kind Env X)) (= word (kind Env Y))) bits slot)
       where (element? Op [wshl wshr wsar wrotl wrotr])
-  Env Op X Y -> (if (and (= bits (kind Env X)) (= bits (kind Env Y))) bits slot)
-      where (element? Op [w+ w- w* wand wor wxor])
+  Env Op X Y -> (if (= bits (common-kind Env X Y)) bits slot)
+      where (not (= none (word-instruction Op)))
   _ _ _ _ -> slot)
 
 \\ A comparison in registers needs both operands of the same kind. Converting a fixnum to a
 \\ float can round it, so mixed comparisons keep the primitive's exact ordering.
 (define unboxed-test?
-  B Env Op [X Y] -> (and (registers? B)
-                         (element? Op [< > <= >= =])
-                         (let KX (kind Env X)
-                           (and (not (= KX slot)) (= KX (kind Env Y)))))
+  B Env Op [X Y] -> (and (registers? B) (element? Op [< > <= >= =]) (not (= slot (common-kind Env X Y))))
   B Env shen-jit.word-op [[const Op] X Y] -> (and (registers? B) (element? Op [w< w<= wu< wu<=])
-                                                  (= bits (kind Env X)) (= bits (kind Env Y)))
+                                                  (= bits (common-kind Env X Y)))
   _ _ _ _ -> false)
 
+\\ Both operands have the same kind, including for a negated test.
 (define unboxed-test
   B Env Op X Y Else Top
-  -> (released B (freeze (let Float (or (float-kind? Env X) (float-kind? Env Y))
-                              OX (if Float (shen-jit.lower.float B Env X Top) (shen-jit.lower.word B Env X Top))
-                              OY (if Float (shen-jit.lower.float B Env Y Top) (shen-jit.lower.word B Env Y Top))
-                           (emit B [(unless Float Op) OX OY Else])))))
+  -> (released B (freeze (let K (kind Env X)
+                              OX (register-of B K Env X Top)
+                              OY (register-of B K Env Y Top)
+                           (emit B [(unless (= K float) Op) OX OY Else])))))
 
 (define unless
   true < -> float-unless<
@@ -1012,7 +1017,7 @@
 \\ The register that holds X, a float, computing it if need be.
 (define shen-jit.lower.float
   B Env [prim Op [X Y]] Top -> (float-arithmetic-to B Env Op X Y Top new)
-      where (and (element? Op [+ - * /]) (float-kind? Env [prim Op [X Y]]))
+      where (= float (arithmetic-kind Env Op X Y))
   B Env [prim shen-jit.float [X]] Top -> (shen-jit.lower.float B Env X Top)
   B Env [call F Args] Top
   -> (let Rs (released B (freeze (floats B Env Args Top)))
@@ -1025,7 +1030,7 @@
        (do (emit B [float-sqrt R RX]) R))
   B Env [prim shen-jit.f64 [M I]] Top
   -> (indexed-load B Env M I true float-load-index float-load-at float new Top)
-      where (word-index? B Env I)
+      where (fixnum-operand? B Env I)
   B Env [prim shen-jit.f64 Args] Top
   -> (let Operands (operands B Env Args Top)
           R (result-register B float new)
@@ -1071,7 +1076,7 @@
 \\ is a slot or a constant.
 (define float-operand
   B Env X Top -> [float (shen-jit.lower.float B Env X Top)]
-      where (or (float? B Env X) (unboxed? B Env X))
+      where (if (constant? X) (float? B Env X) (unboxed? B Env X))
   B Env X Top -> (operand B Env X Top))
 
 (define float-of
@@ -1082,17 +1087,17 @@
   + -> float+
   - -> float-
   * -> float*
-  / -> float-divide)
+  / -> float-divide
+  _ -> none)
 
 \\ The word operand that holds X, a fixnum: a register, computing it if need be, or a constant.
 (define shen-jit.lower.word
   B _ [const N] _ -> [const (constant B N)] where (and (integer? N) (shen-jit.fixnum? N))
   B Env [prim Op [X Y]] Top -> (word-arithmetic-to B Env Op X Y Top new)
-      where (and (element? Op [+ - * shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor])
-                 (word-kind? Env X) (word-kind? Env Y))
+      where (= word (arithmetic-kind Env Op X Y))
   B Env [prim Op [M I]] Top
   -> (indexed-load B Env M I false none (word-load Op) word new Top)
-      where (element? Op [shen-jit.u8 shen-jit.u16 shen-jit.u32 shen-jit.s32])
+      where (not (= none (word-load Op)))
   \\ A shift right keeps the sign, as word-sar does. What a shift left moves past the 62 bits of a
   \\ fixnum is gone, so its result shifts 2 further, then back with the sign.
   B Env [prim Op [X [const K]]] Top
@@ -1107,14 +1112,14 @@
   \\ Any other count is tested, as the primitive tests it, and so is a constant past what one may be.
   B Env [prim Op [X Y]] Top
   -> (word-instruction-to B Env (if (= Op shen-jit.shift-left) fix-shl fix-sar) X Y Top new)
-      where (and (element? Op [shen-jit.shift-left shen-jit.shift-right]) (word-kind? Env X) (word-kind? Env Y))
+      where (word-shift? Env Op X Y)
   B Env [prim Op [X]] Top
   -> (let OX (released B (freeze (shen-jit.lower.word B Env X Top)))
           W (result-register B word new)
        (do (emit B [(bit-count Op) W OX]) W))
-      where (and (bit-count? Op) (word-kind? Env X))
+      where (and (not (= none (bit-count Op))) (word-kind? Env X))
   B Env [prim shen-jit.word-op [[const Op] X Y]] Top -> (word-op-to B Env Op X Y Top new)
-      where (element? (word-op-kind Env Op X Y) [word bits])
+      where (word-register-kind? (word-op-kind Env Op X Y))
   \\ A float truncated, raising out of line for one outside the fixnums.
   B Env [prim shen-jit.truncate [X]] Top
   -> (let F (released B (freeze (shen-jit.lower.float B Env X Top)))
@@ -1139,14 +1144,12 @@
 
 \\ The operations of one fixnum that a word register's fixnum takes into another: the counts of bits,
 \\ and the reversal of 32 bits, which raises out of line for a fixnum past them, as the primitive does.
-(define bit-count?
-  Op -> (element? Op [shen-jit.clz shen-jit.ctz shen-jit.popcount shen-jit.bswap32]))
-
 (define bit-count
   shen-jit.clz -> fix-clz
   shen-jit.ctz -> fix-ctz
   shen-jit.popcount -> fix-popcount
-  shen-jit.bswap32 -> fix-bswap32)
+  shen-jit.bswap32 -> fix-bswap32
+  _ -> none)
 
 \\ Reuse the operand when no register was specified. It may be a constant.
 (define move-result
@@ -1164,7 +1167,8 @@
   wshr -> word-shr
   wsar -> word-sar
   wrotl -> word-rotl
-  wrotr -> word-rotr)
+  wrotr -> word-rotr
+  _ -> none)
 
 \\ The register of Kind, float or word, that holds X, for what both compute alike: a variable's own,
 \\ an inlined body's, a loop's inlined there, which gives this kind, the lets, do, and an if whose
@@ -1305,6 +1309,10 @@
                  [(second (tl Binding))]
                  [])))
 
+(define word-shift?
+  Env Op X Y -> (and (element? Op [shen-jit.shift-left shen-jit.shift-right])
+                      (word-kind? Env X) (word-kind? Env Y)))
+
 \\ A shift of a fixnum by a constant count, left by at most 61, right by at most 63.
 (define shift?
   shen-jit.shift-left K -> (and (integer? K) (>= K 0) (<= K 61))
@@ -1315,7 +1323,8 @@
   shen-jit.u8 -> word-load8
   shen-jit.u16 -> word-load16
   shen-jit.u32 -> word-load32
-  shen-jit.s32 -> word-load-s32)
+  shen-jit.s32 -> word-load-s32
+  _ -> none)
 
 (define word-op
   + -> fix+
@@ -1323,7 +1332,8 @@
   * -> fix*
   shen-jit.bit-and -> word-and
   shen-jit.bit-or -> word-or
-  shen-jit.bit-xor -> word-xor)
+  shen-jit.bit-xor -> word-xor
+  _ -> none)
 
 \\ X for its effect: a float stored into bytes stays unboxed, as does a fixnum index, also
 \\ inside the lets an inlined body binds its parameters with. In code with no registers, X's
@@ -1335,7 +1345,7 @@
 \\ Whether a store into bytes keeps its value in a register: a float, at any index, or a fixnum, at a
 \\ fixnum index, either of them a constant or not.
 (define register-store?
-  B Env shen-jit.f64! _ V -> (and (registers? B) (float? B Env V))
+  B Env shen-jit.f64! _ V -> (float? B Env V)
   B Env Op I V -> (and (registers? B) (word-kind? Env I) (word-kind? Env V))
       where (element? Op [shen-jit.u8! shen-jit.u16! shen-jit.u32! shen-jit.s32! shen-jit.s64!])
   _ _ _ _ _ -> false)
@@ -1346,7 +1356,7 @@
 (define stored
   B Env shen-jit.f64! OM I V Top
   -> (let Top1 (if (= OM Top) (+ Top 1) Top)
-          Word (word-index? B Env I)
+          Word (fixnum-operand? B Env I)
           Idx (if Word (memory-index B Env true I Top1) [false | (operand B Env I Top1)])
           Top2 (if (= (tl Idx) Top1) (+ Top1 1) Top1)
           R (shen-jit.lower.float B Env V Top2)
@@ -1463,7 +1473,7 @@
   B Env [] Top -> [Env Top]
   B Env [V | Vs] Top
   -> (let Binding (assoc V Env)
-       (if (and (cons? Binding) (cons? (tl Binding)) (element? (hd (tl Binding)) [float word bits]))
+       (if (register-binding? Binding)
            (do (reserve B Top)
                (emit-to-slot B Top (tl Binding))
                (spill B [[V | Top] | Env] Vs (+ Top 1)))
@@ -1554,9 +1564,9 @@
   Env Kind [let X [var Y] Body] -> (computes-purely? [[X | (tl (assoc Y Env))] | Env] Kind Body)
       where (or (in-kind? float Y Env) (in-kind? word Y Env))
   Env float [prim Op [X Y]] -> (and (computes-purely? Env float X) (computes-purely? Env float Y))
-      where (and (element? Op [+ - *]) (float-kind? Env [prim Op [X Y]]))
+      where (and (not (= Op /)) (= float (arithmetic-kind Env Op X Y)))
   Env word [prim + [X Y]] -> (and (computes-purely? Env word X) (computes-purely? Env word Y))
-      where (and (word-kind? Env [prim + [X Y]]) (= (word-op-of Env + X Y) word+))
+      where (and (= word (arithmetic-kind Env + X Y)) (= (word-op-of Env + X Y) word+))
   _ _ _ -> false)
 
 \\ Each argument computed into its parameter's place in Layout, a slot or a register, for a loop's
@@ -1669,11 +1679,10 @@
 (define into-h
   B Env float [prim Op [X Y]] R Top
   -> (float-arithmetic-to B Env Op X Y Top R)
-      where (and (element? Op [+ - * /]) (float-kind? Env [prim Op [X Y]]))
+      where (= float (arithmetic-kind Env Op X Y))
   B Env word [prim Op [X Y]] R Top
   -> (word-arithmetic-to B Env Op X Y Top R)
-      where (and (element? Op [+ - * shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor])
-                 (word-kind? Env X) (word-kind? Env Y))
+      where (= word (arithmetic-kind Env Op X Y))
   B Env Kind [let inlining [const F] Body] R Top
   -> (mark B F (freeze (into-h B Env Kind Body R Top)))
   B Env Kind [let G [freeze E] Body] R Top -> (into-h B Env Kind (thaw-in G E Body) R Top)
@@ -2017,14 +2026,17 @@
   _ _ [] -> true
   P I [Args | Calls] -> (and (step-exact? P (nth I Args)) (steps-exact? P I Calls)))
 
+\\ An unchecked sum may still be past the fixnum range after these operations.
+(define passes-bits?
+  Op -> (element? Op [shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor shen-jit.shift-left shen-jit.shift-right]))
+
 \\ Whether an own call's argument for P is no sum left unchecked: P as it is, a constant, a call's
 \\ result or a checked primitive's (exact?), through the lets of inlined calls.
 (define step-exact?
   P [var P] -> true
   _ [const _] -> true
   _ [call _ _] -> true
-  _ [prim Op _] -> (not (element? Op [+ shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor shen-jit.shift-left
-                                      shen-jit.shift-right]))
+  _ [prim Op _] -> (not (or (= Op +) (passes-bits? Op)))
   _ [let shen-jit.lower.loop _ _] -> false
   P [let P _ Body] -> (step-exact? [] Body)
   P [let _ _ Body] -> (step-exact? P Body)
@@ -2065,8 +2077,7 @@
   _ [call _ _] _ -> true
   Env [prim + [X Y]] Branch -> (and (not Branch) (= fix+ (word-op-of Env + X Y)))
   Env [prim Op Args] Branch -> (exact-each? Env Args Branch)
-      where (element? Op [shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor shen-jit.shift-left
-                          shen-jit.shift-right])
+      where (passes-bits? Op)
   _ [prim _ _] _ -> true
   Env [do _ Y] Branch -> (exact-in? Env Y Branch)
   Env [if _ X Y] _ -> (and (exact-in? Env X true) (exact-in? Env Y true))

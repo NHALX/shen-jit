@@ -2,6 +2,33 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Classifying register operations (2026-12-16, Apple M3 Max, macOS arm64)
+
+Inferring a sum's kind and emitting it into a fresh or specified register
+each had a list of operations to accept. Some checks built a copy of the
+outer expression just to ask its kind. Use the instruction mappings to
+recognize operations and ask once whether the operands agree. Keep
+overflow proofs separate. A checked and an unchecked sum have the same
+kind. A fixnum and a raw word use the same register bank but differ in
+which operations accept them.
+
+- Tried sharing just the arithmetic guards and then using the mappings
+  to recognize operations. Neither moved lowering time appreciably.
+  Reusing a binding's kind and checking comparisons without rebuilding
+  their operands saved allocation. Keeping the test for a register
+  binding in two places gave no consistent advantage over sharing it.
+- In one trial, the emitter read the name of a register kind in its
+  own namespace. It stopped inverting loop exit tests. A guarded loop
+  took half as long again, even with unrelated functions compiled
+  first. Keep the kind names together in the register lowerer and
+  check the direction of a counter's exit test in the typed suite.
+- Against the preceding build, 20 alternating pairs gave −0.4% for
+  lowering 17 repeated workloads and +0.01% running ten loops.
+  Neither difference was clear. Lowering each definition once took
+  about 1,894 KB of heap against 1,924 KB, measured over 40 batches
+  without a collection. The 3,089 typed definitions compared gave
+  identical bytecode, including register exhaustion and boxed fallback.
+
 ## Omit joins after raising branches (2026-12-16, Apple M3 Max, macOS arm64)
 
 Compared with the single release scope for raising branches below, the ordinary conditional emitter

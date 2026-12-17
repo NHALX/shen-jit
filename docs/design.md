@@ -306,6 +306,13 @@ implied by the branch taken.
 The same rule serves upper and lower bounds and loop narrowing. A failed equality can supply
 a sufficient guard for narrowing but gives no lower bound inside the branch.
 
+The lowerer uses `arithmetic-kind` both to infer a result and to emit it into a new or
+specified register. The instruction mappings say which operations each kind supports.
+Both operands must have the same kind, so a mixed sum keeps the integer operand's overflow
+check and a mixed comparison keeps its exact ordering. A fixnum and a raw 64-bit word use
+the same register bank but have distinct kinds. Only after selecting fixnum arithmetic
+does the emitter use loop bounds to decide whether it can omit an overflow check.
+
 For a branch that returns, writes a slot or runs for effect, `enter-branch` resolves the
 test's local bindings and checks for overflow if only the opposite branch bounds a
 possibly oversized step. It then records the bounds for this branch. Finding a register

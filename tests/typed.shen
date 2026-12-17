@@ -434,6 +434,8 @@
    (typed.step word-plus-minus8 (+ (value typed.least) 8)) (typed.step word-plus-minus8 (+ (value typed.least) 7))])
 (typed.check "loop steps in registers with no check, a counter's checked where its loop ends" [true 1 true]
   [(typed.has? word+ word-count-up) (typed.count fix+ word-count-up) (typed.has? word+ word-stride)])
+(typed.check "invert the fixnum exit test so the loop body follows it" true
+  (typed.has? word-unless< word-count-up))
 (typed.check "a counter stepped past the greatest fixnum raises at the loop's next test"
   ["integer overflow" "integer overflow" 40 done true "integer overflow" 8]
   [(typed.step2 word-count-up 2305843009213693948 2305843009213693951)

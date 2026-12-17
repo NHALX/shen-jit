@@ -1405,16 +1405,16 @@ bool sj_init_host(VM *vm)
     return sj_set_host_global(vm, "shen-jit.*isolate*", boolean(!vm_is_builder(vm)));
 }
 
-/* (shen-jit.trace-through) gives the handlers that let a backtrace through, and if an error
-   raised here would record one, lets the next handler pushed pass it too: shen-jit.finally's,
-   which raises the error again once it has cleaned up, so that the trace is where the error
-   was raised. (shen-jit.trace-restore N) puts back what trace-through gave, never more. */
-static V trace_through(VM *vm)
+/* A handler that only cleans up and propagates an error can record the
+   original trace if its caller could. Outer counts the handlers outside
+   that boundary. Finally and apply enter before the push, tracking after.
+   A user trap further inside still suppresses capture. */
+static size_t trace_through(VM *vm, size_t outer)
 {
     size_t base = vm->trace_base;
-    if (!trace_caught(vm, vm->nhandlers))
-        vm->trace_base = vm->nhandlers + 1;
-    return fix((int64_t)base);
+    if (!trace_caught(vm, outer))
+        vm->trace_base = outer + 1;
+    return base;
 }
 
 static V trace_restore(VM *vm, V n)
@@ -1445,9 +1445,7 @@ static V apply_function(VM *vm, V f, V list)
         return sj_raise_value(vm, "shen-jit.apply: ~S is not a list", vm->args[1]);
     /* The C boundary always propagates the error. Unlike a foreign callback
        or trap-error it must not hide the callee from a saved program. */
-    size_t base = vm->trace_base;
-    if (!trace_caught(vm, vm->nhandlers))
-        vm->trace_base = vm->nhandlers + 1;
+    size_t base = trace_through(vm, vm->nhandlers);
     vm->nargs_active = 0;
     V result = jit_call_nested(vm, proc, n, args);
     vm->trace_base = base;
@@ -1855,11 +1853,8 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
             (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) != (size_t)(vm->fp - vm->stack))
             return sj_raise(vm, "missing tracking target");
         V body = jit_track(vm, a, V_CLEARED);
-        /* Only a tracing wrapper does this work. If its caller would
-           capture the error, include our cleanup in the transparent
-           handlers. Inner user traps still suppress capture. */
-        if (body != V_CLEARED && !trace_caught(vm, vm->nhandlers - 1))
-            vm->trace_base = vm->nhandlers;
+        if (body != V_CLEARED)
+            trace_through(vm, vm->nhandlers - 1);
         return body;
     }
     case P_TRACK_EXIT: {
@@ -2214,7 +2209,7 @@ static V run_primitive(VM *vm, size_t index)
                             : sj_raise_value(vm, "~S is not a symbol", a);
     }
     case P_APPLY: return apply_function(vm, a, b);
-    case P_TRACE_THROUGH: return trace_through(vm);
+    case P_TRACE_THROUGH: return fix((int64_t)trace_through(vm, vm->nhandlers));
     case P_TRACE_RESTORE: return trace_restore(vm, a);
     case P_COLLECT:
         vm_collect(vm, 0);

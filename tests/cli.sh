@@ -1276,6 +1276,19 @@ check save-exe-deep "$dir/deep.out" "deep ok"
 echo "status $?" >> "$dir/err.out"
 check save-exe-error "$dir/err.out" "shen-jit: uncaught error: boom"
 check save-exe-error-status "$dir/err.out" "status 1"
+# The first error stops at the user trap. The second crosses both apply
+# and cleanup, and must keep the trace of its origin despite cleanup raising.
+"$SHEN" eval -q -e '(define caught.first X -> (hd X))
+    (define escaped.second X -> (tl X))
+    (define protected.call F -> (shen-jit.finally
+        (freeze (shen-jit.apply F [1])) (freeze (simple-error "cleanup"))))
+    (define through.main -> (do (trap-error (protected.call caught.first) (/. E 0))
+                                (protected.call escaped.second)))' \
+    -e "(shen-jit.save-executable \"$dir/through\" through.main)" > /dev/null 2>&1
+"$dir/through" > "$dir/through.out" 2>&1
+contains save-exe-cleanup "$dir/through.out" "tl: 1 is not a pair; cleanup: cleanup"
+check save-exe-through "$dir/through.out" "  in escaped.second"
+absent save-exe-caught "$dir/through.out" "  in caught.first"
 "$SHEN" eval -q -e '(define st.main -> (shen-jit.exit 3))' \
     -e "(shen-jit.save-executable \"$dir/st\" st.main)" > /dev/null 2>&1
 "$dir/st" > /dev/null 2>&1

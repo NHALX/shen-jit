@@ -1153,3 +1153,19 @@ collection freed 30,002 bodies in both builds and zero with perf maps. Normalize
 and requested allocation matched on startup and captured typed code. Median compile CPU over
 16 pairs went from 15.04 to 15.10 and 34.00 to 34.36 ms respectively. Ten paired runs of
 evaluation, redefinition, typed tests and HTTP loading showed no clear change.
+
+## Keep trace eligibility through a cleanup boundary (2026-12-17, Apple M3 Max)
+
+Finally and apply are about to push a handler when they ask whether an error
+can keep its original trace. Tracking already pushed its handler. Each now
+passes the number outside the boundary to trace_through, which returns the
+previous depth. A second version returned the new depth and left each caller
+to install it. The shared operation makes the save and change a single step.
+The sentinel for a callback into C still lets the callback inspect the error.
+
+Against the repeated tests, twelve rotations of successful and caught apply
+calls took 0.3% and 0.4% less time. Cleanup on success and on an error took
+1.4% and 0.1% more. Returning the new depth gave −0.6%, −1.2%, +3.8% and
++1.0% respectively. Both preserved the trace when a saved program caught
+one error, then another crossed apply and a failing cleanup. The selected
+version matched normalized JIT emission and compiler allocation.

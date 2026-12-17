@@ -54,8 +54,7 @@ static void untrack(VM *vm, size_t cell)
 
 static V *tracking_list(VM *vm)
 {
-    V list = symbol_find(vm, "shen.*tracking*", sizeof "shen.*tracking*" - 1);
-    return list == V_NIL ? NULL : global_slot(vm, list);
+    return find_global_slot(vm, "shen.*tracking*");
 }
 
 /* Publish a fresh list before removing a record. A previous (tracked)
@@ -161,10 +160,10 @@ bool jit_end_tracking(VM *vm)
     while (jit->tracking)
         untrack(vm, jit->tracking->cell);
     V *list = tracking_list(vm);
-    V depth = symbol_find(vm, "shen.*call*", sizeof "shen.*call*" - 1);
+    V *depth = find_global_slot(vm, "shen.*call*");
     if (list)
         *list = V_NIL;
-    if (depth != V_NIL && global_slot(vm, depth))
-        *global_slot(vm, depth) = fix(0);
+    if (depth)
+        *depth = fix(0);
     return true;
 }

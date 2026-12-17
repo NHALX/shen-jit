@@ -303,7 +303,7 @@ static bool push_string(VM *vm, V *slot, const char *text, size_t len)
    from build/ in a source tree. Set for each run, as the executable may have moved. */
 static bool set_module_roots(VM *vm, const char *self)
 {
-    V *slot = named_global(vm, "shen-jit.*module-roots*");
+    V *slot = reserve_global_slot(vm, "shen-jit.*module-roots*");
     if (!slot)
         return false;
     *slot = V_NIL;
@@ -389,7 +389,7 @@ static int run(int argc, char **argv)
     /* The datatypes the image starts with, which every module's typechecked sources see besides
        their own and those of the modules they require (docs/modules.md). Lists are not changed in
        place, so this keeps them as they are now. */
-    V *startup = named_global(vm, "shen-jit.*startup-datatypes*");
+    V *startup = reserve_global_slot(vm, "shen-jit.*startup-datatypes*");
     if (!startup)
         return 1;
     V types = intern_cstr(vm, "shen.*datatypes*");
@@ -427,9 +427,7 @@ static int run(int argc, char **argv)
     if (getenv("SHEN_JIT_PROFILE") && !profile_start())
         fprintf(stderr, "shen-jit: cannot start the profiler\n");
     /* Set the switch afresh even for an image saved during a debug run. */
-    static const char tracking[] = "shen-jit.module.*track-sources*";
-    V flag = symbol_find(vm, tracking, sizeof tracking - 1);
-    V *tracking_slot = flag == V_NIL ? NULL : global_slot(vm, flag);
+    V *tracking_slot = find_global_slot(vm, "shen-jit.module.*track-sources*");
     if (tracking_slot) {
         const char *setting = getenv("SHEN_JIT_TRACE_SOURCES");
         if (setting && !strcmp(setting, "1")) {
@@ -451,8 +449,8 @@ static int run(int argc, char **argv)
        Below them on the stack, where they stay rooted, are *hush* and *argv*
        as the image had them: -q and script set them for this run only, so a
        saved image gets them back. */
-    V *hush = named_global(vm, "*hush*");
-    V *argv_slot = named_global(vm, "*argv*");
+    V *hush = reserve_global_slot(vm, "*hush*");
+    V *argv_slot = reserve_global_slot(vm, "*argv*");
     if (!hush || !argv_slot)
         return 1;
     size_t base = (size_t)(vm->top - vm->stack);

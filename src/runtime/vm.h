@@ -497,7 +497,14 @@ static inline V global_value(VM *vm, V sym)
     return slot ? *slot : V_CLEARED;
 }
 V *global_slot_new(VM *vm, V sym);
-static inline V *named_global(VM *vm, const char *name)
+/* Look up a numbered global, even if unbound, without interning its name. */
+static inline V *find_global_slot(VM *vm, const char *name)
+{
+    V symbol = symbol_find(vm, name, strlen(name));
+    return symbol == V_NIL ? NULL : global_slot(vm, symbol);
+}
+/* Intern and reserve if necessary. May collect. */
+static inline V *reserve_global_slot(VM *vm, const char *name)
 {
     V sym = intern_cstr(vm, name);
     return sym == V_CLEARED ? NULL : global_slot_new(vm, sym);

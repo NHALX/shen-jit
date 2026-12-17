@@ -827,10 +827,8 @@ static void *api_pointer(shen_vm *sv, shen_value v, const char *kind)
 
 static shen_value api_global(shen_vm *sv, const char *name)
 {
-    VM *vm = vm_of(sv);
-    V symbol = symbol_find(vm, name, strlen(name));
-    V value = symbol == V_NIL ? V_CLEARED : global_value(vm, symbol);
-    return value == V_CLEARED ? V_NONE : value;
+    V *slot = find_global_slot(vm_of(sv), name);
+    return slot && *slot != V_CLEARED ? *slot : V_NONE;
 }
 
 static shen_value api_function(shen_vm *sv, const char *name)

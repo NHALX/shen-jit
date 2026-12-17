@@ -368,9 +368,8 @@ V program_promote(VM *vm, V closure, V reused, const char **why)
    previous code. Keep debug paths out of both the GC heap and the image. */
 static void record_origin(VM *vm, V name, V proc)
 {
-    static const char marker[] = "shen-jit.module.*origin*";
-    V sym = symbol_find(vm, marker, sizeof marker - 1);
-    V pair = sym == V_NIL ? V_NIL : global_value(vm, sym);
+    V *slot = find_global_slot(vm, "shen-jit.module.*origin*");
+    V pair = slot ? *slot : V_NIL;
     if (!is_pair(pair) || ptr(pair)[0] != name || !is_type(ptr(pair)[1], T_STRING))
         return;
     V file = ptr(pair)[1];
@@ -395,9 +394,7 @@ static void record_origin(VM *vm, V name, V proc)
 bool program_install(VM *vm, V name, V proc)
 {
     if (vm->seal_user) {
-        static const char defined[] = "shen-jit.module.*defined*";
-        V log = symbol_find(vm, defined, sizeof defined - 1);
-        V *slot = log == V_NIL ? NULL : global_slot(vm, log);
+        V *slot = find_global_slot(vm, "shen-jit.module.*defined*");
         if (slot && (*slot == V_NIL || is_pair(*slot))) {
             V entry = make_pair(vm, name, *slot);
             if (entry == V_CLEARED)

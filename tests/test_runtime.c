@@ -741,11 +741,14 @@ static void test_symbol_publication(void)
 {
     VM *vm = vm_create(1024, 64);
     Program *p = vm->program;
+    CHECK(!find_global_slot(vm, "discarded") && symbol_find(vm, "discarded", 9) == V_NIL);
     V discarded = intern_cstr(vm, "discarded");
+    CHECK(!find_global_slot(vm, "discarded"));
     CHECK(global_slot(vm, discarded) == NULL);
     V reserved = intern_cstr(vm, "reserved");
     V *slot = global_slot_new(vm, reserved);
     CHECK(slot && *slot == V_CLEARED);
+    CHECK(find_global_slot(vm, "reserved") == slot);
     V kept = intern_cstr(vm, "kept");
     *global_slot_new(vm, kept) = fix(42);
     CHECK(program_publish(vm, kept));
@@ -754,6 +757,7 @@ static void test_symbol_publication(void)
     vm_collect(vm, 0);
     CHECK(symbol_find(vm, "discarded", 9) == V_NIL);
     CHECK(symbol_find(vm, "reserved", 8) == reserved && global_slot(vm, reserved) == slot);
+    CHECK(*find_global_slot(vm, "kept") == fix(42));
     V next = intern_cstr(vm, "next");
     *global_slot_new(vm, next) = fix(17);
     CHECK(global_slot(vm, next) != slot && *slot == V_CLEARED);

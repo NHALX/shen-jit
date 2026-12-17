@@ -1019,9 +1019,9 @@ static V save_executable(VM *vm, bool closed)
     if (temporary)
         sprintf(temporary, "%s.tmp", name);
     /* Global slots stay put across collections. */
-    V *home = named_global(vm, "*home-directory*");
-    V *hush = named_global(vm, "*hush*");
-    V *argv = named_global(vm, "*argv*");
+    V *home = reserve_global_slot(vm, "*home-directory*");
+    V *hush = reserve_global_slot(vm, "*hush*");
+    V *argv = reserve_global_slot(vm, "*argv*");
     V empty = make_string(vm, "", 0);
     if (!temporary || !home || !hush || !argv || empty == V_CLEARED ||
         !image_copy_runtime(vm->self, temporary, mode)) {
@@ -1030,7 +1030,7 @@ static V save_executable(VM *vm, bool closed)
         return sj_raise_value(vm, "save-executable: cannot write ~S", vm->args[0]);
     }
     vm_root(vm, &empty);
-    V *entry_slot = named_global(vm, "shen-jit.*entry*");
+    V *entry_slot = reserve_global_slot(vm, "shen-jit.*entry*");
     vm_unroot(vm, 1);
     if (!entry_slot) {
         sj_remove(temporary);
@@ -1399,7 +1399,7 @@ bool sj_set_host_global(VM *vm, const char *name, V value)
     if (value == V_CLEARED)
         return false;
     vm_root(vm, &value);
-    V *slot = named_global(vm, name);
+    V *slot = reserve_global_slot(vm, name);
     vm_unroot(vm, 1);
     if (!slot)
         return false;
@@ -1420,8 +1420,8 @@ bool sj_init_host(VM *vm)
     for (size_t i = 0; i < 3; i++)
         if (!sj_set_host_global(vm, std[i].global, make_stream(vm, std[i].flags, files[i])))
             return false;
-    V home = symbol_find(vm, "*home-directory*", strlen("*home-directory*"));
-    if ((home == V_NIL || global_value(vm, home) == V_CLEARED) &&
+    V *home = find_global_slot(vm, "*home-directory*");
+    if ((!home || *home == V_CLEARED) &&
         !sj_set_host_global(vm, "*home-directory*", make_string(vm, "", 0)))
         return false;
     return sj_set_host_global(vm, "shen-jit.*isolate*", boolean(!vm_is_builder(vm)));

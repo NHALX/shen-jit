@@ -2292,3 +2292,41 @@ fragment and needed a second accounting site for monitor messages. Neither
 broader workload showed a clear gain. A combined request over the limit
 failed before any block was taken. An accepted request kept its buffer
 through a collection, including with collection stress enabled.
+
+## Names kept by discarded calls (2026-12-17, Apple M3 Max, macOS arm64)
+
+A call by name encodes a function cell number. The loader sets the symbol's
+called bit so that a collection cannot give that number to a different name.
+It stays set after the calling code dies. Turning it off without another root
+broke calls from a nested closure and a procedure live only on the stack.
+
+Counted private names that would disappear without the bit, excluding names
+marked by other edges, numbered globals, functions and arities. This is an
+upper bound since live code can still need a name. The kernel suite left one,
+`stlib-regression.pages`, in a conditional test. THORN, the typed, native,
+module and C FFI tests, loading HTTP response, JSON streaming, the Datalog
+suite and its call graph left none. No earlier collection in those runs
+had a higher count.
+
+Compared the existing bit with two alternatives.
+
+- Keep private targets as extra constants of anonymous code. This needs a
+  temporary array and a second reservation to fit them before nested code.
+  It leaves rejected named definitions marking their targets permanently.
+- Flag code containing private calls. Scan its packed instructions when
+  collecting it and again when promoting it to permanent storage. This
+  makes the collector interpret instruction operands and their lengths.
+
+Both passed collection at every allocation, reuse of freed cells, later
+definition and redefinition, promotion of a closure and image reload.
+Discarding 10,000 closures each calling a different undefined name, then
+collecting twice, left 13,004 symbols with the bit and 3,004 with either
+alternative. Live heap fell from 523 to 289 KiB. Trapping errors from
+10,000 different undefined calls also kept 10,000 extra names with the bit.
+Reusing one target or using fresh names as literals showed no growth.
+
+In twelve rotating rounds neither alternative gave a clear improvement on
+the ten workloads. With 5,000 closures still live, fifty collections took
+16.04 ms with the bit. Extra constants added 7.4% and scanning added 14.4%.
+Kept the bit. Revisit if a long-running application repeatedly compiles
+fresh unresolved targets and retention becomes material.

@@ -173,9 +173,6 @@ void vm_fresh_area(VM *vm)
    Each grows into fresh pages without moving addresses held by the JIT. */
 #define MAX_STACK_WORDS ((size_t)1 << 27) /* 1 GiB */
 #define MAX_GLOBALS ((size_t)1 << 24)
-/* Clear slots in small batches so a new isolate usually stays in the
-   VM's first page. The backing still grows in 64 KiB increments. */
-#define GLOBALS_STEP 256
 
 static size_t page_round(size_t bytes) { return (bytes + 65535) & ~(size_t)65535; }
 
@@ -272,7 +269,7 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
         initial = 1 << 17; /* 1 MiB per region until the program needs more */
 #endif
     /* An isolate numbering a global meanwhile commits this one's slot too, under the isolates' lock
-       (isolates_commit_globals), once this context is listed. */
+       (program_add_global), once this context is listed. */
     if (!vm->space || !vm_stack_grow(vm, stack_words) ||
         !vm_globals_commit(vm, __atomic_load_n(&vm->program->nglobals, __ATOMIC_ACQUIRE)) ||
         !commit_regions(vm->space, vm->area, vm->other, initial)) {

@@ -1000,8 +1000,11 @@ so symbols cross by pointer. The table of published symbols is read without the 
 capacity before the array, which growing stores in the other order, keeps the arrays it
 replaces, and returns the symbol its probe read, so a miss is found again under the lock. No
 symbol is freed once isolates exist, so names that come from outside belong in strings. Any
-isolate may number a global, under the same lock: every VM's slots are committed before the
-symbol shows its number.
+isolate may number a global under the same writer lock. Each VM has slots for the published
+count rounded up to a batch of 256. A worker joins the table with room for that count. Starting
+a new batch takes the table lock too, commits slots in all live VMs and publishes the count
+before unlocking. If any commitment fails, the count stays at the boundary for retry. Within a
+batch only the count advances. The symbol gets its number last.
 
 **Grammars** compile their loops once the functions their guards call exist, which is after
 the form defining the rule has run: the kernel expands a whole file before it evaluates any of

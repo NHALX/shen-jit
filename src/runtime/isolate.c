@@ -125,7 +125,6 @@ typedef struct Isolates {
     Channel *channels;
     size_t nchannels, channels_cap;
     size_t free_channel; /* the first free slot's index plus one, or 0 */
-    size_t globals;      /* global slots every isolate has */
     uint64_t spawned;
     uint32_t seed; /* where generations start, so that an endpoint saved in an image matches nothing */
     V tag_isolate, tag_receiver, tag_sender, tag_given, end, down, normal, killed, ended;
@@ -150,22 +149,30 @@ void program_compile_unlock(VM *vm)
         pthread_mutex_unlock(&vm->program->isolates->compile);
 }
 
-/* A new global number has a slot in every VM before any code can use it, the builder's
-   included. Called with the lock that numbering takes (objects.c). */
-bool isolates_commit_globals(Program *program, size_t n)
+/* The caller serializes numbering. A worker joins under the table lock
+   with room for the published count, rounded up to GLOBALS_STEP. Only
+   crossing a batch boundary needs that lock. Publish before unlocking,
+   or leave the same boundary for retry if any commitment failed. */
+bool program_add_global(VM *vm, size_t index)
 {
-    Isolates *ps = program->isolates;
-    if (!ps)
-        return true;
+    Program *program = vm->program;
+    Isolates *ps = index % GLOBALS_STEP == 0 ? program->isolates : NULL;
+    size_t n = index + 1;
     bool ok = true;
-    pthread_mutex_lock(&ps->lock);
-    for (size_t i = 0; i < ps->n; i++)
-        if (ps->table[i]->vm && !ps->table[i]->ended)
-            ok = vm_globals_commit(ps->table[i]->vm, n) && ok;
-    if (ok && n > ps->globals)
-        ps->globals = n;
-    pthread_mutex_unlock(&ps->lock);
-    return ok; /* if not, the global gets no number: a slot made in some is only room */
+    if (ps) {
+        pthread_mutex_lock(&ps->lock);
+        for (size_t i = 0; ok && i < ps->n; i++) {
+            Isolate *p = ps->table[i];
+            if (p->vm && !p->ended)
+                ok = vm_globals_commit(p->vm, n);
+        }
+    } else
+        ok = vm_globals_commit(vm, n);
+    if (ok)
+        __atomic_store_n(&program->nglobals, n, __ATOMIC_RELEASE);
+    if (ps)
+        pthread_mutex_unlock(&ps->lock);
+    return ok;
 }
 
 /* Under the table lock, a worker prevents definitions from reservation through
@@ -519,7 +526,6 @@ static Isolates *isolates_start(VM *vm)
     ps->table = table;
     ps->n = 1;
     ps->cap = 16;
-    ps->globals = vm->program->nglobals;
     vm->isolate = self;
     vm->program->isolates = ps;
     return ps;
@@ -818,7 +824,7 @@ static void *isolate_main(void *argument)
        which another isolate numbering one commits a slot in every context listed. */
     pthread_mutex_lock(&ps->lock);
     size_t numbered = __atomic_load_n(&program->nglobals, __ATOMIC_ACQUIRE);
-    if (!vm || !vm_globals_commit(vm, ps->globals > numbered ? ps->globals : numbered)) {
+    if (!vm || !vm_globals_commit(vm, numbered)) {
         /* Its context goes before it counts as ended, as what a monitor tells may let the builder
            end the program, which the context's end reads. */
         pthread_mutex_unlock(&ps->lock);

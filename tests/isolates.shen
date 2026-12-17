@@ -381,7 +381,13 @@
 
 (pt.check "global slots start unbound in the worker, builder and next worker"
   [true true true]
-  [(pt.ask pt.grow-globals 600) (pt.globals 600) (pt.ask pt.grow-globals 600)])
+  (let R (channel.new 1)
+       P (isolate.spawn pt.grow-globals [600 (channel.sender R)])
+       M (isolate.monitor P)
+       Builder (pt.globals 600)
+       Worker (channel.receive R)
+       _ (channel.receive M)
+    [Worker Builder (pt.ask pt.grow-globals 600)]))
 
 (pt.check "Prolog runs in an isolate" [a false] (pt.ask pt.prolog []))
 

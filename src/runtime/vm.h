@@ -363,7 +363,7 @@ V sj_isolate(VM *vm);
 extern const char *const isolate_constants[]; /* the globals every isolate starts with, up to NULL */
 extern const char *const isolate_tags[];      /* the tags of what it makes, up to NULL */
 bool sj_isolate_killed(VM *vm);
-bool isolates_commit_globals(Program *program, size_t n);
+bool program_add_global(VM *vm, size_t index);
 bool isolates_free(Program *program);
 bool isolates_running(Program *program);
 /* Installing even anonymous code requires the builder. Only publication
@@ -509,6 +509,8 @@ static inline V *reserve_global_slot(VM *vm, const char *name)
     V sym = intern_cstr(vm, name);
     return sym == V_CLEARED ? NULL : global_slot_new(vm, sym);
 }
+/* Clear in small batches so a new isolate usually stays in the VM's first page. */
+enum { GLOBALS_STEP = 256 };
 bool vm_globals_commit(VM *vm, size_t n);
 bool program_publish(VM *vm, V sym);
 bool program_publish_all(VM *vm);

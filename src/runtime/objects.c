@@ -436,8 +436,7 @@ V *global_slot_new(VM *vm, V sym)
     }
     V *slot = NULL;
     n = vm->program->nglobals;
-    if (n <= CELL_MASK && vm_globals_commit(vm, n + 1) && isolates_commit_globals(vm->program, n + 1)) {
-        __atomic_store_n(&vm->program->nglobals, n + 1, __ATOMIC_RELEASE);
+    if (n <= CELL_MASK && program_add_global(vm, n)) {
         __atomic_fetch_or(&ptr(sym)[SYM_CELL], (uint64_t)n << CELL_BITS, __ATOMIC_RELEASE);
         slot = &vm->globals[n];
     }

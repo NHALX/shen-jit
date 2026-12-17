@@ -2148,3 +2148,28 @@ Changed procedures still accumulate in a long session. Reclaiming one
 would need to account for escaped values, sealed targets, workers, active
 frames and native return sites. Ordinary module use showed no growth on
 repeated requests, so did not introduce a second publication lifetime.
+
+## One published count of globals (2026-12-17, Apple M3 Max, macOS arm64)
+
+A worker joining between the table unlock and publication of the count
+needed a second count in the isolate table. Moved publication inside the
+lock when growing a batch. Admission rounds up to the same 256 slots, so
+assignments within that batch need only the writer lock. A failed growth
+leaves the old count even when some VMs already have room.
+
+A test shim stopped a new worker between context creation and admission,
+failed a commitment after the owner grew, then admitted the worker during
+retry after the table unlock and before the symbol received its number.
+Removing only the second count left that worker short of storage. Both
+versions publishing under the lock passed, including admission within a
+batch. Six contexts then numbered the same 8,192 names while collecting
+and retained their own values. A saved image with 30,000 new bindings
+reloaded with the last batch intact.
+
+Over twelve rotating runs, assigning 30,000 pre-interned names with eight
+waiting workers took 1.24 ms with two counts, 1.03 ms publishing under
+the table lock every time, and 0.55 ms taking it only at batch boundaries.
+Without workers the medians were 0.24, 0.24 and 0.23 ms. Reading the
+values took about 0.05 ms on all three. Isolate and parallel suite medians
+moved by less than 1%. Kept the batch rule. It removes the second count
+and avoids visiting workers when their slots are already available.

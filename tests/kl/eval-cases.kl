@@ -1495,6 +1495,15 @@ same captures, including the repeated read of B. A shadowed parameter needs ordi
 (value (2 3 1 2 4) (let F (thaw (lin-captures 1 2)) (let G (F 3) (G 4))))
 (value lin-shadow (defun lin-shadow (A) (lambda X (lambda X (cons X (cons A ()))))))
 (value (4 1) (let F (lin-shadow 1) (F 3 4)))
+"An exact binary entry cannot take one argument at a time. The same call sees a redefinition."
+(value dyn-bin (defun dyn-bin (A B) (+ A B)))
+(value dyn-run (defun dyn-run (X Y) ((shen-jit.function dyn-bin) X Y)))
+(value 9 (dyn-run 7 2))
+(value dyn-bin (defun dyn-bin (A B) (- A B)))
+(value 5 (dyn-run 7 2))
+"The first application must run before an effectful second argument."
+(value dyn-order (defun dyn-order (F V) (F 7 (<-address V 0))))
+(value 7 (let V (address-> (absvector 1) 0 0) (dyn-order (lambda X (do (address-> V 0 X) (lambda Y Y))) V)))
 "Fixed names, which the lowerer looks up in a dictionary."
 (value 2 (shen-jit.lower.prim-arity cons))
 (value 5 (shen-jit.lower.prim-arity shen-jit.copy-bytes))

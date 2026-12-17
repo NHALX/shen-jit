@@ -789,3 +789,16 @@ a 2.8% slower typed load in ten pairs. With both changes an initial
 4.5% difference in named calls fell to 0.5% over 24 fresh pairs and
 all ten batches were within 0.9%. Typed load moved +0.5% over 12 fresh
 pairs (interval −0.1 to +1.0%). Captured typed bytecode matched.
+
+## Classify dynamic applications once (2026-12-17, Apple M3 Max)
+
+Recognize two nested applications before gathering their chain. Only variables and constants
+can be evaluated ahead of the first call. The unary fallback now emits calls directly, without
+asking again if each is a chain. Forcing unary calls failed on a binary function value.
+Removing just the extra lambda entry made eight million curried additions 93% slower and
+raised peak occupied heap from 348 KB to 32 MB. Kept both the guard and the entry.
+
+Compared with gathering eligible chains twice, nine paired runs lowering a two-argument
+application took 12% less time and about 160 fewer bytes per definition. Mixed batches moved
+by up to 2.2%. Typed, HTTP and JSON medians stayed within 1.2%. Only the lowerer itself
+changed in the generated files. Captured typed libraries and programs gave identical bytecode.

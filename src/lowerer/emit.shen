@@ -54,33 +54,33 @@
   B Env [call F Args] Target Top
   -> (do (window B Env Args (+ Top 2))
          (emit B (named-call B F Target Top (length Args))))
-  B Env [apply F A] Target Top
-  -> (apply-all B Env (chain [apply F A] []) Target Top)
-      where (apply-all? [apply F A])
-  B Env [apply F | Arg] Target Top
-  -> (do (window B Env [F | Arg] (+ Top 1))
-         (emit B (if (= Target tail)
-                                      [tail-call-value Top (length Arg)]
-                                      [call-value Target Top (length Arg)])))
+  B Env [apply [apply F A] X] Target Top
+  -> (let Chain (chain F [A X])
+       (if (simple? (tl Chain))
+           (apply-all B Env Chain Target Top)
+           (apply-value B Env [apply F A] [X] Target Top)))
+  B Env [apply F | Args] Target Top -> (apply-value B Env F Args Target Top)
   B Env [trap X E H] Target Top -> (shen-jit.lower.trap B Env X E H Target Top)
   B Env X tail Top -> (emit B [return (operand B Env X Top)])
   B Env X D Top -> (shen-jit.lower.value B Env X D Top))
 
-\\ ((F A1) ... An), n >= 2, with every Ai a variable or a constant, so that
-\\ evaluating them before applying F changes nothing: a closure that takes
-\\ the n arguments at once (finish-closure) gets one call with all of them,
-\\ and anything else is applied one argument at a time, as before, reading
-\\ the same slots again.
-(define apply-all?
-  X -> (let Args (tl (chain X []))
-         (and (>= (length Args) 2) (simple? Args))))
+(define apply-value
+  B Env F Args Target Top
+  -> (do (window B Env [F | Args] (+ Top 1))
+         (emit B (if (= Target tail)
+                     [tail-call-value Top (length Args)]
+                     [call-value Target Top (length Args)]))))
 
+\\ Only variables and constants can be read ahead of the first application
+\\ and read again if the head has no matching entry.
 (define simple?
   [] -> true
   [[var _] | Xs] -> (simple? Xs)
   [[const _] | Xs] -> (simple? Xs)
   _ -> false)
 
+\\ For ((F A1) ... An), n >= 2, evaluate F once. Use the matching entry
+\\ (including the alternate one from finish-closure), else apply one by one.
 (define apply-all
   B Env [Head | Args] Target Top
   -> (let H (shen-jit.lower.fresh shen-jit.lower.head)
@@ -108,10 +108,10 @@
   B Env Head Top -> (do (shen-jit.lower.value B Env Head Top (+ Top 1)) Top))
 
 (define apply-each
-  B Env F [A] Target Top -> (expr B Env [apply F A] Target Top)
+  B Env F [A] Target Top -> (apply-value B Env F [A] Target Top)
   B Env F [A | As] Target Top
   -> (let R (shen-jit.lower.fresh partial)
-       (do (shen-jit.lower.value B Env [apply F A] Top (+ Top 1))
+       (do (apply-value B Env F [A] Top (+ Top 1))
            (apply-each B [[R | Top] | Env] [var R] As Target (+ Top 1)))))
 
 \\ (let G (freeze E) Body) in tail position, or at an exit of an inlined loop,

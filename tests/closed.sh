@@ -142,6 +142,16 @@ cat > "$dir/closed.shen" <<'EOF'
 (define computed-global -> (output "~A~%" (value (hd (value c.*globals*)))))
 (set c.*globals* [c.*names*])
 
+\\ Installed bytecode can jump back without an explicit loop. The second
+\\ trip reads a different global, so the name is unknown at the join.
+(set c.*first* false)
+(set c.*second* true)
+(shen-jit.install
+  [defun backward-name
+    [code backward-name 0 4 [c.*first* c.*second*]
+      [[const 2 0] [label 0] [prim 3 value 2]
+       [const 2 1] [jump-if-false 3 0] [return 3]] []]])
+
 \\ Properties. The subject can be computed, but not the property.
 (put colours red 1)
 (put colours blue 2)
@@ -268,6 +278,7 @@ refused no-function 'closed build: --keep nowhere: there is no such function' da
 refused no-caller 'closed build: --dispatch nowhere: there is no such function' data --dispatch nowhere double
 refused no-target 'closed build: --dispatch nowhere: there is no such function' data --dispatch data nowhere
 refused computed-global 'requires a computed global name in value' computed-global
+refused backward-name 'backward-name -> requires a computed global name in value' backward-name
 # A kept function can be passed any name even if all known callers pass literals.
 refused escaping 'requires a computed global name in value' globals --keep global-of
 refused capture-table 'requires *property-vector* other than through get, put and unput' capture-table

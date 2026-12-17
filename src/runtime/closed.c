@@ -79,6 +79,9 @@ typedef struct {
     uint64_t names[2][USES];  /* a bit for each parameter that is used as a name, or whose head is */
     size_t ncaptures;
     Fact *captures;
+    uint32_t *words;          /* decoded on the first visit, relocated after marking */
+    size_t length, labels;
+    bool backward;
 } Code;
 
 typedef struct {
@@ -119,7 +122,7 @@ static void *memory(void *p)
     return p;
 }
 
-/* Room for one more of the n items in an array. */
+/* Room through index n. Each growing array has one growth site. */
 #define GROW(array, n)                                                                              \
     do {                                                                                            \
         static size_t capacity;                                                                     \
@@ -725,7 +728,8 @@ static void read_through(const uint32_t *words, size_t length, bool follow)
             if (live)
                 reach(op[1]);
             live = reached[op[1]];
-            memcpy(now, at_labels + op[1] * frame, frame * sizeof *now);
+            if (live)
+                memcpy(now, at_labels + op[1] * frame, frame * sizeof *now);
         } else if (live) {
             read_instruction(op, follow);
         }
@@ -735,13 +739,31 @@ static void read_through(const uint32_t *words, size_t length, bool follow)
     ninlined = 0;
 }
 
-/* Marking reads a code object repeatedly. Relocation edits its own copy. */
-static uint32_t *unpack(V bytes, size_t *length)
+/* Decode each kept body once. The tables for reading it are shared across
+   bodies. Only backward edges require settling facts before following names.
+   Installed code can jump back even without an explicit loop. */
+static void prepare_code(Code *c, V bytes)
 {
     size_t size = string_length(bytes);
-    uint32_t *buf = memory(malloc((size + 1) * sizeof *buf));
-    *length = bytecode_unpack((const uint8_t *)string_bytes(bytes), size, buf);
-    return buf;
+    c->words = memory(malloc((size + 1) * sizeof *c->words));
+    c->length = bytecode_unpack((const uint8_t *)string_bytes(bytes), size, c->words);
+    CodeShape shape = code_shape(c->words, c->length);
+    c->labels = shape.labels;
+    GROW(handlers, shape.pushes);
+    GROW(inlined, shape.marks);
+    GROW(reached, c->labels);
+    /* Use reached as the set of labels already passed. read_code clears it. */
+    memset(reached, 0, c->labels * sizeof *reached);
+    for (size_t i = 0; i < c->length; i += insn_length(c->words + i)) {
+        const uint32_t *p = c->words + i;
+        const OpInfo *info = &op_info[*p];
+        if (*p == OP_LABEL || *p == OP_LOOP)
+            reached[p[1]] = true;
+        else if ((info->flow & FLOW_JUMP) && reached[p[info->fixed]]) {
+            c->backward = true;
+            break;
+        }
+    }
 }
 
 /* Keeps what the code at a place in codes depends on. */
@@ -750,28 +772,17 @@ static void read_code(size_t place)
     reading = root = place;
     while (codes[root].outer)
         root = codes[root].outer - 1;
-    node = codes[place].node;
+    Code *c = &codes[place];
+    node = c->node;
     code = ptr(object(node)->value);
     frame = code[CODE_FRAME];
-    size_t length;
-    uint32_t *words = unpack(code[CODE_BYTECODE], &length);
-    CodeShape shape = code_shape(words, length);
-    size_t labels = shape.labels, pushes = shape.pushes, marks = shape.marks;
-    now = memory(calloc((labels + 1) * frame, sizeof *now));
+    GROW(now, (c->labels + 1) * frame);
     at_labels = now + frame;
-    reached = labels ? memory(calloc(labels, sizeof *reached)) : NULL;
-    handlers = pushes ? memory(malloc(pushes * sizeof *handlers)) : NULL;
-    inlined = marks ? memory(malloc(marks * sizeof *inlined)) : NULL;
-    /* Settle incoming facts at labels before following dependencies. */
-    again = labels != 0;
+    memset(reached, 0, c->labels * sizeof *reached);
+    again = c->backward;
     while (again)
-        read_through(words, length, false);
-    read_through(words, length, true);
-    free(words);
-    free(now);
-    free(reached);
-    free(handlers);
-    free(inlined);
+        read_through(c->words, c->length, false);
+    read_through(c->words, c->length, true); /* may move codes */
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -786,6 +797,7 @@ static void visit_code(V value)
     check_function(w[CODE_NAME]);
     node = here;
     size_t place = code_place(value), nested = w[CODE_CBASE] + w[CODE_NCONST];
+    prepare_code(&codes[place - 1], w[CODE_BYTECODE]);
     for (size_t i = w[CODE_CBASE]; i < nested + w[CODE_NCODE]; i++) {
         keep(constants + i);
         if (i >= nested) {
@@ -968,7 +980,7 @@ static void mark(size_t *entries, size_t *attributes)
         changed = false;
         visit();
         for (size_t i = 0; i < ncodes; i++)
-            if (codes[i].made && kept(codes[i].node)) {
+            if (codes[i].made && codes[i].words) {
                 read_code(i);
                 visit();
             }
@@ -990,15 +1002,14 @@ static uint32_t *new_cell, *new_const;
 /* Calls, float calls and inline marks hold absolute indexes. Operands and nested code are relative to
    CODE_CBASE. A branch ruled out while marking can still be compiled, so its discarded
    targets must also name valid slots. */
-static void relocate_calls(V bytes)
+static void relocate_calls(Code *c)
 {
+    V bytes = ptr(object(c->node)->value)[CODE_BYTECODE];
     Node *n = object(addr_map_get(&numbers, (uintptr_t)ptr(bytes)));
     if (n->value != bytes)
         return; /* another code object shares this bytecode */
-    size_t size = string_length(bytes), length;
-    uint32_t *buf = unpack(bytes, &length);
-    for (size_t i = 0; i < length; i += insn_length(buf + i)) {
-        uint32_t *op = buf + i;
+    for (size_t i = 0; i < c->length; i += insn_length(c->words + i)) {
+        uint32_t *op = c->words + i;
         const char *roles = op_info[op[0]].roles;
         for (size_t j = 0; roles[j]; j++) {
             uint32_t *x = &op[1 + j];
@@ -1009,11 +1020,10 @@ static void relocate_calls(V bytes)
         }
     }
     /* Indexes only decrease. Keep the builder's bytes intact for the address map. */
-    V *copy = memory(calloc(byte_object_words(size), sizeof *copy));
-    size = bytecode_pack(buf, length, (uint8_t *)(copy + 1));
+    V *copy = memory(calloc(byte_object_words(string_length(bytes)), sizeof *copy));
+    size_t size = bytecode_pack(c->words, c->length, (uint8_t *)(copy + 1));
     copy[0] = HEADER(T_BYTES, size) | (ptr(bytes)[0] & SHARED_BIT);
     n->value = tagged(copy, TAG_OBJECT);
-    free(buf);
 }
 
 static void compact_slots(size_t *sizes)
@@ -1043,9 +1053,11 @@ static void compact_slots(size_t *sizes)
     }
     sizes[IMAGE_CONSTS] = count;
     sizes[IMAGE_GLOBALS] = objects - globals;
-    for (size_t i = 0; i < nnodes; i++)
-        if (nodes[i].kept && is_type(nodes[i].value, T_CODE))
-            relocate_calls(ptr(nodes[i].value)[CODE_BYTECODE]);
+    for (size_t i = 0; i < ncodes; i++)
+        if (codes[i].words) {
+            relocate_calls(&codes[i]);
+            free(codes[i].words);
+        }
 }
 
 static V moved(V value)

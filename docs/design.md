@@ -104,8 +104,11 @@ reach, found after the collection that any image starts with:
 - **Reading a code object** tracks what each slot can hold, including a literal name, a parameter,
   the head of a list, a procedure or the property table. At a label the incoming paths must agree for a
   fact to survive. If any path can bring the property table, the restrictions on that table still apply.
-  The builder repeats this analysis until the facts at labels settle. It then follows dependencies and
-  checks for forbidden uses in a final pass. Code without labels needs only that pass.
+  The builder decodes each kept body once and shares the temporary tables between bodies.
+  With only forward jumps, every incoming path is known by the time the builder reaches a label,
+  so it can follow dependencies and check for forbidden uses in the same pass. If any jump goes
+  back, it first repeats the analysis until the facts at labels settle. Once marking finishes,
+  the builder relocates calls in the decoded words and packs them into the image.
 - **Primitive results and dependencies** answer different questions. For example, `intern` of a known
   string can give the next instruction a known symbol. The final pass keeps that symbol and checks
   every argument, including those that cannot affect which symbol the primitive returns.

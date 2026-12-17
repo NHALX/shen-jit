@@ -687,6 +687,30 @@ Kept that dependency explicit. With the same builder image and build identifier,
 26 closed images and their retention reports matched byte for byte, as did 22 refusal
 diagnostics. The JIT object code was unchanged.
 
+## Preparing closed programs once (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the preceding build on depends, shen-git, source-deps and the guide generator.
+Each took five rounds to find all dependencies. Only 134 of the 3,165 bodies read across
+the four builds had a backward edge. With forward jumps, a label has all its incoming
+facts when it is read. Following dependencies on that pass saved 24% of marking time
+by itself. Sharing scratch tables and the decode buffer saved 11% on their own. Keeping
+decoded bodies and their sizes instead saved 13% on its own (six rotating rounds).
+
+Keep one decoded body per visited code object through call relocation, with shared
+scratch tables for reading it. This also covers nested code that needs relocation but
+whose closure is never made. The number of decodes fell from 18,577 to 3,177 and analysis
+passes from 35,414 to 16,612. Marking took 25.26 → 12.31 ms across the four builds
+(15 pairs), copying 3.42 → 2.89 ms. Allocation requests in closed.c including inline
+array growth fell from 55,948 to 6,999 and their cumulative sizes from 26.67 to 10.89 MB.
+The builder retains more decoded words at once. Median peak RSS moved by at most 1 MiB
+in either direction. Full builds took 613 → 603 ms (20 uninstrumented pairs, median
+paired change −2.5%). Running depends over the kernel was unchanged over 24 pairs.
+
+The loader accepts ordinary jumps back as well as `again`. Skipping convergence on one
+such conditional jump missed a computed global name on the second trip. The regression
+case requires the builder to refuse it. With the same builder image and build identifier,
+26 images and retention reports and 23 refusal diagnostics matched byte for byte.
+
 ## Embedded image compression trial (2026-12-13, macOS arm64)
 
 The best candidate for keeping startup time was to pack just the symbol and root tables.

@@ -6,6 +6,40 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Engine decisions
 
+- **Keep implicit predicate branches** (2026-12-17, Apple M3 Max,
+  macOS arm64, after the shared call decoder). Tried giving a Boolean
+  primitive a false label instead of a destination in test position.
+  Of 17,474 boxed branches in 1,559 bootstrap and 3,089 typed and loop
+  definitions, 15,669 followed a primitive producing their operand.
+  The JIT proved 15,355 eligible. Another 305 used other primitives
+  and nine results were read on a successor. Handwritten code also depends
+  on fusion. Of 16 boxed branches in 116 checked native installations,
+  15 qualified. The 6,054 Datalog kernel installations in its tests
+  used word branches and no boxed branches.
+
+  The new instruction took bootstrap frames from 17,324 slots to
+  17,160 in total and packed instructions from 329,195 to 311,348
+  bytes, counting top-level bodies. Across two sets of 12 rotating
+  rounds, keeping fusion too cut median bootstrap JIT CPU by 5% and
+  requested allocation from 26.91 to 26.60 MB. It added 22 core lines,
+  a second encoding, and work for the independent checker. Converting
+  old pairs when loading added 19 lines over the baseline. It still
+  needed both successors walked, skipped bodies with inline spans,
+  and requested 3.88 MB of temporary storage across the new bootstrap.
+  Neither gave a consistent improvement on applications.
+
+  Dropping fusion saved 12 lines. It left the liveness walk for other
+  uses, including eliminating stores. On the original bootstrap the
+  SLJIT trace grew 42%. In two sets of 12 rounds the existing native
+  list sum over 100,000 elements 120 times took 11.6–11.7 ms against
+  6.2–6.3 ms. Writing the new branch by hand recovered 6.3–6.4 ms.
+  Loading Datalog on the same packed bootstrap image took 81–82 ms
+  against 67 ms with either alternative that dropped JIT fusion.
+  Construction cannot fix code already packed. This comparison used
+  a common build identifier, without changing the image policy.
+  Both bootstrap hosts agreed on the experimental files. The eval
+  cases needed one expected pair of inline lengths shortened by two.
+
 - **Read the six call forms in one place** (2026-12-17, Apple M3 Max,
   macOS arm64, after inline selection moved to the lowerer builder).
   Compared a temporary call record with separate inline queries for the

@@ -15,7 +15,9 @@
 (define pt.message
   F -> (trap-error (do (thaw F) none) (/. E (error-to-string E))))
 
-\\ Spawns F with [Argument Replies], and gives the first reply once the isolate has ended.
+\\ Spawns F with [Argument Replies], and gives the first reply once the isolate has ended. A worker
+\\ that has replied may still be ending, and a definition beside it is refused, so each check that
+\\ spawns waits for its isolates to end before the next definition.
 (define pt.ask
   F Argument -> (let R (channel.new 1)
                      P (isolate.spawn F [Argument (channel.sender R)])
@@ -279,8 +281,10 @@
 (define pt.plus N X -> (+ N X))
 (define pt.calls [F X Out] -> (channel.send Out (shen-jit.call-target F X)))
 (define pt.called F X -> (let R (channel.new 1)
-                              _ (isolate.spawn pt.calls [(shen-jit.target F) X (channel.sender R)])
+                              P (isolate.spawn pt.calls [(shen-jit.target F) X (channel.sender R)])
+                              M (isolate.monitor P)
                               Y (channel.receive R)
+                              _ (channel.receive M)
                               _ (channel.close R)
                            Y))
 (pt.check "a target is the name, or the list, that it was given" [pt.inc [pt.plus 2] pt.not-yet]
@@ -421,9 +425,11 @@
 (pt.check "a sender parks while the channel is full, and its close ends the stream"
   [1 2 3 4 5 true]
   (let R (channel.new 1)
-       _ (isolate.spawn pt.send-all [[1 2 3 4 5] (channel.sender R)])
+       M (isolate.monitor (isolate.spawn pt.send-all [[1 2 3 4 5] (channel.sender R)]))
        Got (pt.collect R 5)
-    (append Got [(= (channel.next R) [closed])])))
+       End (channel.next R)
+       _ (channel.receive M)
+    (append Got [(= End [closed])])))
 
 (pt.check "a channel read to its end is freed" "channel closed"
   (let R (channel.new 2)
@@ -467,12 +473,13 @@
 (pt.check "a given receive endpoint moves to the child" [[x y] "belongs to another isolate"]
   (let Requests (channel.new 2)
        Replies (channel.new 2)
-       _ (isolate.spawn pt.echo (channel.give Requests))
+       M (isolate.monitor (isolate.spawn pt.echo (channel.give Requests)))
        Send (channel.sender Requests)
        _ (channel.send Send [(channel.sender Replies) x y])
        Got (channel.receive Replies)
        Refused (pt.message (freeze (channel.receive Requests)))
        _ (channel.close Send)
+       _ (channel.receive M)
     [Got (pt.suffix Refused 26)]))
 
 \\ A channel closed after its endpoint was given takes a new one's place; the given endpoint must not
@@ -515,8 +522,11 @@
 
 (pt.check "wait-any wakes when a message comes" [true x]
   (let R (channel.new 1)
-       _ (isolate.spawn pt.reply [x (channel.sender R)])
-    [(shen-jit.same? R (pt.ready (channel.wait-any [R] 60000))) (channel.receive R)]))
+       M (isolate.monitor (isolate.spawn pt.reply [x (channel.sender R)]))
+       Ready (shen-jit.same? R (pt.ready (channel.wait-any [R] 60000)))
+       Got (channel.receive R)
+       _ (channel.receive M)
+    [Ready Got]))
 
 (pt.check "wait-any refuses what is not a receive endpoint" "channel.wait-any: 5 is not a receive endpoint"
   (pt.message (freeze (channel.wait-any [5] 0))))

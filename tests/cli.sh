@@ -1591,6 +1591,22 @@ for seal in "" --seal; do
     check "interrupt-compiled-early-continues$seal" "$dir/early.out" "(1-) 3"
 done
 
+# A tail call through a value has no jump back into its own body. It
+# needs an entry check even in a small frame with no ordinary calls.
+# Compile the closure before the REPL, then pass it to itself.
+cat > "$dir/indirect.shen" <<'EOF'
+(set early.loop (/. X (X X)))
+((value early.loop) (/. Y done))
+EOF
+printf '((value early.loop) (value early.loop))\n(+ 1 2)\n' > "$dir/indirect.in"
+"$SHEN" eval -l "$dir/indirect.shen" --repl after < "$dir/indirect.in" > "$dir/indirect.out" 2>&1 &
+pid=$!
+wait_for "(0-) " "$dir/indirect.out"
+interrupts_to 1 "$dir/indirect.out"
+ends
+check interrupt-indirect "$dir/indirect.out" "(0-) interrupted"
+check interrupt-indirect-continues "$dir/indirect.out" "(1-) 3"
+
 # Ctrl-C after Ctrl-C, some landing while the REPL prints its prompt or the last
 # error, outside its handler, where one must not end the session.
 "$SHEN" < "$dir/held" > "$dir/burst.out" 2>&1 &

@@ -1185,3 +1185,31 @@ CPU over sixteen rotations went from 36.29 to 35.99 ms, startup from 15.81 to
 took 35.89 and 36.25 ms on typed input with the same allocation, so kept the
 simpler translation. All three matched normalized emission. Eight rotations
 of typed tests, HTTP and kernel moved by at most 0.4% for the selected version.
+
+## When to enable loop interrupt checks (2026-12-17, Apple M3 Max)
+
+Kept the transition at the first REPL prompt. The alternative of always
+polling removes invalidation, but charges ordinary programs. Against the
+on-demand checks, median time over sixteen alternating runs for 40 million
+sealed self tail calls went from 21.9 to 27.4 ms. Typed heat went from 46.7
+to 52.2 ms and spectral from 11.9 to 12.5 ms.
+All five typed numeric checks agreed. HTTP load generated 2,256 KB of
+native code without checks, 2,305 KB with them. Compiling 3,017 typed
+bodies took 35.24 vs 35.47 ms CPU over fifteen rotations, requesting
+61,663,623 vs 62,037,455 bytes from the JIT and SLJIT.
+
+Enabling checks at launch for apparent REPL invocations, still installing
+the signal handler at the first prompt, took HTTP preload followed by a
+definition and a call from 68.0 to 64.2 ms and 2,319 to 2,114 compilations.
+Plain REPL startup with one addition saved six compilations and 0.1 ms.
+The launcher owns option parsing. A final -r could also be an argument,
+and the REPL accepts arguments after -r. Even exact prediction for these
+commands would still need invalidation for a dynamically entered REPL.
+
+A scratch mark on code with loops or tail calls let the walk invalidate
+only those bodies and their closures. HTTP preload to the same interaction
+took 67.9 ms and 2,220 compilations. That still needs the collection, both
+walks, locking and retention for active frames, plus maintaining the mark
+when definitions reuse native code. Dropping just the entry check for
+tail calls still let the named countdown stop on Ctrl-C but left a closure
+tail-calling its argument running when passed itself. Added that case.

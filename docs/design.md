@@ -129,9 +129,9 @@ reach, found after the collection that any image starts with:
   others in their place (`shen-jit.*closed*`), by identity, so that a program's own definitions of those names are
   left alone.
 
-The image packs symbols, objects, function cells and constants. Each symbol keeps a distinct cell, even
-when unbound. Each code object's constants stay together, so only their base moves. The writer renumbers
-call targets and inline marks using the bytecode operand roles for function cells and sealed slots.
+The image packs symbols, objects, function cells and constants. The writer numbers cells in the order
+it lays out the surviving symbols, including unbound ones. Each code object's constants stay together,
+so only their base moves. The writer renumbers call targets and inline marks using the bytecode operand roles for function cells and sealed slots.
 Calls in unreachable branches still need valid slots when the JIT compiles them. They can share cleared slots. Global numbers stay unchanged. Inline bodies are
 left out because only the lowerer and guards of open calls read them, and a guard can fall back to a call.
 
@@ -628,9 +628,10 @@ Pairs stay at two words, so the collector's linear scan and the image's relocati
 from an object: every other object starts with a header word whose low bits no value has. A word at the start of an object is then
 either a header, which gives its size and which fields hold values, or the head of a pair.
 
-Symbols live in the program space (see "Collection"), in slots that never move, so a symbol is its address. Each stores
-a hash computed from its name. A symbol refers to its function cell by index, and to its global's slot by a number
-that it gets once code names it as a global or it is set. The slots lie after the VM in its own block of address space,
+Symbols live in the program space (see "Collection"), in slots that never move, so a symbol is its address. Each symbol
+stores its name hash and its one-based slot number. That number also identifies its function cell, so
+a call target gives the symbol's address directly. Cell zero is reserved. A symbol gets a separate global
+number once code names it as a global or it is set. The global slots lie after the VM in its own block of address space,
 so emitted code reads one at a fixed offset from the VM's register ([semantics.md](semantics.md), section 2). Function cells and constant slots
 live outside the heap, in root arrays that grow by adding chunks, so none ever moves, and emitted code embeds their addresses and never a
 heap address.
@@ -694,9 +695,12 @@ The [heap limit](cli.md#environment-variables) still counts every live word in f
 - **Large objects** of 32K words or more live in separate blocks and are copied only into an image.
   Collections mark them and scan vectors in place. Strings and byte buffers contain no pointers.
   The sweep counts live blocks by kind as it sets dead blocks aside for reuse. It frees unused spares on the next collection.
-- **Weak things:** symbols that are not published are held weakly, and those nothing needs are dropped, their slots, cells and
-  global numbers reused, and those above the last one kept taken out of the ranges that collections walk; streams nothing reaches are closed; the
-  constant slots of dead code are reused, with a free tail excluded from scans and images; and a guarded pointer nothing reaches has its value put on a list for Shen. That value is a root until then, so nothing has to come back
+- **Weak symbols.** A collection drops unpublished symbols that nothing needs. Free symbol slots
+  link to each other by cell number. Reusing a slot also reuses its cleared function and arity.
+  A free suffix leaves both ranges together, so images omit it. Global numbers are recycled separately.
+- **Other weak things.** Streams nothing reaches are closed. The constant slots of dead code are reused,
+  with a free tail excluded from scans and images. A guarded pointer nothing reaches has its value put on a list for Shen.
+  That value is a root until then, so nothing has to come back
   from the dead, and what one value uses outlasts it. The list's pair takes less to-space than the pointer, which is not copied, leaves free.
 - **Repeated pointers** are skipped while scanning, which matters for the Prolog engine's big vectors.
 
@@ -745,7 +749,7 @@ Floats are boxed, each a 16-byte object, and native code does their arithmetic a
 test for fixnums fails, loading each operand into a float register and allocating the result in line. Code written by hand can keep them unboxed
 in float registers, and 64-bit integers in word registers, which the collector never sees ([bytecode.md](bytecode.md), "Float and word registers").
 
-The roots are the scanned extent of the guest stack, the global slots, function cells and constants, what C holds, and a few VM
+The roots are the scanned extent of the guest stack, the global slots, heap constants, what C holds, and a few VM
 fields. C holds values in explicitly registered locals, and in the roots that outlive a call (`shen_root_new`), which any OS
 thread may delete, so a collection first drains its VM's list of those deleted.
 
@@ -774,8 +778,8 @@ The runtime is split the same way. What every isolate will share is a `Program`:
 the published symbols, function cells with arities, constant slots, global numbering, and the JIT
 with its native code. A `VM` is one context, pointing at its program: heap, stack, handlers, global
 slots, its own symbols and C roots. Emitted code reads only the context through the
-VM register, and reaches cells and constants at addresses that never move. The program's roots may
-point into one heap, its owner's, the builder's, whose collections alone scan and sweep them.
+VM register, and reaches cells and constants at addresses that never move. Only the builder's collections scan and
+sweep temporary constants, which can point into its heap.
 
 What a running program needs without the builder's state is program, outside the heap: code and
 symbols in the program space, arities beside function cells, and global numbers. `fn` makes a

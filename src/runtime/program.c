@@ -76,20 +76,29 @@ void program_unalloc(VM *vm, uint64_t *at, size_t words)
         p->objects_next = at;
 }
 
-/* A free slot holds 0, then the next free slot's index plus one. */
+/* A symbol's cell is its slot index plus one. The free list uses that
+   same number, with zero reserved for the end. Function and arity stay
+   together in one chunk, so only the first push can need allocation. */
 uint64_t *program_symbol_slot(VM *vm)
 {
     Space *p = &vm->program->space;
     if (p->free_symbol) {
         uint64_t *slot = p->base + (p->free_symbol - 1) * SYM_WORDS;
-        p->free_symbol = (size_t)slot[1];
+        slot[SYM_CELL] = p->free_symbol;
+        p->free_symbol = slot[1];
         return slot;
     }
     if (SYM_WORDS > (size_t)(p->objects - p->symbols_next) ||
         !commit_to(&p->symbols_committed, p->symbols_next + SYM_WORDS, p->objects))
         return NULL;
+    RootArray *cells = &vm->program->cells;
+    size_t unused, end = cells->count ? cells->count + 2 : 4;
+    while (cells->count < end)
+        if (!ra_push(cells, V_CLEARED, &unused))
+            return NULL;
     uint64_t *slot = p->symbols_next;
     p->symbols_next += SYM_WORDS;
+    slot[SYM_CELL] = end / 2 - 1;
     return slot;
 }
 
@@ -98,8 +107,8 @@ void program_free_symbol(VM *vm, uint64_t *slot)
     Space *p = &vm->program->space;
     slot[0] = 0;
     slot[1] = p->free_symbol;
+    p->free_symbol = slot[SYM_CELL] & CELL_MASK;
     slot[2] = slot[3] = 0;
-    p->free_symbol = (size_t)(slot - p->base) / SYM_WORDS + 1;
 }
 
 /* For an image: room for what it holds, used. */
@@ -128,8 +137,6 @@ bool program_publish(VM *vm, V sym)
     if (!symbol_table_put(&vm->program->published, sym))
         return false;
     s[SYM_CELL] = (s[SYM_CELL] & ~(UINT64_C(1) << MARK_BIT)) | UINT64_C(1) << PUBLISHED_BIT;
-    if (symbol_cell(sym) >= vm->program->published_top)
-        vm->program->published_top = symbol_cell(sym) + 1;
     if (symbol_global(sym) >= vm->program->published_global_top)
         vm->program->published_global_top = symbol_global(sym) + 1;
     return true;

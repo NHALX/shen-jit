@@ -1681,3 +1681,36 @@ and reserving the permanent block still precedes changing constant slots.
   compilation of 3,089 typed bodies took 0.4–0.6% longer in two runs.
   With the compiler linked first and last the differences were +0.3%
   and zero. The typed application showed no measurable slowdown.
+
+## One number for a symbol and its function cell (2026-12-16, Apple M3 Max, macOS arm64)
+
+Compared with the separate cell allocator after the closed builder began
+decoding each body once. Every symbol already had a cell, even when unbound.
+Giving both the same number removes a second allocator and free list, the search
+for a name from its cell and the closed builder's table for that search.
+Closed images assign cells in symbol placement order. Four application images
+changed by −336 to +212 bytes as packed call operands changed width. The
+installed instructions agreed after resolving cell numbers to names.
+
+- Kept stable chunks for function and arity. Embedding both in the symbol
+  took 17.7% off 15 million dynamic function lookups over nine rounds, but
+  widened symbol records from four words to six without a consistent benefit
+  on applications. A separate contiguous range needed more reservation and
+  commitment code and gave no clear advantage.
+- A burst of 150,000 temporary names above one live name left a 3,000,208-byte
+  image. Trimming both ranges brought it down to 208 bytes. Walking the
+  whole free list to prune it raised the first collection from 3.75 to
+  5.02 ms. Rebuilding it would visit even long-lived published symbols.
+  Instead, discard the list at once when no holes remain and prune only
+  when the range shrinks around holes. The default image lost 7,880 bytes.
+- Over 12 pairs the first collection took 3.52 vs 3.36 ms, old then new.
+  With the last name also kept, the image stayed the same size but the
+  next 100 collections took 4.65 vs 0.09 ms in total. They used to filter
+  the free cell list every time. Allocation requests in the heap, object
+  and program code through the burst and first collection fell from 14.96
+  to 10.77 MB.
+- The benchmark suite's geometric mean was 1.00 and independent workloads
+  ranged from 0.98 to 1.00. An initial 2.7% cost on 30,000 redefinitions
+  disappeared with the run order reversed and with the JIT linked first.
+  Isolated JIT compilation was within 0.6% over 20 pairs, with unchanged
+  median allocation requests and native code size.

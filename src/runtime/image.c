@@ -635,6 +635,8 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
         s[SYM_HASH] = name ? hash : 0;
         s[SYM_CELL] = cell & ~(UINT64_C(1) << MARK_BIT);
         if (name) {
+            if ((cell & CELL_MASK) != i + 1)
+                return false;
             if (symbol_published(tagged(s, TAG_SYMBOL)))
                 npub++;
             else
@@ -651,8 +653,6 @@ static bool restore_symbols(VM *vm, const ImageHeader *h, const Roots *r, size_t
         bool pub = symbol_published(sym);
         if (!symbol_table_put(pub ? &vm->program->published : &vm->own, sym))
             return false;
-        if (pub && symbol_cell(sym) >= vm->program->published_top)
-            vm->program->published_top = symbol_cell(sym) + 1;
         if (pub && symbol_global(sym) >= vm->program->published_global_top)
             vm->program->published_global_top = symbol_global(sym) + 1;
     }
@@ -683,7 +683,8 @@ VM *image_load(const char *path, size_t min_semispace_words, size_t stack_words,
     size_t stride = image_symbol_bytes(h.program_words, h.heap_words);
     uint64_t left = t.length - sizeof h - sizeof t;
     if (h.symbol_words % SYM_WORDS || h.symbol_words / SYM_WORDS > left / stride ||
-        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK || h.cell_entries % 2 ||
+        h.free_symbol > h.symbol_words / SYM_WORDS || h.cell_entries > 2 * CELL_MASK ||
+        ((h.symbol_words || h.cell_entries) && h.cell_entries != 2 * (h.symbol_words / SYM_WORDS + 1)) ||
         h.const_entries > UINT32_MAX || h.global_entries < 1 || h.global_entries > CELL_MASK)
         goto fail;
     left -= h.symbol_words / SYM_WORDS * stride;

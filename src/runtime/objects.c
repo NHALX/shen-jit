@@ -300,21 +300,14 @@ static V find(VM *vm, uint64_t hash, const char *bytes, size_t len)
     return s ? s : table_find(&vm->own, hash, bytes, len);
 }
 
-/* The symbol whose cell is `cell`, or [] if none: a search of the symbol
-   tables, for error messages. */
+/* Cell zero is reserved. Each other cell belongs to the symbol at the
+   preceding zero-based slot, including after image compaction. */
 V cell_symbol(VM *vm, size_t cell)
 {
-    SymbolTable *tables[2] = {&vm->program->published, &vm->own};
-    for (int k = 0; k < 2; k++) { /* as table_find reads them, as another isolate may add */
-        size_t cap = __atomic_load_n(&tables[k]->cap, __ATOMIC_ACQUIRE);
-        V *slots = __atomic_load_n(&tables[k]->slots, __ATOMIC_ACQUIRE);
-        for (size_t i = 0; i < cap; i++) {
-            V s = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
-            if (s && symbol_cell(s) == cell)
-                return s;
-        }
-    }
-    return V_NIL;
+    if (!cell)
+        return V_NIL;
+    V *s = vm->program->space.base + (cell - 1) * SYM_WORDS;
+    return s[0] ? tagged(s, TAG_SYMBOL) : V_NIL;
 }
 
 /* New symbols and global numbers, once isolates exist: any isolate makes them. */
@@ -342,36 +335,6 @@ V published_find(VM *vm, const char *bytes, size_t len)
     return published_sure(vm, table_find(&vm->program->published, hash, bytes, len), hash, bytes, len);
 }
 
-/* A new cell, both entries cleared, or SIZE_MAX. */
-static size_t new_cell(VM *vm)
-{
-    size_t reserved, entry, entry2;
-    /* Cell 0 is none's. */
-    if (vm->program->cells.count == 0 &&
-        (!ra_push(&vm->program->cells, V_CLEARED, &reserved) || !ra_push(&vm->program->cells, V_CLEARED, &reserved)))
-        return SIZE_MAX;
-    if (vm->program->nfree_cells)
-        return vm->program->free_cells[--vm->program->nfree_cells];
-    if (vm->program->cells.count / 2 > CELL_MASK || !ra_push(&vm->program->cells, V_CLEARED, &entry) ||
-        !ra_push(&vm->program->cells, V_CLEARED, &entry2))
-        return SIZE_MAX;
-    return entry / 2;
-}
-
-static void release_cell(VM *vm, size_t cell)
-{
-    if (2 * (cell + 1) == vm->program->cells.count) {
-        vm->program->cells.count -= 2;
-        return;
-    }
-    size_t *f = grow_array(vm->program->free_cells, &vm->program->free_cells_cap,
-                           vm->program->nfree_cells, sizeof *f, 1024);
-    if (f) {
-        vm->program->free_cells = f;
-        vm->program->free_cells[vm->program->nfree_cells++] = cell;
-    }
-}
-
 /* Once isolates exist, a new symbol is published as it is made, its name copied into the program
    space, under the lock: every isolate sees one symbol for a name. */
 static V intern_shared(VM *vm, V name, uint64_t hash)
@@ -382,25 +345,17 @@ static V intern_shared(VM *vm, V name, uint64_t hash)
     uint64_t *p = found ? NULL : program_symbol_slot(vm);
     size_t words = obj_words(ptr(name)[0]);
     uint64_t *copy = p ? program_alloc(vm, words) : NULL;
-    size_t cell = copy ? new_cell(vm) : SIZE_MAX;
-    if (p && cell == SIZE_MAX) { /* what it took goes back, as the space's walks read every word */
-        if (copy)
-            program_unalloc(vm, copy, words);
+    if (p && !copy)
         program_free_symbol(vm, p);
-    }
-    if (cell != SIZE_MAX) {
+    if (copy) {
         memcpy(copy, ptr(name), words * sizeof(uint64_t));
         p[0] = HEADER(T_SYMBOL, 0);
         p[SYM_NAME] = tagged(copy, TAG_OBJECT);
         p[SYM_HASH] = hash;
-        p[SYM_CELL] = cell | UINT64_C(1) << PUBLISHED_BIT |
-                      name_kind((const unsigned char *)string_bytes(name), string_length(name)) << KIND_SHIFT;
+        p[SYM_CELL] |= UINT64_C(1) << PUBLISHED_BIT |
+                       name_kind((const unsigned char *)string_bytes(name), string_length(name)) << KIND_SHIFT;
         sym = tagged(p, TAG_SYMBOL);
-        if (symbol_table_put(&vm->program->published, sym)) {
-            if (cell >= vm->program->published_top)
-                vm->program->published_top = cell + 1;
-        } else { /* outside the table, it would come back from an image as a second symbol */
-            release_cell(vm, cell);
+        if (!symbol_table_put(&vm->program->published, sym)) {
             program_unalloc(vm, copy, words);
             program_free_symbol(vm, p);
             sym = 0;
@@ -423,19 +378,13 @@ static V intern_name(VM *vm, V name)
     uint64_t *p = program_symbol_slot(vm);
     if (!p)
         return FAILED;
-    size_t cell = new_cell(vm);
-    if (cell == SIZE_MAX) {
-        program_free_symbol(vm, p);
-        return FAILED;
-    }
     p[0] = HEADER(T_SYMBOL, 0);
     p[SYM_NAME] = name;
     p[SYM_HASH] = hash;
-    p[SYM_CELL] = cell | name_kind((const unsigned char *)string_bytes(name),
-                                   string_length(name)) << KIND_SHIFT;
+    p[SYM_CELL] |= name_kind((const unsigned char *)string_bytes(name),
+                             string_length(name)) << KIND_SHIFT;
     V sym = tagged(p, TAG_SYMBOL);
     if (!symbol_table_put(&vm->own, sym)) {
-        release_cell(vm, cell);
         program_free_symbol(vm, p);
         return FAILED;
     }

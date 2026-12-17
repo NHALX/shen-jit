@@ -381,7 +381,6 @@ void vm_destroy(VM *vm)
         free(p->published.retired);
         ra_free(&p->cells);
         ra_free(&p->consts);
-        free(p->free_cells);
         free(p->free_globals);
         free(p->owned);
         free(p->free_consts);
@@ -813,6 +812,33 @@ static void trim_free(size_t *list, size_t *n, size_t top)
     *n = kept;
 }
 
+/* Drop the unused suffix of both arrays after a burst of temporary
+   symbols. Interior holes keep their numbers for reuse. */
+static void trim_symbols(Program *program, size_t live)
+{
+    Space *p = &program->space;
+    V *end = p->symbols_next;
+    while (end > p->base && !end[-SYM_WORDS])
+        end -= SYM_WORDS;
+    if (end == p->symbols_next)
+        return;
+    p->symbols_next = end;
+    size_t n = (size_t)(end - p->base) / SYM_WORDS;
+    program->cells.count = 2 * (n + 1);
+    if (live == n) { /* No holes below the cut. Discard the whole list at once. */
+        p->free_symbol = 0;
+        return;
+    }
+    uint64_t *link = &p->free_symbol;
+    while (*link) {
+        V *slot = p->base + (*link - 1) * SYM_WORDS;
+        if (*link > n)
+            *link = slot[1];
+        else
+            link = slot + 1;
+    }
+}
+
 /* The table of symbols that are not published is weak (objects.c): after everything else is
    copied, a new table gets the symbols that were reached, as marked, or that symbol_needed
    keeps, with their names; the others give back their cells, global numbers and slots.
@@ -833,8 +859,6 @@ static void sweep_symbols(VM *vm, Copy *c)
     if (!slots)
         return; /* everything stays until a collection has room */
     SymbolTable t = {slots, m, 0, false, NULL, 0};
-    /* Cell 0 is none's, kept once it is made. */
-    size_t top = vm->program->published_top > 1 ? vm->program->published_top : vm->program->cells.count ? 1 : 0;
     size_t global_top = vm->program->published_global_top > 1 ? vm->program->published_global_top : 1;
     uint64_t *mark = c->next;
     for (size_t i = 0; i < old->cap; i++) {
@@ -844,31 +868,22 @@ static void sweep_symbols(VM *vm, Copy *c)
         uint64_t *p = ptr(s);
         if (!((p[SYM_CELL] >> MARK_BIT) & 1) && !symbol_needed(vm, s)) {
             size_t n = symbol_global(s);
-            /* Kept, rather than lose its cell or number, if a list cannot grow. */
-            if ((!n || push_free(&vm->program->free_globals, &vm->program->nfree_globals, &vm->program->free_globals_cap, n)) &&
-                push_free(&vm->program->free_cells, &vm->program->nfree_cells, &vm->program->free_cells_cap, symbol_cell(s))) {
+            if (!n || push_free(&vm->program->free_globals, &vm->program->nfree_globals,
+                                &vm->program->free_globals_cap, n)) {
                 if (n)
                     vm->globals[n] = V_CLEARED;
                 program_clear_sealed_slot(vm->program, symbol_cell(s), false);
                 program_free_symbol(vm, p);
                 continue;
             }
-            if (n)
-                vm->program->nfree_globals--;
         }
         p[SYM_CELL] &= ~(UINT64_C(1) << MARK_BIT);
-        if (symbol_cell(s) >= top)
-            top = symbol_cell(s) + 1;
         if (symbol_global(s) >= global_top)
             global_top = symbol_global(s) + 1;
         copy_slot(c, &p[SYM_NAME]);
         symbol_table_put(&t, s);
     }
-    /* Every cell in use has a symbol in a table, so those above the last one kept are free, and
-       they leave the array: every collection walks it, and a burst of new symbols would
-       otherwise slow them all for good. */
-    trim_free(vm->program->free_cells, &vm->program->nfree_cells, top);
-    vm->program->cells.count = 2 * top;
+    trim_symbols(vm->program, t.count + vm->program->published.count);
     trim_free(vm->program->free_globals, &vm->program->nfree_globals, global_top);
     vm->program->nglobals = global_top;
     drain(c, mark);

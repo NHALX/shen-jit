@@ -594,7 +594,7 @@ static void test_symbols(void)
     symbol_mark_called(intern_cstr(vm, "called"));
     vm_collect(vm, 0);
     CHECK(vm->program->published.count + vm->own.count == 3);
-    CHECK(vm->program->nfree_cells > 0);
+    CHECK(vm->program->space.free_symbol != 0);
     CHECK(intern_cstr(vm, "abc") == s[0]);
     CHECK(ptr(s[0])[SYM_HASH] == hash);
     CHECK(global_value(vm, intern_cstr(vm, "valued")) == fix(7));
@@ -606,8 +606,7 @@ static void test_symbols(void)
     vm_destroy(vm);
 }
 
-/* Cells above the last one kept leave the array, which every collection walks. A name kept above
-   dead ones holds them in it, for new symbols to reuse. */
+/* Symbols and cells lose the same dead suffix. Interior holes survive a dump and reload. */
 static void test_symbol_cells_trimmed(void)
 {
     VM *vm = vm_create(1 << 20, 1024);
@@ -623,7 +622,7 @@ static void test_symbol_cells_trimmed(void)
     CHECK(vm->program->cells.count == base + 2 * 5000);
     vm_collect(vm, 0);
     CHECK(vm->program->cells.count == base);
-    CHECK(vm->program->nfree_cells == 0);
+    CHECK(!vm->program->space.free_symbol);
     CHECK(intern_cstr(vm, "kept") == s[0]);
     for (int i = 0; i < 5000; i++) {
         snprintf(name, sizeof name, "dies-%d", i);
@@ -633,13 +632,38 @@ static void test_symbol_cells_trimmed(void)
     size_t cell = symbol_cell(high);
     CHECK(2 * cell >= base + 2 * 5000);
     *global_slot_new(vm, high) = fix(7);
+    *cell_arity(vm, cell) = fix(2);
+    intern_cstr(vm, "suffix");
     vm_collect(vm, 0);
     CHECK(vm->program->cells.count == 2 * (cell + 1));
-    CHECK(vm->program->nfree_cells == 5000);
-    CHECK(global_value(vm, intern_cstr(vm, "high")) == fix(7));
-    V reused = intern_cstr(vm, "reused");
-    CHECK(symbol_cell(reused) < cell);
-    CHECK(global_value(vm, reused) == V_CLEARED);
+    CHECK(cell_symbol(vm, cell) == high);
+    CHECK(cell_symbol(vm, 0) == V_NIL);
+    CHECK(cell_symbol(vm, cell - 1) == V_NIL);
+    *global_slot_new(vm, s[0]) = fix(1);
+    vm->top = vm->stack;
+    CHECK(image_dump(vm, "test-symbol.img"));
+    vm_destroy(vm);
+
+    static char stub;
+    vm = image_load("test-symbol.img", 1 << 20, 1024, &stub, &stub);
+    remove("test-symbol.img");
+    CHECK(vm != NULL);
+    if (!vm)
+        return;
+    for (int i = 0; i < 5000; i++) {
+        snprintf(name, sizeof name, "reuse-%d", i);
+        V sym = intern_cstr(vm, name);
+        size_t n = symbol_cell(sym);
+        CHECK(n > 1 && n < cell);
+        CHECK(cell_symbol(vm, n) == sym);
+        CHECK(*cell_function(vm, n) == V_CLEARED && *cell_arity(vm, n) == V_CLEARED);
+        CHECK(global_value(vm, sym) == V_CLEARED);
+    }
+    CHECK(!vm->program->space.free_symbol);
+    CHECK(symbol_cell(intern_cstr(vm, "next")) == cell + 1);
+    CHECK(cell_symbol(vm, cell) == intern_cstr(vm, "high"));
+    CHECK(global_value(vm, cell_symbol(vm, cell)) == fix(7));
+    CHECK(*cell_arity(vm, cell) == fix(2));
     vm_destroy(vm);
 }
 
@@ -652,7 +676,7 @@ static void test_symbol_cell_while_collecting(void)
     s[0] = make_string(vm, "stress-a", 8);
     s[1] = make_string(vm, "stress-b", 8);
     vm_collect(vm, 0);
-    CHECK(vm->program->nfree_cells == 0);
+    CHECK(!vm->program->space.free_symbol);
     vm->stress = 1;
     V a = intern_string(vm, s[0]);
     *global_slot_new(vm, a) = fix(1);
@@ -728,6 +752,7 @@ static void test_image_round_trip(void)
     /* The free list links of unreferenced symbols must survive packing. */
     intern_cstr(vm, "discard-one");
     intern_cstr(vm, "discard-two");
+    symbol_mark_called(intern_cstr(vm, "after-holes"));
     char *before = render(s[0]);
     vm->top = vm->stack; /* nothing on the stack at a dump */
     CHECK(image_dump(vm, "test.img"));

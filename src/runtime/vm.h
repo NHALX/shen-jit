@@ -74,7 +74,7 @@ typedef struct Space {
     uint64_t *objects, *end;
     uint64_t *symbols_next, *symbols_committed; /* symbol slots used, and committed */
     uint64_t *objects_next, *objects_committed;
-    size_t free_symbol;  /* the first free symbol slot, as its index plus one; 0 for none */
+    uint64_t free_symbol; /* the first free symbol slot, as its index plus one; 0 for none */
 } Space;
 
 /* An open-addressing hash set of symbols, outside the heap: 0 marks an empty entry. */
@@ -101,23 +101,20 @@ typedef struct { size_t start, len; } ConstRange;
 
 /* The program (docs/design.md, "The builder and isolates"): what every VM running it shares,
    which only the builder changes. A VM is a context of its own: heap, stack, global slots and
-   the rest. The program's roots, its cells and constant slots, may point into the heap of one
-   context, its owner, the builder's, whose collections scan and sweep them. */
+   the rest. Of the two root arrays, only constants can point into the builder's heap.
+   Function cells hold program code and immediate arities. */
 typedef struct Program {
     struct VM *owner;
     Space space;
     SymbolTable published;
-    size_t published_top; /* one past the highest cell of a published symbol */
     /* Roots: function cells, with the function's arity beside each (two entries per symbol),
        and constant slots. They grow by adding chunks, so none ever moves. */
     RootArray cells;
     RootArray consts;
-    size_t *free_cells; /* cells of dropped symbols, for new symbols */
-    size_t nfree_cells, free_cells_cap;
     size_t max_frame; /* largest frame size of any code object */
     /* Global numbers (objects.c): each VM has a slot for each, by number. Number 0 is none.
        Numbers of dropped symbols are reused, and those above the last one kept leave the
-       range that collections walk, as cells do. */
+       range that collections walk. */
     size_t nglobals;           /* one past the highest number in use, at least 1 */
     size_t *free_globals;
     size_t nfree_globals, free_globals_cap;

@@ -91,7 +91,6 @@ typedef struct {
 static VM *vm;
 static const char *output; /* removed if the program cannot be closed */
 static size_t cells, constants, globals, objects; /* where each range of nodes starts */
-static V *cell_names;
 static size_t *slots; /* the parent of each slot that is kept, plus one */
 static AddrMap numbers = ADDR_MAP_INIT(numbers);
 static Node *nodes;
@@ -283,9 +282,11 @@ static V node_name(size_t id)
 {
     if (id >= objects)
         return is_type(object(id)->value, T_CODE) ? ptr(object(id)->value)[CODE_NAME] : V_NIL;
-    for (size_t cell = 0; id >= globals && cell < (constants - cells) / 2; cell++)
-        if (global_id(cell_names[cell]) == id)
-            return cell_names[cell];
+    for (size_t cell = 0; id >= globals && cell < (constants - cells) / 2; cell++) {
+        V sym = cell_symbol(vm, cell);
+        if (global_id(sym) == id)
+            return sym;
+    }
     return V_NIL;
 }
 
@@ -682,8 +683,9 @@ static void read_instruction(const uint32_t *op, bool follow)
         break;
     case OP_INLINE:
         if (follow) {
-            check_function(cell_names[op[1]]);
-            keep_value(cell_names[op[1]]);
+            V name = cell_symbol(vm, op[1]);
+            check_function(name);
+            keep_value(name);
         }
         break;
     default:
@@ -734,7 +736,7 @@ static void read_through(const uint32_t *words, size_t length, bool follow)
             read_instruction(op, follow);
         }
         if (follow && op[0] == OP_INLINE)
-            inlined[ninlined++] = (Inline){cell_names[op[1]], pc + 1 + op[2]};
+            inlined[ninlined++] = (Inline){cell_symbol(vm, op[1]), pc + 1 + op[2]};
     }
     ninlined = 0;
 }
@@ -861,7 +863,7 @@ static void visit_slot(size_t id)
         keep_value(*ra_at(&vm->program->consts, id - constants));
     } else {
         size_t slot = id - cells;
-        keep_value(cell_names[slot / 2]);
+        keep_value(cell_symbol(vm, slot / 2));
         keep_value(*ra_at(&vm->program->cells, slot));
         if (!(slot & 1))
             keep(id + 1);
@@ -1029,12 +1031,12 @@ static void relocate_calls(Code *c)
 static void compact_slots(size_t *sizes)
 {
     /* Every surviving symbol needs its own cell even if both entries are empty.
-       Cell zero is reserved. */
+       Number them in symbol placement order, starting after cell zero. */
     new_cell = memory(calloc((constants - cells) / 2 + 1, sizeof *new_cell));
     size_t count = 1;
-    for (size_t i = 1; i < (constants - cells) / 2; i++)
-        if (cell_names[i] && kept(addr_map_get(&numbers, (uintptr_t)ptr(cell_names[i]))))
-            new_cell[i] = count++;
+    for (size_t i = 0; i < nnodes; i++)
+        if (nodes[i].kept && is_symbol(nodes[i].value))
+            new_cell[symbol_cell(nodes[i].value)] = count++;
     sizes[IMAGE_CELLS] = 2 * count;
 
     /* Keep each code object's contiguous range in order. All discarded sealed
@@ -1202,7 +1204,7 @@ static void report_path(size_t id, const V *subjects)
     V last = V_NIL;
     for (bool first = true; id; first = false) {
         bool property = subjects[id] != V_CLEARED;
-        V name = id < constants ? cell_names[(id - cells) / 2] : node_name(id);
+        V name = id < constants ? cell_symbol(vm, (id - cells) / 2) : node_name(id);
         if (property)
             name = ptr(object(id)->value)[0];
         if (first || property || (is_symbol(name) && name != last)) {
@@ -1326,11 +1328,7 @@ void image_closed(VM *builder, V options, const char *file, ImageContents *image
     constants = cells + p->cells.count;
     globals = constants + p->consts.count;
     objects = globals + p->nglobals;
-    cell_names = memory(calloc(p->cells.count / 2 + 1, sizeof *cell_names));
     slots = memory(calloc(objects, sizeof *slots));
-    for (V *at = p->space.base; at < p->space.symbols_next; at += SYM_WORDS)
-        if (*at)
-            cell_names[symbol_cell(tagged(at, TAG_SYMBOL))] = tagged(at, TAG_SYMBOL);
     V kernel = global_value(vm, find("shen-jit.*closed*"));
     accessors = ptr(kernel)[0];
     substitutions = ptr(kernel)[1];

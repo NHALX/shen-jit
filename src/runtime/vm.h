@@ -205,6 +205,7 @@ typedef struct VM {
     size_t trace_floor;
     size_t trace_base; /* length of the handler prefix that permits trace capture */
     bool saved_entry; /* main called a saved program directly, without the launcher */
+    bool seal_user; /* definitions installed now are sealed (shen-jit.seal) */
     /* The executable's file, or NULL when not started from one; and where on
        the stack main keeps *hush* and *argv* as the image had them. For
        shen-jit.save-executable. */
@@ -215,7 +216,7 @@ typedef struct VM {
     volatile int interrupted;
     size_t repl_handlers; /* handlers active when the REPL's is the innermost */
     uintptr_t c_stack_limit; /* nested calls stop before the C stack reaches this; 0: never */
-    bool seal_user; /* definitions installed now are sealed (shen-jit.seal) */
+    size_t root_floor; /* shen_unroot may pop only locals above the current procedure's arguments */
     /* The isolate this VM runs (isolate.c), the builder's included once isolates exist, or NULL. */
     struct Isolate *isolate;
     /* Open file streams, held weakly: a collection closes those that nothing

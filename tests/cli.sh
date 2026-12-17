@@ -1761,6 +1761,22 @@ EOF
     misuse returns_stale "it returned a value from before a collection" 1000
     misuse reads_stale "shen_is_string was given a value from before a collection" 1000
 
+    # Arguments and the enclosing procedure's roots both belong below
+    # the innermost procedure's locals, even if it takes no arguments.
+    for arity in 1 0; do
+        if [ "$arity" = 1 ]; then call='(c.pop 1)'; else call='(c.outer (/. X (c.pop)) 1)'; fi
+        cat > "$dir/pop.shen" <<EOF
+(shen-jit.library c.lib ["$ffi_test"])
+(define-foreign-procedure c.pop c.lib "pop_root" $arity)
+(define-foreign-procedure c.outer c.lib "call_in_c" 2)
+$call
+EOF
+        "$SHEN" eval -m ffi -l "$dir/pop.shen" > "$dir/pop.out" 2>&1 < /dev/null
+        echo "$?" > "$dir/pop.status"
+        check "misuse-pop-status-$arity" "$dir/pop.status" 70
+        contains "misuse-pop-$arity" "$dir/pop.out" "shen-jit: foreign function c.pop: shen_unroot was given"
+    done
+
     # Sockets in a saved program, which on Windows has to start Winsock again in its own process.
     cat > "$dir/net.shen" <<EOF
 (define net.main

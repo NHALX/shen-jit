@@ -957,7 +957,7 @@ static void api_root(shen_vm *sv, shen_value *local)
 static void api_unroot(shen_vm *sv, size_t how_many)
 {
     VM *vm = vm_of(sv);
-    if (how_many > vm->ncroots)
+    if (how_many > vm->ncroots - vm->root_floor)
         misuse(vm, "shen_unroot was given", "more than are rooted");
     vm->ncroots -= how_many;
 }
@@ -1102,17 +1102,20 @@ static const struct shen_api api_table = {
 
 const struct shen_api *ffi_api(void) { return &api_table; }
 
-/* Root the argument array across calls back into Shen. Returning unroots what
-   C rooted, so an early return is safe. */
+/* Arguments belong to the VM. Only roots added by the procedure can
+   be popped by hand. Restore both depths even on an error, as the
+   caller may itself be a procedure that called back into Shen. */
 CASTS static V call_procedure(VM *vm, void *function, size_t n)
 {
     V args[MAX_PROCEDURE_ARGUMENTS];
-    size_t roots = vm->ncroots;
+    size_t roots = vm->ncroots, floor = vm->root_floor;
     for (size_t i = 0; i < n; i++) {
         args[i] = vm->fp[2 + i];
         vm_root(vm, &args[i]);
     }
+    vm->root_floor = vm->ncroots;
     V out = ((shen_value(*)(shen_vm *, shen_value *))function)(&vm->api, args);
+    vm->root_floor = floor;
     vm->ncroots = roots;
     if (out == V_CLEARED)
         return out;

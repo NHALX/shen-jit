@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- The C API now reports misuse if `shen_unroot` would remove automatic
+  argument roots or roots belonging to an enclosing procedure.
+
 - In hand-written bytecode, a backward jump or a predicate that branches
   through C could cause the JIT to skip a required check. A struct read
   could then succeed on a vector shorter than the struct.

@@ -186,6 +186,8 @@
 
 (c-test.check "caught in C, which goes on" "hd: 1 is not a pair"
               (freeze (caught-message (/. X (hd X)) 1)))
+(c-test.check "outer root after a nested C error" "and with an error"
+              (freeze (caught-message (/. X (early-return [X])) 1)))
 (c-test.check "the error itself" "hd: 1 is not a pair"
               (freeze (error-to-string (caught-exception (/. X (hd X)) 1))))
 (c-test.check "no error to catch" no-error (freeze (caught-exception (/. X X) 1)))

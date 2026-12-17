@@ -339,3 +339,17 @@ as values. Replacing a binding also replaces that promise.
 With the same runtime, the regular executable measured 4,103,976 bytes and the closed one
 856,360 bytes (79% smaller). Both still load the same two adapters, excluded from those sizes.
 The 18 Git integration checks passed with the closed build.
+
+## A root boundary for each procedure (2026-12-17, Apple M3 Max)
+
+Saving the total root count on entry restored it on return but allowed a procedure to
+pop its arguments or even an enclosing procedure's locals in the meantime. Save the
+previous lower bound too and install the new one above the arguments. The procedure
+owns only newer roots. Boxes and their cross-thread deletion queue are independent.
+
+Against checking only total depth, twelve rotated runs of 2.4 million empty calls took
+1.7% longer (12.06 ms baseline), nested callbacks 1.7% less. Enabling the boundary only
+under GC stress cost 12.9% on empty calls and missed ordinary misuse. Kept the unconditional
+check. The C adapter, plain FFI and memory suites showed no slowdown. Peak occupied heap
+for the two loops together stayed at 9,949 KB. All 91 C adapter checks also passed with
+collection on every allocation.

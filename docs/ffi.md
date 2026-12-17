@@ -191,8 +191,9 @@ function Shen calls, which Windows' toolchains then need, as they export only wh
 - **Never nest two allocating calls in one expression:** `shen_cons(vm, shen_cons(vm, a, b), c)` may read `c` before or after the inner call.
 - **Errors are values.** `shen_raise` and `shen_raise_value` give `SHEN_ERROR`, for C to return; so does `shen_call` when nothing in the callee caught the error,
   and C returns it, or reads `shen_exception` and goes on. No `longjmp` crosses C, so a library calling back is safe.
-- **Roots:** `shen_root(vm, &local)` for a call, undone when a procedure returns, however it returns. `shen_root_new` gives a `shen_root_box` that outlives the call, for a callback's
-  closure, say. Deleting one needs no `shen_vm` and no lock, so it can be done from anywhere.
+- **Roots** — `shen_root(vm, &local)` keeps a local up to date. `shen_unroot(vm, n)` drops the last n locals rooted by this procedure.
+  Trying to pop automatic arguments or a caller's roots ends the process. Returning, even with an error, drops any remaining locals.
+  `shen_root_new` gives a `shen_root_box` that outlives the call, for a callback's closure, say. Deleting one needs no `shen_vm` and no lock, so it can be done from anywhere.
 - **Waiting:** `shen_release` and `shen_acquire` mark where C waits, as `blocking` does for a whole call, and change nothing now. Between them, touch no value.
 - **Threads:** a callback must come on the thread that called the library: a thread the runtime did not start cannot call in.
 - **Memory:** nothing malloc'd by one side is freed by the other, and no `FILE *` crosses.

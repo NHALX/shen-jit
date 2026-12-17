@@ -462,6 +462,7 @@ shen_value caught_message(shen_vm *vm, shen_value *args)
     message = shen_exception_message(vm);
     if (shen_call(vm, args[0], 1, &args[1]) != SHEN_ERROR)
         return shen_intern(vm, "no-error-the-second-time");
+    shen_unroot(vm, 1); /* the caller owns this root again after a nested error */
     return message;
 }
 
@@ -678,6 +679,12 @@ shen_value returns_none(shen_vm *vm, shen_value *args) { return shen_head(vm, sh
 shen_value cons_none(shen_vm *vm, shen_value *args) { return shen_cons(vm, shen_head(vm, shen_make_fixnum(1)), SHEN_NIL); }
 
 shen_value cons_error(shen_vm *vm, shen_value *args) { return shen_cons(vm, SHEN_ERROR, SHEN_NIL); }
+
+shen_value pop_root(shen_vm *vm, shen_value *args)
+{
+    shen_unroot(vm, 1);
+    return SHEN_NIL;
+}
 
 /* A value from just before a collection, which a rooted copy of it shows has happened. Only an odd
    number of them shows in the value itself, as the two semispaces take turns. */

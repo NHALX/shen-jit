@@ -2035,3 +2035,42 @@ for the old, short and short with atomic reads respectively, all at 30,640 KiB
 peak RSS. The same order for 16 MiB of private bytes was 15.12, 15.43 and
 14.52 ms, all at 55,200 KiB. Kept the atomic version. The closed builder keeps
 its own storage and reporting since saving it ends the process.
+
+## Should an ordinary saved image drop superseded definitions? (2026-12-17, Apple M3 Max)
+
+Kept stable program space and the ordinary snapshot. An offline census loaded
+each image, followed all symbol names, function and arity cells, independent
+constant slots, globals and references from every heap object. For each code
+object it also walked its constant and nested code range, counting shared
+positions once. That preserves dynamic lookup and old closures reachable
+only as values. The census excludes native code and origin paths, neither
+of which the image stores. It counts object words separately from packed slots.
+
+Fresh saves of the kernel, HTTP response, JSON, Datalog and Markdown had no
+unreachable permanent object words. Five failed typed module loads before
+a successful retry left 540 words. Loading the JSON streaming benchmark
+source ten times over JSON left 88,072 object bytes in a 4,007,820 byte image,
+and the Datalog benchmark ten times left 65,920 in 3,786,432 bytes. These were
+explicit source reloads. Ordinary module use loads a module once. Saving the
+previous procedure in a global before redefining a one-argument function kept
+all 27 old words live and both versions callable on reload.
+
+Over twelve alternating pairs, running just the marking pass before an
+ordinary re-save took median combined CPU from 0.85 to 1.50 ms for the kernel,
+3.38 to 5.29 ms for HTTP and 3.03 to 4.75 ms for the ten JSON loads. The
+address table and slot marks together held about 1 MiB, excluding temporary
+growth. The output matched without omission. Actual compaction would also
+have to remap references and handle shared constant ranges.
+
+Changing and calling one definition 30,000 times did leave 5,999,800 object
+bytes unreachable in 7,490,940 bytes. Rewriting an image would do nothing
+for the live process, which also generated 8,125 KiB of native code. Revisit
+if sustained reload becomes an application workload. The ordinary saves
+gave too little to recover to justify a second relocation path.
+
+A separate count with source tracking on found 162 superseded paths after
+the ten JSON source loads and 171 after the ten Datalog loads. The extra
+path strings took 5,184 and 4,275 bytes respectively. Neither case increased
+the permanent native body count over one load. The loop changing and calling
+one definition did, from 262 permanent bodies for one call to 30,261 for
+30,000 calls. The two kinds of growth do not call for the same remedy.

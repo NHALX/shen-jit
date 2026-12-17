@@ -823,9 +823,8 @@ static void visit_object(V value)
     const V *w = ptr(value);
     if (value == property_table)
         refuse(not_through_get, V_NIL, V_NIL);
-    size_t first = 0, count = 2;
-    if (!is_pair(value))
-        obj_values(w[0], &first, &count);
+    size_t first, count;
+    obj_values(w[0], &first, &count);
     if (is_type(value, T_CODE)) {
         visit_code(value);
     } else if (is_closure(value)) {
@@ -1049,8 +1048,6 @@ static void compact_slots(size_t *sizes)
             relocate_calls(ptr(nodes[i].value)[CODE_BYTECODE]);
 }
 
-static size_t object_words(V value) { return is_pair(value) ? 2 : obj_words(ptr(value)[0]); }
-
 static V moved(V value)
 {
     value = substitute(value);
@@ -1069,11 +1066,10 @@ static V moved(V value)
 static void copy_object(const Node *n, V *out)
 {
     memcpy(out, ptr(n->value), object_words(n->value) * sizeof *out);
-    size_t first = 0, count = 2;
-    if (!is_pair(n->value)) {
+    if (!is_pair(n->value))
         image_clear_raw(out);
-        obj_values(out[0], &first, &count);
-    }
+    size_t first, count;
+    obj_values(out[0], &first, &count);
     if (is_type(n->value, T_CODE)) {
         out[CODE_CBASE] = out[CODE_NCONST] || out[CODE_NCODE] ? new_const[out[CODE_CBASE]] : 0;
         out[CODE_INLINE] = V_NIL; /* nothing is compiled from source again */

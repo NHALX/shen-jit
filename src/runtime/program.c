@@ -215,25 +215,25 @@ void addr_map_free(AddrMap *m)
    addresses, but those still private must be published before taking the block. */
 typedef struct {
     VM *vm;
-    AddrMap offsets;
+    AddrMap *offsets;
     size_t words;
     bool invalid;
 } Plan;
 
-static size_t object_words(V v)
+bool program_plan_object(AddrMap *offsets, size_t *total, V v)
 {
-    return is_pair(v) ? 2 : obj_words(ptr(v)[0]);
+    size_t words = is_symbol(v) ? 0 : object_words(v);
+    if (words > PROGRAM_BYTES / sizeof(V) - *total || !addr_map_put(offsets, v, *total + 1))
+        return false;
+    *total += words;
+    return true;
 }
 
 static bool plan_object(Plan *p, V v)
 {
-    if (addr_map_get(&p->offsets, v))
+    if (addr_map_get(p->offsets, v))
         return true;
-    size_t words = is_symbol(v) ? 0 : object_words(v);
-    if (words > PROGRAM_BYTES / sizeof(V) - p->words || !addr_map_put(&p->offsets, v, p->words + 1))
-        return false;
-    p->words += words;
-    return true;
+    return program_plan_object(p->offsets, &p->words, v);
 }
 
 /* The loader's packed bytes are allowed only through CODE_BYTECODE.
@@ -291,7 +291,7 @@ static V relocate(Plan *p, V *base, V v)
 {
     if (!is_ptr(v) || is_symbol(v))
         return v;
-    size_t offset = addr_map_get(&p->offsets, v);
+    size_t offset = addr_map_get(p->offsets, v);
     if (!offset) {
         assert(in_program(p->vm, ptr(v)));
         return v;
@@ -326,36 +326,58 @@ static size_t materialize(Plan *p, V *base, V *dst, V v)
     return words;
 }
 
+static V copy_plan(Plan *p, V root, bool shared)
+{
+    V *base = program_alloc(p->vm, p->words);
+    if (!base)
+        return V_CLEARED;
+    V *dst = base;
+    for (size_t i = 0; i < p->offsets->n; i++) {
+        V v = p->offsets->entries[i].key;
+        if (is_symbol(v))
+            continue;
+        size_t n = materialize(p, base, dst, v);
+        if (shared && (is_type(v, T_VECTOR) || is_type(v, T_BYTES)))
+            dst[0] |= SHARED_BIT;
+        dst += n;
+    }
+    assert(dst == base + p->words);
+    return relocate(p, base, root);
+}
+
+V program_share(VM *vm, AddrMap *offsets, size_t words, V root)
+{
+    /* Hold the symbol allocation lock until the block is whole. Saving
+       an image and walking program space at the REPL take it too. */
+    Plan plan = {.vm = vm, .offsets = offsets, .words = words};
+    program_shared_lock();
+    V copy = copy_plan(&plan, root, true);
+    program_shared_unlock();
+    return copy;
+}
+
 static V promote(Plan *p, V root, bool foreign)
 {
     /* Only the FFI's own procedure and read-only descriptor vector get
        this exception. Their contents follow the usual rules. */
     if (!(foreign ? plan_object(p, root) : plan_value(p, root)))
         return V_CLEARED;
-    for (size_t i = 0; i < p->offsets.n; i++)
-        if (!plan_children(p, p->offsets.entries[i].key))
+    for (size_t i = 0; i < p->offsets->n; i++)
+        if (!plan_children(p, p->offsets->entries[i].key))
             return V_CLEARED;
     /* The map can no longer grow. Publish and copy in discovery order. */
-    const AddrEntry *items = p->offsets.entries;
-    for (size_t i = 0; i < p->offsets.n; i++)
-        if (is_symbol(items[i].key) && !program_publish(p->vm, items[i].key))
+    for (size_t i = 0; i < p->offsets->n; i++) {
+        V v = p->offsets->entries[i].key;
+        if (is_symbol(v) && !program_publish(p->vm, v))
             return V_CLEARED;
-    V *base = program_alloc(p->vm, p->words);
-    if (!base)
-        return V_CLEARED;
-    V *dst = base;
-    for (size_t i = 0; i < p->offsets.n; i++) {
-        V v = items[i].key;
-        if (!is_symbol(v))
-            dst += materialize(p, base, dst, v);
     }
-    assert(dst == base + p->words);
-    return relocate(p, base, root);
+    return copy_plan(p, root, false);
 }
 
 static V promote_root(VM *vm, V root, bool foreign, const char **why)
 {
-    Plan p = {.vm = vm, .offsets = ADDR_MAP_INIT(p.offsets)};
+    AddrMap offsets = ADDR_MAP_INIT(offsets);
+    Plan p = {.vm = vm, .offsets = &offsets};
     V copy = promote(&p, root, foreign);
     if (copy == V_CLEARED) {
         if (!p.invalid)
@@ -365,7 +387,7 @@ static V promote_root(VM *vm, V root, bool foreign, const char **why)
         else
             *why = "~S: code may hold only symbols, numbers, strings, booleans and lists of them";
     }
-    addr_map_free(&p.offsets);
+    addr_map_free(&offsets);
     return copy;
 }
 

@@ -365,6 +365,11 @@ V addr_map_get(const AddrMap *m, uintptr_t key);
 bool addr_map_put(AddrMap *m, uintptr_t key, V value);
 void addr_map_free(AddrMap *m);
 
+/* Plan a previously unseen object. Sharing uses the same layout as
+   permanent definitions, with its own rules for admissible values. */
+bool program_plan_object(AddrMap *offsets, size_t *total, V v);
+V program_share(VM *vm, AddrMap *offsets, size_t words, V root);
+
 /* Whether this VM is the builder, which alone defines functions: the program's owner, as an isolate's
    context is not. */
 static inline bool vm_is_builder(const VM *vm) { return vm->program->owner == vm; }

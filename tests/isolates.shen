@@ -24,6 +24,10 @@
                      _ (channel.receive M)
                   Reply))
 
+(define pt.drop-prefix
+  0 X -> X
+  N [_ | Xs] -> (pt.drop-prefix (- N 1) Xs))
+
 (define pt.reply
   [X Out] -> (channel.send Out X))
 
@@ -274,6 +278,26 @@
 (pt.check "sharing is kept" [true [[1 2] [1 2]]] (let L [1 2] (pt.ask pt.shared [L L])))
 
 (pt.check "a cycle is kept" true (let V (absvector 2) (do (address-> V 0 cycle) (address-> V 1 V) (pt.ask pt.cycle V))))
+
+\\ A vector that needs a block, followed by enough small objects to grow the
+\\ address map. Both paths must keep the shared tail and stop at program space.
+(pt.check "a copied spine keeps aliases and its permanent suffix" [true true true true true true]
+  (let End (isolate.share [end])
+       Tail [2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 | End]
+       V (absvector 40)
+       _ (address-> V 0 [1 | Tail])
+       _ (address-> V 1 Tail)
+       _ (address-> V 2 V)
+       Msg (pt.ask pt.reply V)
+       Shared (isolate.share V)
+       _ (address-> V 1 changed)
+       _ (shen-jit.collect)
+    [(shen-jit.same? (tl (<-address Msg 0)) (<-address Msg 1))
+     (shen-jit.same? Msg (<-address Msg 2))
+     (shen-jit.same? (pt.drop-prefix 16 (<-address Msg 1)) End)
+     (shen-jit.same? (tl (<-address Shared 0)) (<-address Shared 1))
+     (shen-jit.same? Shared (<-address Shared 2))
+     (shen-jit.same? (pt.drop-prefix 16 (<-address Shared 1)) End)]))
 
 (pt.check "a vector is copied" [true false] (let V (@v 1 2 3 <>) W (pt.ask pt.reply V) [(= V W) (shen-jit.same? V W)]))
 

@@ -136,9 +136,59 @@ static inline size_t obj_words(uint64_t h)
     }
 }
 
-/* The fields of an object that hold values: [first, first + count). */
+static inline size_t object_words(V v) { return is_pair(v) ? 2 : obj_words(ptr(v)[0]); }
+
+/* Copy into reserved space and forward the source. Follow pairs inside
+   from-space for a collection, outside program space for a fragment. */
+enum PairRange { INSIDE_RANGE, OUTSIDE_RANGE };
+
+static inline V forward_object(V v, V **next, const V *base, size_t bytes, enum PairRange range)
+{
+    V *p = ptr(v);
+    /* Every object has at least two words, and most are pairs: copy those
+       two directly, since a call to memcpy per object costs more than the
+       copy. */
+    V *q = *next;
+    q[0] = p[0];
+    q[1] = p[1];
+    size_t n = object_words(v);
+    for (size_t i = 2; i < n; i++)
+        q[i] = p[i];
+    V *end = q + n;
+    V moved = tagged(q, tag3(v));
+    p[0] = V_FORWARD;
+    p[1] = moved;
+    /* A list's spine is copied at once, so that it stays contiguous: a
+       breadth-first copy scatters its pairs among everything else live, and
+       walking it then misses the cache at every pair. Link each new pair to
+       its predecessor here, while both copies are hot. */
+    for (V t = q[1]; is_pair(v) && is_pair(t);) {
+        V *tp = ptr(t);
+        bool within = (uintptr_t)tp - (uintptr_t)base < bytes;
+        if (within != (range == INSIDE_RANGE) || tp[0] == V_FORWARD)
+            break;
+        V *tq = end;
+        tq[0] = tp[0];
+        tq[1] = tp[1];
+        end += 2;
+        tp[0] = V_FORWARD;
+        tp[1] = tagged(tq, TAG_PAIR);
+        tq[-1] = tp[1]; /* tail of the preceding pair */
+        t = tq[1];
+    }
+    *next = end;
+    return moved;
+}
+
+/* Values in [first, first + count). At an object boundary a non-header
+   is the head of a pair. Both words then hold values. */
 static inline void obj_values(uint64_t h, size_t *first, size_t *count)
 {
+    if (!is_header(h)) {
+        *first = 0;
+        *count = 2;
+        return;
+    }
     uint64_t n = hdr_size(h);
     *first = 1;
     *count = 0;

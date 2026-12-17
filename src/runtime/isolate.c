@@ -58,16 +58,16 @@ static void fragment_free(Fragment *f)
 
 static uint64_t *fragment_alloc(Fragment *f, size_t words)
 {
-    /* Use inline storage until the first overflow block is needed so the breadth-first
-       scan finishes inline_words before moving on to blocks[]. */
-    if (!f->nblocks && f->inline_used + words <= INLINE_WORDS) {
+    /* Discovery order comes from the map, so small objects can use
+       remaining inline space even after a large block. */
+    if (f->inline_used + words <= INLINE_WORDS) {
         uint64_t *at = f->inline_words + f->inline_used;
         f->inline_used += words;
         f->words += words;
         return at;
     }
     Block *b = f->nblocks ? &f->blocks[f->nblocks - 1] : NULL;
-    if (!b || b->used + words > (b->used > BLOCK_WORDS ? b->used : BLOCK_WORDS)) {
+    if (!b || b->used + words > BLOCK_WORDS) {
         Block *blocks = grow_array(f->blocks, &f->cap, f->nblocks, sizeof *blocks, 8);
         if (!blocks)
             return NULL;
@@ -83,10 +83,6 @@ static uint64_t *fragment_alloc(Fragment *f, size_t words)
     f->words += words;
     return at;
 }
-
-/* The objects of a fragment, in the order they were copied: a pair has no header. */
-static size_t fragment_object_words(const uint64_t *s) { return is_header(*s) ? obj_words(*s) : 2; }
-
 
 /* ---------------------------------------------------------------------------------------------
    Isolates and channels */
@@ -210,14 +206,16 @@ static bool handle_of(V v, V tag, size_t *index, uint32_t *generation)
 }
 
 /* ---------------------------------------------------------------------------------------------
-   Copying out: what a value reaches of the sender's heap, into a fragment, breadth first as a
-   collection copies, with nothing written into the sender's objects. Nothing allocates in the
-   heap meanwhile, so nothing moves. */
+   Sending and sharing follow the same edges without writing to the source
+   or allocating in the Shen heap. Each object enters the map once. A send
+   records its copy in the fragment. Sharing records its future position
+   in the program and reads the original during discovery. */
 
 typedef struct {
     VM *vm;
     Isolates *ps;
-    Fragment *f;
+    Fragment *f; /* NULL when planning a shared value */
+    size_t words;
     AddrMap map;
     bool spawn;
     const char *error;
@@ -235,14 +233,28 @@ static V out_fail(Out *o, const char *error, V v)
     return V_NIL;
 }
 
-static V out_copy(Out *o, V v, size_t words)
+static V out_copy(Out *o, V v)
 {
+    if (!o->f) {
+        /* Give each list a contiguous run even when other objects
+           are waiting to be scanned. Stop at an already planned tail. */
+        V item = v;
+        do {
+            if (!program_plan_object(&o->map, &o->words, item))
+                return out_fail(o, "out of memory", V_NIL);
+            if (!is_pair(item))
+                break;
+            item = ptr(item)[1];
+        } while (is_pair(item) && !in_program(o->vm, ptr(item)) && !addr_map_get(&o->map, item));
+        return v;
+    }
+    size_t words = object_words(v);
     uint64_t *q = fragment_alloc(o->f, words);
     if (!q)
         return out_fail(o, "out of memory", V_NIL);
     memcpy(q, ptr(v), words * sizeof(uint64_t));
     V copy = tagged(q, tag3(v));
-    if (!addr_map_put(&o->map, (uintptr_t)ptr(v), copy))
+    if (!addr_map_put(&o->map, v, copy))
         return out_fail(o, "out of memory", V_NIL);
     return copy;
 }
@@ -255,11 +267,11 @@ static V out_value(Out *o, V v)
         return out_fail(o, "the end of a stream cannot be sent", V_NIL);
     if (in_program(o->vm, ptr(v)))
         return v;
-    V known = addr_map_get(&o->map, (uintptr_t)ptr(v));
+    V known = addr_map_get(&o->map, v);
     if (known)
-        return known;
+        return o->f ? known : v;
     if (is_pair(v))
-        return out_copy(o, v, 2);
+        return out_copy(o, v);
     if (is_proc(v))
         return out_fail(o, "~S cannot be sent: only the program's functions can", v);
     size_t index;
@@ -268,7 +280,7 @@ static V out_value(Out *o, V v)
     case T_STRING:
     case T_FLOAT:
     case T_BYTES:
-    case T_EXCEPTION: return out_copy(o, v, obj_words(ptr(v)[0]));
+    case T_EXCEPTION: return out_copy(o, v);
     case T_VECTOR:
         if (handle_of(v, o->ps->tag_receiver, &index, &generation))
             return out_fail(o, "~S can move only at spawn, through channel.give", v);
@@ -280,12 +292,12 @@ static V out_value(Out *o, V v)
                 return out_fail(o, "out of memory", V_NIL);
             o->given = given;
             o->given[o->ngiven++] = (uint64_t)index << 32 | generation;
-            V copy = out_copy(o, v, obj_words(ptr(v)[0]));
+            V copy = out_copy(o, v);
             if (!o->error)
                 ptr(copy)[1] = o->ps->tag_receiver;
             return copy;
         }
-        return out_copy(o, v, obj_words(ptr(v)[0]));
+        return out_copy(o, v);
     default: return out_fail(o, "~S cannot be sent", v);
     }
 }
@@ -314,17 +326,10 @@ static Fragment *fragment_out(VM *vm, V v, bool spawn, uint64_t **given, size_t 
         o.error = "out of memory";
     } else {
         f->root = out_value(&o, v);
-        for (size_t w = 0; w < f->inline_used && !o.error;) {
-            uint64_t *s = f->inline_words + w;
-            w += fragment_object_words(s);
-            out_scan_object(&o, s);
-        }
-        for (size_t b = 0; b < f->nblocks && !o.error; b++)
-            for (size_t w = 0; w < f->blocks[b].used && !o.error;) {
-                uint64_t *s = f->blocks[b].words + w;
-                w += fragment_object_words(s);
-                out_scan_object(&o, s);
-            }
+        /* The map records each copy once, in discovery order. Scanning
+           one object may grow the map, so fetch each entry afresh. */
+        for (size_t i = 0; i < o.map.n && !o.error; i++)
+            out_scan_object(&o, ptr(o.map.entries[i].value));
     }
     addr_map_free(&o.map);
     if (o.error) {
@@ -344,17 +349,8 @@ static Fragment *fragment_out(VM *vm, V v, bool spawn, uint64_t **given, size_t 
 }
 
 /* ---------------------------------------------------------------------------------------------
-   Copying in: a fragment into words laid out from `to`, as many as it has, breadth first: into
-   this context's heap, with room for all of it made first, so that nothing moves while it is
-   copied, or into the program space, shared, with its vectors and byte buffers marked so. The
-   fragment is freed next, so a copied object is forwarded in it, as a collection forwards, rather
-   than mapped. */
-
-typedef struct {
-    VM *vm;
-    uint64_t *next;
-    bool shared, adopt;
-} In;
+   Receiving consumes the fragment. Once room is reserved, forward its
+   objects into the receiver's heap as a collection does. */
 
 /* A large byte buffer or string, which has no values in it, in a block of its own (fragment_alloc),
    which a heap can take as it is. */
@@ -364,68 +360,41 @@ static bool adoptable(const uint64_t *o)
            (hdr_type(o[0]) == T_BYTES || hdr_type(o[0]) == T_STRING);
 }
 
-static V in_value(In *in, V v)
+static V in_value(VM *vm, V **next, V v)
 {
-    if (!is_ptr(v) || in_program(in->vm, ptr(v)))
+    if (!is_ptr(v) || in_program(vm, ptr(v)))
         return v;
     uint64_t *o = ptr(v);
     if (o[0] == V_FORWARD)
         return o[1];
-    if (in->adopt && !is_pair(v) && adoptable(o)) /* taken by the heap, as it is */
+    if (adoptable(o)) /* taken by the heap, as it is */
         return v;
-    uint64_t *q = in->next;
-    q[0] = o[0];
-    q[1] = o[1];
-    if (is_pair(v)) {
-        in->next += 2;
-        V copy = tagged(q, TAG_PAIR);
-        o[0] = V_FORWARD;
-        o[1] = copy;
-        /* Copy a list's spine contiguously, as the collector does (heap.c). */
-        for (V t = q[1]; is_pair(t);) {
-            uint64_t *to = ptr(t);
-            if (in_program(in->vm, to) || to[0] == V_FORWARD)
-                break;
-            uint64_t *tq = in->next;
-            tq[0] = to[0];
-            tq[1] = to[1];
-            in->next += 2;
-            to[0] = V_FORWARD;
-            to[1] = tagged(tq, TAG_PAIR);
-            t = tq[1];
-        }
-        return copy;
-    }
-    size_t words = obj_words(o[0]);
-    for (size_t i = 2; i < words; i++)
-        q[i] = o[i];
-    in->next += words;
-    if (in->shared && (hdr_type(q[0]) == T_VECTOR || hdr_type(q[0]) == T_BYTES))
-        q[0] |= SHARED_BIT;
-    V copy = tagged(q, tag3(v));
-    o[0] = V_FORWARD; /* every object has two words at least, as for a collection */
-    o[1] = copy;
-    return copy;
+    const Space *space = &vm->program->space;
+    return forward_object(v, next, space->base, space->bytes, OUTSIDE_RANGE);
 }
 
-static V copy_fragment(VM *vm, Fragment *f, uint64_t *to, bool shared, bool adopt)
+static V copy_fragment(VM *vm, Fragment *f, uint64_t *to)
 {
-    In in = {vm, to, shared, adopt};
-    for (size_t b = 0; adopt && b < f->nblocks; b++)
+    for (size_t b = 0; b < f->nblocks; b++)
         if (adoptable(f->blocks[b].words)) {
             vm_adopt_large(vm, f->blocks[b].words, f->blocks[b].used);
             f->blocks[b].words = NULL; /* the heap's now, which fragment_free leaves */
         }
-    V root = in_value(&in, f->root);
-    for (uint64_t *s = to; s < in.next; s += fragment_object_words(s)) {
+    V *next = to;
+    V root = in_value(vm, &next, f->root);
+    for (V *s = to; s < next;) {
         if (is_header(*s)) {
             size_t first, count;
             obj_values(*s, &first, &count);
             for (size_t i = 0; i < count; i++)
-                s[first + i] = in_value(&in, s[first + i]);
+                s[first + i] = in_value(vm, &next, s[first + i]);
+            s += obj_words(*s);
         } else {
-            s[0] = in_value(&in, s[0]);
-            s[1] = in_value(&in, s[1]);
+            s[0] = in_value(vm, &next, s[0]);
+            /* forward_object already linked the next pair of a list. */
+            if (s[1] != tagged(s + 2, TAG_PAIR))
+                s[1] = in_value(vm, &next, s[1]);
+            s += 2;
         }
     }
     return root;
@@ -453,7 +422,7 @@ static V fragment_in(VM *vm, Fragment *f)
         (size_t)(vm->hlimit - vm->hp) >= words) {
         uint64_t *start = vm->hp;
         vm->hp += words;
-        root = copy_fragment(vm, f, start, false, true);
+        root = copy_fragment(vm, f, start);
     }
     vm->stress = stress;
     return root == V_CLEARED ? sj_raise(vm, "out of memory") : root;
@@ -1333,21 +1302,22 @@ static V monitor(VM *vm, Isolates *ps, V isolate)
    and which nothing changes, as stores refuse its vectors and byte buffers; it is never freed. */
 static V share(VM *vm, V v)
 {
-    const char *error = NULL;
-    V offender = V_NIL;
-    Fragment *f = fragment_out(vm, v, false, NULL, NULL, &error, &offender);
-    if (!f)
-        return raise_copy(vm, error, offender);
-    V root = f->root;
-    if (is_ptr(root) && !in_program(vm, ptr(root))) {
-        /* Under the lock that guards the program space while isolates make symbols there, until
-           what it takes is whole, as a save or the REPL's walk reads the space under it. */
-        program_shared_lock();
-        uint64_t *to = program_alloc(vm, f->words);
-        root = to ? copy_fragment(vm, f, to, true, false) : V_CLEARED;
-        program_shared_unlock();
+    Out o = {.vm = vm, .ps = vm->program->isolates, .map = ADDR_MAP_INIT(o.map)};
+    out_value(&o, v);
+    for (size_t i = 0; i < o.map.n && !o.error; i++) {
+        V object = o.map.entries[i].key;
+        const V *s = ptr(object);
+        size_t first, count;
+        obj_values(*s, &first, &count);
+        if (is_pair(object) && is_pair(s[1]))
+            count = 1; /* the spine is already planned */
+        for (size_t j = first; j < first + count; j++)
+            out_value(&o, s[j]);
     }
-    fragment_free(f);
+    V root = o.words && !o.error ? program_share(vm, &o.map, o.words, v) : v;
+    addr_map_free(&o.map);
+    if (o.error)
+        return raise_copy(vm, o.error, o.offender);
     return root == V_CLEARED ? sj_raise(vm, "out of memory") : root;
 }
 

@@ -969,3 +969,39 @@ through a channel of 64 changed by +1.0%, within noise.
   for one other channel and then a monitor, the builder entered a condition
   wait 175–202 times across the two alternatives, against twice with
   per-channel marks. Neither gave a consistent throughput gain.
+
+## Copying graphs once for shared storage (2026-12-16, M3 Max, macOS arm64)
+
+Compared with the preceding build, alternating the two executables for
+24 pairs on messages and collections and 12 on large graphs and workers.
+Times below are medians of paired changes.
+
+- Use the sender's address map as the queue of objects left to scan.
+  Its entries already record every copy in discovery order. This alone
+  saved 7% sending and receiving an 8,000-element list. The fragment
+  can use its remaining inline space after a large block too.
+- Share the forwarding routine between collections and receives. Writing
+  back the destination after every pair cost 7% collecting a list. Keep
+  it local until the end of the spine. With both changes the list
+  message took 16% less time and collecting 100,000 pairs took 15% less.
+  A common loop over all value fields cost 8% on the list message for
+  the sender alone and 16% for both ends. Keep direct pair accesses
+  there and use the common field range for sharing and closed builds.
+- Plan shared values by the same admission rules as sends and fill the
+  program block with the copier for permanent definitions. Bypassing
+  the fragment just for leaves did as well on a 4 MiB buffer but missed
+  the gain on graphs. Direct sharing saved 42% on the buffer and 34%
+  on a cycle containing it, a tree and a list. Sharing lists from one
+  to eight workers saved 26–36% despite doing the relocation under the
+  program lock. Sharing 8,000 pairs requested 523,264 temporary bytes
+  in nine allocations against 654,768 in fifteen. Both kept 16,000
+  words. The independent kernel and extension tests were within 1%.
+- Laying out shared objects strictly in discovery order scattered the
+  pairs of a list among the nodes of a tree in the same graph. Repeated
+  reads of the list took 27% longer. Planning the spine at once brought
+  the difference to −0.7% and let the scan skip those tails. Sharing
+  8,000 pairs then took 33% less time than the preceding build.
+- Sending and receiving an integer or a pointer to an already shared
+  list on one thread cost about 1.5% more, roughly one nanosecond a
+  round trip. Parallel map and worker creation were within 0.2%.
+  Kept one send path for these cases.

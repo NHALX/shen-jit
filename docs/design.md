@@ -807,14 +807,17 @@ has been used. An atomic exchange gives the reservation to one new worker,
 which still starts with a fresh VM, stack and globals on a new thread.
 Trimming the builder's heap or destroying the program releases any spare.
 
-**Copying.** Arguments and messages go through one copier, breadth first as a collection
-copies, out of the sender's heap into a fragment with a table from old addresses to copies
-instead of forwarding pointers, so the sender's objects are untouched and nothing allocates in
-its heap meanwhile; sharing and cycles are kept. Into the receiver's heap, the fragment, which
-is freed next, is forwarded in as a collection forwards, which took a third of the time the
-table did. What lies in the program space crosses by pointer: symbols, constants, the
-program's functions and the closures its code makes once. The receiver makes room for all of it first, so nothing moves while it is
-copied. A byte buffer or string of 256 KB or more, which a fragment keeps in a block of its own,
+**Copying.** Arguments and messages go through one copier. A table maps each object in
+the sender's heap to its copy in a fragment, preserving sharing and cycles. The copier visits
+the copies in table insertion order, so it can use the fragment's remaining inline space even
+after allocating a block. It leaves the sender's objects untouched and allocates nothing in
+the sender's heap. Symbols, constants, the program's functions and the closures its code makes
+once cross by pointer.
+
+The receiver makes room first, then uses the collector's forwarding routine on the fragment,
+which it frees next. Both copy a list's spine together and link consecutive pairs as they go.
+A collection follows pairs inside the old space. A receive follows pairs outside program space.
+A byte buffer or string of 256 KB or more, which a fragment keeps in a block of its own,
 is not copied in: the block becomes one of the receiver's large objects as it is, so a big
 message costs one copy, in the sender, and the receiver's collections never copy it. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
 `channel.give`, which hands its channel to the child.
@@ -922,12 +925,16 @@ connections' monitors. A connection tells it once that it failed, before it ends
 once that it asked to stop. Once the grace has passed it kills the connections left, which a
 kill reaches in their next socket wait.
 
-**Shared storage.** `isolate.share` copies a value into a fragment as a send does, refusing
-what a send refuses, then lays the fragment out in one run of the program space, taken and filled
-under the lock that guards making symbols there, which an image's save and the REPL's walk of the
-space hold too, and marks each vector and byte buffer in it shared,
-by bit 7 of its header. Nothing in it points into a heap, so collections neither scan nor move
-it, any isolate reads it by pointer, and an image saves it with the program. Nothing changes
+**Shared storage.** `isolate.share` checks the graph by the same rules as a send.
+It records each object's offset in the program block it will need, skipping objects already
+in program space. It plans a list's spine together up to a tail already seen or in program
+space, so walking the list later stays local even in a graph of many lists.
+Once the graph has passed, the same copier that promotes definitions takes
+one block and fills it directly from the originals, marking each new vector and byte buffer
+shared by bit 7 of its header. It holds the symbol allocation lock from reservation through
+the last write. Saving an image and walking program space at the REPL take that lock too.
+The shared copy holds no heap pointers. Collections leave it alone, any isolate reads it by
+pointer, and an image saves it with the program. Nothing changes
 it: code that stores into a vector or buffer tests the header's whole low byte, which a shared
 one fails, and C refuses it, `shen_vector_set` too, as it refuses changing a dictionary whose
 buckets or entries are shared, even through an unshared copy of its wrapper, while code that reads

@@ -2238,3 +2238,30 @@ Over twelve rotations, the original, atomic and inherited versions took
 27.69, 27.49 and 27.86 ms for 30 collections with 30,000 private names
 and 5.19, 5.11 and 5.06 ms after publication with four waiting workers.
 The parallel and isolate suites differed by less than 1%.
+
+## Scanning large blocks without a second allocation (2026-12-17, Apple M3 Max, macOS arm64)
+
+The collector pushed the index of each newly reached large block onto
+a growing array, even for strings and byte buffers with no edges. Running
+out of memory for that array during tracing was fatal. Tried queuing only
+vectors, then linking those vectors through their block descriptors. The
+descriptor array stays put through both drains, including the one after
+the symbol sweep. Only then can the large block sweep compact it. Popping
+a vector clears its link but leaves it marked so a cycle cannot queue it
+again. Image collection still copies large objects when requested.
+
+Median microseconds per collection over twelve rotating runs with 128
+rooted blocks of 256 KiB each. The rest of each row's blocks held bytes.
+Vectors referred to one another in a ring and each kept a small pair alive.
+
+| Vectors | Original | Queue vectors only | Link descriptors |
+| --- | ---: | ---: | ---: |
+| 0 | 2.27 | 1.91 | 1.88 |
+| 32 | 447 | 445 | 446 |
+| 128 | 1806 | 1813 | 1804 |
+
+With 32 vectors the scan made four allocation requests totalling 1,920
+bytes, then two totalling 384 bytes, then none. With 128 vectors only
+the linked version removed all four. Kept the links to eliminate that
+failure path. A descriptor grows from 24 to 32 bytes, 1 KiB more for
+these blocks. Median peak RSS stayed between 33 and 34 MiB throughout.

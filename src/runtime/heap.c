@@ -20,6 +20,7 @@ static void fatal(const char *message)
 typedef struct Large {
     uint64_t *object;
     size_t words;
+    struct Large *next; /* pending scan, while the array cannot move */
     bool reached, spare;
 } Large;
 
@@ -630,12 +631,11 @@ typedef struct {
     size_t from_words;
     uint64_t *next; /* to-space allocation cursor */
     VM *vm;
-    size_t *pending; /* large objects reached and not scanned yet */
-    size_t npending, pending_cap;
+    Large *pending;
 } Copy;
 
 /* A pointer outside from-space is to a large object, which stays where it
-   is: the first time a collection reaches one, it is marked to be scanned. */
+   is. Mark each once. Only vectors can contain pointers to follow. */
 static V reach_large(Copy *c, V v)
 {
     VM *vm = c->vm;
@@ -650,13 +650,13 @@ static V reach_large(Copy *c, V v)
     }
     if (lo == vm->nlarge || vm->large[lo].object != p || vm->large[lo].spare)
         fatal("collector found a pointer outside the heap");
-    if (!vm->large[lo].reached) {
-        vm->large[lo].reached = true;
-        size_t *more = grow_array(c->pending, &c->pending_cap, c->npending, sizeof *more, 16);
-        if (!more)
-            fatal("cannot grow the large object list");
-        c->pending = more;
-        c->pending[c->npending++] = lo;
+    Large *l = &vm->large[lo];
+    if (!l->reached) {
+        l->reached = true;
+        if (hdr_type(p[0]) == T_VECTOR) {
+            l->next = c->pending;
+            c->pending = l;
+        }
     }
     return v;
 }
@@ -746,9 +746,12 @@ static void drain(Copy *c, uint64_t *s)
     for (;;) {
         scan(c, s);
         s = c->next;
-        if (!c->npending)
+        if (!c->pending)
             return;
-        uint64_t *o = c->vm->large[c->pending[--c->npending]].object;
+        Large *l = c->pending;
+        c->pending = l->next;
+        l->next = NULL;
+        uint64_t *o = l->object;
         scan_values(c, o, o[0]);
     }
 }
@@ -897,7 +900,7 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
 {
     uint64_t *from = vm->space < vm->area ? vm->space : vm->area;
     uint64_t *from_end = vm->space < vm->area ? vm->hp : vm->live_end;
-    Copy c = {from, (size_t)(from_end - from), to, vm, NULL, 0, 0};
+    Copy c = {from, (size_t)(from_end - from), to, vm, NULL};
     for (V *p = vm->stack; p < vm->top; p++)
         copy_slot(&c, p);
     /* Function cells hold only what is in the program space (program_promote), and the constant
@@ -958,7 +961,6 @@ static LargeLive collect_into(VM *vm, uint64_t *to)
     vm->nguards = guarded;
     if (owner && !vm->program->isolates) /* once isolates exist, every symbol stays (objects.c) */
         sweep_symbols(vm, &c);
-    free(c.pending);
     LargeLive large = sweep_large(vm);
     if (owner)
         sweep_code(vm->program, false);
@@ -1227,7 +1229,7 @@ static void large_insert(VM *vm, uint64_t *p, size_t words)
     size_t i = vm->nlarge++;
     for (; i > 0 && vm->large[i - 1].object > p; i--)
         vm->large[i] = vm->large[i - 1];
-    vm->large[i] = (Large){p, words, false, false};
+    vm->large[i] = (Large){.object = p, .words = words};
     vm->large_words += words;
 }
 

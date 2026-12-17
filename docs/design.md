@@ -763,7 +763,10 @@ depend on the platform and the layout of the regions.
 
 After a collection, the target size of each region is normally five times the live data plus
 any pending allocation, counting both at the same rate. Large strings and byte buffers
-in separate blocks cost little to mark. The portion above twice the rest counts twice,
+in separate blocks need only a mark. Large vectors also need scanning. Their block
+descriptors stay in place during tracing, so the collector links pending vectors through
+those descriptors without allocating a separate worklist. For large strings and byte buffers,
+the portion above twice the rest counts twice,
 and the portion above eight times the rest counts at 1.25 times instead. For example,
 with 48 MiB of such buffers, 4 MiB of other data and no pending allocation, the first
 12 MiB count five times, the next 24 MiB twice and the last 16 MiB at 1.25 times,

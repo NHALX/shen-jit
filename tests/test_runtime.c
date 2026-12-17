@@ -400,6 +400,21 @@ static void test_large_growth(void)
     CHECK(vm_collect(vm, 0));
     CHECK(vm->space_words == vm_semispace_for(3 * block + 2));
     CHECK(ptr(ptr(s[3])[block - 1])[0] == fix(42));
+
+    /* The first large vector reaches another during its scan. Only the
+       second keeps the pair alive, and the back edge must not queue twice. */
+    s[0] = make_vector(vm, block - 1, V_NIL);
+    ptr(s[0])[1] = s[3];
+    ptr(s[3])[1] = s[0];
+    s[3] = V_NIL;
+    for (int i = 0; i < 2; i++) {
+        V other = ptr(s[0])[1];
+        V pair = ptr(other)[block - 1];
+        CHECK(vm_collect(vm, 0));
+        CHECK(ptr(s[0])[1] == other && ptr(other)[1] == s[0]);
+        CHECK(ptr(other)[block - 1] != pair);
+        CHECK(ptr(ptr(other)[block - 1])[0] == fix(42));
+    }
     vm_destroy(vm);
 }
 

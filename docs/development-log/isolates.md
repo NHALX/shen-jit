@@ -1033,3 +1033,22 @@ Naming only spawn split the numbering. A dedicated primitive still needed the ol
 computed selectors and added a second entry in the compiler and runtime. Kept the shared
 enum. Six paired closed builds of depends, shen-git, source-deps and the guide moved between
 −1.0% and +2.6% in median time and produced identical image payloads for each application.
+
+## Reading a symbol during first assignment (2026-12-17, Apple M3 Max, macOS arm64)
+
+The kind, function cell, sealed and published flags all share a word with the global
+number. ThreadSanitizer caught a plain read of each racing the release operation that
+assigns that number, even though none of the four fields changed. A probe read them in
+a worker beside 768 first assignments and anonymous installs, with 1,536 worker
+collections. Both relaxed and acquire loads passed. The isolate test also reproduced
+the race with primitives forced through C, then passed with the fix.
+
+Kept relaxed loads for those fields. The cell lookup retains its arm64 offset load.
+Acquire added an address calculation and used LDAPR. C readers that use the number
+to address a slot still acquire it. Generated code already loads an aligned word and
+uses the number directly in the slot address.
+
+Against plain reads, twelve rotating trials with relaxed / acquire loads moved the
+isolate suite by +0.1% / −0.1%, parallel by −0.2% / 0.0%, typed compilation by
+−0.6% / −0.1% and loading HTTP response with sealing by −0.4% / −0.8%. No clear
+speed difference. Stage 1 images matched with a common build ID.

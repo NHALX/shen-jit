@@ -1016,7 +1016,10 @@ isolate may number a global under the same writer lock. Each VM has slots for th
 count rounded up to a batch of 256. A worker joins the table with room for that count. Starting
 a new batch takes the table lock too, commits slots in all live VMs and publishes the count
 before unlocking. If any commitment fails, the count stays at the boundary for retry. Within a
-batch only the count advances. The symbol gets its number last.
+batch only the count advances. The symbol gets its number last. Its function cell, kind
+and flags share that word, so even readers of those fields load it atomically. C code using
+the number acquires the publication. Native code uses the loaded number directly in the
+slot address.
 
 **Grammars** compile their loops once the functions their guards call exist, which is after
 the form defining the rule has run: the kernel expands a whole file before it evaluates any of

@@ -637,7 +637,7 @@ uint64_t sj_hash(V v)
 
 /* shen-jit.symbol-kind: 0 for what the kernel's symbol? rejects, 1 for a
    symbol, 2 for a variable, computed when the symbol was made (objects.c). */
-static V symbol_kind(V v) { return fix(is_symbol(v) ? (int64_t)((ptr(v)[SYM_CELL] >> 56) & 3) : 0); }
+static V symbol_kind(V v) { return fix(is_symbol(v) ? (int64_t)((symbol_bits(v) >> KIND_SHIFT) & 3) : 0); }
 
 /* The kernel's portable hash returns 1 to Bound - 1, never 0. */
 static V hash(VM *vm, V v, V bound)

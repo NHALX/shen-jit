@@ -194,9 +194,9 @@ uint64_t hash_xxh64(const void *bytes, size_t len) { return XXH64(bytes, len, 0)
    be redefined; whether compiled code calls it by name (bit 59), through its
    cell's index rather than the symbol; whether it is published (bit 60); and
    the collector's mark (bit 61). */
-size_t symbol_cell(V sym) { return (size_t)(ptr(sym)[SYM_CELL] & CELL_MASK); }
+size_t symbol_cell(V sym) { return (size_t)(symbol_bits(sym) & CELL_MASK); }
 
-bool symbol_sealed(V sym) { return (ptr(sym)[SYM_CELL] >> SEALED_BIT) & 1; }
+bool symbol_sealed(V sym) { return (symbol_bits(sym) >> SEALED_BIT) & 1; }
 
 void symbol_seal(V sym) { __atomic_fetch_or(&ptr(sym)[SYM_CELL], UINT64_C(1) << SEALED_BIT, __ATOMIC_RELAXED); }
 

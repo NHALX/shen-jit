@@ -477,7 +477,10 @@ void symbol_set_sealed_slot(V sym, size_t slot);
    its name is in the program space; a collection marks the others it reaches. */
 enum { CELL_BITS = 28, KIND_SHIFT = 56, SEALED_BIT = 58, CALLED_BIT = 59, PUBLISHED_BIT = 60, MARK_BIT = 61 };
 #define CELL_MASK ((UINT64_C(1) << CELL_BITS) - 1)
-static inline bool symbol_published(V sym) { return (ptr(sym)[SYM_CELL] >> PUBLISHED_BIT) & 1; }
+/* Even a fixed field shares its word with the global number, assigned
+   concurrently. Only readers of the number need the slot publication. */
+static inline uint64_t symbol_bits(V sym) { return __atomic_load_n(&ptr(sym)[SYM_CELL], __ATOMIC_RELAXED); }
+static inline bool symbol_published(V sym) { return (symbol_bits(sym) >> PUBLISHED_BIT) & 1; }
 /* A number is given once, perhaps by another isolate meanwhile (objects.c). */
 static inline size_t symbol_global(V sym)
 {

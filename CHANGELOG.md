@@ -15,7 +15,7 @@ All notable changes to this project are documented in this file. The format is b
 - Handwritten KLambda variables such as `shen-jit.lower.arg1` now retain their
   values when the compiler introduces temporaries or inlines calls.
 
-- Fixed data races during garbage collection when the builder evaluates
+- Fixed data races in garbage collection and symbol lookups when the builder evaluates
   code or an isolate assigns a global for the first time.
 
 - Workers can share data and publish symbols while `--save` waits for file

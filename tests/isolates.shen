@@ -94,9 +94,11 @@
 
 (define pt.collect-worker
   [S R Out] -> (do (channel.send Out ready)
-                   (shen-jit.collect)
-                   (channel.receive R)
-                   (channel.send Out [S (trap-error (value S) (/. E unbound))])))
+                   (let Kind (shen-jit.symbol-kind S)
+                        Arity (shen-jit.arity S)
+                        _ (shen-jit.collect)
+                        _ (channel.receive R)
+                     (channel.send Out [S Kind Arity (trap-error (value S) (/. E unbound))]))))
 
 (define pt.start
   [_ Out] -> (channel.send Out [(trap-error (value *pt.global*) (/. E unbound))
@@ -398,7 +400,7 @@
 \\ Anonymous installation can grow the frame bound and constant table
 \\ during a worker collection, even though named definitions are refused.
 (pt.check "a worker collects beside anonymous installation and global numbering"
-  [ready 42 [pt.concurrent unbound]]
+  [ready 42 [pt.concurrent 1 -1 unbound]]
   (let R (channel.new 1)
        G (channel.new 1)
        P (isolate.spawn pt.collect-worker [pt.concurrent (channel.give G) (channel.sender R)])

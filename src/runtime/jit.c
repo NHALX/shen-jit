@@ -3189,6 +3189,9 @@ static void emit_prim(Emit *e, const uint32_t *p)
                 sljit_emit_op2(c, SLJIT_AND, R1, R1, IMM(CELL_MASK));
             }
             sljit_emit_op2(c, SLJIT_ADD, R3, VMR, 0, IMM(offsetof(VM, globals)));
+            /* As in symbol_global, the slot must be ready before use. The
+               aligned word load above feeds the slot address directly.
+               Keep that dependency on weakly ordered machines. */
             cell = SLJIT_MEM2(SLJIT_R3, SLJIT_R1);
             at = 3;
         }
@@ -3264,7 +3267,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), IMM(fix(0)));
         struct sljit_jump *other = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R1, IMM(TAG_SYMBOL));
         sljit_emit_op1(c, SLJIT_MOV, R0, SLJIT_MEM1(SLJIT_R0), SYM_CELL * sizeof(V) - TAG_SYMBOL);
-        sljit_emit_op2(c, SLJIT_LSHR, R0, R0, IMM(56));
+        sljit_emit_op2(c, SLJIT_LSHR, R0, R0, IMM(KIND_SHIFT));
         sljit_emit_op2(c, SLJIT_AND, R0, R0, IMM(3));
         sljit_emit_op2(c, SLJIT_SHL, HOME(e, dst), R0, IMM(2));
         sljit_set_label(other, sljit_emit_label(c));

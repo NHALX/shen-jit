@@ -1608,6 +1608,11 @@
 (native-test.check "a load index keeps the word operand around it" 43
   (freeze (native-test.mixed-load (shen-jit.f64! (shen-jit.bytes 16) 8 2.5) 40)))
 
+(define-native native-test.branch-temporaries (A B)
+  (if (= (+ A 1) (+ B 2)) (return true) (return false)))
+(native-test.check "a comparison keeps its first computed operand" [true false]
+  (freeze [(native-test.branch-temporaries 5 4) (native-test.branch-temporaries 4 5)]))
+
 (native-test.refused "a register may not take a temporary's name"
   (freeze
     (define-native native-test.temp-collision (A)
@@ -1818,6 +1823,8 @@
   (freeze (trap-error (do (native-test.vector-ops "0123456789abcdefghijklmnopqrstuvwxyz0123" 0
                                                   "0123456789abcdefghijklmnopqrstuvwxyz0123" 0 "x") false)
                       (/. E true))))
+(native-test.refused "a word and a vector cannot share a register name"
+  (freeze (define-native native-test.bad (B) (word X 0) (vector X (v128 B 0)) (return B))))
 (native-test.refused "a vector read before it is written"
   (freeze (define-native native-test.bad (B) (vector X (v128 B 0)) (v128! B 0 Y) (return B))))
 (native-test.refused "vectors in code that calls"

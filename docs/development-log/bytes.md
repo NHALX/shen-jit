@@ -2,6 +2,35 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+- **Share operand expansion in the native assembler** (2026-12-17,
+  Apple M3 Max, macOS arm64, against the assembler at v0.20 on the
+  runtime with the shared call decoder). An expanded operand already
+  says whether it needs a temporary. If it brings instructions, hold
+  its result while expanding the other operand. Otherwise the other
+  operand can use the same temporary number. Words, doubles and vectors
+  now follow that rule together. Slot and register discovery also use
+  the same walk over instruction roles. The independent checker stays
+  unchanged.
+
+  Tried a flat assembler on the bodies of `bytes.find`,
+  `hyperloglog.max-bytes!` and Datalog's generated rehash. Their 38
+  lines, including the headers, became 99 instructions. In ten rotating
+  rounds, assembling the three 350 times went from 17.2 ms to 12.5 ms
+  with named registers and 6.0 ms with explicit register numbers. The
+  latter also makes the writer distinguish constants from register
+  numbers. Neither accepts existing programs. Kept the syntax and
+  removed 51 lines of library code without changing callers.
+
+  In 16 alternating pairs the shared version took 16.1 against 17.2 ms
+  for the same construction workload. Checking and installing as well,
+  140 times, took 10.5 against 11.0 ms. Loading just the module used
+  8,113 against 8,465 KB of peak heap with no collections. The assembled
+  forms matched across 6,194 installations including repeats, and the
+  normalized SLJIT output matched for 134 bodies. Small differences
+  in the isolated loops depended on layout. Across eight placements,
+  scanning 8 KB 110,000 times took 47.18 against 47.03 ms and merging
+  8 KB took 32.36 against 32.43 ms.
+
 - **One module for the byte loops the libraries each wrote** (2026-11-21, Apple M3 Max, against main before it).
   `lib/bytes.shen` holds what curl, HTTP, Git, JSON and fs had copies of: finding a byte (three copies), skipping
   blanks from either end (three), lowercasing (three), hexadecimal (two) and decimal digits (two), as native code

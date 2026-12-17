@@ -2029,8 +2029,8 @@ static V run_primitive(VM *vm, size_t index)
     case P_CHAR_STREAMP: return V_FALSE;
     case P_READ_UNIT_STRING:
     case P_WRITE_STRING: return sj_raise(vm, "character streams are not supported");
-    case P_INSTALL: return sj_install(vm, a);
 #if !SJ_RUNNER
+    case P_INSTALL: return sj_install(vm, a);
     case P_TRACK: case P_TRACK_BODY: case P_TRACK_DEPTH: case P_TRACK_EXIT:
         return track_primitive(vm, index);
 #endif

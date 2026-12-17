@@ -62,7 +62,9 @@ stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running
 `shen-jit.save-executable`.
 
 For `make release`, the linker also produces a smaller runtime for closed programs. It keeps
-the primitive numbering and omits the bootstrap, image writer and closed builder. After stripping
+the primitive numbering and omits the bootstrap, image writer, closed builder and symbolic loader.
+Closed analysis rejects reachable calls to install definitions. The runner reads installed bytecode
+using the instruction table in the JIT and can call installed foreign functions. After stripping
 both runtimes, `tools/pack-runtime.c` encodes the smaller one as literal bytes and ranges copied
 from the builder, then checks that decoding reproduces every byte. The delta and its footer go
 between the native builder and its image. The footer holds the two native sizes, delta length,

@@ -28,11 +28,6 @@ static const char *const op_names[] = {
     SJ_OPCODES(SJ_OP_NAME)
 #undef SJ_OP_NAME
 };
-const OpInfo op_info[OP_COUNT] = {
-#define SJ_OP_INFO(op, name, roles, flow) [op] = {sizeof(roles) - 1, flow, roles},
-    SJ_OPCODES(SJ_OP_INFO)
-#undef SJ_OP_INFO
-};
 
 _Static_assert(OP_COUNT < LOOKUP_SIZE && P_COUNT < LOOKUP_SIZE, "lookup needs an empty slot");
 static pthread_once_t tables_once = PTHREAD_ONCE_INIT;

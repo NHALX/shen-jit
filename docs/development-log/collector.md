@@ -2158,7 +2158,7 @@ assignments within that batch need only the writer lock. A failed growth
 leaves the old count even when some VMs already have room.
 
 A test shim stopped a new worker between context creation and admission,
-failed a commitment after the owner grew, then admitted the worker during
+forced a failure after the main VM grew, then admitted the worker during
 retry after the table unlock and before the symbol received its number.
 Removing only the second count left that worker short of storage. Both
 versions publishing under the lock passed, including admission within a
@@ -2173,3 +2173,45 @@ Without workers the medians were 0.24, 0.24 and 0.23 ms. Reading the
 values took about 0.05 ms on all three. Isolate and parallel suite medians
 moved by less than 1%. Kept the batch rule. It removes the second count
 and avoids visiting workers when their slots are already available.
+
+## Linking a runner without the loader (2026-12-17)
+
+Compared a stripped full runtime alone with the existing release runner
+and a runner without the symbolic loader. Closed analysis already refuses
+reachable installation. Put the install case beside tracking in the
+builder dispatch and keep the instruction table with the decoder in the
+JIT. Leaving the entire loader object out of the link makes a new direct
+dependency on installation a link error.
+
+First tried suppressing both installation and foreign definition and
+giving the linker separate sections for loader, program and FFI functions.
+On macOS that saved 16,976 bytes. On Windows it kept the installer and
+added 2,048 bytes. With the loader omitted explicitly, separating foreign
+definition from the other FFI operations saved only another 192 bytes on
+macOS and nothing on the other two targets. Kept the FFI dispatch intact.
+
+Stripped native sizes in bytes. The last two columns are the additional
+bytes in a builder that can write the corresponding runner. The Windows
+deltas vary slightly across links.
+
+| Toolchain | Full before / after | Runner before / after | Old delta | New delta |
+| --- | ---: | ---: | ---: | ---: |
+| Apple M3 Max, macOS arm64, clang | 374640 / 374640 | 306464 / 289680 | 54432 | 53416 |
+| Linux arm64, GCC 14 | 396264 / 396264 | 330336 / 330296 | 51426 | 53002 |
+| Windows x86-64, MinGW GCC 12 under Wine | 443904 / 444416 | 405504 / 392704 | 59691 | 57998 |
+
+On Linux the file shrank by only 40 bytes, though GNU size reported
+16,043 fewer text bytes. All three lost the installer and could still call
+a saved foreign function. Keep the delta. A full runtime alone simplifies
+packaging but adds 51 to 85 KB to every closed application on these builds.
+
+On the Mac the closed depends application occupied 701,684 bytes with
+the stripped full runtime, 633,508 before and 616,724 after. On 24 kernel
+files median time over 24 runs was 47.69, 47.73 and 47.42 ms respectively.
+All compiled 329 procedures with the same peak heap. A small application
+started in 2.68, 2.60 and 2.54 ms over 120 runs each. The distributions
+overlapped. Both image payloads agreed after the header.
+
+Six rotating clean builds with four jobs took median child CPU times of
+3.90 s for a development build plus stripping its runtime, 5.35 s for
+the previous release recipe and 5.40 s without the loader in the runner.

@@ -18,6 +18,13 @@
 #include <string.h>
 #include <unistd.h>
 
+/* The runner decodes installed code without linking the symbolic loader. */
+const OpInfo op_info[OP_COUNT] = {
+#define SJ_OP_INFO(op, name, roles, flow) [op] = {sizeof(roles) - 1, flow, roles},
+    SJ_OPCODES(SJ_OP_INFO)
+#undef SJ_OP_INFO
+};
+
 #define FP SLJIT_S0
 #define VMR SLJIT_S1
 /* The last result: holds slot Emit.cached, while that is not NONE. */

@@ -2,6 +2,39 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+- **Keep the handwritten byte loops and generated table kernels**
+  (2026-12-17, Apple M3 Max, macOS arm64 and x86-64 under Rosetta,
+  after sharing native operand expansion). Tried typed tail recursion,
+  a word-at-a-time search and two experimental operations emitting the
+  existing vector instructions for a byte match mask and a maximum of
+  two blocks. The scalar loops did keep numbers in registers. Loading
+  Bytes on its own now needed Numbers, taking 25.3 ms against 19.6 ms
+  on arm64. Even converting only ASCII lowercase cost 25.0 ms.
+
+  Median arm64 times over eight rounds for 2,200 searches ending at
+  the last of 8,192 bytes were 0.86 ms as written, 9.00 scalar, 2.96
+  over words, 3.45 calling a vector helper and 1.21 emitting its
+  instructions directly. The handwritten loop splats the needle once.
+  The scalar and word loops can also miss a bounds error. With eight
+  readable bytes and an end of 16, a match at zero returns before the
+  failing read. The existing loop checks all 16 on its first load.
+
+  The direct vector maximum matched the standalone loop. In 8,500
+  dense HyperLogLog merges it took 7.97 ms against 2.50 on arm64,
+  15.64 against 2.99 under Rosetta. Inlined into `merge!`, the loop
+  used slots 6 and 5, while `choose_cached_memory` cached 12 and 13.
+  Suppressing that inline alone restored 2.51 and 2.99 ms in ten
+  further rounds. A special rule for this call would cost more
+  machinery than keeping the seven-line loop.
+
+  Datalog's keyed table builder can generate typed definitions in
+  memory. Building for two, four and eight columns took 1.23 ms
+  against 0.20 in ten arm64 pairs. The typed hash and probe loops kept
+  wrapping words unboxed but checked fixnum indexing and used more
+  registers. Populating a four-column table 3,500 times took 4.30 ms
+  against 3.21. All table words matched an independent calculation.
+  No migration or new instruction retained.
+
 - **Share operand expansion in the native assembler** (2026-12-17,
   Apple M3 Max, macOS arm64, against the assembler at v0.20 on the
   runtime with the shared call decoder). An expanded operand already

@@ -9,6 +9,13 @@ All notable changes to this project are documented in this file. The format is b
 
 - Image format 8 uses shorter encodings for `float-load` and `float-store`.
   Rebuild saved images with the new executable. Symbolic instructions are unchanged.
+- Compiling code takes less time and allocates less. The loader and the JIT decode each
+  instruction once and share what they learn of it, the JIT keeps its slow paths and branch
+  targets with the compiler that makes them, and the lowerer puts a branch's result straight
+  where it goes. On an Apple M3 Max, JIT compilation takes 11 to 16% less CPU time and
+  allocates about 45% less, so loading the optimized `http` module takes about 8% less time,
+  typed compilation and tests 8.5% less, the kernel's tests 4.4% less, and 15 workloads
+  4% less on average. Warm Markdown parsing takes about 2% more.
 
 ### Fixed
 

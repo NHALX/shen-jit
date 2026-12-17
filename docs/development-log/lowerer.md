@@ -802,3 +802,31 @@ Compared with gathering eligible chains twice, nine paired runs lowering a two-a
 application took 12% less time and about 160 fewer bytes per definition. Mixed batches moved
 by up to 2.2%. Typed, HTTP and JSON medians stayed within 1.2%. Only the lowerer itself
 changed in the generated files. Captured typed libraries and programs gave identical bytecode.
+
+## Where inline context belongs (2026-12-17, Apple M3 Max, macOS arm64)
+
+Compared the named globals with storing inline depth, typing and enclosing names as
+`[Depth Typed | Within]`, saving and restoring one binding around `norm`.
+Also tried a fresh vector per top-level lowering with that context, coldness,
+stage, fresh counter and register policy. Both still need dynamic restoration
+and give named state positional fields. Neither makes nested lowering independent.
+After an error normalizing a nested defun, the next top-level lowering produced
+its original code on all three builds. This checks the top-level reset only.
+
+Passing context explicitly would reach the emitters. They use `frozen-in`,
+which can substitute a Prolog binding through `bound-now`, which normalizes
+calls to bind and unwind. A source count following direct calls back from
+normalization and the three context reads, stopping before `defun-of` and
+`expression`, found 88 definitions and 363 call sites for a mechanical
+extra argument. Even supplying the context separately at the three emitters
+that call `frozen-in` left 24 definitions and 111 calls. Did not prototype
+that rewrite. Keep the named variables and reset them in `start-lowering`.
+
+Over twelve balanced rotations the list and vector moved paired median time
+for twelve lowering batches by +0.14% and +0.71%, typed tests by −0.03% and
++1.14%, and HTTP response loading by −0.42% and +0.01%. Across eight cases
+including register retry and boxed fallback, extra occupied heap per lowering
+was about 129–737 and 177–785 bytes respectively (301 versus one lowering
+without collection). Both bootstrap hosts passed the lowerer checks and
+agreed on the stage 0 files for each variant. Only the lowerer changed in
+stage 0. All twelve definitions gave identical symbolic bytecode.

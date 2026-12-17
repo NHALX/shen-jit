@@ -127,10 +127,13 @@ typedef struct {
 typedef struct Native {
     struct Native *next;
     V code;
-    void *entry;
+    void *allocation; /* SLJIT allocation base, distinct from the published entry label */
     uint32_t nsites, npatches;
     /* Followed by sites, patches, then each chain's count and cell numbers. */
 } Native;
+
+static Site *native_sites(Native *body) { return (Site *)(body + 1); }
+static Patch *native_patches(Native *body) { return (Patch *)(native_sites(body) + body->nsites); }
 
 struct Jit {
     V (*adapter)(VM *);
@@ -144,6 +147,8 @@ struct Jit {
     FILE *perf_map; /* address, size and name of each compiled code object */
     bool slow_prims; /* compilation policy, for every VM of the program */
     bool interruptible; /* the REPL catches SIGINT: loops test interrupted, in code any VM compiles */
+    /* Only weak bodies consult their code object. Permanent storage can
+       outlive both the object and the body's membership in the indexes. */
     Native *weak, *permanent;
     Link *sites[SITE_BUCKETS], *patches[PATCH_BUCKETS];
     uint32_t *chains; /* scratch for one compilation */
@@ -4163,6 +4168,53 @@ static InlineSpan *strip_marks(uint32_t *words, size_t *length, CodeShape shape)
     return marks;
 }
 
+/* Under the compile lock. Resolve pending labels while the compiler is
+   alive and apply tracking before h_compile publishes either entry. */
+static void register_native(Emit *e, void *generated, void *native, bool wrapper)
+{
+    VM *vm = e->vm;
+    Jit *jit = vm->program->jit;
+    uint64_t *co = ptr(e->code);
+    size_t sites = e->nsites, patches = e->npatches;
+    size_t bytes = sizeof(Native) + sites * sizeof(Site) + patches * sizeof(Patch) + jit->nchains * sizeof(uint32_t);
+    Native *body = bytes <= UINT32_MAX ? malloc(bytes) : NULL;
+    if (!body)
+        fatal("out of memory");
+    Native **list = in_program(vm, co) ? &jit->permanent : &jit->weak;
+    *body = (Native){*list, e->code, generated, sites, patches};
+    *list = body;
+    Site *site = native_sites(body);
+    Patch *patch = native_patches(body);
+    uint32_t *chains = (uint32_t *)(patch + patches);
+    if (jit->nchains)
+        memcpy(chains, jit->chains, jit->nchains * sizeof *chains);
+    for (PendingSite *s = e->sites; s; s = s->next)
+        site_put(jit, site++, sljit_get_label_addr(s->back), s->window, s->chain, chains);
+    for (PendingPatch *p = e->patches; p; p = p->next) {
+        sljit_uw label = sljit_get_label_addr(p->label);
+        if (p->stub)
+            patch_put(vm, patch++, p->cell, label, sljit_get_label_addr(p->stub->start));
+        else
+            patch_put(vm, patch++, p->cell, JUMP_INSN(p->jump), label);
+    }
+#if !SJ_RUNNER
+    if (jit->tracking)
+        track_compiled(jit, body, wrapper);
+#else
+    (void)wrapper;
+#endif
+    if (is_symbol(co[CODE_NAME])) {
+        V name = ptr(co[CODE_NAME])[SYM_NAME];
+        size_t size = sljit_get_generated_code_size(e->c);
+        profile_code(native, size, string_bytes(name), string_length(name));
+        if (jit->perf_map) {
+            fprintf(jit->perf_map, "%llx %llx %.*s\n", (unsigned long long)(uintptr_t)native, (unsigned long long)size,
+                    (int)string_length(name), string_bytes(name));
+            fflush(jit->perf_map);
+        }
+    }
+}
+
 static void *compile_code(VM *vm, V code, bool wrapper)
 {
     Jit *jit = vm->program->jit;
@@ -4527,47 +4579,11 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         fprintf(stderr, "shen-jit: SLJIT error %d\n", sljit_get_compiler_error(c));
     else if ((generated = sljit_generate_code(c, 0, NULL))) {
         native = (void *)sljit_get_label_addr(entry);
-        vm->program->jit->ncompiled++;
-        vm->program->jit->generated_bytes += sljit_get_generated_code_size(c);
+        jit->ncompiled++;
+        jit->generated_bytes += sljit_get_generated_code_size(c);
     }
-    if (native) {
-        size_t sites = e.nsites, patches = e.npatches;
-        size_t bytes = sizeof(Native) + sites * sizeof(Site) + patches * sizeof(Patch) + jit->nchains * sizeof(uint32_t);
-        Native *body = bytes <= UINT32_MAX ? malloc(bytes) : NULL;
-        if (!body)
-            fatal("out of memory");
-        Native **list = in_program(vm, co) ? &jit->permanent : &jit->weak;
-        *body = (Native){*list, code, generated, sites, patches};
-        *list = body;
-        Site *site = (Site *)(body + 1);
-        Patch *patch = (Patch *)(site + sites);
-        uint32_t *chains = (uint32_t *)(patch + patches);
-        if (jit->nchains)
-            memcpy(chains, jit->chains, jit->nchains * sizeof *chains);
-        for (PendingSite *s = e.sites; s; s = s->next)
-            site_put(jit, site++, sljit_get_label_addr(s->back), s->window, s->chain, chains);
-        for (PendingPatch *p = e.patches; p; p = p->next) {
-            sljit_uw label = sljit_get_label_addr(p->label);
-            if (p->stub)
-                patch_put(vm, patch++, p->cell, label, sljit_get_label_addr(p->stub->start));
-            else
-                patch_put(vm, patch++, p->cell, JUMP_INSN(p->jump), label);
-        }
-#if !SJ_RUNNER
-        if (jit->tracking)
-            track_compiled(jit, body, wrapper);
-#endif
-    }
-    if (native && is_symbol(co[CODE_NAME])) {
-        V name = ptr(co[CODE_NAME])[SYM_NAME];
-        size_t size = sljit_get_generated_code_size(c);
-        profile_code(native, size, string_bytes(name), string_length(name));
-        if (vm->program->jit->perf_map) {
-            fprintf(vm->program->jit->perf_map, "%llx %llx %.*s\n", (unsigned long long)(uintptr_t)native, (unsigned long long)size,
-                    (int)string_length(name), string_bytes(name));
-            fflush(vm->program->jit->perf_map);
-        }
-    }
+    if (native)
+        register_native(&e, generated, native, wrapper);
 
 done:
     if (c)
@@ -4733,6 +4749,37 @@ void *jit_compile_stub(Jit *jit) { return jit->compile; }
 
 void *jit_foreign_stub(Jit *jit) { return jit->foreign; }
 
+static void retain_native(Jit *jit, Native *body)
+{
+    body->next = jit->permanent;
+    jit->permanent = body;
+}
+
+static void free_native(Native *body)
+{
+    sljit_free_code(body->allocation, NULL);
+    free(body);
+}
+
+/* No frame runs this body. Drop both indexes even when profiling
+   requires the address to stay reserved until program shutdown. */
+static void retire_native(Jit *jit, Native *body)
+{
+    Site *site = native_sites(body);
+    for (size_t i = 0; i < body->nsites; i++)
+        remove_link(&site[i].link);
+    Patch *patch = native_patches(body);
+    for (size_t i = 0; i < body->npatches; i++)
+        if (patch[i].link.prev) /* redefinition may have removed it */
+            remove_link(&patch[i].link);
+    if (jit->perf_map || profile_running())
+        retain_native(jit, body);
+    else {
+        free_native(body);
+        jit->nfreed++;
+    }
+}
+
 /* Only the builder's movable code needs a forwarding check. The profiler
    and perf map keep addresses valid even after the code object dies. */
 void jit_sweep_native(VM *vm)
@@ -4748,22 +4795,7 @@ void jit_sweep_native(VM *vm)
             continue;
         }
         *at = body->next;
-        /* No frame runs it, so nothing will look for its sites or patch it. */
-        Site *site = (Site *)(body + 1);
-        for (size_t i = 0; i < body->nsites; i++)
-            remove_link(&site[i].link);
-        Patch *patch = (Patch *)(site + body->nsites);
-        for (size_t i = 0; i < body->npatches; i++)
-            if (patch[i].link.prev)
-                remove_link(&patch[i].link);
-        if (jit->perf_map || profile_running()) {
-            body->next = jit->permanent;
-            jit->permanent = body;
-            continue;
-        }
-        sljit_free_code(body->entry, NULL);
-        free(body);
-        jit->nfreed++;
+        retire_native(jit, body);
     }
     program_compile_unlock(vm);
 }
@@ -4804,12 +4836,11 @@ void jit_catch_interrupts(VM *vm)
     program_shared_lock();
     uncompile(vm, vm->space, vm->live_end);
     uncompile(vm, vm->program->space.objects, vm->program->space.objects_next);
-    /* Frames may still be running this code. */
+    /* Active frames still need the old sites and patches. Retain without retiring. */
     while (jit->weak) {
         Native *body = jit->weak;
         jit->weak = body->next;
-        body->next = jit->permanent;
-        jit->permanent = body;
+        retain_native(jit, body);
     }
     program_shared_unlock();
     program_compile_unlock(vm);
@@ -4854,8 +4885,7 @@ static void free_bodies(Native *body)
 {
     while (body) {
         Native *next = body->next;
-        sljit_free_code(body->entry, NULL);
-        free(body);
+        free_native(body);
         body = next;
     }
 }

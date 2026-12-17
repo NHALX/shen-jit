@@ -25,12 +25,12 @@ static Track **tracking(Jit *jit, size_t cell)
    while their targets are tracked. Only wrapper calls hide a frame. */
 static void track_compiled(Jit *jit, Native *body, bool wrapper)
 {
-    Site *sites = (Site *)(body + 1);
+    Site *sites = native_sites(body);
     if (wrapper)
         for (size_t i = 0; i < body->nsites; i++)
             if (sites[i].window)
                 sites[i].window |= TRACK_WINDOW;
-    Patch *patch = (Patch *)(sites + body->nsites);
+    Patch *patch = native_patches(body);
     for (size_t i = 0; i < body->npatches; i++)
         if (*tracking(jit, patch[i].cell))
             write_patch(&patch[i], true);

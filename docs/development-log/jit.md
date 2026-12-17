@@ -1140,3 +1140,16 @@ bytes. Median compilation CPU over 16 alternating pairs was 15.38 to 15.44
 and 34.30 to 34.61 ms. Over ten pairs, typed loading, sealed HTTP loading,
 JSON decoding and encoding and Datalog reachability moved between −1.1%
 and +0.4%, with every paired interval including zero.
+
+## Native code ownership (2026-12-17, Apple M3 Max)
+
+Registration now owns the packed site and patch layout, label resolution and tracking before
+publication. Interrupt recompilation keeps old frames indexed. Collection removes dead bodies
+from both indexes even if profiling must reserve their addresses. Both cases can use the same
+permanent list because shutdown only needs the allocation base.
+
+Against the same operations inside compilation and sweeping, 30,000 evaluations under periodic
+collection freed 30,002 bodies in both builds and zero with perf maps. Normalized SLJIT traces
+and requested allocation matched on startup and captured typed code. Median compile CPU over
+16 pairs went from 15.04 to 15.10 and 34.00 to 34.36 ms respectively. Ten paired runs of
+evaluation, redefinition, typed tests and HTTP loading showed no clear change.

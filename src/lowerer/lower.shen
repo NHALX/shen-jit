@@ -64,7 +64,7 @@
          (let Kinds (param-kinds Params Typed Annotated)
               Body (untyped Params Typed)
               Shared (share Body)
-              B (defun-builder F Params (freeze (norm Params Shared)) Sealed Kinds)
+              B (defun-builder F Params Shared Sealed Kinds)
               Inline (inline-of F Params Body Sealed B Kinds)
            [defun F (finish-code B [Inline])])))
 

@@ -761,3 +761,16 @@ rounds were 27.47 ms with the current policy, then 25.24, 26.65 and
 All five numeric answers agreed. Keep the current policy. The earlier
 problem in an experimental kernel gives little reason to add a second
 source of cache information to the bytecode.
+
+## Register exhaustion belongs to one attempt (2026-12-17, Apple M3 Max)
+
+Against 85acc947, passed the shared source directly instead of freezing
+normalization. Also tried giving each builder its own exhaustion marker.
+Kept both. An error with the same text reaching another attempt propagates.
+A retry with fewer invariants happens outside the first attempt's handler.
+
+In ten rotating rounds, both versions saved about 40 bytes per ordinary
+definition in batches without collection. With both changes the loop,
+named and mixed lowering batches moved −2.6%, −0.6% and −0.4%. Typed,
+sealed HTTP and Datalog load medians moved within 1.1%. The captured
+typed bytecode matched and both hosts regenerated the same files.

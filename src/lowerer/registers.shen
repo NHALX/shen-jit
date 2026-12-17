@@ -73,29 +73,35 @@
   P [X | Xs] Kind -> (param-kind-each P Xs (param-kind P X Kind))
   _ _ Kind -> Kind)
 
-\\ Norm, frozen, normalises the body. Code that keeps no values in registers normalises it again
-\\ without the typed bodies and loops it inlined for registers, which would only box their values.
+\\ The register retry shares Body. Only boxing after register-specific inlining needs a second
+\\ normalisation, without the typed bodies and loops that would only box their values.
 (define defun-builder
-  F Params Norm Sealed Kinds
-  -> (let Body (thaw Norm)
+  F Params Shared Sealed Kinds
+  -> (let Body (norm Params Shared)
           Unboxed (if (or (value *registers*) (and (cons? Kinds) (float-source? Body)))
-                      (trap-error (unboxed-ahead F Params Body Sealed Kinds true) (/. E (out-of-registers E)))
+                      (try-registers F Params Body Sealed Kinds true)
                       [])
        (cond ((not (empty? Unboxed)) Unboxed)
              ((value *registers*)
               (do (set *registers* false)
-                  (boxed-builder F Params (thaw Norm) Sealed)))
+                  (boxed-builder F Params (norm Params Shared) Sealed)))
              (true (boxed-builder F Params Body Sealed)))))
 
-\\ The builder with values in registers, or [] if it calls a function or has a handler, or
-\\ computes nothing in a register, which would only box what it read again. What a loop computes
-\\ before it (Invariants, hoisted-branch) keeps registers for the whole loop: a loop left without
-\\ enough for its body is made again computing nothing before it, rather than boxed.
-(define unboxed-ahead
+\\ Each attempt owns its builder and catches only its own exhaustion. The
+\\ first can request one retry without hoisting arithmetic or narrowing.
+(define try-registers
   F Params Body Sealed Kinds Invariants
-  -> (let N (length Params)
-          B (builder F N Sealed)
+  -> (let B (builder F (length Params) Sealed)
           Floats (address-> B 12 0)
+          Result (trap-error (unboxed-ahead B F Params Body Sealed Kinds Invariants)
+                             (/. E (out-of-registers B E [])))
+       (if (= Result shen-jit.lower.retry)
+           (try-registers F Params Body Sealed Kinds false)
+           Result)))
+
+(define unboxed-ahead
+  B F Params Body Sealed Kinds Invariants
+  -> (let N (<-address B 1)
           Layout (layout B Kinds 2)
           Calls (self-calls F N Body)
           Bound (binders Body)
@@ -106,9 +112,9 @@
           Hoisted (if Looping
                       (hoisted-check Env F Params Kept Body (if Invariants (- 12 (<-address B 14)) none))
                       [])
-       (if (computes-ahead? Hoisted)
+       (if (and Invariants (computes-ahead? Hoisted))
            (trap-error (unboxed-loop B Env F Params Layout Looping Hoisted Body)
-                       (/. E (do (out-of-registers E) (unboxed-ahead F Params Body Sealed Kinds false))))
+                       (/. E (out-of-registers B E shen-jit.lower.retry)))
            (unboxed-loop B Env F Params Layout Looping Hoisted Body))))
 
 (define computes-ahead?
@@ -789,20 +795,23 @@
 \\ Look ahead without reserving the result. A let can still use it for a temporary.
 (define next-register
   B Kind -> (let R (<-address B (register-field Kind))
-              (if (< R (if (= Kind float) 64 16)) R (no-register))))
+              (if (< R (if (= Kind float) 64 16)) R (no-register B))))
 
 (define result-register
   B Kind new -> (let R (next-register B Kind)
                   (do (address-> B (register-field Kind) (+ R 1)) R))
   _ _ R -> R)
 
-\\ Code with registers that runs out of them, or has a value no register can take, is made again
-\\ boxed: that is the one error that does it. Any other is the lowerer's own, and raises.
+\\ Abandon this builder before unwinding. Field 12 is numeric throughout
+\\ register emission, so the handler need never interpret diagnostic text.
 (define no-register
-  -> (simple-error "shen-jit lowerer: no register left"))
+  B -> (do (address-> B 12 shen-jit.lower.exhausted)
+           (simple-error "shen-jit lowerer: no register left")))
 
 (define out-of-registers
-  E -> (if (= (error-to-string E) "shen-jit lowerer: no register left") [] (simple-error (error-to-string E))))
+  B E Fallback -> (if (= (<-address B 12) shen-jit.lower.exhausted)
+                      Fallback
+                      (simple-error (error-to-string E))))
 
 \\ A new register of Kind holding From (a slot, constant, or register place), checked/converted.
 (define load-register
@@ -1492,7 +1501,7 @@
   B word W From -> (emit B [word-number W From]) where (or (number? From) (constant? From))
   B bits W [bits From] -> (emit B [word-move W From])
   B bits W From -> (emit B [word-load64 W From [const (constant B 0)]]) where (or (number? From) (constant? From))
-  _ _ _ _ -> (no-register))
+  B _ _ _ -> (no-register B))
 
 \\ A tail call of a loop's own function, the definition's or an inlined one's, the innermost
 \\ first: its arguments go to the parameters, the floats and fixnums among them to their

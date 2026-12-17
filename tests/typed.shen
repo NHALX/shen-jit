@@ -34,6 +34,16 @@
   (map (/. Call (map (/. A (typed.call-paths Call Arms A)) Arms))
        [[call 2 3 f 0] [call-sealed 2 3 f 0] [call-value 2 3 0]]))
 
+\\ Only the attempt that exhausted its registers can request a retry.
+\\ The identical error reaching a different builder must propagate.
+(let B (shen-jit.lower.builder f 1 [f])
+     Other (shen-jit.lower.builder g 1 [g])
+  (typed.check "register failure belongs to one builder" [retry propagated]
+      (trap-error (shen-jit.lower.no-register B)
+        (/. E [(shen-jit.lower.out-of-registers B E retry)
+               (trap-error (shen-jit.lower.out-of-registers Other E retry)
+                           (/. X propagated))]))))
+
 \\ A failed match on the outer operation still visits its operands. A call in
 \\ the last operand blocks later substitutions in the enclosing expression.
 (define typed.replace-invariant

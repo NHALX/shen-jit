@@ -144,8 +144,11 @@ emission, and works on plain Shen lists. At runtime `eval-kl` is ordinary guest 
 executable has no KLambda reader or lowerer in C, and the installer and the JIT translate instructions
 mechanically.
 
-Each emission attempt has its own builder. A register retry starts with an empty builder, as
-does each nested function. Instructions, constants, captures and nested code are numbered
+Each emission attempt has its own builder. Exhausting a register bank marks that builder
+before raising. Only the attempt with the mark may fall back. A retry without hoisted
+arithmetic shares the normalized body and starts with an empty builder. Falling back to
+boxed code repeats normalization if register-specific inlining was enabled. Each nested
+function also starts with its own builder. Instructions, constants, captures and nested code are numbered
 as they arrive and accumulated in reverse order. The first shareable constant creates the index
 for that function. The lowerer chooses the inline form from the successful builder while the
 instructions are still in reverse order. That is the order in which it checks what can follow a

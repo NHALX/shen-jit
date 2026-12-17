@@ -219,9 +219,10 @@ static void print_stats(void)
             cpu > 0 ? 100 * stats_vm->gc_seconds / cpu : 0, 1000 * stats_vm->gc_longest,
             words_kb(stats_vm->space_words));
     /* What stays live, by type, to help find memory growth. */
-    static const char *const names[T_LIMIT] = {"pairs", "strings", "bytecode", "symbols", "floats",
-                                               "absvectors", "closures", "foreign functions", "code",
-                                               "exceptions", "streams", "pointers"};
+    static const char *const names[] = {"pairs", "strings", "bytecode", "symbols", "floats",
+                                        "absvectors", "closures", "foreign functions", "code",
+                                        "exceptions", "streams", "pointers"};
+    _Static_assert(sizeof names / sizeof *names == T_LIMIT, "missing object census name");
     size_t count[T_LIMIT] = {0}, words[T_LIMIT] = {0}, total = 0;
     VM *exiting = program_exiting();
     if (exiting && exiting != stats_vm) { /* the builder may be running: its heap is its own */

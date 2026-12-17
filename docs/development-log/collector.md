@@ -1963,3 +1963,19 @@ gave median times in ms of 121/153/186/115 before, 123/150/183/115 per
 pass and 123/151/185/117 per body. All four embedded images matched byte
 for byte across the three builds with a common build ID. Running depends
 on the kernel gave the same output.
+
+## Checking object coverage (2026-12-17, Apple M3 Max)
+
+Against e7055d61, added compile-time guards on the type field and census
+and a direct example of every family in the collection and image fixture.
+A spare test tag without a census name failed compilation. The normal
+common-ID image matched. The fixture checks that an inline body and an
+exception value still share their pair after movement and reload. It also
+reads the containing vector address after each allocating constructor.
+
+Keep policy specific to the operation. Packed bytes can enter a definition
+through its code but cannot be an ordinary mutable constant. The collector
+traces a pointer owner that saving an image must drop. Monitor messages
+must survive reuse of the terminated isolate's record. A shared fragment
+would complicate transfer of large blocks, and materializing on receive
+would move allocation failure to the receiver. Kept the current ownership.

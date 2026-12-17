@@ -444,6 +444,26 @@ static void test_large_room(void)
     vm_destroy(vm);
 }
 
+/* Check the fixture independently of the collector's walk. The vector
+   holds a direct example of each type, including a headerless pair. */
+static void check_world(V world)
+{
+    bool seen[T_LIMIT] = {false};
+    for (size_t i = 1; i <= hdr_size(ptr(world)[0]); i++) {
+        V v = ptr(world)[i];
+        if (is_ptr(v)) {
+            unsigned type = is_pair(v) ? 0 : obj_type(v);
+            CHECK(type < T_LIMIT);
+            if (type < T_LIMIT)
+                seen[type] = true;
+        }
+    }
+    for (size_t i = 0; i < T_LIMIT; i++)
+        CHECK(seen[i]);
+    CHECK(ptr(ptr(world)[5])[CODE_INLINE] == ptr(world)[1]);
+    CHECK(ptr(ptr(world)[8])[EXC_VALUE] == ptr(world)[1]);
+}
+
 /* One value of every family, with sharing and a cycle. */
 static V build_world(VM *vm, V *s)
 {
@@ -451,6 +471,7 @@ static V build_world(VM *vm, V *s)
     s[1] = make_pair(vm, fix(1), V_NIL);
     s[2] = make_float(vm, 3.25); /* first: argument order is unspecified, and s[1] must be read after
                                    the allocation that may move it (gcc on x86-64 read it before) */
+    ptr(s[0])[13] = s[2];
     s[1] = make_pair(vm, s[2], s[1]);
     ptr(s[0])[1] = s[1];
     s[2] = make_string(vm, "hello, world", 12);
@@ -459,16 +480,22 @@ static V build_world(VM *vm, V *s)
     ptr(s[0])[3] = s[3];
     s[4] = intern_cstr(vm, "world-symbol");
     ptr(s[0])[4] = s[4];
-    s[5] = make_code(vm, s[4], s[3], 2, 9, 0, 3, 1, V_NIL);
+    s[5] = make_code(vm, s[4], s[3], 2, 9, 0, 3, 1, s[1]);
     ptr(s[0])[5] = s[5];
     s[6] = make_closure(vm, s[5], 2, &s[1]); /* captures s[1] and s[2] */
     ptr(s[0])[6] = s[6];
-    ptr(s[0])[7] = make_foreign(vm, s[2], 1);
-    ptr(s[0])[12] = make_pointer(vm, 0x1234, s[4]);
+    /* Read the vector address only after each allocation that can move it. */
+    s[7] = make_foreign(vm, s[2], 1);
+    ptr(s[0])[7] = s[7];
+    s[7] = make_pointer(vm, 0x1234, s[4]);
+    ptr(s[0])[12] = s[7];
     s[7] = make_string(vm, "boom", 4);
-    ptr(s[0])[8] = make_exception(vm, s[7], V_CLEARED);
-    ptr(s[0])[9] = make_stream(vm, STREAM_STDOUT | STREAM_OUTPUT | STREAM_OPEN, stdout);
-    ptr(s[0])[10] = make_stream(vm, STREAM_FILE | STREAM_OPEN, (void *)0x1234);
+    s[7] = make_exception(vm, s[7], s[1]);
+    ptr(s[0])[8] = s[7];
+    s[7] = make_stream(vm, STREAM_STDOUT | STREAM_OUTPUT | STREAM_OPEN, stdout);
+    ptr(s[0])[9] = s[7];
+    s[7] = make_stream(vm, STREAM_FILE | STREAM_OPEN, (void *)0x1234);
+    ptr(s[0])[10] = s[7];
     ptr(s[0])[11] = s[0]; /* a cycle */
     return s[0];
 }
@@ -484,6 +511,7 @@ static void test_world_under_stress(void)
         vm_collect(vm, 0);
     char *after = render(s[0]);
     CHECK(strcmp(before, after) == 0);
+    check_world(s[0]);
     CHECK(ptr(s[0])[11] == s[0]); /* the cycle survives as one object */
     CHECK(ptr(ptr(s[0])[6])[CLO_CAPS] == ptr(s[0])[1]); /* sharing survives */
     free(before);
@@ -823,6 +851,7 @@ static void test_image_round_trip(void)
     if (!loaded)
         return;
     V world = *ra_at(&loaded->program->consts, 0);
+    check_world(world);
     char *after = render(world);
     CHECK(strcmp(before, after) == 0);
     V sym = intern_cstr(loaded, "world-symbol");

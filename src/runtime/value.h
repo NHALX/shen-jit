@@ -65,6 +65,10 @@ static inline V tagged(const uint64_t *p, unsigned tag) { return (V)(uintptr_t)p
    buffer that is shared (isolate.share), and a size field in bits 8-63 whose meaning depends
    on the type. Code that stores into a vector or buffer tests the whole low byte, which a shared
    one fails, and code that reads tests it without bit 7, so neither costs an instruction. */
+/* A new type needs its extent (obj_words) and managed edges (obj_values).
+   Exercise both in test_runtime.c's build_world. Decide separately what
+   plan_value may promote, what out_value may send or share, and what
+   image_clear_raw, restore_raw and closed.c's visit_object retain. */
 enum {
     T_STRING = 1, /* size: byte length; bytes follow */
     T_BYTES,      /* size: byte length; raw bytes (bytecode, and byte buffers) */
@@ -74,12 +78,13 @@ enum {
     T_CLOSURE,    /* size: capture count; [entry raw][code][captures...] */
     T_FOREIGN,    /* size: arity; [entry raw][desc][address raw]: a C function (ffi.c) */
     T_CODE,       /* [native raw][arity][frame][cbase][nconst][ncode] raw,
-                     then [name][bytecode] */
+                     then [name][bytecode][inline body] */
     T_EXCEPTION,  /* [message][value]: the value goes before the message */
     T_STREAM,     /* [flags raw][handle raw] */
     T_POINTER,    /* [kind][owner][address raw][length raw]: a C pointer, read only if its size is 1; an image clears all but the kind */
     T_LIMIT       /* at most 16, below the shared bit */
 };
+_Static_assert(T_LIMIT <= 16, "object type overlaps the shared bit");
 #define SHARED_BIT (UINT64_C(1) << 7)
 
 #define HEADER(type, size) \

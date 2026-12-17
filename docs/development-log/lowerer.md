@@ -858,3 +858,34 @@ in stage 0. The 3,017 captured typed definitions and their bytecode
 matched, including inlined loops. Of 104,976 generated combinations of
 bindings, shadowing, frozen bodies, loops and branches, single-thaw?
 accepted 15,724. The restricted and general walks agreed on every one.
+
+## Reusing a normalised body for boxed fallback (2026-12-17, Apple M3 Max, macOS arm64)
+
+A second register attempt already uses the first normalisation. What
+about a boxed fallback? Of 3,017 typed library and program definitions,
+2,143 allowed register-specific inlining and 777 of these fell back.
+In 469 the permission had made no difference. In the remaining 308,
+inline-here? had admitted a calling, typed or loop body.
+
+Always reusing the body changed all 308, growing the symbolic bytecode
+of the whole set from 3.98 to 6.48 MB. The existing loop-calls check
+caught a loop in the boxed caller where the call should have remained.
+A second trial set a flag when any register-only choice succeeded,
+including inside a nested expansion, and reused the body only when
+that flag stayed clear. All 3,017 definitions then matched exactly.
+Both trials agreed between bootstrap hosts and passed 1,445 eval-kl
+cases. The conditional trial passed all 323 typed checks.
+
+Median milliseconds to lower the loaded definitions again, over twelve
+warm samples in two opposite orders, were 272.35 with today's second
+normalisation, 267.64 with the flag and 280.09 always reusing. The flag
+avoided 23 of 56 second normalisations loading http/response and 182 of
+289 loading net/tcp. Without collection, peak occupied heap fell by
+162 of 101,114 KiB and 728 of 322,660 KiB respectively. Over twelve
+balanced rotations, median paired elapsed time with the flag moved
++1.84% and −1.80% for those loads, +0.39% for twelve lowering batches
+and +0.05% for the typed suite. JSON decoding and encoding moved less
+than 1%. In a separate 16-pair comparison with the original, net/tcp
+moved −0.35%, smt +0.79% and git +0.31%. Keep the current fallback.
+The small saving in repeated lowering does not justify another piece
+of state linking inline choices to the emitter.

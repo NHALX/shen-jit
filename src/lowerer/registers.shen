@@ -73,8 +73,10 @@
   P [X | Xs] Kind -> (param-kind-each P Xs (param-kind P X Kind))
   _ _ Kind -> Kind)
 
-\\ The register retry shares Body. Only boxing after register-specific inlining needs a second
-\\ normalisation, without the typed bodies and loops that would only box their values.
+\\ A register retry shares Body. On boxed fallback, repeat normalisation
+\\ if the first pass allowed register-only inlining. This drops typed
+\\ bodies and loops that would only box their values. We do not track
+\\ which calls actually used that permission.
 (define defun-builder
   F Params Shared Sealed Kinds
   -> (let Body (norm Params Shared)

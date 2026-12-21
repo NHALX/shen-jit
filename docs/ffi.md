@@ -37,13 +37,15 @@ matching executable. Rebuild saved images when the runtime build ID changes. The
 is read when the VM opens. Different VMs can use different images.
 
 Include [shen-jit.h](../include/shen-jit.h) and link as above, or use
-[`dlopen` and `dlsym`](../tests/test_shared.c) to resolve the four exported functions.
+[`dlopen` and `dlsym`](../tests/test_shared.c) to resolve the exported functions.
 
 | Function | What it does |
 | --- | --- |
 | `shen_jit_open(path)` | Returns a fresh `shen_vm *` or `NULL` on failure. Check `(*vm)->version == SHEN_API_VERSION` before using the value API. |
 | `shen_jit_call(vm, name, n, args)` | Calls the current definition directly by its exact name with an array of `shen_value` arguments. Pass `0, NULL` for no arguments. |
 | `shen_jit_eval(vm, source)` | Evaluates a NUL-terminated string of Shen forms and returns the last value. Definitions persist in this VM. |
+| `shen_jit_enable_interrupts(vm)` | Enables interrupt checks for this VM until close. Call on the opening thread while idle. May collect. |
+| `shen_jit_interrupt(vm)` | Requests interruption of the active call on an enabled VM. Safe to call from a signal handler. |
 | `shen_jit_close(vm)` | Closes the VM's file streams and frees its heap and native code. Close each VM before unloading the library. |
 
 Calls and evaluations return a `shen_value`. On `SHEN_ERROR`, read `shen_exception_message(vm)`
@@ -56,11 +58,85 @@ use `shen_root(vm, &value)` on the actual variable or argument slot, then
 `shen_unroot(vm, 1)` before that variable goes out of scope. The host must pop its own
 roots. Values belong to one VM and expire when it closes.
 
-Use a VM on its opening thread. Module search uses `SHEN_JIT_PATH`, then the library's
+Use a VM on its opening thread except for `shen_jit_interrupt`. Module search uses `SHEN_JIT_PATH`, then the library's
 `lib/` and `../lib/` directories. Shen I/O uses the host's standard streams. The host
 retains its signal handlers. Requests to exit, save an executable or start a detached
 isolate raise a Shen error. Use trusted images and code. Native calls, invalid C API use
 and fatal runtime errors can affect the entire process.
+
+### Interrupting a computation from C
+
+**Interrupts are off by default in the shared library.** Batch programs that
+skip setup avoid the extra loop and tail-call checks. The standalone REPL
+enables these checks automatically and installs its own SIGINT handler.
+
+For a host that needs cancellation, call `shen_jit_enable_interrupts(vm)` once
+after a successful open, before installing your handler. The host owns SIGINT.
+
+```c
+shen_vm *vm = shen_jit_open("build/shen-jit.img");
+if (!vm || (*vm)->version != SHEN_API_VERSION) {
+    shen_jit_close(vm);
+    return 1;
+}
+shen_jit_enable_interrupts(vm);
+```
+
+Enable on the thread that opened the VM, between calls into Shen. The setting
+lasts until close. Repeating the call is harmless. Passing `NULL` or calling
+from a running Shen program's C callback has no effect. Never enable from a
+signal handler.
+
+Enabling immediately after open avoids recompilation. If the VM has already
+compiled functions, enabling can trigger garbage collection. Root any live
+Shen values first, including cached procedures. The JIT recompiles previously
+compiled functions with checks on their next call.
+
+**In the signal handler**, call only `shen_jit_interrupt(vm)`. It ignores
+disabled VMs and uses lock-free operations to request cancellation on an
+enabled VM. The runtime checks at loop back edges, at function entries that
+check the stack, while waiting for standard input and before returning to
+the host. A long-running foreign call can delay delivery until it returns.
+
+The outermost `shen_jit_call`, `shen_jit_eval` or `shen_call` returns `SHEN_ERROR`,
+even if Shen code catches the error with `trap-error`. Read
+`shen_exception_message(vm)` outside the handler to get `"interrupted"`. You can
+then call the same VM again. Interruption leaves completed side effects in place.
+Requests made while idle do not carry over to the next call. Passing `NULL` is safe.
+
+A single-threaded POSIX host can use the following handler.
+
+```c
+#include "shen-jit.h"
+#include <signal.h>
+#include <stdatomic.h>
+
+_Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "the handler needs lock-free pointers");
+static _Atomic(shen_vm *) active;
+
+static void on_sigint(int sig)
+{
+    (void)sig;
+    shen_jit_interrupt(atomic_load_explicit(&active, memory_order_relaxed));
+}
+```
+
+Resolve the symbol before installing the handler. When linking directly, call
+`shen_jit_interrupt(NULL)` once to resolve any lazy binding. With `dlopen`, use
+`RTLD_NOW` and save the result of `dlsym` ahead of time. Install the handler with
+`sigaction`, set `atomic_store(&active, vm)` before entering Shen and clear it with
+`atomic_store(&active, NULL)` on return. Restore the previous handler before closing
+the VM. In a multithreaded host, also ensure that no handler is still using the VM
+or library when you close or unload it.
+
+See [the complete C host](../example-apps/ctrl-c.c) for setup and cleanup.
+The example runs an infinite Shen loop. Press Ctrl-C once. It prints the exception
+message and checks that the same VM can still return `42`.
+
+```sh
+cc -std=c11 -Iinclude example-apps/ctrl-c.c -Lbuild -lshen-jit -Wl,-rpath,"$PWD/build" -o build/ctrl-c
+build/ctrl-c build/shen-jit.img
+```
 
 ## Plain C
 

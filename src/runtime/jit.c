@@ -153,7 +153,7 @@ struct Jit {
     void *stubs;
     FILE *perf_map; /* address, size and name of each compiled code object */
     bool slow_prims; /* compilation policy, for every VM of the program */
-    bool interruptible; /* the REPL catches SIGINT: loops test interrupted, in code any VM compiles */
+    bool interruptible; /* emit loop checks for the REPL and shared library */
     /* Only weak bodies consult their code object. Permanent storage can
        outlive both the object and the body's membership in the indexes. */
     Native *weak, *permanent;
@@ -579,7 +579,7 @@ static V h_resolve(VM *vm, V *slot)
    frame or loop check comes here. */
 static V h_grow(VM *vm, size_t frame)
 {
-    if (vm->interrupted && sj_take_interrupt(vm)) {
+    if (sj_take_interrupt(vm)) {
         return sj_raise(vm, "interrupted");
     }
     size_t need = (size_t)(vm->fp - vm->stack) + frame;
@@ -1943,16 +1943,13 @@ static void emit_call(Emit *e, uint32_t dst, CallSite site)
     store_result(e, dst);
 }
 
-/* A loop back to the body skips the entry checks, so it tests for a pending
-   interrupt itself, in code compiled once the REPL catches Ctrl-C, by any VM,
-   as code is shared: elsewhere SIGINT ends the program, and the test would
-   only cost time. The REPL's catching has everything compiled again
-   (jit_catch_interrupts). */
+/* A loop back to the body skips the entry checks. Test the interrupt
+   request here too once the host opts in or the REPL catches Ctrl-C. */
 static void emit_loop_check(Emit *e)
 {
     if (!e->vm->program->jit->interruptible)
         return;
-    Slow *s = slow_path(e, SLOW_LOOP, sljit_emit_cmp(e->c, SLJIT_NOT_EQUAL | SLJIT_32, VMF(interrupted), IMM(0)));
+    Slow *s = slow_path(e, SLOW_LOOP, sljit_emit_cmp(e->c, SLJIT_EQUAL, VMF(check_limit), IMM(0)));
     s->back = sljit_emit_label(e->c);
 }
 
@@ -4303,8 +4300,8 @@ static void *compile_code(VM *vm, V code, bool wrapper)
     }
     /* Every frame that calls reserves a leaf's frame beyond its own, so code
        that calls nothing, with a frame no larger, needs no check: it runs
-       below a caller's reservation, or jit_call's margin. Unless the REPL
-       catches Ctrl-C, tail calls do not count. */
+       below a caller's reservation, or jit_call's margin. With interrupts
+       enabled, mutual tail calls must also check at entry. */
     Slow *grow = NULL;
     Calls calls = calls_in(&e, words, nwords);
     if (calls.ordinary || (vm->program->jit->interruptible && calls.tail) || e.frame > LEAF_FRAME) {
@@ -4850,6 +4847,11 @@ void jit_catch_interrupts(VM *vm)
         return;
     program_compile_lock(vm);
     jit->interruptible = true;
+    /* Immediately after open there are no compiled guest functions to invalidate. */
+    if (!jit->ncompiled) {
+        program_compile_unlock(vm);
+        return;
+    }
     vm_collect(vm, 0); /* so that the heap can be walked */
     program_shared_lock();
     uncompile(vm, vm->space, vm->live_end);
@@ -4959,6 +4961,12 @@ V jit_call_nested(VM *vm, V proc, size_t n, const V *args)
         return V_CLEARED;
     /* Raised past the handler just pushed, so not quietly, whatever handler the guest has. */
     V result = (uintptr_t)&here < vm->c_stack_limit ? sj_raise(vm, "stack overflow") : jit_call(vm, proc, n, args);
+    /* Keep the interrupt pending through trap-error and nested callbacks.
+       Even if a guest handler returned a value, report the interruption to C. */
+    if (SJ_SHARED && !handlers && vm_interrupt_pending(vm)) {
+        vm_clear_interrupt(vm);
+        result = sj_raise(vm, "interrupted");
+    }
     vm->nhandlers = handlers;
     return result;
 }

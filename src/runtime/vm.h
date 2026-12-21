@@ -139,9 +139,7 @@ typedef struct VM {
     V *fp;             /* frame pointer published at a safepoint */
     V *top;            /* scanned stack top published at a safepoint */
     V *stack_limit;    /* dirty mark: slots at or above it hold fixnum 0 or V_CLEARED */
-    V *volatile check_limit; /* frames that would end above it, and loops whose
-                          frame is not below it, go through the growth stub:
-                          stack_limit, or NULL while an interrupt is pending */
+    V *check_limit;    /* atomic, stack_limit or NULL to interrupt at a frame or loop check */
     size_t count;      /* argument count passed through C */
     V args[5];         /* primitive operands, rooted up to nargs_active */
 
@@ -213,12 +211,10 @@ typedef struct VM {
     unsigned nargs_active; /* live prefix of args during primitive dispatch */
     bool saved_entry; /* main called a saved program directly, without the launcher */
     bool seal_user; /* definitions installed now are sealed (shen-jit.seal) */
+    bool host_interrupts; /* atomic, set once the host VM can accept interrupt requests */
     const char *self; /* path to the executable or shared library for relative adapter lookup */
     /* Where main keeps the original *hush* and *argv* for shen-jit.save-executable. */
     size_t launch_base;
-    /* Ctrl-C at the REPL: the signal handler sets interrupted to INTERRUPT and clears
-       check_limit. */
-    volatile int interrupted;
     size_t repl_handlers; /* handlers active when the REPL's is the innermost */
     uintptr_t c_stack_limit; /* nested calls stop before the C stack reaches this; 0: never */
     size_t root_floor; /* shen_unroot may pop only locals above the current procedure's arguments */
@@ -258,7 +254,37 @@ static inline VM *vm_of(const struct shen_api **v)
     return (VM *)(void *)((char *)v - offsetof(VM, api));
 }
 
-enum { INTERRUPT = 1 }; /* vm->interrupted */
+/* A host signal handler can run on another thread. It only tests the gate
+   and clears the word the JIT reads at function entries and loop back edges. */
+_Static_assert(__atomic_always_lock_free(sizeof(bool), 0), "interrupts need lock-free flag loads");
+_Static_assert(__atomic_always_lock_free(sizeof(V *), 0), "interrupts need lock-free pointer stores");
+
+static inline bool vm_host_interrupts(VM *vm)
+{
+    return __atomic_load_n(&vm->host_interrupts, __ATOMIC_RELAXED);
+}
+
+static inline void vm_request_interrupt(VM *vm)
+{
+    __atomic_store_n(&vm->check_limit, NULL, __ATOMIC_RELAXED);
+}
+
+static inline bool vm_interrupt_pending(VM *vm)
+{
+    return __atomic_load_n(&vm->check_limit, __ATOMIC_RELAXED) == NULL;
+}
+
+static inline void vm_clear_interrupt(VM *vm)
+{
+    __atomic_store_n(&vm->check_limit, vm->stack_limit, __ATOMIC_RELAXED);
+}
+
+/* Drop idle requests before any argument processing, never in a callback. */
+static inline void vm_begin_host_call(VM *vm)
+{
+    if (SJ_SHARED && !vm->nhandlers && vm_host_interrupts(vm))
+        vm_clear_interrupt(vm);
+}
 
 typedef struct Handler {
     /* Frame of the trap-error, as an offset in the stack, shifted left by 1;
@@ -596,6 +622,7 @@ V ffi_name(V f);
 V ffi_lookup_name(V f);
 V h_foreign_address(VM *vm, V *cell);
 const struct shen_api *ffi_api(void);
+V ffi_call(VM *vm, V f, size_t n, const V *args);
 void ffi_drain_roots(VM *vm);
 
 /* image.c */

@@ -62,11 +62,11 @@ stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running
 `shen-jit.save-executable`.
 
 The [shared library](ffi.md#calling-shen-from-c) links the runtime with `embed.c` and
-exports only its four entry points. Both it and the launcher call `sj_start` in
+exports only its six entry points. Both it and the launcher call `sj_start` in
 `startup.c` to restore an image and initialize module lookup. The host supplies the
 image path and receives the same API table as a foreign procedure. A named call looks
-up the current function cell and calls through that table. Source evaluation calls
-`shen.x.launcher.eval-string` directly, leaving the command-line launcher out of the process.
+up the current function cell and uses the same argument checks and call path as `shen_call`.
+Source evaluation calls `shen.x.launcher.eval-string` directly and skips the command-line launcher.
 
 For `make release`, the linker also produces a smaller runtime for closed programs. It keeps
 the primitive numbering and omits the bootstrap, image writer, closed builder and symbolic loader.
@@ -1101,19 +1101,31 @@ masks the bit out, so neither pays for it. That replaced testing on every store 
 address lies in the program space, which would have added the space's bounds, a subtraction and
 a comparison to every store. It is never freed. C given a shared buffer must not write into it.
 
-**Signals.** A Ctrl-C is the builder's: isolates start with SIGINT blocked. Whether loops test for
-an interrupt is the program's, as its code is shared: only code compiled once the REPL catches
-Ctrl-C does, by any isolate, and everything is compiled again then, under the compile lock and the
-lock under which isolates add to the program space, which the walk reads. The builder waits on a
-channel in slices of 50 ms, as a signal handler cannot wake it, and raises "interrupted" between
-them. Isolates read standard input one at a time, through one buffer: the one whose turn it is waits
-for input in slices of 100 ms, between which a kill reaches it, and one waiting for its turn tries
-every 10 ms, so that a Ctrl-C or a kill reaches it too, which waiting on a mutex would not let it.
+**Signals.** Isolates start with SIGINT blocked so that Ctrl-C reaches the builder. The
+default REPL enables loop checks when it installs its handler. It invalidates old code under
+the compile and program-space locks so each function compiles with checks on its next call.
+The shared library starts with checks off and leaves SIGINT to the host.
+`shen_jit_enable_interrupts` uses the same JIT mechanism on an idle VM. Before the
+first guest compilation it can skip collection and invalidation. Once the JIT is ready,
+the VM accepts interrupt requests through a lock-free flag that stays set until close.
+
+The REPL handler and `shen_jit_interrupt` on an enabled VM clear the atomic `check_limit` pointer.
+This makes the next frame check take the slow path. Loops that skip function entry test for
+a null limit on the back edge. Collection and stack growth update the limit only if it still
+holds the old stack mark, preserving a concurrent request. In the library an interrupt stays
+pending through nested calls and guest exception handlers until the outermost call returns
+an error to C. A new host call discards any request made while idle.
+
+A signal handler cannot wake a builder waiting on a channel. The builder checks for an
+interrupt every 50 ms during the wait. Isolates and host VMs take turns reading standard
+input through one buffer. Isolates and enabled host VMs check every 100 ms for an interrupt
+or kill while waiting for input and every 10 ms while waiting for their turn. A host VM
+with interrupts off can wait for input without a timeout.
 On Windows the read itself waits, which a kill cannot end: one reaches an isolate waiting for input
 once input comes. Each REPL input notes how many isolates had been spawned, the count that numbers
-their gensyms, and a Ctrl-C that stops it kills those numbered after. `SIGPIPE` has a handler that
-does nothing, set at startup, so that a write to a closed pipe fails and raises; being a handler and
-not `SIG_IGN`, exec resets it, and a child finds the default.
+their gensyms, and a Ctrl-C that stops it kills those numbered after. The executable installs
+an empty `SIGPIPE` handler at startup so a write to a closed pipe raises an error. A child
+process gets the default action after exec.
 
 **Not yet.** A channel whose receive endpoint is dropped stays until its receiver ends.
 

@@ -18,6 +18,26 @@ shen_vm *shen_jit_open(const char *image_path)
     return vm ? &vm->api : NULL;
 }
 
+void shen_jit_enable_interrupts(shen_vm *sv)
+{
+    if (!sv)
+        return;
+    VM *vm = vm_of(sv);
+    if (vm->nhandlers || vm_host_interrupts(vm))
+        return;
+    jit_catch_interrupts(vm);
+    __atomic_store_n(&vm->host_interrupts, true, __ATOMIC_RELAXED);
+}
+
+void shen_jit_interrupt(shen_vm *sv)
+{
+    if (!sv)
+        return;
+    VM *vm = vm_of(sv);
+    if (vm_host_interrupts(vm))
+        vm_request_interrupt(vm);
+}
+
 void shen_jit_close(shen_vm *sv)
 {
     if (!sv)
@@ -28,11 +48,8 @@ void shen_jit_close(shen_vm *sv)
     vm_destroy(vm);
 }
 
-shen_value shen_jit_call(shen_vm *sv, const char *name, size_t n, const shen_value *args)
+static V call_by_name(VM *vm, const char *name, size_t n, const V *args)
 {
-    if (!sv)
-        return SHEN_ERROR;
-    VM *vm = vm_of(sv);
     vm->exception = vm->trace = V_NIL;
     if (!name || (n && !args) || n > vm->stack_max_words)
         return sj_raise(vm, "invalid arguments to shen_jit_call");
@@ -41,23 +58,34 @@ shen_value shen_jit_call(shen_vm *sv, const char *name, size_t n, const shen_val
         if (args[i] == SHEN_NONE || args[i] == SHEN_ERROR)
             return sj_raise(vm, "invalid Shen argument");
 
-    shen_value f = shen_function(sv, name);
+    shen_value f = shen_function(&vm->api, name);
     if (f == SHEN_NONE) {
         char message[256];
         snprintf(message, sizeof message, "undefined Shen function: %s", name);
         return sj_raise_text(vm, message);
     }
-    return shen_call(sv, f, n, args);
+    return ffi_call(vm, f, n, args);
+}
+
+shen_value shen_jit_call(shen_vm *sv, const char *name, size_t n, const shen_value *args)
+{
+    if (!sv)
+        return SHEN_ERROR;
+    VM *vm = vm_of(sv);
+    vm_begin_host_call(vm);
+    return call_by_name(vm, name, n, args);
 }
 
 shen_value shen_jit_eval(shen_vm *sv, const char *source)
 {
     if (!sv)
         return SHEN_ERROR;
+    VM *vm = vm_of(sv);
+    vm_begin_host_call(vm);
     if (!source)
         return shen_raise(sv, "missing Shen source");
     shen_value text = shen_make_string(sv, source, strlen(source));
     if (text == SHEN_ERROR)
         return SHEN_ERROR;
-    return shen_jit_call(sv, "shen.x.launcher.eval-string", 1, &text);
+    return call_by_name(vm, "shen.x.launcher.eval-string", 1, &text);
 }

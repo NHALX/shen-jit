@@ -9,6 +9,9 @@ All notable changes to this project are documented in this file. The format is b
 
 - `make shared` builds a macOS or Linux dynamic library. C hosts can open a separate
   image, call a Shen function by name with Shen values, evaluate forms and close the VM.
+- A C host can enable cancellation with `shen_jit_enable_interrupts(vm)` and call
+  `shen_jit_interrupt(vm)` from its own SIGINT handler. Interrupt checks are off
+  by default in the shared library. The REPL still enables them automatically.
 
 ## [0.21] - 2026-12-17
 

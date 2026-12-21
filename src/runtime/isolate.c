@@ -1065,7 +1065,7 @@ static const char *stopped(VM *vm)
         vm->isolate->kill_pending = false;
         return "killed";
     }
-    return vm->interrupted == INTERRUPT && sj_take_interrupt(vm) ? "interrupted" : NULL;
+    return sj_take_interrupt(vm) ? "interrupted" : NULL;
 }
 
 /* Marks the endpoints of a receive as waited on, or not. */

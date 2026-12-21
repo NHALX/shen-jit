@@ -1022,13 +1022,19 @@ static void api_root_delete(shen_root_box *box)
     while (!__atomic_compare_exchange_n(queue, &head, r, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
 }
 
-static shen_value api_call(shen_vm *sv, shen_value f, size_t n, const shen_value *args)
+V ffi_call(VM *vm, V f, size_t n, const V *args)
 {
-    VM *vm = vm_of(sv);
     checked(vm, f, "shen_call was given");
     for (size_t i = 0; i < n; i++)
         checked(vm, args[i], "shen_call was given");
     return jit_call_nested(vm, f, n, args);
+}
+
+static shen_value api_call(shen_vm *sv, shen_value f, size_t n, const shen_value *args)
+{
+    VM *vm = vm_of(sv);
+    vm_begin_host_call(vm);
+    return ffi_call(vm, f, n, args);
 }
 
 /* v is V_CLEARED for none. */

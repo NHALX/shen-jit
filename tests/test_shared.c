@@ -26,13 +26,18 @@ int main(int argc, char **argv)
     shen_value (*eval)(shen_vm *, const char *) = dlsym(lib, "shen_jit_eval");
     shen_value (*call)(shen_vm *, const char *, size_t, const shen_value *) = dlsym(lib, "shen_jit_call");
     void (*close_session)(shen_vm *) = dlsym(lib, "shen_jit_close");
-    CHECK(open_session && eval && call && close_session);
+    void (*interrupt)(shen_vm *) = dlsym(lib, "shen_jit_interrupt");
+    void (*enable_interrupts)(shen_vm *) = dlsym(lib, "shen_jit_enable_interrupts");
+    CHECK(open_session && eval && call && close_session && enable_interrupts && interrupt);
+    enable_interrupts(NULL);
+    interrupt(NULL);
 
     CHECK(!open_session("no-such-shen-jit-image.img"));
     CHECK(!open_session(argv[1])); /* The library itself carries no image. */
     shen_vm *a = open_session(argv[2]);
     shen_vm *b = open_session(argv[3]);
     CHECK(a && b && (*a)->version == SHEN_API_VERSION && (*b)->version == SHEN_API_VERSION);
+    enable_interrupts(b); /* Fresh VM, before compiling anything. */
     /* The second image already holds compiled definitions. Call one before any eval. */
     shen_value input = shen_make_fixnum(7);
     CHECK(call(b, "from-image", 1, &input) == shen_make_fixnum(42));

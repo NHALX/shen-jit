@@ -1218,17 +1218,19 @@ static V close_stream(VM *vm, V s)
    catch the error: the Ctrl-C is dropped. */
 bool sj_take_interrupt(VM *vm)
 {
-    if (vm->nhandlers <= vm->repl_handlers) {
-        vm->interrupted = 0;
-        vm_set_limit(vm, vm->stack_limit);
-    }
+    if (!vm_interrupt_pending(vm))
+        return false;
+    if (SJ_SHARED)
+        return true; /* Only the outermost host call consumes the request. */
+    if (vm->nhandlers <= vm->repl_handlers)
+        vm_clear_interrupt(vm);
     return vm->nhandlers >= vm->repl_handlers;
 }
 
 /* Standard input is read here rather than through stdio, whose read would
    restart after a Ctrl-C (SA_RESTART, which writes need) and which does not say
-   when it is about to wait. The wait is in select, which a signal always ends,
-   in slices of 100 ms while isolates exist, so that a kill reaches one waiting.
+   when it is about to wait. Bound select to 100 ms for isolates and interruptible hosts since
+   a kill or an interrupt on another thread cannot wake it.
    Isolates reading at once take turns over the buffer (read_stdin). */
 static unsigned char input[4096];
 static size_t input_next, input_end;
@@ -1259,7 +1261,7 @@ static V read_stdin(VM *vm)
     if (!SJ_SHARED && !vm->program->isolates)
         return read_stdin_waiting(vm);
     while (pthread_mutex_trylock(&input_lock) != 0) {
-        if (vm->interrupted == INTERRUPT && sj_take_interrupt(vm))
+        if (sj_take_interrupt(vm))
             return sj_raise(vm, "interrupted");
         if (sj_isolate_killed(vm))
             return sj_raise(vm, "killed");
@@ -1279,7 +1281,7 @@ static V read_stdin_waiting(VM *vm)
 {
     while (input_next == input_end) {
         /* A Ctrl-C is for the builder, which the REPL runs in. */
-        if (vm->interrupted == INTERRUPT && sj_take_interrupt(vm))
+        if (sj_take_interrupt(vm))
             return sj_raise(vm, "interrupted");
         if (sj_isolate_killed(vm))
             return sj_raise(vm, "killed");
@@ -1308,7 +1310,7 @@ static V read_stdin_waiting(VM *vm)
             input_next = 0;
             input_end = (size_t)n;
         } else {
-            input_ready(vm->program->isolates ? 100 : -1);
+            input_ready((SJ_SHARED && vm_host_interrupts(vm)) || vm->program->isolates ? 100 : -1);
         }
 #endif
     }
@@ -1329,16 +1331,15 @@ static V read_byte(VM *vm, V s)
 }
 
 /* Ctrl-C at the REPL, which installs this when it starts (P_MARK_TOPLEVEL):
-   it only marks the interrupt and clears the limit compiled code checks
-   (vm.h), and ends a wait for input (read_stdin). Elsewhere SIGINT keeps its
-   default and ends the process. */
+   clearing the limit compiled code checks (vm.h) marks the interrupt.
+   SIGINT also ends a wait for input (read_stdin). The library leaves
+   signal handling to the host. */
 static VM *interrupt_vm;
 
 static void on_interrupt(int sig)
 {
     (void)sig;
-    interrupt_vm->interrupted = INTERRUPT;
-    interrupt_vm->check_limit = NULL;
+    vm_request_interrupt(interrupt_vm);
 }
 
 /* Code compiled so far has no loop checks, and from here on a loop without them

@@ -313,9 +313,13 @@ $(SHARED_LIB): $(PIC_OBJ)
 $(BUILD)/test_shared: tests/test_shared.c include/shen-jit.h include/shen.h | $(BUILD)
 	$(CC) $(CFLAGS) -Iinclude -o $@ $< -ldl
 
-test-shared: shared $(BUILD)/test_shared $(BUILD)/shen-jit
+$(BUILD)/test_interrupt: tests/test_interrupt.c include/shen-jit.h include/shen.h $(SHARED_LIB)
+	$(CC) $(CFLAGS) -Iinclude -o $@ $< -L$(BUILD) -lshen-jit -Wl,-rpath,"$(abspath $(BUILD))"
+
+test-shared: shared $(BUILD)/test_shared $(BUILD)/test_interrupt $(BUILD)/shen-jit
 	$(BUILD)/shen-jit --save $(BUILD)/test_shared.img eval -e '(define from-image X -> (* 6 X))' > /dev/null
 	cd $(BUILD) && ./test_shared ./$(notdir $(SHARED_LIB)) shen-jit.img test_shared.img
+	$(BUILD)/test_interrupt $(BUILD)/shen-jit.img
 endif
 
 # Link the closed runner in the same order, omitting the closed builder and symbolic loader.

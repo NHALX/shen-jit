@@ -284,7 +284,8 @@ static VM *vm_heap(VM *vm, size_t semispace_words, size_t stack_words, size_t re
     vm->live_end = vm->space;
     vm_fresh_area(vm);
     vm->fp = vm->top = vm->stack;
-    vm_set_limit(vm, vm->stack);
+    vm->stack_limit = vm->stack;
+    vm_clear_interrupt(vm);
     vm->exception = V_NIL;
     vm->api = ffi_api();
     vm->fail = V_NIL;
@@ -1365,13 +1366,12 @@ bool vm_stack_reserve(VM *vm, size_t need_words)
     return true;
 }
 
-/* Sets the dirty mark, and the limit compiled code checks, which stays NULL
-   while an interrupt is pending. The signal handler sets interrupted before
-   clearing check_limit, so testing it after the store loses no interrupt. */
+/* Only the VM thread moves the dirty mark. Update the compiled code's limit
+   if it still holds the old mark. An interrupt racing a collection or stack
+   growth leaves it NULL until the owning thread clears the request. */
 void vm_set_limit(VM *vm, V *mark)
 {
+    V *old = vm->stack_limit;
     vm->stack_limit = mark;
-    vm->check_limit = mark;
-    if (vm->interrupted)
-        vm->check_limit = NULL;
+    __atomic_compare_exchange_n(&vm->check_limit, &old, mark, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }

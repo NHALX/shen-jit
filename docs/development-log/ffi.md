@@ -14,6 +14,18 @@ images and reuse the existing root and exception handling. Detached workers can
 outlive the code a host unloads, so the library refuses to spawn them. The loader
 test calls a function from a saved image before evaluating any source.
 
+The first implementation enabled the REPL's loop checks on every VM. Batch hosts
+also paid for those checks, so the library now leaves them off until the host calls
+`shen_jit_enable_interrupts`. A fresh VM can skip the REPL's collection and code
+invalidation because no guest functions have been compiled. A test also enables
+checks after compiling a loop and interrupts the cached procedure on its next call.
+
+The host owns SIGINT. The signal handler calls `shen_jit_interrupt`, which checks
+the VM's enable flag and clears the stack-check pointer using lock-free operations.
+A conditional update of the pointer when the stack mark changes keeps a collection
+from erasing a request. The outermost call consumes it so a nested `trap-error`
+cannot swallow the interruption.
+
 ## Who writes the glue (2026-11-04)
 
 - **Both, kept apart.** `define-foreign` declares a plain C function with its conversions, as in Chez, with no C compiler.

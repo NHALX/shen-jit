@@ -54,6 +54,33 @@ give the same count, so reading 3000 more records allocated nothing. Give both r
 as reading a longer one allocates more, and check that each printed its result: a run that stops at an error counts
 low.
 
+### Interrupt checks in the shared library
+
+Calling [`shen_jit_enable_interrupts`](ffi.md#interrupting-a-computation-from-c) lets
+a C host interrupt a running computation. The JIT adds checks to loop back edges and
+to some tail calls. These checks run even when the host never sends an interrupt.
+
+On an Apple M4 running macOS, enabling checks added **7.98%** to elapsed time
+compared with leaving them off in the same library. The cost depended on the
+workload. In separate tests it was 19.60% for a tight integer sum, 1.07% for
+decoding 1,000 JSON objects and 0.63% for a Datalog reachability query.
+
+| Shared library configuration | Change in elapsed time vs `85681e2` |
+| --- | ---: |
+| Original library (`85681e2`), checks off | Baseline |
+| Library with interrupt support (`abaf4eb`), checks off by default | +0.16% |
+| Experimental build of `85681e2` with the existing REPL checks enabled | +8.10% |
+| Library with interrupt support (`abaf4eb`), checks enabled | +8.15% |
+
+The **8.15%** figure compares the enabled library with the original library.
+The **0.05%** difference between the two builds with checks enabled was within
+run-to-run variation. This suggests that most of the overhead comes from
+the checks themselves.
+
+The table gives the geometric mean of the ratios of median elapsed times across
+122 kernel benchmarks in 12 rounds. Timing started after warm-up. No signals
+were sent, so these figures exclude the cost of delivering an interrupt.
+
 ## What the collector costs
 
 Most allocations move a pointer. The collector normally allows four words of new allocations for

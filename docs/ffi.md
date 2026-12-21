@@ -70,6 +70,11 @@ and fatal runtime errors can affect the entire process.
 skip setup avoid the extra loop and tail-call checks. The standalone REPL
 enables these checks automatically and installs its own SIGINT handler.
 
+Enabling checks added 7.98% to elapsed time across 122 warmed kernel benchmarks
+on an Apple M4, compared with the same library's default. See the
+[interrupt benchmarks](performance.md#interrupt-checks-in-the-shared-library)
+for the original library comparison and results by workload.
+
 For a host that needs cancellation, call `shen_jit_enable_interrupts(vm)` once
 after a successful open, before installing your handler. The host owns SIGINT.
 

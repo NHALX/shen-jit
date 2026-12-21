@@ -26,6 +26,9 @@ A conditional update of the pointer when the stack mark changes keeps a collecti
 from erasing a request. The outermost call consumes it so a nested `trap-error`
 cannot swallow the interruption.
 
+See [shared library interrupt costs](benchmarks.md#shared-library-interrupt-costs)
+for the C call timings and the comparison with the original REPL checks.
+
 ## Who writes the glue (2026-11-04)
 
 - **Both, kept apart.** `define-foreign` declares a plain C function with its conversions, as in Chez, with no C compiler.

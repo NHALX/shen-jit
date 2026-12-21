@@ -78,3 +78,4 @@ Choose a topic below or search the whole history from the repository root. For e
 ## Benchmark results
 
 - [Benchmark workloads and results](development-log/benchmarks.md)
+- [Shared library interrupt costs](development-log/benchmarks.md#shared-library-interrupt-costs)

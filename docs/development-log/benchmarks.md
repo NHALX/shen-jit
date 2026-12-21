@@ -445,3 +445,81 @@ and the noise, and the runs within twice as far; a run beyond stops at the edge 
 arrow. The chart of every run fits the medians and the runs within as far again as the
 medians spread, or a tenth of the largest, and draws one beyond as an arrow at the edge.
 Each mark's title still gives every run.
+
+## Shared library interrupt costs
+
+Measured 2026-12-21 on an Apple M4, macOS arm64. The original library was
+`85681e2`. The opt-in implementation matches `abaf4eb`. For the control build,
+the only change to `85681e2` was to set the JIT's `interruptible` flag when
+attaching the shared library. That enabled its existing REPL checks without
+adding the host interrupt API. The control ran under the same C driver.
+
+| Shared library configuration | Change in elapsed time vs `85681e2` |
+| --- | ---: |
+| Original library (`85681e2`), checks off | Baseline |
+| Library with interrupt support (`abaf4eb`), checks off by default | +0.16% |
+| Experimental build of `85681e2` with the existing REPL checks enabled | +8.10% |
+| Library with interrupt support (`abaf4eb`), checks enabled | +8.15% |
+
+Two comparisons answer different questions. Enabling checks in `abaf4eb` added
+**7.98%** relative to the default in that build. With checks enabled in both
+builds, `abaf4eb` took **0.05%** longer than the REPL control. The latter
+difference was within the variation between rounds. The control suggests that
+checking for an interrupt accounts for most of the cost. It does not isolate
+the cost of any single atomic operation or measure cross-thread delivery latency.
+
+The middle half of the round-level comparisons ranged from −0.45% to +0.43%
+for the default vs the original and from +7.59% to +8.31% for enabled vs default.
+
+| Kernel group | Cases | Default vs original | Enabled vs default | Enabled vs original | Enabled vs REPL control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arithmetic | 4 | +0.05% | +13.15% | +13.21% | +0.02% |
+| control-flow | 31 | +1.17% | +2.50% | +3.70% | +0.86% |
+| data | 32 | +0.10% | +8.28% | +8.39% | -0.39% |
+| equality-check | 26 | -0.23% | +10.57% | +10.32% | +0.17% |
+| pattern-matching | 20 | -0.55% | +9.59% | +8.99% | -0.19% |
+| shen-compilation | 9 | -0.25% | +13.16% | +12.88% | -0.90% |
+| All | 122 | +0.16% | +7.98% | +8.15% | +0.05% |
+
+### Calls from the C host
+
+The times below are per call. For example, the cached call took about one
+nanosecond longer with the default library than with the original. The two
+addition tests make the fixed cost of entering and leaving Shen easy to see.
+
+| Workload | Unit | Original | Default | Enabled | Enabled vs default |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Cached `shen_call` adding one | ns | 9.23 | 10.23 | 10.89 | +6.41% |
+| Named `shen_jit_call` adding one | ns | 16.92 | 17.78 | 17.59 | -1.07% |
+| Countdown from 30 million | ms | 16.79 | 16.73 | 18.11 | +8.21% |
+| Sum of integers up to 16 million | ms | 11.59 | 11.44 | 13.68 | +19.60% |
+| Recursive Fibonacci of 32 | ms | 10.60 | 11.64 | 11.82 | +1.58% |
+| 10 million mutual tail calls | ms | 5.47 | 5.44 | 5.38 | -1.23% |
+| Build and count a 50,000-element list | µs | 66.71 | 66.35 | 78.50 | +18.31% |
+| Decode 1,000 JSON objects | µs | 321.49 | 321.13 | 324.57 | +1.07% |
+| Datalog reachability on the kernel call graph | ms | 6.01 | 6.02 | 6.06 | +0.63% |
+
+The JSON input came from `tests/bench/json-streaming.shen`. The Datalog query
+from `tests/bench/datalog.shen` returned 127,463 reachability tuples for the
+kernel call graph. Input preparation was outside both timers.
+
+Two apparent regressions with checks off varied with code placement. The
+one-argument lambda and recursive Fibonacci took 40.6% and 9.8% longer in
+the first comparison. Across 64 additional pairs with zero to seven unrelated
+definitions compiled first, the changes in median time were −0.5% and +0.2%.
+
+### Timing the interrupt checks
+
+The C driver loaded each library with its matching external image. Apple Clang 21
+compiled the runtimes with `-O2` and `-falign-functions=32`. The order of the four
+configurations rotated over 12 rounds, each in fresh processes. A custom harness
+loaded the 122 registered cases from the six benchmark files in kernel 43.9.
+Each case ran 50 warm-up iterations. A pilot set the timed iteration counts, which
+stayed fixed across builds. The harness used `get-time unix` for the kernel cases
+and a monotonic clock for the separate C host tests. It checked the iteration
+counts for the kernel cases and the return values for the C tests.
+
+Each percentage compares median elapsed times for the same workload. Groups
+give equal weight to each workload by taking the geometric mean of those ratios.
+Positive values mean more time. Setup, first compilation and actual interrupt
+delivery were outside the measurements. No signals were sent during timing.

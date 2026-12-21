@@ -18,6 +18,50 @@ through: a function renamed in its slot, as `shen_make_real` became `shen_make_f
 number, and adapters built before still work. An adapter that writes `SHEN_ADAPTER` is refused where it was built
 against another (see [C written for Shen](#c-written-for-shen)).
 
+## Calling Shen from C
+
+On macOS or Linux, build the dynamic library and a separate kernel image. Run `make deps`
+first in a fresh checkout. These commands save an image with a two-argument function,
+compile [a C host](../example-apps/call-shen.c), and print `42`.
+
+```sh
+make shared all
+build/shen-jit --save build/math.img eval -e '(define multiply X Y -> (* X Y))'
+cc -std=c11 -Iinclude example-apps/call-shen.c -Lbuild -lshen-jit -Wl,-rpath,"$PWD/build" -o build/call-shen
+build/call-shen build/math.img
+```
+
+The library is `build/libshen-jit.dylib` on macOS or `build/libshen-jit.so` on Linux.
+It contains no image. Pass the path to `build/shen-jit.img` or an image saved by the
+matching executable. Rebuild saved images when the runtime build ID changes. The image
+is read when the VM opens. Different VMs can use different images.
+
+Include [shen-jit.h](../include/shen-jit.h) and link as above, or use
+[`dlopen` and `dlsym`](../tests/test_shared.c) to resolve the four exported functions.
+
+| Function | What it does |
+| --- | --- |
+| `shen_jit_open(path)` | Returns a fresh `shen_vm *` or `NULL` on failure. Check `(*vm)->version == SHEN_API_VERSION` before using the value API. |
+| `shen_jit_call(vm, name, n, args)` | Calls the current definition directly by its exact name with an array of `shen_value` arguments. Pass `0, NULL` for no arguments. |
+| `shen_jit_eval(vm, source)` | Evaluates a NUL-terminated string of Shen forms and returns the last value. Definitions persist in this VM. |
+| `shen_jit_close(vm)` | Closes the VM's file streams and frees its heap and native code. Close each VM before unloading the library. |
+
+Calls and evaluations return a `shen_value`. On `SHEN_ERROR`, read `shen_exception_message(vm)`
+before the next call. The VM remains usable. The helpers from [shen.h](../include/shen.h)
+work through the VM's function table. For example, `shen_make_fixnum(6)` makes an argument
+and `shen_fixnum(result)` reads a result after `shen_is_fixnum(result)` succeeds.
+
+The collector can move values. When a value must survive a call that can allocate,
+use `shen_root(vm, &value)` on the actual variable or argument slot, then
+`shen_unroot(vm, 1)` before that variable goes out of scope. The host must pop its own
+roots. Values belong to one VM and expire when it closes.
+
+Use a VM on its opening thread. Module search uses `SHEN_JIT_PATH`, then the library's
+`lib/` and `../lib/` directories. Shen I/O uses the host's standard streams. The host
+retains its signal handlers. Requests to exit, save an executable or start a detached
+isolate raise a Shen error. Use trusted images and code. Native calls, invalid C API use
+and fatal runtime errors can affect the entire process.
+
 ## Plain C
 
 ```shen

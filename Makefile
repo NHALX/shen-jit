@@ -53,8 +53,8 @@ VERSION := $(shell cat VERSION)
 RUNTIME_SRC := src/runtime/heap.c src/runtime/objects.c src/runtime/image.c src/runtime/closed.c src/runtime/prims.c \
                src/runtime/reader.c src/runtime/loader.c src/runtime/jit.c src/runtime/dict.c \
                src/runtime/profile.c src/runtime/ffi.c src/runtime/win32.c \
-               src/runtime/program.c src/runtime/isolate.c
-RUNTIME_HDR := src/runtime/track.h src/runtime/delta.h src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h include/shen.h
+               src/runtime/program.c src/runtime/isolate.c src/runtime/startup.c
+RUNTIME_HDR := src/runtime/track.h src/runtime/delta.h src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h src/runtime/startup.h include/shen.h
 SLJIT_OBJ := $(BUILD)/sljitLir.o
 RUNTIME_OBJ := $(patsubst src/runtime/%.c,$(BUILD)/%.o,$(RUNTIME_SRC))
 
@@ -277,6 +277,46 @@ $(BUILD)/shen-jit: $(BUILD)/runtime $(BUILD)/shen-jit.img
 	cat $^ > $@
 	chmod +x $@
 	$(call AS_EXE,$@)
+
+# The embedding API uses the same on-disk image as the executable. The library itself
+# can be built without a bootstrap host and never links or appends an image.
+.PHONY: shared test-shared
+ifeq ($(shell uname -s),Darwin)
+SHARED_LIB := $(BUILD)/libshen-jit.dylib
+SHARED_FLAGS := -dynamiclib -Wl,-install_name,@rpath/libshen-jit.dylib -Wl,-dead_strip
+else
+SHARED_LIB := $(BUILD)/libshen-jit.so
+SHARED_FLAGS := -shared -Wl,-soname,libshen-jit.so
+endif
+
+ifneq ($(strip $(EXE)$(STATIC)),)
+shared test-shared $(SHARED_LIB):
+	@echo "The shared library needs a dynamic macOS or Linux build." >&2; exit 1
+else
+shared: $(SHARED_LIB) $(BUILD)/shen-jit.img
+
+PIC_FLAGS := -fPIC -fvisibility=hidden -DSJ_SHARED=1
+PIC_OBJ := $(filter-out $(BUILD)/closed.pic.o,$(RUNTIME_OBJ:.o=.pic.o)) $(BUILD)/sljitLir.pic.o $(BUILD)/embed.pic.o
+
+$(BUILD)/%.pic.o: src/runtime/%.c $(RUNTIME_HDR) Makefile | $(BUILD)
+	$(CC) $(CFLAGS) $(SLJIT_FLAGS) $(PIC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
+
+$(BUILD)/image.pic.o: $(RUNTIME_SRC)
+$(BUILD)/objects.pic.o: vendor/xxhash/xxhash.h
+$(BUILD)/embed.pic.o: include/shen-jit.h
+$(BUILD)/sljitLir.pic.o: vendor/sljit/sljit_src/sljitLir.c Makefile | $(BUILD)
+	$(CC) -std=c11 -O2 -g -w $(SLJIT_FLAGS) $(SLJIT_SRC_FLAGS) $(PIC_FLAGS) -c $< -o $@
+
+$(SHARED_LIB): $(PIC_OBJ)
+	$(CC) $(CFLAGS) $(SHARED_FLAGS) -o $@ $^ $(LDLIBS)
+
+$(BUILD)/test_shared: tests/test_shared.c include/shen-jit.h include/shen.h | $(BUILD)
+	$(CC) $(CFLAGS) -Iinclude -o $@ $< -ldl
+
+test-shared: shared $(BUILD)/test_shared $(BUILD)/shen-jit
+	$(BUILD)/shen-jit --save $(BUILD)/test_shared.img eval -e '(define from-image X -> (* 6 X))' > /dev/null
+	cd $(BUILD) && ./test_shared ./$(notdir $(SHARED_LIB)) shen-jit.img test_shared.img
+endif
 
 # Link the closed runner in the same order, omitting the closed builder and symbolic loader.
 # Only main, prims, jit and image need recompiling. Section collection drops
@@ -1065,7 +1105,7 @@ test-x86: $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stage0/.done 
 	SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-x86.img) $(BUILD)/shen-jit-x86 eval -l tests/typed.shen | $(FFI_RESULT)
 
 clean:
-	rm -f $(BUILD)/*.o $(BUILD)/test_* $(BUILD)/load_kernel $(BUILD)/*.img $(BUILD)/runtime $(BUILD)/shen-jit
+	rm -f $(BUILD)/*.o $(BUILD)/test_* $(BUILD)/load_kernel $(BUILD)/*.img $(BUILD)/runtime $(BUILD)/shen-jit $(SHARED_LIB)
 
 $(BUILD)/load_kernel: tests/load_kernel.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR)
 	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -o $@ tests/load_kernel.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)

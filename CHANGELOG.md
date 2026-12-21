@@ -5,6 +5,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `make shared` builds a macOS or Linux dynamic library. C hosts can open a separate
+  image, call a Shen function by name with Shen values, evaluate forms and close the VM.
+
 ## [0.21] - 2026-12-17
 
 ### Added

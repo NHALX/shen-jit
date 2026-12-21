@@ -29,6 +29,13 @@ sh tools/ci-deps.sh shen-scheme .deps/shen-scheme
 make BOOTSTRAP=.deps/shen-scheme/bin/shen-scheme check-generated all
 ```
 
+### Shared library
+
+`make shared` builds the dynamic library and `build/shen-jit.img` separately.
+To build only the library, run `make build/libshen-jit.dylib` on macOS or
+`make build/libshen-jit.so` on Linux. See [Calling Shen from C](ffi.md#calling-shen-from-c)
+for an example that calls a function saved in an image.
+
 ### Updating composed overrides
 
 Edit the feature for your change in the [kernel manifest](../src/port/kernel/manifest.shen) or
@@ -85,6 +92,7 @@ make test-core test-libs
 | `make test-core` | `test`, `test-jit`, `test-ops`, `test-kl`, `check-lowerer`, `check-generated`, `test-kernel`, `test-stlib`, `test-thorn`, `test-native`, `test-ffi`, `test-overrides`, `test-structs`, `test-isolates`, `test-modules`, `test-type-errors`, `test-closed` and `test-typed` |
 | `make test-libs` | `test-buffer`, `test-bytes`, `test-layout`, `test-hyperloglog`, `test-json`, `test-io`, `test-net-udp`, `test-net-tcp`, `test-net-interface`, `test-net-clients`, `test-net-ipv6`, `test-net-multicast`, `test-fs`, `test-process`, `test-tree-sitter`, `test-http`, `test-datalog`, `test-curl`, `test-namespaces`, `test-parallel`, `test-shen-git`, `test-fault-proxy`, `test-bignum`, `test-smt`, `test-prop`, `test-egraph`, `test-regex` and `test-codec` |
 | `make test` | The runtime's unit tests |
+| `make test-shared` | Loads the dynamic library from C, opens two external images, calls Shen functions and checks error recovery and cleanup |
 | `make test-jit`, `make test-ops` | The JIT and the instructions, on small programs |
 | `make test-kl` | The `eval-kl` cases, and the lowerer running inside Shen/JIT against its stage 0 output |
 | `make test-isolates` | Isolates: what one starts with, spawning, channels, monitors, kill, sharing, what crosses, types and namespace clients, and the same with a collection at every allocation in `make test-isolates-stress` |

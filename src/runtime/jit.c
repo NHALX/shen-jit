@@ -4918,6 +4918,10 @@ void jit_dispose(Jit *jit)
     if (jit->perf_map)
         fclose(jit->perf_map);
     sljit_free_code(jit->stubs, NULL);
+#if SJ_SHARED && SLJIT_EXECUTABLE_ALLOCATOR
+    /* The allocator's cached mappings would be lost on dlclose. */
+    sljit_free_unused_memory_exec();
+#endif
     free(jit);
 }
 

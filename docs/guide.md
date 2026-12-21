@@ -126,6 +126,7 @@ Shen through KLambda and bytecode to the machine instructions that run its loop.
 - [Performance history](performance-history.md) — Size, speed and memory of each release, measured together.
 - [Bytes and bits](byte-operations.md)
   <a id="bytes-and-bits"></a>
+- [Calling Shen from C](ffi.md#calling-shen-from-c) — Load a separate image and call functions by name.
 - [Calling C](ffi.md)
   <a id="calling-c"></a>
   <a id="pointers" class="section-link"></a>

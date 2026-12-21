@@ -995,7 +995,9 @@ static inline __attribute__((always_inline)) V *named_code(VM *vm, V name)
    is written beside Path and renamed, so a binary can replace itself. */
 static V save_executable(VM *vm, bool closed)
 {
-#if SJ_RUNNER
+#if SJ_SHARED
+    return sj_raise(vm, "save-executable: unavailable in an embedded session");
+#elif SJ_RUNNER
     return sj_raise(vm, "save-executable: only the builder can save");
 #else
     if (!vm_owns_program(vm))
@@ -1246,7 +1248,7 @@ static bool input_ready(long ms)
 
 static V read_stdin_waiting(VM *vm);
 
-/* Isolates read it one at a time (isolate.c). One waiting for its turn, while another waits for
+/* Isolates and host VMs share the input buffer. One waiting for its turn, while another waits for
    input, still takes a Ctrl-C or a kill: it tries the lock every 10 ms, which a mutex's wait could
    not let it do. Two reading at once are rare, and the wait is for input anyway. */
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1254,7 +1256,7 @@ static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static V read_stdin(VM *vm)
 {
     fflush(stdout);
-    if (!vm->program->isolates)
+    if (!SJ_SHARED && !vm->program->isolates)
         return read_stdin_waiting(vm);
     while (pthread_mutex_trylock(&input_lock) != 0) {
         if (vm->interrupted == INTERRUPT && sj_take_interrupt(vm))
@@ -2076,7 +2078,8 @@ static V run_primitive(VM *vm, size_t index)
         vm->trace_floor = (size_t)(vm->fp - vm->stack);
         vm->trace = V_NIL;
         vm->repl_handlers = vm->nhandlers;
-        catch_interrupts(vm);
+        if (!SJ_SHARED)
+            catch_interrupts(vm);
         return V_TRUE;
     case P_TRACE_TEXT: return trace_text(vm, a);
     case P_BACKTRACE: return backtrace(vm);
@@ -2104,6 +2107,8 @@ static V run_primitive(VM *vm, size_t index)
     case P_EXIT:
         if (!is_fix(a) || fixval(a) < 0 || fixval(a) > 255)
             return sj_raise_value(vm, "~S is not an exit status", a);
+        if (SJ_SHARED)
+            return sj_raise_value(vm, "shen-jit.exit: cannot exit an embedded session with status ~S", a);
         if (vm->program->isolates)
             program_exit(vm, (int)fixval(a)); /* other isolates may be blocked reading a stream */
         exit((int)fixval(a)); /* flushes every open stream */

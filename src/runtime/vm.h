@@ -6,6 +6,10 @@
 #ifndef SJ_RUNNER
 #define SJ_RUNNER 0
 #endif
+/* A library host owns the process, signals and the lifetime of the runtime. */
+#ifndef SJ_SHARED
+#define SJ_SHARED 0
+#endif
 
 #include "value.h"
 
@@ -209,10 +213,8 @@ typedef struct VM {
     unsigned nargs_active; /* live prefix of args during primitive dispatch */
     bool saved_entry; /* main called a saved program directly, without the launcher */
     bool seal_user; /* definitions installed now are sealed (shen-jit.seal) */
-    /* The executable's file, or NULL when not started from one; and where on
-       the stack main keeps *hush* and *argv* as the image had them. For
-       shen-jit.save-executable. */
-    const char *self;
+    const char *self; /* path to the executable or shared library for relative adapter lookup */
+    /* Where main keeps the original *hush* and *argv* for shen-jit.save-executable. */
     size_t launch_base;
     /* Ctrl-C at the REPL: the signal handler sets interrupted to INTERRUPT and clears
        check_limit. */
@@ -249,6 +251,12 @@ typedef struct VM {
     size_t block_bytes;        /* the reserved block the VM lies in */
     V globals[];
 } VM;
+
+/* Both an adapter and a host see the address of the API table pointer. */
+static inline VM *vm_of(const struct shen_api **v)
+{
+    return (VM *)(void *)((char *)v - offsetof(VM, api));
+}
 
 enum { INTERRUPT = 1 }; /* vm->interrupted */
 
@@ -291,6 +299,7 @@ void vm_note_main_stack(VM *vm);
 void vm_note_thread_stack(VM *vm);
 void at_program_exit(VM *vm, void (*report)(VM *));
 void program_exit(VM *vm, int status);
+void vm_close_files(VM *vm);
 void vm_destroy(VM *vm);
 static inline V *ra_at(RootArray *ra, size_t i) { return ra->base + i; }
 bool ra_extend(RootArray *ra, size_t n); /* append n cleared slots or leave the array unchanged */

@@ -61,6 +61,13 @@ The build appends the image to the runtime to make `build/shen-jit`, a single fi
 stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running image and writes a binary with
 `shen-jit.save-executable`.
 
+The [shared library](ffi.md#calling-shen-from-c) links the runtime with `embed.c` and
+exports only its four entry points. Both it and the launcher call `sj_start` in
+`startup.c` to restore an image and initialize module lookup. The host supplies the
+image path and receives the same API table as a foreign procedure. A named call looks
+up the current function cell and calls through that table. Source evaluation calls
+`shen.x.launcher.eval-string` directly, leaving the command-line launcher out of the process.
+
 For `make release`, the linker also produces a smaller runtime for closed programs. It keeps
 the primitive numbering and omits the bootstrap, image writer, closed builder and symbolic loader.
 Closed analysis rejects reachable calls to install definitions. The runner reads installed bytecode

@@ -6,6 +6,14 @@ Shen calls plain C functions, and C written for Shen takes and returns Shen valu
 2026-11-05. Lines of code: 75 of C for nesting; 460 in `ffi.c`, about 110 elsewhere and 82 of Shen to call C; 333 in `ffi.c`,
 about 30 elsewhere and a 140-line header for C written for Shen. Timings are from an Apple M3 Max.
 
+## Calling Shen from a host (2026-12-21, macOS arm64)
+
+A host needs to choose an image at run time and pass values directly. Sharing the
+image loader and the C API table with the executable lets one library load different
+images and reuse the existing root and exception handling. Detached workers can
+outlive the code a host unloads, so the library refuses to spawn them. The loader
+test calls a function from a saved image before evaluating any source.
+
 ## Who writes the glue (2026-11-04)
 
 - **Both, kept apart.** `define-foreign` declares a plain C function with its conversions, as in Chez, with no C compiler.

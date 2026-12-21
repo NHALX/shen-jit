@@ -359,6 +359,16 @@ static void ra_free(RootArray *ra)
         release_pages(ra->base, ra->limit * sizeof(V));
 }
 
+/* Close tracked files before announcing an isolate's end or releasing a host session. */
+void vm_close_files(VM *vm)
+{
+    for (size_t i = 0; i < vm->nfiles; i++)
+        if (ptr(vm->files[i])[STREAM_FLAGS] & STREAM_OPEN) {
+            fclose((FILE *)(uintptr_t)ptr(vm->files[i])[STREAM_HANDLE]);
+            ptr(vm->files[i])[STREAM_FLAGS] &= ~(uint64_t)STREAM_OPEN;
+        }
+}
+
 void vm_destroy(VM *vm)
 {
     if (!vm)

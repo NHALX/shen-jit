@@ -688,8 +688,6 @@ V ffi_primitive(VM *vm, unsigned prim)
 _Static_assert(SHEN_NIL == V_NIL && SHEN_FALSE == V_FALSE && SHEN_TRUE == V_TRUE && SHEN_ERROR == V_CLEARED &&
                SHEN_NONE == V_NONE, "shen.h has the constants of value.h");
 
-static VM *vm_of(shen_vm *v) { return (VM *)(void *)((char *)v - offsetof(VM, api)); }
-
 /* Using the API wrongly ends the process, naming the procedure that did. Not by abort, which would
    bring up a crash report, or on Windows perhaps a dialog, for what the message already says. */
 static void misuse(VM *vm, const char *who, const char *what)

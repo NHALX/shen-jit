@@ -32,7 +32,7 @@
 #include "ops.h"
 #include "reader.h"
 #include "stage0.h"
-#include <errno.h>
+#include "startup.h"
 #include <signal.h>
 
 #include <stdlib.h>
@@ -99,29 +99,12 @@ static bool call0(VM *vm, const char *name)
     return true;
 }
 
-/* For testing: collect after every N words allocated, from as soon as the VM exists, so that
-   startup is tested too. Unset or empty is none; anything but a count ends the process, as the size
-   settings do, as it would otherwise mean another count or none. */
-static void set_stress(VM *vm)
-{
-    const char *text = getenv("SHEN_JIT_GC_STRESS");
-    char *end = NULL;
-    errno = 0;
-    unsigned long n = text && *text ? strtoul(text, &end, 10) : 0;
-    if (end && (text[0] < '0' || text[0] > '9' || errno || *end)) {
-        fprintf(stderr, "shen-jit: SHEN_JIT_GC_STRESS is not a count: %s\n", text);
-        exit(1);
-    }
-    vm->stress = n;
-}
-
 static int stage1(const char *dir, const char *image)
 {
     VM *vm = vm_create(1 << 22, 1 << 16);
     if (!vm)
         return 1;
-    set_stress(vm);
-    if (!jit_init(vm))
+    if (!sj_set_stress(vm) || !jit_init(vm))
         return 1;
 
     /* The stage 0 definitions, loaded together so sealed calls can refer
@@ -283,86 +266,6 @@ static const char *executable_file(const char *name, char *path, size_t size)
     return name;
 }
 
-/* A setting that names files, as UTF-8 on Windows too, where getenv would give it in the ANSI code
-   page. It is read once a run, and kept. */
-static const char *path_setting(const char *name)
-{
-#ifdef _WIN32
-    return win_getenv(name);
-#else
-    return getenv(name);
-#endif
-}
-
-/* slot is a rooted global or stack slot. Read its list after making
-   the string, since that allocation can move the list. */
-static bool push_string(VM *vm, V *slot, const char *text, size_t len)
-{
-    V s = make_string(vm, text, len);
-    if (s == V_CLEARED)
-        return false;
-    *slot = make_pair(vm, s, *slot);
-    return *slot != V_CLEARED;
-}
-
-/* The directories modules are looked for under, in order (docs/modules.md): those SHEN_JIT_PATH
-   lists, then the installation's lib/, beside the executable in an archive, or one directory up
-   from build/ in a source tree. Set for each run, as the executable may have moved. */
-static bool set_module_roots(VM *vm, const char *self)
-{
-    V *slot = reserve_global_slot(vm, "shen-jit.*module-roots*");
-    if (!slot)
-        return false;
-    *slot = V_NIL;
-    const char *end = self + strlen(self);
-    while (end > self && end[-1] != '/' && end[-1] != '\\')
-        end--;
-    const char *dir = end > self ? self : ".";
-    int dir_len = end > self ? (int)(end - self - 1) : 1;
-    char root[4096];
-    const char *installed[] = {"/../lib", "/lib"};
-    for (int i = 0; i < 2; i++) {
-        int n = snprintf(root, sizeof root, "%.*s%s", dir_len, dir, installed[i]);
-        if (n < 0 || (size_t)n >= sizeof root || !push_string(vm, slot, root, (size_t)n))
-            return false;
-    }
-#ifdef _WIN32
-    const char separator = ';';
-#else
-    const char separator = ':';
-#endif
-    const char *path = path_setting("SHEN_JIT_PATH");
-    const char *at = path ? path + strlen(path) : NULL;
-    while (at && at > path) { /* from the last entry to the first, as each goes in front */
-        const char *start = at;
-        while (start > path && start[-1] != separator)
-            start--;
-        if (at > start && !push_string(vm, slot, start, (size_t)(at - start)))
-            return false;
-        at = start > path ? start - 1 : path;
-    }
-    return true;
-}
-
-/* A size setting in words: bytes, or with K, M or G, rounded up to a word. 0 when it is not set or
-   empty. Anything else ends the process, as it would otherwise mean another size or none. */
-static size_t size_setting(const char *name)
-{
-    const char *text = getenv(name);
-    if (!text || !*text)
-        return 0;
-    char *unit;
-    errno = 0;
-    unsigned long long bytes = strtoull(text, &unit, 10);
-    int shift = *unit == 'K' || *unit == 'k' ? 10 : *unit == 'M' || *unit == 'm' ? 20
-              : *unit == 'G' || *unit == 'g' ? 30 : 0;
-    if (text[0] < '0' || text[0] > '9' || errno || unit[shift != 0] || bytes > (SIZE_MAX - 7) >> shift) {
-        fprintf(stderr, "shen-jit: %s is not a size: %s\n", name, text);
-        exit(1);
-    }
-    return (size_t)(((bytes << shift) + 7) / sizeof(uint64_t));
-}
-
 static int run(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -370,41 +273,14 @@ static int run(int argc, char **argv)
 #endif
     char path[4096];
     const char *self = executable_file(argv[0], path, sizeof path);
-    const char *image = path_setting("SHEN_JIT_IMAGE");
+    const char *image = sj_path_setting("SHEN_JIT_IMAGE");
     if (!image || image_is_program(self))
         image = self;
-    Jit *jit = jit_create();
-    size_t semispace = size_setting("SHEN_JIT_SEMISPACE");
-    /* A limit below the first semispace starts the heap at the limit: the reserve for small
-       objects is a tenth of the semispace, and for large ones a tenth of the limit, which must be
-       one. A heap the image or SHEN_JIT_SEMISPACE makes larger raises the limit to it, below. */
-    size_t max_heap = size_setting("SHEN_JIT_MAX_HEAP");
-    size_t start = semispace ? semispace : 1 << 22;
-    if (max_heap && !semispace && max_heap < start)
-        start = max_heap;
-    VM *vm = jit ? image_load(image, start, 1 << 16, jit_compile_stub(jit), jit_foreign_stub(jit)) : NULL;
+    VM *vm = sj_start(image, self);
     if (!vm) {
         fprintf(stderr, "shen-jit: cannot load an image from %s\n", image);
         return 1;
     }
-    set_stress(vm);
-    jit_attach(vm, jit);
-    vm->self = self;
-    vm_note_main_stack(vm);
-    if (!set_module_roots(vm, self))
-        return 1;
-    /* The datatypes the image starts with, which every module's typechecked sources see besides
-       their own and those of the modules they require (docs/modules.md). Lists are not changed in
-       place, so this keeps them as they are now. */
-    V *startup = reserve_global_slot(vm, "shen-jit.*startup-datatypes*");
-    if (!startup)
-        return 1;
-    V types = intern_cstr(vm, "shen.*datatypes*");
-    if (types == V_CLEARED)
-        return 1;
-    V datatypes = global_value(vm, types);
-    *startup = datatypes == V_CLEARED ? V_NIL : datatypes;
-    vm->max_words = max_heap && max_heap < vm->space_words ? vm->space_words : max_heap;
     /* A binary with an entry point (shen-jit.save-executable) is a program:
        its arguments are all its own, and it runs instead of the launcher. */
     V *entry = find_global_slot(vm, "shen-jit.*entry*");
@@ -471,7 +347,7 @@ static int run(int argc, char **argv)
     for (int i = argc - 1; i >= 0; i--) {
         if (i > 0 && i < first)
             continue;
-        if (!push_string(vm, &args[2], argv[i], strlen(argv[i])))
+        if (!sj_push_string(vm, &args[2], argv[i], strlen(argv[i])))
             return 1;
     }
     V list = args[2];

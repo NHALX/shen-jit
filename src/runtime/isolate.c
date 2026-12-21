@@ -9,6 +9,9 @@
    (loader.c), so they need no safe points. One lock, the isolates' lock, guards the tables of
    isolates and channels; each isolate waits on a condition of its own. The compile lock guards
    compiling at a first call and the JIT's tables, which every isolate uses. */
+#if defined(SJ_SHARED) && defined(__linux__)
+#define _GNU_SOURCE /* pthread_getattr_np */
+#endif
 #define _DEFAULT_SOURCE
 #include "vm.h"
 #include "jit.h"
@@ -755,11 +758,7 @@ static void isolate_end(Isolate *p, V reason)
     char *copy = text ? malloc(length ? length : 1) : NULL;
     if (copy)
         memcpy(copy, string_bytes(reason), length);
-    for (size_t i = 0; i < vm->nfiles; i++)
-        if (ptr(vm->files[i])[STREAM_FLAGS] & STREAM_OPEN) {
-            fclose((FILE *)(uintptr_t)ptr(vm->files[i])[STREAM_HANDLE]);
-            ptr(vm->files[i])[STREAM_FLAGS] &= ~(uint64_t)STREAM_OPEN;
-        }
+    vm_close_files(vm);
     pthread_mutex_lock(&ps->lock);
     p->end_symbol = text ? V_CLEARED : reason; /* ended, if the text could not be kept */
     p->end_text = copy;
@@ -1351,6 +1350,9 @@ bool sj_isolate_killed(VM *vm)
 
 V sj_isolate(VM *vm)
 {
+    /* A detached worker could still be executing code when the host unloads the library. */
+    if (SJ_SHARED && vm->args[0] == fix(ISOLATE_SPAWN))
+        return sj_raise(vm, "isolate.spawn: unavailable in an embedded session");
     if (vm->args[0] == fix(ISOLATE_CHECK_KILL))
         return sj_isolate_killed(vm) ? sj_raise(vm, "killed") : V_FALSE;
     /* The REPL marks each input with how many isolates had been spawned, and after a Ctrl-C kills
@@ -1436,6 +1438,25 @@ static uintptr_t c_stack_limit(size_t bytes)
    (Makefile). */
 void vm_note_main_stack(VM *vm)
 {
+    /* A host may open its VM on a thread with a much smaller stack than RLIMIT_STACK. */
+#if SJ_SHARED && defined(__APPLE__)
+    pthread_t thread = pthread_self();
+    uintptr_t base = (uintptr_t)pthread_get_stackaddr_np(thread) - pthread_get_stacksize_np(thread);
+    vm->c_stack_limit = base + C_STACK_MARGIN;
+    return;
+#elif SJ_SHARED && defined(__linux__)
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *base;
+        size_t size;
+        int rc = pthread_attr_getstack(&attr, &base, &size);
+        pthread_attr_destroy(&attr);
+        if (rc == 0) {
+            vm->c_stack_limit = (uintptr_t)base + C_STACK_MARGIN;
+            return;
+        }
+    }
+#endif
     size_t bytes = C_STACK_BYTES;
 #ifndef _WIN32
     struct rlimit limit;

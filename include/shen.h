@@ -1,4 +1,7 @@
-/* C written for Shen/JIT: procedures that take and return Shen values, and can call Shen. Plain
+/* To load an image and call Shen from a C host, include shen-jit.h. The lifetime of
+   the host's shen_vm and its local roots is described there.
+
+   C written for Shen/JIT: procedures that take and return Shen values, and can call Shen. Plain
    C functions need none of this: see lib/ffi.shen. A procedure is declared in Shen with its
    arity, after loading lib/ffi.shen:
 

@@ -64,7 +64,7 @@ def wave(pool, batch):
             try:
                 with ExitStack() as extra:
                     connect(extra, 41999, timeout=0.25)
-            except TimeoutError:
+            except socket.timeout:
                 pass
             else:
                 raise RuntimeError("a fifth connection was admitted to the full listener")

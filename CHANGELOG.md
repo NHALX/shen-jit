@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Shen/0 can emit shared libraries for Linux, macOS and Windows directly.
+  Declare C entry points with `c-export` and use `tools/shen0/shared.shen`.
 - A separate offline bootstrap kit builds Shen/JIT from source with Chez
   Scheme. Both Scheme bootstrap paths can also emit the unsigned runtime
   and closed runner for another supported target.

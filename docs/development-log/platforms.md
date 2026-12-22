@@ -2,6 +2,18 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Native Shen/0 shared libraries (2026-12-22)
+
+The compiler uses the C callback convention for exported functions and
+retains them through reachability and register allocation. The same
+consumer linked directly and loaded each library twenty times on Apple
+silicon, Linux ARM64, Ryzen x86-64 and Windows x86-64. It checked
+callbacks, arguments, globals, allocation and symbol visibility.
+The pinned Shen/Scheme host and production host emitted identical
+unsigned fixtures. Compared with the production tree before library
+support, all twelve unsigned launchers and runners matched with the
+same image ID. Standalone programs pay no library startup cost.
+
 ## Shen/0 service and test consolidation (2026-12-22)
 
 The application pilots mixed checks of the compiler with checks of their

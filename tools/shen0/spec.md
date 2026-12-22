@@ -59,6 +59,28 @@ compiler indexes definitions before resolving calls, so imports can be
 mutual. Imports grant visibility among selected sources. They do not
 search for files. Exports do not create external entry points.
 
+### Shared libraries
+
+Run `tools/shen0/shared.shen [--smt] [--program] [--unsafe] [--prune] TARGET SOURCE OUTPUT`
+through the host's script command. The output basename supplies the
+ELF SONAME, Mach-O install name under `@rpath`, or PE DLL name.
+The driver emits the library directly. A platform compiler or linker
+is needed only for consumers that use one.
+
+Declare `(c-export "external_name" function)` in place of a program
+entry point. The external name is a unique ASCII C identifier. Ordinary
+namespace resolution applies to the function. Its signature must take
+one to six `usize` arguments and return `usize`. These correspond to
+`uintptr_t` in the platform C ABI. No closure, borrowed view or managed
+value crosses the boundary. An export alone grants no unsafe permissions.
+
+All exports are roots. The library driver always prunes unreachable
+functions after checking the whole program, so `--prune` is optional.
+The loader initializes data. There is no process startup, `main`, argument
+service or initializer for static function slots. Callers synchronize
+mutable state and must stop all calls and retire callbacks before unload.
+The 512 KiB code and literal limit and 256 KiB static storage limit apply.
+
 ### Explicit host macros
 
 After the optional platform header, a source file can opt the build

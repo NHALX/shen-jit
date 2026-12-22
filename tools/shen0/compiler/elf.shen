@@ -47,16 +47,21 @@
 \\ End GNU_RELRO on a page boundary before mutable program data.
 (define elf.dynamic
   Machine Page Code Lit File Mem Names ->
+    (elf.layout Machine Page Code Lit File Mem Names [] []))
+
+(define elf.layout
+  Machine Page Code Lit File Mem Names Exports Soname ->
     (let Arm (= Machine 183)
          Loader (bytes (if Arm "/lib/ld-linux-aarch64.so.1" "/lib64/ld-linux-x86-64.so.2"))
          Imports (map (function bytes) Names)
          N (length Imports)
+         Count (+ N (length Exports))
          Entry (image.align (+ 544 Lit) Page)
          Got (+ Entry (elf.got Machine Code))
          Sym (+ Got (* 8 N))
-         Rela (+ Sym (* 24 (+ 1 N)))
+         Rela (+ Sym (* 24 (+ 1 Count)))
          Hash (+ Rela (* 24 N))
-         Str (+ Hash (+ 16 (* 4 N)))
+         Str (+ Hash (+ 16 (* 4 Count)))
          Lib (bytes "libc.so.6")
          Dl (bytes "libdl.so.2")
          \\ On older glibc libdl needs pthread symbols at initial relocation.
@@ -64,12 +69,15 @@
          Second (+ 2 (length Lib))
          Third (+ Second (+ 1 (length Dl)))
          First (+ Third (+ 1 (length Threads)))
-         Size (+ First (elf.strsize Imports))
+         Next (+ First (elf.strsize Imports))
+         Id (+ Next (elf.strsize (map (function hd) Exports)))
+         Size (if (= Exports []) Id (+ Id (+ 1 (length Soname))))
          Dyn (image.align (+ Str Size) 8)
-         Tags [1 Third 1 Second 1 1 4 Hash 5 Str 10 Size 6 Sym 11 24 7 Rela 8 (* 24 N) 9 24 0 0]
+         Common [1 Third 1 Second 1 1 4 Hash 5 Str 10 Size 6 Sym 11 24 7 Rela 8 (* 24 N) 9 24 0 0]
+         Tags (if (= Exports []) Common [14 Id | Common])
          Table (* 8 (length Tags))
          RW (image.align (+ Dyn Table) Page)
-         B (shen-jit.bytes (+ RW File))
+         B (shen-jit.bytes (if (= Exports []) (+ RW File) (+ 448 (image.align (+ RW File) 8))))
          _ (elf.header B Machine Entry 8)
          _ (elf.segment B 64 6 4 64 448 8)
          _ (elf.segment B 120 3 4 512 (+ 1 (length Loader)) 1)
@@ -83,10 +91,13 @@
          _ (elf.string B (+ Str 1) Lib)
          _ (elf.string B (+ Str Second) Dl)
          _ (elf.string B (+ Str Third) Threads)
-         _ (image.pair B Hash 1 (+ N 1))
+         _ (image.pair B Hash 1 (+ Count 1))
          _ (image.pair B (+ Hash 8) 1 0)
          _ (elf.imports B (if Arm 1025 6) Got (+ Sym 24) Rela (+ Hash 16) Str 1 First Imports)
          _ (elf.tags B Dyn Tags)
+         _ (if (= Exports []) []
+               (elf.exports B Entry Code Sym Str Size Hash Dyn Table (+ RW File)
+                            Imports Exports Soname Next Id))
       [B Entry RW])))
 
 (shen.x.namespace shen0

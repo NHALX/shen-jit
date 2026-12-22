@@ -744,6 +744,7 @@ test-shen0: $(BUILD)/shen-jit $(FFI_TEST_LIB)
 	python3 -B tests/shen0/test.py
 	python3 -B tests/shen0/table.py
 	python3 -B tests/shen0/pe.py
+	python3 -B tests/shen0/shared.py
 	python3 -B tests/shen0/ffi/check.py
 	python3 -B tests/shen0/scale.py
 	python3 -B tests/shen0/runtime/runtime_input.py

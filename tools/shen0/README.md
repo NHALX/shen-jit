@@ -52,6 +52,29 @@ in [lower.shen](compiler/lower.shen) gives each group one body and
 patches offsets from the first table entry. The native range check
 also sends inputs outside the table to the default.
 
+## Build a shared library
+
+Save the following as `answer.shen0`.
+
+```shen
+(c-export "answer" add)
+(define add {usize --> usize --> usize}
+  A B -> (wrap+ A B))
+```
+
+From the repository root, run
+
+```sh
+build/shen-jit script tools/shen0/shared.shen linux-x86-64 answer.shen0 libanswer.so
+```
+
+Declare `uintptr_t answer(uintptr_t, uintptr_t);` in a C consumer.
+The same driver writes libraries for `linux-arm64`, `windows-x86-64`
+and `macos-arm64`. On macOS sign the dylib before loading it, for
+example with `codesign -s - libanswer.dylib` for local testing.
+See [shared libraries](spec.md#shared-libraries) for the ABI and
+[the native consumer](../../tests/shen0/shared.c) for both linking modes.
+
 ## Names and source files
 
 | Host namespace | Responsibility |

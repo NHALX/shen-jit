@@ -2,7 +2,7 @@
   (use shen0 => core)
   (externals [args files fn-i32 io linux linux.with-stdin linux.write-prefix macos
               macos.with-stdin macos.write-prefix main paths safe unsafe scope skip stdio])
-  (export prepare storage)
+  (export prepare storage libraries shared)
 
 (define shared
   [Site Form] -> [Site (subst macos.with-stdin linux.with-stdin

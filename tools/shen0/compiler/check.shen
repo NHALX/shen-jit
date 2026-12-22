@@ -544,13 +544,15 @@
     (trap-error [return i32 (part i32 N)]
                 (/. E (error "~S: ~A" (site Site) (error-to-string E))))
     where (and (= Arrow (intern "->")) (number? N))
+  [Definitions | _] _ -> (error "missing main") where (= [] (assoc main Definitions))
+  Typed Trusted -> (check-bodies Typed Trusted))
+
+(define check-bodies
   [Definitions Records Arrays Values] Trusted ->
     (let Callbacks (callback-arguments Definitions)
          Layout (storage-layout (records Records Callbacks [0 []]) Arrays)
          Slots (nth 3 Layout)
-      (if (= [] (assoc main Definitions))
-          (error "missing main")
-          [functions (compile-defs Definitions Slots Callbacks Values Trusted) Layout])))
+      [functions (compile-defs Definitions Slots Callbacks Values Trusted) Layout]))
 
 \\ Keep the raw interface private even when the application names a function
 \\ or field that would otherwise capture one of the compiler's helpers.

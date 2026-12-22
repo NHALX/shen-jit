@@ -346,9 +346,13 @@
 
 (define windows-check
   Site Modules Forms AllowUnsafe ->
+    (windows-services (/. Ignored (prepare-services Site Modules Forms 34404 AllowUnsafe))))
+
+(define windows-services
+  Check ->
     (let Old (value *linux*)
          _ (set *linux* (append (value *windows*) (mapcan (function windows-op) Old)))
-         Result (trap-error (prepare-services Site Modules Forms 34404 AllowUnsafe)
+         Result (trap-error (Check 0)
                     (/. E (do (set *linux* Old) (simple-error (error-to-string E)))))
          _ (set *linux* Old)
       Result))

@@ -3,7 +3,7 @@
   (use shen0.lower => lower)
   (use shen0.machine => machine)
   (use shen-jit)
-  (export command build-forms)
+  (export command build-forms emit names)
   (externals [c-import functions i32 jump kernel lo main skip status sys.argv write])
 
 \\ Calls use the existing checked kernel argument slots. Resolve only the

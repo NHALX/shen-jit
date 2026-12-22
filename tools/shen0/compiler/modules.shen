@@ -1,6 +1,6 @@
 (shen.x.namespace shen0
   (use shen-jit)
-  (externals [namespace export import define-table main pre.record pre.bind fn-i32 constant enum
+  (externals [c-export namespace export import define-table main pre.record pre.bind fn-i32 constant enum
               layout words handle size-of words-of offset-of make base subview])
   (export modules.resolve modules.nested)
 
@@ -193,6 +193,7 @@
 \\ Only declarations get a prefix unconditionally. In an expression,
 \\ field paths and ordinary symbols never inherit the namespace.
 (define modules.rewrite
+  [c-export Name F] Resolve _ -> [c-export Name (Resolve F)]
   [Op F | Body] Resolve _ -> [Op (Resolve F) | (modules.args Body Resolve)]
     where (element? Op [define define-table])
   [subview F Kind G] Resolve _ -> [subview (Resolve F) Kind (Resolve G)]

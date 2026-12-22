@@ -108,7 +108,10 @@
   Names -> (sum (map (/. Name (+ 4 (length (bytes (symbol-name Name))))) Names)))
 
 (define pe
-  C Lit [File Mem _] ->
+  C Lit Layout -> (pe-image C Lit Layout [] []))
+
+(define pe-image
+  C Lit [File Mem _] Exports Name ->
     (let Entry 4096
          Code (core.position C)
          Text (+ Code Lit)
@@ -124,9 +127,13 @@
          \\ Bound padded hint/name entries before allocating the
          \\ file so writable zero-fill need not appear on disk.
          End (image.align (+ Start (string-room Names)) 4)
-         RW (image.align (+ End 8) 4096)
+         Base (+ End 8)
+         Limit (if (= Exports []) Base (+ Base (dll-room Exports Name)))
+         RW (image.align Limit 4096)
          B (shen-jit.bytes (+ RW (image.align File 4096)))
          Result (descriptors B Entry Imports Lookup Slot Start Groups [])
          _ (patch (core.code.buffer C) Calls (nth 2 Result))
          _ (headers B Entry Text Imports Rows Slot Slots End RW File Mem)
+         _ (if (= Exports []) []
+               (dll-exports B Base Limit Imports Entry Name Exports))
       (core.fill-image C B Entry RW (+ Entry Code)))))

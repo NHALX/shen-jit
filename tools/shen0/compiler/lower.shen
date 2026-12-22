@@ -15,10 +15,28 @@
               i32 i64 install into-capacity linux local machine main mixed none
               put-byte save-word seq shadow size sys sys.boot
               sys.restorer sys.sample sys.worker usize widen])
-  (export emit-program emit-selected function-address location lower-functions patch-targets prepare-image
+  (export emit-exports emit-program emit-selected function-address location lower-functions patch-targets prepare-image
           target-hole)
 
 \\ Programs and functions
+
+\\ A library has C entry points instead of process startup. Protect the
+\\ exported bodies from both inlining and the private register ABI.
+(define emit-exports
+  C Ds Layout Exports ->
+    (let _ (prepare-image C Layout Ds)
+         Entries (map (/. E (export-entry C E)) Exports)
+         Starts (restorer C (lower-functions C Ds (map (function hd) Exports)))
+         _ (patch-targets C (code.targets C) Starts)
+      Entries))
+
+(define export-entry
+  C [F N Name] ->
+    (let At (position C)
+         _ (emit C [c-entry N])
+         _ (target-hole C call F)
+         _ (emit C [c-return N])
+      [Name At]))
 
 (define emit-program
   C Program -> (emit-selected C Program []))

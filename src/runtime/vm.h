@@ -215,7 +215,8 @@ typedef struct VM {
     const char *self; /* path to the executable or shared library for relative adapter lookup */
     /* Where main keeps the original *hush* and *argv* for shen-jit.save-executable. */
     size_t launch_base;
-    size_t repl_handlers; /* handlers active when the REPL's is the innermost */
+    uint32_t pending_interrupt; /* atomic, zero when no request is pending */
+    unsigned interrupt_mask;    /* VM thread only, nesting depth of protected cleanup */
     uintptr_t c_stack_limit; /* nested calls stop before the C stack reaches this; 0: never */
     size_t root_floor; /* shen_unroot may pop only locals above the current procedure's arguments */
     /* The isolate this VM runs (isolate.c), the builder's included once isolates exist, or NULL. */
@@ -254,9 +255,10 @@ static inline VM *vm_of(const struct shen_api **v)
     return (VM *)(void *)((char *)v - offsetof(VM, api));
 }
 
-/* A host signal handler can run on another thread. It only tests the gate
-   and clears the word the JIT reads at function entries and loop back edges. */
+/* Signal handlers can run on another thread. The ID is the request, and
+   check_limit is how we get compiled code to notice it without a second poll. */
 _Static_assert(__atomic_always_lock_free(sizeof(bool), 0), "interrupts need lock-free flag loads");
+_Static_assert(__atomic_always_lock_free(sizeof(uint32_t), 0), "interrupts need lock-free IDs");
 _Static_assert(__atomic_always_lock_free(sizeof(V *), 0), "interrupts need lock-free pointer stores");
 
 static inline bool vm_host_interrupts(VM *vm)
@@ -264,19 +266,31 @@ static inline bool vm_host_interrupts(VM *vm)
     return __atomic_load_n(&vm->host_interrupts, __ATOMIC_RELAXED);
 }
 
-static inline void vm_request_interrupt(VM *vm)
+static inline void vm_request_interrupt(VM *vm, uint32_t id)
 {
-    __atomic_store_n(&vm->check_limit, NULL, __ATOMIC_RELAXED);
+    uint32_t empty = 0;
+    if (__atomic_compare_exchange_n(&vm->pending_interrupt, &empty, id, false,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        __atomic_store_n(&vm->check_limit, NULL, __ATOMIC_RELEASE);
 }
 
 static inline bool vm_interrupt_pending(VM *vm)
 {
-    return __atomic_load_n(&vm->check_limit, __ATOMIC_RELAXED) == NULL;
+    return __atomic_load_n(&vm->check_limit, __ATOMIC_ACQUIRE) == NULL;
 }
 
 static inline void vm_clear_interrupt(VM *vm)
 {
     __atomic_store_n(&vm->check_limit, vm->stack_limit, __ATOMIC_RELAXED);
+    __atomic_store_n(&vm->pending_interrupt, 0, __ATOMIC_RELEASE);
+}
+
+static inline void vm_mask_interrupts(VM *vm) { vm->interrupt_mask++; }
+
+static inline void vm_unmask_interrupts(VM *vm)
+{
+    if (!--vm->interrupt_mask && __atomic_load_n(&vm->pending_interrupt, __ATOMIC_RELAXED))
+        __atomic_store_n(&vm->check_limit, NULL, __ATOMIC_RELAXED);
 }
 
 /* Drop idle requests before any argument processing, never in a callback. */
@@ -286,20 +300,33 @@ static inline void vm_begin_host_call(VM *vm)
         vm_clear_interrupt(vm);
 }
 
+/* The low three bits of a byte offset into the stack are free. A quiet
+   handler can take an ordinary error without building an exception. */
+enum {
+    HANDLER_QUIET = 1, HANDLER_ERROR = 0, HANDLER_INTERRUPT = 2,
+    HANDLER_ALL = 4, HANDLER_CLEANUP = 6, HANDLER_MODE = 6, HANDLER_SHIFT = 3
+};
+
 typedef struct Handler {
-    /* Frame of the trap-error, as an offset in the stack, shifted left by 1;
-       bit 0 is set when the handler never reads the exception (quiet), so an
-       error raised while it is innermost needs no exception object. */
     size_t fp_offset;
     void *catch_addr;
 } Handler;
+
+static inline size_t handler_offset(const Handler *h) { return h->fp_offset >> HANDLER_SHIFT; }
+
+static inline bool handler_matches(const Handler *h, bool interrupt)
+{
+    size_t mode = h->fp_offset & HANDLER_MODE;
+    return mode >= HANDLER_ALL || mode == (interrupt ? HANDLER_INTERRUPT : HANDLER_ERROR);
+}
 
 /* Raising: sets vm->exception and returns V_CLEARED, which native code and C
    callers treat as "an error is propagating". The message is a string
    literal; with a value, ~S in it marks where the value is shown. */
 V sj_raise(VM *vm, const char *message);
 static inline V made(VM *vm, V v) { return v == V_CLEARED ? sj_raise(vm, "out of memory") : v; }
-bool sj_take_interrupt(VM *vm);
+uint32_t sj_take_interrupt(VM *vm);
+V sj_raise_interrupt(VM *vm, uint32_t id);
 V jit_call_nested(VM *vm, V proc, size_t n, const V *args);
 V sj_raise_arity(VM *vm, V name, size_t arity, size_t given);
 #include "win32.h"
@@ -480,7 +507,7 @@ V make_foreign(VM *vm, V desc, size_t arity);
 V make_pointer(VM *vm, uint64_t address, V kind);
 V make_code(VM *vm, V name, V bytecode, size_t arity, size_t frame,
             size_t cbase, size_t nconst, size_t ncode, V inline_body);
-V make_exception(VM *vm, V message, V value);
+V make_exception(VM *vm, V message, V value, uint32_t interrupt_id);
 V exception_message(VM *vm, V e);
 /* Prints the error in vm->exception, with its backtrace, to stderr. */
 void sj_report(VM *vm, const char *what);

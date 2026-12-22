@@ -151,7 +151,7 @@ V make_code(VM *vm, V name, V bytecode, size_t arity, size_t frame,
 }
 
 /* value is V_CLEARED for none; see exception_message. */
-V make_exception(VM *vm, V message, V value)
+V make_exception(VM *vm, V message, V value, uint32_t interrupt_id)
 {
     vm_root(vm, &message);
     vm_root(vm, &value);
@@ -159,7 +159,7 @@ V make_exception(VM *vm, V message, V value)
     vm_unroot(vm, 2);
     if (!p)
         return FAILED;
-    p[0] = HEADER(T_EXCEPTION, 0);
+    p[0] = HEADER(T_EXCEPTION, interrupt_id);
     p[EXC_MESSAGE] = message;
     p[EXC_VALUE] = value;
     return tagged(p, TAG_OBJECT);

@@ -107,11 +107,11 @@ Errors name the value they are about, and show where they happened:
   in test
 ```
 
-- **Ctrl-C** stops a running evaluation, or a program waiting for input or on a channel, and returns to the prompt.
-  At the prompt it drops what you have typed of an expression. It is raised again at every check until the prompt's
-  own handler has it, so a program's handlers cannot clean up; the prompt then kills the isolates the evaluation
-  spawned, which end at their next channel operation or `isolate.check-kill`, and those spawned by earlier inputs
-  go on.
+- **Ctrl-C** drops a partial expression at the prompt. During evaluation it raises a keyboard interrupt
+  (ID 1), including while waiting for input or on a channel. `trap-error` lets it pass. A program can
+  [catch it with `shen-jit.trap-interrupt`](ffi.md#catching-an-interrupt-in-klambda) or run cleanup
+  with `shen-jit.finally`. If the interrupt reaches the prompt, the REPL asks the isolates spawned by
+  that evaluation to stop at their next channel operation or `isolate.check-kill`. Earlier isolates go on.
 - **Ctrl-D** ends the REPL. On Windows, use Ctrl-Z then Enter, or `(shen-jit.exit 0)`.
 - **Line editing:** the REPL has none of its own. For history and arrow keys, run it under
   [rlwrap](https://github.com/hanslub42/rlwrap): `rlwrap shen-jit`.

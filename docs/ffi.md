@@ -45,7 +45,9 @@ Include [shen-jit.h](../include/shen-jit.h) and link as above, or use
 | `shen_jit_call(vm, name, n, args)` | Calls the current definition directly by its exact name with an array of `shen_value` arguments. Pass `0, NULL` for no arguments. |
 | `shen_jit_eval(vm, source)` | Evaluates a NUL-terminated string of Shen forms and returns the last value. Definitions persist in this VM. |
 | `shen_jit_enable_interrupts(vm)` | Enables interrupt checks for this VM until close. Call on the opening thread while idle. May collect. |
-| `shen_jit_interrupt(vm)` | Requests interruption of the active call on an enabled VM. Safe to call from a signal handler. |
+| `shen_jit_raise_keyboard_interrupt(vm)` | Requests Ctrl-C (ID 1). Safe in a signal handler. |
+| `shen_jit_raise_interrupt(vm, id)` | Requests a nonzero 32-bit interrupt ID. Safe in a signal handler. |
+| `shen_jit_interrupt_id(vm)` | After `SHEN_ERROR` returns the interrupt ID, or 0 for an ordinary error. |
 | `shen_jit_close(vm)` | Closes the VM's file streams and frees its heap and native code. Close each VM before unloading the library. |
 
 Calls and evaluations return a `shen_value`. On `SHEN_ERROR`, read `shen_exception_message(vm)`
@@ -58,7 +60,7 @@ use `shen_root(vm, &value)` on the actual variable or argument slot, then
 `shen_unroot(vm, 1)` before that variable goes out of scope. The host must pop its own
 roots. Values belong to one VM and expire when it closes.
 
-Use a VM on its opening thread except for `shen_jit_interrupt`. Module search uses `SHEN_JIT_PATH`, then the library's
+Use a VM on its opening thread except for the two interrupt request functions. Module search uses `SHEN_JIT_PATH`, then the library's
 `lib/` and `../lib/` directories. Shen I/O uses the host's standard streams. The host
 retains its signal handlers. Requests to exit, save an executable or start a detached
 isolate raise a Shen error. Use trusted images and code. Native calls, invalid C API use
@@ -66,17 +68,14 @@ and fatal runtime errors can affect the entire process.
 
 ### Interrupting a computation from C
 
-**Interrupts are off by default in the shared library.** Batch programs that
-skip setup avoid the extra loop and tail-call checks. The standalone REPL
-enables these checks automatically and installs its own SIGINT handler.
+For hosts using the earlier `shen_jit_interrupt` entry point, replace it with
+`shen_jit_raise_keyboard_interrupt` and relink. Rebuild any saved images with
+the matching executable. The library still loads the image separately.
 
-Enabling checks added 7.98% to elapsed time across 122 warmed kernel benchmarks
-on an Apple M4, compared with the same library's default. See the
-[interrupt benchmarks](performance.md#interrupt-checks-in-the-shared-library)
-for the original library comparison and results by workload.
-
-For a host that needs cancellation, call `shen_jit_enable_interrupts(vm)` once
-after a successful open, before installing your handler. The host owns SIGINT.
+**Interrupts are off by default in the shared library.** Call
+`shen_jit_enable_interrupts(vm)` on the thread that opened the VM while it is
+idle, ideally just after opening the image. The host owns SIGINT. The standalone
+REPL enables checks and installs its own SIGINT handler automatically.
 
 ```c
 shen_vm *vm = shen_jit_open("build/shen-jit.img");
@@ -87,29 +86,75 @@ if (!vm || (*vm)->version != SHEN_API_VERSION) {
 shen_jit_enable_interrupts(vm);
 ```
 
-Enable on the thread that opened the VM, between calls into Shen. The setting
-lasts until close. Repeating the call is harmless. Passing `NULL` or calling
-from a running Shen program's C callback has no effect. Never enable from a
-signal handler.
+Checks stay enabled until close. Repeated calls, a null VM and calls from
+inside a running Shen callback have no effect. Enabling after compilation can
+trigger collection and invalidate compiled code. Root live values, including
+cached procedures, first. The JIT recompiles functions on their next call.
 
-Enabling immediately after open avoids recompilation. If the VM has already
-compiled functions, enabling can trigger garbage collection. Root any live
-Shen values first, including cached procedures. The JIT recompiles previously
-compiled functions with checks on their next call.
+**Choose the interrupt ID in C.** Use `shen_jit_raise_keyboard_interrupt(vm)`
+for Ctrl-C, equivalent to `shen_jit_raise_interrupt(vm, 1)`. For a timeout or
+another application event use `shen_jit_raise_interrupt(vm, id)` with a
+`uint32_t` ID from 2 through `UINT32_MAX`. ID 0 is ignored. The first pending
+ID wins. A second request while one is pending has no effect. Requests on
+disabled or null VMs are ignored. A request made between calls does not
+cancel the next call.
 
-**In the signal handler**, call only `shen_jit_interrupt(vm)`. It ignores
-disabled VMs and uses lock-free operations to request cancellation on an
-enabled VM. The runtime checks at loop back edges, at function entries that
-check the stack, while waiting for standard input and before returning to
-the host. A long-running foreign call can delay delivery until it returns.
+The VM delivers a request at a loop or frame check, while waiting for standard
+input or a channel, or before returning a successful result to C. A blocking
+foreign call can delay delivery. A handled interrupt can return a normal value.
+If an interrupt escapes to C, `shen_jit_call`, `shen_jit_eval` or `shen_call`
+returns `SHEN_ERROR`. Call `shen_jit_interrupt_id(vm)` before the next call.
+It returns the interrupt ID, or 0 for an ordinary error, even one with the
+message `"interrupted"`. The VM remains usable. Completed side effects remain
+in place.
 
-The outermost `shen_jit_call`, `shen_jit_eval` or `shen_call` returns `SHEN_ERROR`,
-even if Shen code catches the error with `trap-error`. Read
-`shen_exception_message(vm)` outside the handler to get `"interrupted"`. You can
-then call the same VM again. Interruption leaves completed side effects in place.
-Requests made while idle do not carry over to the next call. Passing `NULL` is safe.
+#### Catching an interrupt in KLambda
 
-A single-threaded POSIX host can use the following handler.
+The same exception object and handler stack serve both paths. The innermost
+matching handler runs. A handler receives the exception as its single argument,
+and its return value becomes the result of the trap. These forms take a body
+expression directly. The handler expression is evaluated only on a match.
+
+| KLambda form | What it handles |
+| --- | --- |
+| `(trap-error Body Handler)` | Ordinary errors only |
+| `(shen-jit.trap-interrupt Body Handler)` | Interrupts only |
+| `(shen-jit.trap-all Body Handler)` | Either |
+
+This KLambda function returns 42 for Ctrl-C. Other interrupts pass to the
+next matching handler, retaining the same exception and ID. Ordinary errors
+from `work` bypass this handler.
+
+```lisp
+(defun run-job (X)
+  (shen-jit.trap-interrupt
+    (work X)
+    (lambda E
+      (if (= (shen-jit.interrupt-id E) 1)
+          42
+          (shen-jit.rethrow E)))))
+```
+
+Use `(shen-jit.interrupt? E)` to classify an exception in a catch-all handler.
+`(shen-jit.interrupt-id E)` returns 0 for an ordinary exception. Rebuilding an
+exception with `simple-error` loses the ID. The REPL catches any interrupt
+that escapes the current input and returns to its prompt.
+
+For cleanup use `(shen-jit.finally (freeze Body) (freeze Cleanup))`.
+`shen-jit.on-error` runs its cleanup only when the body raises an error or
+an interrupt. Both defer new interrupts through nested cleanup. On a normal
+exit the outermost cleanup delivers a pending interrupt. If an exception is
+already unwinding, it propagates first and a pending interrupt can be delivered
+at the next check. If cleanup also raises, the original cause and ID survive
+and its message includes the cleanup failure. Keep cleanup bounded since a
+blocked cleanup can defer Ctrl-C indefinitely.
+
+#### Installing the signal handler
+
+The two raise functions are the only Shen/JIT calls safe from a signal handler
+or another thread. They use lock-free operations. Enable checks, resolve the
+symbols and arrange VM lifetime outside the handler. A single-threaded POSIX
+host can use the following handler.
 
 ```c
 #include "shen-jit.h"
@@ -122,26 +167,31 @@ static _Atomic(shen_vm *) active;
 static void on_sigint(int sig)
 {
     (void)sig;
-    shen_jit_interrupt(atomic_load_explicit(&active, memory_order_relaxed));
+    shen_jit_raise_keyboard_interrupt(atomic_load_explicit(&active, memory_order_relaxed));
 }
 ```
 
-Resolve the symbol before installing the handler. When linking directly, call
-`shen_jit_interrupt(NULL)` once to resolve any lazy binding. With `dlopen`, use
-`RTLD_NOW` and save the result of `dlsym` ahead of time. Install the handler with
-`sigaction`, set `atomic_store(&active, vm)` before entering Shen and clear it with
-`atomic_store(&active, NULL)` on return. Restore the previous handler before closing
-the VM. In a multithreaded host, also ensure that no handler is still using the VM
-or library when you close or unload it.
+When linking directly, call `shen_jit_raise_keyboard_interrupt(NULL)` once
+before installing this handler to resolve lazy binding. If a handler uses
+the generic function, resolve it too with `shen_jit_raise_interrupt(NULL, 1)`.
+With `dlopen` use `RTLD_NOW` and save the results of `dlsym` in advance.
+Install the handler with `sigaction`, set `atomic_store(&active, vm)` before
+entering Shen and clear it with `atomic_store(&active, NULL)` on return.
+Restore the previous handler before closing the VM. In a multithreaded
+host ensure that no handler or other thread can still use the VM or library
+when you close or unload it.
 
-See [the complete C host](../example-apps/ctrl-c.c) for setup and cleanup.
-The example runs an infinite Shen loop. Press Ctrl-C once. It prints the exception
-message and checks that the same VM can still return `42`.
+Run [the complete C host](../example-apps/ctrl-c.c) twice and press Ctrl-C
+once per run. The first run handles the interrupt in C. The second handles
+it in Shen and returns 42. Both runs check that the VM can be called again.
 
 ```sh
 cc -std=c11 -Iinclude example-apps/ctrl-c.c -Lbuild -lshen-jit -Wl,-rpath,"$PWD/build" -o build/ctrl-c
 build/ctrl-c build/shen-jit.img
+build/ctrl-c build/shen-jit.img --trap
 ```
+
+For timings of the original checks see the [interrupt benchmarks](performance.md#interrupt-checks-in-the-shared-library).
 
 ## Plain C
 

@@ -17,7 +17,8 @@
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
   (externals [again apply below floor headed index indexed past stepping call-sealed call-value capture closure code const effect exit fix* fix+ fix-
-    fixnum float frozen jump jump-if-false jump-unless-entry label loop move new none prim push-handler return
+    fixnum float frozen jump jump-if-false jump-unless-entry label loop move new none prim return
+    push-handler push-interrupt-handler push-all-handler push-cleanup-handler
     tail-call tail-call-sealed tail-call-value
     float float* float+ float- float-box float-call1 float-call2 float-call3 float-divide float-from-word
     float-load float-load-at float-load-index float-move float-number float-sqrt float-store float-store-at
@@ -734,12 +735,15 @@
 (define calls-only-to-raise?
   Back -> (calls-safe-back? Back false false []))
 
+(define pushes-handler?
+  Op -> (element? Op [push-handler push-interrupt-handler push-all-handler push-cleanup-handler]))
+
 \\ Whether code calls nothing but, in tail position, sealed functions made already, or a value. One made
 \\ later can call back what this code is of: each would then inline the other, and code would be made for
 \\ each way through functions that call each other.
 (define calls-only-made?
   [] -> true
-  [[Op | _] | _] -> false where (element? Op [call call-sealed call-value tail-call push-handler])
+  [[Op | _] | _] -> false where (or (element? Op [call call-sealed call-value tail-call]) (pushes-handler? Op))
   [[tail-call-sealed _ F _] | _] -> false where (not (made? F))
   [_ | Is] -> (calls-only-made? Is))
 
@@ -759,7 +763,7 @@
 \\ stretch and a tail call disqualifies the whole body.
 (define calls-safe-back?
   [] _ _ _ -> true
-  [[push-handler | _] | _] _ _ _ -> false
+  [[Op | _] | _] _ _ _ -> false where (pushes-handler? Op)
   [[return | _] | Is] AllowExit _ SafeLabels
   -> (calls-safe-back? Is AllowExit AllowExit SafeLabels)
   [[Op | _] | Is] AllowExit _ SafeLabels

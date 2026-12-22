@@ -660,15 +660,24 @@ the new guest window before any collection on the successful path.
 
 ### Exceptions
 
-There is a handler stack with direct resumption. A handler record holds a frame offset and a catch address, and no
-managed values: the handler is code at a label of the same function, and H is evaluated only once something has raised. Raising goes through one shared stub: C
-makes the exception, pops the record, sets the frame pointer and returns the catch address, and the stub
-jumps there. Helpers that may raise return `V_CLEARED`, checked only at their call sites. Guest calls are never followed
-by a status check, and `setjmp` and `longjmp` are not used.
+One stack holds ordinary, interrupt, catch-all and masked cleanup handlers.
+Each record still occupies two words. Three low bits of its aligned byte offset
+encode the handler mode and whether it ignores an ordinary error. The other
+word holds a catch address. The unwinder pops handlers until one accepts the
+exception, restores its frame and jumps to the catch address. A C call boundary
+accepts either cause and returns control to C without jumping across C frames.
 
-The kernel raises in ordinary control flow, so this stays cheap. A handler that never reads its exception is quiet, and
-an error raised while it is innermost builds no exception at all. Under a quiet handler of the same code, a primitive that would
-raise jumps to it directly, popping the record.
+The exception header holds a 32-bit interrupt ID, zero for ordinary errors.
+`shen-jit.rethrow` propagates the same object. A quiet ordinary or catch-all
+handler can still take an ordinary error without allocation. An interrupt
+retains its ID even through a quiet handler. The primitive fast paths that
+jump directly to a quiet handler apply only to ordinary errors.
+
+`shen-jit.finally` and `shen-jit.on-error` catch both causes. Their cleanup
+runs under a nested interrupt mask. Both unwinding and normal return restore
+the previous mask. Normal return from the outermost cleanup checks for a
+deferred request before leaving the enclosing traps. On failure, the
+exception in flight goes first.
 
 An uncaught error keeps a backtrace when no handler that might catch it is active. The launcher also needs the walk to
 reach `eval-kl`, so that an error of the reader or the checker prints none; a saved program's entry, which `main` calls
@@ -1109,12 +1118,18 @@ The shared library starts with checks off and leaves SIGINT to the host.
 first guest compilation it can skip collection and invalidation. Once the JIT is ready,
 the VM accepts interrupt requests through a lock-free flag that stays set until close.
 
-The REPL handler and `shen_jit_interrupt` on an enabled VM clear the atomic `check_limit` pointer.
-This makes the next frame check take the slow path. Loops that skip function entry test for
-a null limit on the back edge. Collection and stack growth update the limit only if it still
-holds the old stack mark, preserving a concurrent request. In the library an interrupt stays
-pending through nested calls and guest exception handlers until the outermost call returns
-an error to C. A new host call discards any request made while idle.
+The REPL and the two C request functions use the same lock-free operation.
+The first nonzero ID takes the pending slot and clears the atomic `check_limit`
+pointer. The next frame check takes the slow path. Loops that skip function
+entry test the pointer at the back edge. Collection and stack growth change
+the pointer only if it still holds the old mark. The VM restores the mark
+before consuming the pending ID and raises one exception. During cleanup
+it retains the ID and rearms the check when the outermost mask ends.
+
+The REPL catches errors and interrupts around each input. An interrupt that
+reaches it stops that input's isolates. In the library, a handled interrupt can
+return a value. The outermost C call checks once more before returning success.
+A new call discards requests made while idle.
 
 A signal handler cannot wake a builder waiting on a channel. The builder checks for an
 interrupt every 50 ms during the wait. Isolates and host VMs take turns reading standard

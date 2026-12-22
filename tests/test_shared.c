@@ -26,11 +26,15 @@ int main(int argc, char **argv)
     shen_value (*eval)(shen_vm *, const char *) = dlsym(lib, "shen_jit_eval");
     shen_value (*call)(shen_vm *, const char *, size_t, const shen_value *) = dlsym(lib, "shen_jit_call");
     void (*close_session)(shen_vm *) = dlsym(lib, "shen_jit_close");
-    void (*interrupt)(shen_vm *) = dlsym(lib, "shen_jit_interrupt");
     void (*enable_interrupts)(shen_vm *) = dlsym(lib, "shen_jit_enable_interrupts");
-    CHECK(open_session && eval && call && close_session && enable_interrupts && interrupt);
+    void (*keyboard)(shen_vm *) = dlsym(lib, "shen_jit_raise_keyboard_interrupt");
+    void (*raise_interrupt)(shen_vm *, uint32_t) = dlsym(lib, "shen_jit_raise_interrupt");
+    uint32_t (*interrupt_id)(shen_vm *) = dlsym(lib, "shen_jit_interrupt_id");
+    CHECK(open_session && eval && call && close_session && enable_interrupts);
+    CHECK(keyboard && raise_interrupt && interrupt_id && interrupt_id(NULL) == 0);
     enable_interrupts(NULL);
-    interrupt(NULL);
+    keyboard(NULL);
+    raise_interrupt(NULL, 7);
 
     CHECK(!open_session("no-such-shen-jit-image.img"));
     CHECK(!open_session(argv[1])); /* The library itself carries no image. */
@@ -57,6 +61,7 @@ int main(int argc, char **argv)
     char message[80];
     CHECK(shen_string_copy(a, shen_exception_message(a), message, sizeof message) == 9);
     CHECK(!strcmp(message, "host test"));
+    CHECK(eval(a, "(simple-error \"interrupted\")") == SHEN_ERROR && interrupt_id(a) == 0);
 
     shen_value args[] = {shen_make_fixnum(21), shen_make_string(a, "a\0b", 3)};
     CHECK(args[1] != SHEN_ERROR);

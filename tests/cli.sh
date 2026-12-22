@@ -1504,6 +1504,11 @@ sleep 0.1
 interrupts_to 3 "$dir/held.out"
 printf '(+ 7 8)\n' >&3
 wait_for "(5-) 15" "$dir/held.out"
+printf '(shen-jit.trap-interrupt (trap-error (read-byte (stinput)) (/. E wrong)) (/. E [interrupted (shen-jit.interrupt-id E)]))\n' >&3
+sleep 0.2
+interrupts_to 4 "$dir/held.out"
+printf '(+ 6 7)\n' >&3
+wait_for "(7-) 13" "$dir/held.out"
 exec 3>&-
 ends
 check interrupt-half-typed "$dir/held.out" "(0-) interrupted"
@@ -1512,6 +1517,8 @@ check interrupt-program-reading "$dir/held.out" "(1-) interrupted"
 check interrupt-program-reading-continues "$dir/held.out" "(2-) 11"
 check interrupt-prompt-beside-isolate "$dir/held.out" "(5-) interrupted"
 check interrupt-prompt-beside-isolate-continues "$dir/held.out" "(5-) 15"
+check interrupt-caught-by-user "$dir/held.out" "(6-) [interrupted 1]"
+check interrupt-caught-by-user-continues "$dir/held.out" "(7-) 13"
 
 # Ctrl-C reaches the REPL while it waits for its turn to read, as an isolate waits for input: it
 # says so before the input comes, which then goes to the isolate, then to the REPL.
@@ -1567,6 +1574,12 @@ wait_for "(5-) 11" "$dir/chanwait.out"
 sleep 0.3
 printf '(define after-map X -> X)\n' >&3
 wait_for "(6-) (fn after-map)" "$dir/chanwait.out"
+# Even when a trap catches Ctrl-C before the REPL, the scope must stop its own workers.
+printf '(shen-jit.trap-interrupt (isolate.scope (/. S (set *scope-watch* (isolate.monitor (isolate.spawn-in S blocked 1))))) (/. E [interrupted (shen-jit.interrupt-id E)]))\n' >&3
+sleep 0.3
+interrupts_to 4 "$dir/chanwait.out"
+printf '(let M (value *scope-watch*) R (channel.wait-any [M] 3000) (if (= R [timeout]) timeout (hd (tl (tl (channel.receive M))))))\n' >&3
+wait_for "(8-) killed" "$dir/chanwait.out"
 exec 3>&-
 ends
 check interrupt-receive "$dir/chanwait.out" "(0-) interrupted"
@@ -1576,6 +1589,8 @@ check interrupt-wait-any-continues "$dir/chanwait.out" "(3-) 7"
 check interrupt-parallel-map "$dir/chanwait.out" "(4-) interrupted"
 check interrupt-parallel-map-continues "$dir/chanwait.out" "(5-) 11"
 check interrupt-kills-what-it-spawned "$dir/chanwait.out" "(6-) (fn after-map)"
+check interrupt-scope-caught "$dir/chanwait.out" "(7-) [interrupted 1]"
+check interrupt-scope-kills-workers "$dir/chanwait.out" "(8-) killed"
 [ "$status" -eq 0 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "FAIL interrupt-end-of-input: status $status"; }
 
 # A loop that ran before the REPL started, so before it caught Ctrl-C, can still be

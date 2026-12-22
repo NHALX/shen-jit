@@ -10,7 +10,8 @@ extern "C" {
 #endif
 
 /* Load a trusted, separate image from the same build, e.g. "build/shen-jit.img".
-   NULL on failure. Use each VM on its opening thread except for shen_jit_interrupt.
+   NULL on failure. Use each VM on its opening thread except for the two
+   signal-safe interrupt requests below.
    Check (*vm)->version against SHEN_API_VERSION before using the table. */
 SHEN_EXPORT shen_vm *shen_jit_open(const char *image_path);
 
@@ -26,12 +27,16 @@ SHEN_EXPORT shen_value shen_jit_eval(shen_vm *vm, const char *source);
    have no effect. Leaves signal handlers alone. Never call from a signal handler. */
 SHEN_EXPORT void shen_jit_enable_interrupts(shen_vm *vm);
 
-/* The only entry point safe in a signal handler. Request cancellation of the active
-   call on an enabled VM. The outermost call returns SHEN_ERROR ("interrupted").
-   Requests on disabled or idle VMs and NULL have no effect. A blocking foreign
-   function may delay delivery. Resolve this symbol before installing the handler
+/* The two signal-safe entry points. Request an interrupt of the active call
+   on an enabled VM. ID 1 is the keyboard interrupt, 0 is ignored. First pending
+   ID wins. NULL, idle and disabled VMs ignore requests. A blocking foreign call
+   can delay delivery. Resolve the entry point before installing the handler
    and ensure no handler can use the VM after it closes. */
-SHEN_EXPORT void shen_jit_interrupt(shen_vm *vm);
+SHEN_EXPORT void shen_jit_raise_interrupt(shen_vm *vm, uint32_t id);
+SHEN_EXPORT void shen_jit_raise_keyboard_interrupt(shen_vm *vm);
+
+/* On SHEN_ERROR, read before calling again. Returns 0 for an ordinary error. */
+SHEN_EXPORT uint32_t shen_jit_interrupt_id(shen_vm *vm);
 
 /* A host roots live values across allocating calls with shen_root and explicitly
    unroots them before their C locals go out of scope. Delete root boxes before close.

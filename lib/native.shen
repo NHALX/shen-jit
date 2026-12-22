@@ -53,7 +53,8 @@
     vmax vmin v+ v- vandnot vec-max vec-min vec+ vec- vec-andnot
     capture closure code const dead define-native done entry exit f64 f64! for jump jump-if-false
     jump-unless jump-unless-entry jump-unless-test jump-unless-word label loop move neg nested
-    new next none param pop-handler prim push-handler raise-cond float float! float* float+ float-
+    new next none param pop-handler prim push-handler push-interrupt-handler push-all-handler push-cleanup-handler
+    raise-cond float float! float* float+ float-
     float-abs float-box float-from-word float-load float-load-at float-move float-neg float-number
     float-sqrt float-store float-store-at float-unless< float-unless<= float-unless= float-unless>
     float-unless>= float/ return-float return-word rotate-left rotate-right s32 shift-left
@@ -121,8 +122,11 @@
 (define check.labels
   Instructions -> (mapcan (/. I (if (element? (hd I) [label loop]) (tl I) [])) Instructions))
 
+(define check.push?
+  Op -> (element? Op [push-handler push-interrupt-handler push-all-handler push-cleanup-handler]))
+
 (define check.handler-target
-  [push-handler L] -> [L]
+  [Op L] -> [L] where (check.push? Op)
   _ -> [])
 
 (define check.distinct?
@@ -166,7 +170,7 @@
   Ctx Labels [jump-unless-entry S N L] -> (and (check.read? Ctx S) (integer? N) (>= N 2)
                                                (element? L Labels))
   Ctx _ [return S] -> (check.operand? Ctx S)
-  _ Labels [push-handler L] -> (element? L Labels)
+  _ Labels [Op L] -> (element? L Labels) where (check.push? Op)
   _ _ [pop-handler] -> true
   _ _ [inline F N] -> (and (symbol? F) (integer? N) (> N 0))
   Ctx _ [exception D] -> (check.write? Ctx D)
@@ -241,8 +245,9 @@
 (define check.floats
   Where Is -> (if (check.any-raw? Is)
                   (map (/. I (check.assert
-                               (not (element? (hd I) [call call-sealed call-value push-handler pop-handler
-                                                      exception entry jump-unless-entry]))
+                               (not (or (check.push? (hd I))
+                                        (element? (hd I) [call call-sealed call-value pop-handler
+                                                          exception entry jump-unless-entry])))
                                Where "raw registers or loops with a call or a handler" I))
                        Is)
                   skip))
@@ -354,7 +359,7 @@
                                   Pending (check.in-order I Order))))
 
 (define check.in-order
-  [push-handler L] Order -> [L | Order]
+  [Op L] Order -> [[Op L] | Order] where (check.push? Op)
   [pop-handler] [_ | Order] -> Order
   _ Order -> Order)
 
@@ -452,15 +457,28 @@
   [call-value _ A _] -> A
   _ -> -1)
 
-\\ Anything but a jump or handler bookkeeping may raise: the innermost handler
-\\ then starts with the slots set so far, minus those a call clobbers.
+\\ An error and an interrupt may reach different handlers. Each sees the
+\\ slots set so far, minus those a call clobbers, and only the handlers outside it.
 (define check.raise
-  _ [Op | _] _ _ -> skip where (element? Op [jump push-handler pop-handler exception entry
-                                              jump-unless-entry inline])
-  _ _ [_ | []] _ -> skip
-  Where I [Defined L | Handlers] Pending
-  -> (check.propagate Where L [(check.clobber Defined (check.window-base I))
-                                          | Handlers] Pending))
+  _ _ [_] _ -> skip
+  Where [pop-handler] [Live [push-cleanup-handler _] | Rest] Pending
+  -> (check.raise-to Where Live Rest Pending push-handler)
+  _ [Op | _] _ _ -> skip where (or (check.push? Op)
+                                    (element? Op [jump pop-handler exception entry jump-unless-entry inline]))
+  Where I [Defined | Handlers] Pending
+  -> (let Live (check.clobber Defined (check.window-base I))
+       (check.raise-to Where Live Handlers Pending none)))
+
+\\ Seen names the kind already handled. On leaving a masked cleanup,
+\\ only a deferred interrupt can arise, so skip error-only handlers.
+(define check.raise-to
+  _ _ [] _ _ -> skip
+  Where Live [[Op _] | Rest] Pending Op -> (check.raise-to Where Live Rest Pending Op)
+  Where Live [[Op L] | Rest] Pending Seen
+  -> (do (check.propagate Where L [Live | Rest] Pending)
+         (if (and (= Seen none) (element? Op [push-handler push-interrupt-handler]))
+             (check.raise-to Where Live Rest Pending Op)
+             skip)))
 
 (define check.clobber
   Defined -1 -> Defined
@@ -480,7 +498,7 @@
   Where [return S] [_ | Handlers] _ -> (check.leave Where [return S] Handlers)
   Where [Op | X] [_ | Handlers] _ -> (check.leave Where [Op | X] Handlers)
       where (element? Op [tail-call tail-call-sealed tail-call-value])
-  _ [push-handler L] [Defined | Handlers] _ -> [Defined L | Handlers]
+  _ [Op L] [Defined | Handlers] _ -> [Defined [Op L] | Handlers] where (check.push? Op)
   _ [inline _ _] State _ -> State
   Where [pop-handler] [Defined | Handlers] _
   -> (if (empty? Handlers)
@@ -514,7 +532,7 @@
 \\ result that the code after the test never reads.
 (define check.forget
   _ [] _ -> skip
-  D [L | Ls] Pending -> (let S (<-address Pending L)
+  D [[_ L] | Ls] Pending -> (let S (<-address Pending L)
                           (do (if (cons? S) (address-> Pending L [(remove D (hd S)) | (tl S)]) skip)
                               (check.forget D Ls Pending))))
 
@@ -691,7 +709,7 @@
   C [tail-call F | Os] -> (native.value-call C [tail-call-value] F Os) where (variable? F)
   C [tail-call F | Os] -> (native.tail-call C F (native.operands C Os))
   C [closure D Params Captures | Body] -> (native.closure C (native.slot C D) Params Captures Body)
-  C [push-handler L] -> (native.emit C [push-handler (native.label C L)])
+  C [Op L] -> (native.emit C [Op (native.label C L)]) where (check.push? Op)
   C [pop-handler] -> (native.emit C [pop-handler])
   C [exception D] -> (native.emit C [exception (native.slot C D)])
   C I -> (let Shape (if (cons? I) (check.shape (hd I)) none)

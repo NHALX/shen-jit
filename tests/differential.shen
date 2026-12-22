@@ -807,13 +807,13 @@
       [1 number? cons? string? absvector? hd tl tlstr str n->string string->n intern absvector value error-to-string
          shen-jit.symbol? shen-jit.fixnum? shen-jit.integer? shen-jit.vector? shen-jit.bytes? shen-jit.bytes shen-jit.bytes-length
          shen-jit.string->bytes shen-jit.bit-not shen-jit.bswap32 shen-jit.popcount shen-jit.clz shen-jit.ctz
-         shen-jit.pvar shen-jit.pvar? shen-jit.pvar-offset shen-jit.pointer? simple-error
+         shen-jit.pvar shen-jit.pvar? shen-jit.pvar-offset shen-jit.pointer? simple-error shen-jit.interrupt? shen-jit.interrupt-id
          shen-jit.pointer-kind shen-jit.pointer-address shen-jit.pointer-kill shen-jit.pointer-owner shen-jit.pointer-read-only
          shen-jit.arity shen-jit.function shen-jit.float shen-jit.sqrt shen-jit.truncate shen-jit.printer]
       [2 + - * / < > <= >= = cons cn pos <-address shen-jit.hash shen-jit.filled-vector shen-jit.tagged? shen-jit.same? shen-jit.newpv shen-jit.gc
          shen-jit.append shen-jit.bit-and shen-jit.bit-or shen-jit.bit-xor shen-jit.shift-left shen-jit.shift-right
          shen-jit.rotate32 shen-jit.decimal shen-jit.u8 shen-jit.u16 shen-jit.u32 shen-jit.s32 shen-jit.s64 shen-jit.f32 shen-jit.f64
-         shen-jit.pointer-sized shen-jit.apply shen-jit.quotient shen-jit.remainder]
+         shen-jit.pointer-sized shen-jit.apply shen-jit.quotient shen-jit.remainder shen-jit.rethrow-with]
       [3 address-> shen-jit.struct-ref shen-jit.deref shen-jit.reserve-pvars shen-jit.gc-pvars
          shen-jit.u8! shen-jit.u16! shen-jit.u32! shen-jit.s32! shen-jit.s64! shen-jit.f32!
          shen-jit.f64! shen-jit.bytes->string shen-jit.bytes->pointer shen-jit.pointer! shen-jit.word-op]

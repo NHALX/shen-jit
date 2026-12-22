@@ -189,8 +189,9 @@
   W S [call F Args] -> (and (shen-jit.check.binder W F) (shen-jit.check.norms W S Args))
   W S [apply F] -> (shen-jit.check.norm W S F)
   W S [apply F X] -> (shen-jit.check.norms W S [F X])
-  W S [trap X E H] -> (and (shen-jit.check.norm W S X) (or (number? E) (shen-jit.check.binder W E))
-                           (shen-jit.check.norm W [E | S] H))
+  W S [trap Push X E H] -> (and (stage0.lower.pushes-handler? Push)
+                                (shen-jit.check.norm W S X) (or (number? E) (shen-jit.check.binder W E))
+                                (shen-jit.check.norm W [E | S] H))
   W _ X -> (shen-jit.check.fail W "not normalized" X))
 
 (define shen-jit.check.norms
@@ -231,6 +232,19 @@
        "(code f 1 5 ()
           ((push-handler 0) (prim 3 hd 2) (pop-handler) (return 3) (label 0)
            (exception 3) (prim 4 error-to-string 3) (return 4)) ())"]
+      ["(defun f (X) (shen-jit.trap-interrupt (hd X) (lambda E (shen-jit.interrupt-id E))))" []
+       "(code f 1 5 ()
+          ((push-interrupt-handler 0) (prim 3 hd 2) (pop-handler) (return 3) (label 0)
+           (exception 3) (prim 4 shen-jit.interrupt-id 3) (return 4)) ())"]
+      ["(defun f (X) (shen-jit.trap-all (hd X) (lambda E 0)))" []
+       "(code f 1 4 (0)
+          ((push-all-handler 0) (prim 3 hd 2) (pop-handler) (return 3) (label 0)
+           (return (const 0))) ())"]
+      ["(defun f (X H) (cons (shen-jit.trap-cleanup (hd X) H) 1))" []
+       "(code f 2 10 (1)
+          ((push-cleanup-handler 0) (prim 5 hd 2) (pop-handler) (jump 1) (label 0) (exception 6)
+           (move 8 3) (move 9 6) (call-value 5 7 1) (label 1)
+           (prim 4 cons 5 (const 0)) (return 4)) ())"]
       \\ A lambda applied where it is written is a let: no closure is made.
       ["(defun f (X) ((lambda Y (cons Y Y)) X))" []
        "(code f 1 4 () ((prim 3 cons 2 2) (return 3)) ())"]
@@ -319,6 +333,9 @@
       [defun f [x] [hd x x]]
       [defun f [x] [if x 1]]
       [defun f [x] [cond [x]]]
+      [shen-jit.trap-interrupt 1]
+      [shen-jit.trap-all 1 2 3]
+      [defun shen-jit.trap-interrupt [x y] x]
       [eval-kl 1 2]])
 
 \\ Broken code objects the checker itself must reject.
@@ -372,7 +389,7 @@
                                                 "unit" "wrong tail thaw count" Body)))
             [[2 [if C T T]] [-1 [if T T T]] [1 [do C T]] [-1 [do T C]]
              [-1 [call f [C T]]] [-1 [apply T C]] [-1 [apply [var f] T]]
-             [0 [call f [C C]]] [-1 [trap C e T]] [-1 [let g C T]]])))
+             [0 [call f [C C]]] [-1 [trap push-handler C e T]] [-1 [let g C T]]])))
 
 (define shen-jit.check.frozen-units
   -> (let T [apply [var g]]
@@ -383,7 +400,7 @@
                             "unit" "wrong frozen uses" Body)))
                 [[[0 | false] [const B]] [[1 | false] T] [[2 | true] B]
                  [[3 | true] [if [var x] B T]] [[] [var g]] [[] [lambda g T]]
-                 [[] [let g T B]] [[] [trap T g B]] [[] [do B [var g]]]])
+                 [[] [let g T B]] [[] [trap push-interrupt-handler T g B]] [[] [do B [var g]]]])
            (let E [const 7]
                 Bind [call shen.bind! [[var a] [var b] [var c] [var g]]]
                 Nested [freeze [call shen.bind! [T [var b] [var c] [var h]]]]

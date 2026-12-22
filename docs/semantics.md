@@ -200,9 +200,18 @@ error; a non-symbol raises an error.
   error instead.
 - `(error-to-string E)` returns the message of an exception. *Deviation:* a
   non-exception raises an error; Shen/Scheme returns a description.
-- `(trap-error X H)` evaluates X; if X raises, it applies H to the exception.
-  If H is not a procedure, applying it raises a new error that propagates
-  outward. X is never in tail position.
+- `(trap-error X H)` catches ordinary errors. `(shen-jit.trap-interrupt X H)`
+  catches interrupts. `(shen-jit.trap-all X H)` catches either. Each evaluates X
+  outside tail position. Only the innermost matching trap evaluates H and
+  applies it to the exception. Applying a non-procedure raises a new error.
+- `(shen-jit.interrupt? E)` tests for an interrupt. `(shen-jit.interrupt-id E)`
+  requires an exception and returns 0 for ordinary errors, 1 for Ctrl-C or
+  the ID supplied by the [C host](ffi.md#interrupting-a-computation-from-c).
+  `(shen-jit.rethrow E)` propagates the same exception to the next matching trap.
+- `shen-jit.finally` runs cleanup on return, error or interrupt. `shen-jit.on-error`
+  runs it only on error or interrupt. Both defer new interrupts during cleanup.
+  If both body and cleanup fail, the body's ID is kept and the message includes
+  both failures.
 - Every primitive error is an ordinary catchable exception. Message wording is
   informative but not a compatibility requirement; the examples check only that
   an error occurred, except for `simple-error` messages and the kernel's messages from `get`.
@@ -262,7 +271,7 @@ error; a non-symbol raises an error.
 - **Fixed names** are lowered directly and cannot be redefined: `defun` of one
   raises an error. They are the 39 KLambda primitives (`input+` is not one; the port
   defines it), the special forms `if`, `and`, `or`, `cond`, `let`, `lambda`,
-  `defun`, `freeze`, `type` and `trap-error`, the kernel functions `do`, `thaw` and
+  `defun`, `freeze`, `type`, `trap-error` and the port trap forms, the kernel functions `do`, `thaw` and
   `protect`, and the port's `shen-jit.*` primitives. A primitive or special form
   with the wrong number of arguments is malformed: it raises when lowered, so a
   `trap-error` in the same form does not catch it. *Deviation:* Shen/Scheme accepts such a `defun` but its compiled

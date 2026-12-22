@@ -2,7 +2,8 @@
 
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
-  (externals [apply const fixed none prim raise-cond trap var])
+  (externals [apply const fixed none prim raise-cond trap var
+              push-handler push-interrupt-handler push-all-handler push-cleanup-handler])
 
 \\ The primitives' arities, and the special forms, eval-kl and protect, which
 \\ are fixed but no primitive. A named call looks its name up, so they go in a
@@ -12,7 +13,7 @@
        shen-jit.pointers-dead shen-jit.collect shen-jit.trim-heap shen-jit.track-depth
        shen-jit.trace-through]]
    [1 [number? hd tl cons? tlstr str string? n->string string->n
-       intern absvector absvector? value simple-error error-to-string
+       intern absvector absvector? value simple-error error-to-string shen-jit.interrupt? shen-jit.interrupt-id
        get-time close read-byte char-stream? read-unit-string
        shen-jit.install shen-jit.fixnum? shen-jit.symbol? shen-jit.exit
        shen-jit.symbol-kind shen-jit.dict-entries
@@ -35,7 +36,7 @@
        shen-jit.shift-left shen-jit.shift-right shen-jit.rotate32
        shen-jit.decimal shen-jit.s32 shen-jit.s64 shen-jit.f32 shen-jit.f64
        shen-jit.pointer-sized shen-jit.pointer-guard shen-jit.set-arity shen-jit.apply
-       shen-jit.quotient shen-jit.remainder shen-jit.track]]
+       shen-jit.quotient shen-jit.remainder shen-jit.track shen-jit.rethrow-with]]
    [3 [address-> shen-jit.struct-ref shen-jit.dict-put shen-jit.absvector3 shen-jit.deref
        shen-jit.u8! shen-jit.u16! shen-jit.u32! shen-jit.bytes->string
        shen-jit.bytes->pointer shen-jit.pointer->bytes
@@ -43,7 +44,8 @@
        shen-jit.word-op shen-jit.save-closed shen-jit.reserve-pvars shen-jit.gc-pvars shen-jit.track-exit]]
    [4 [shen-jit.write-bytes]]
    [5 [shen-jit.copy-bytes shen-jit.xxh64]]
-   [fixed [if and or cond let lambda defun freeze type trap-error do thaw eval-kl protect]]])
+   [fixed [if and or cond let lambda defun freeze type trap-error do thaw eval-kl protect
+           shen-jit.trap-interrupt shen-jit.trap-all shen-jit.trap-cleanup]]])
 
 (define fixed-table
   -> (trap-error (value *fixed*)
@@ -90,7 +92,7 @@
 \\
 \\   [const V] [var X] [if C X Y] [and X Y] [or X Y] [let X V Body] [do X Y]
 \\   [lambda X Body] [freeze Body] [prim Op Args] [call F Args]
-\\   [apply F] [apply F X] [trap X E Handler]
+\\   [apply F] [apply F X] [trap Push X E Handler]
 
 (define norm
   \\ A query as the kernel compiles prolog?: its vector of bindings goes back when the
@@ -208,12 +210,10 @@
   Scope [thaw [freeze E]] -> (norm Scope E) where (not (element? freeze Scope))
   Scope [thaw X] -> [apply (norm Scope X)]
   Scope [type X _] -> (norm Scope X)
-  Scope [trap-error X [lambda E H]] -> [trap (norm Scope X) E
-                                             (norm [E | Scope] H)]
-      where (and (shen-jit.symbol? E) (not (element? lambda Scope)))
-  Scope [trap-error X H] -> (let E (shen-jit.lower.fresh)
-                              [trap (norm Scope X) E
-                                    [apply (norm Scope H) [var E]]])
+  Scope [trap-error X H] -> (norm-trap Scope push-handler X H)
+  Scope [shen-jit.trap-interrupt X H] -> (norm-trap Scope push-interrupt-handler X H)
+  Scope [shen-jit.trap-all X H] -> (norm-trap Scope push-all-handler X H)
+  Scope [shen-jit.trap-cleanup X H] -> (norm-trap Scope push-cleanup-handler X H)
   _ [defun | X] -> (shen-jit.lower.fail "defun not at top level" [defun | X])
   \\ protect is the identity (sys.kl); backends treat (protect X) as X, as
   \\ the kernel's own CL backend does.
@@ -230,6 +230,13 @@
   \\ Values with no literal syntax (absvectors, closures, streams) can reach
   \\ eval-kl at runtime; like Shen/Scheme, treat them as constants.
   _ X -> [const X])
+
+\\ Bind a literal handler directly. A computed handler is evaluated only on a match.
+(define norm-trap
+  Scope Push X [lambda E H] -> [trap Push (norm Scope X) E (norm [E | Scope] H)]
+      where (and (shen-jit.symbol? E) (not (element? lambda Scope)))
+  Scope Push X H -> (let E (shen-jit.lower.fresh)
+                      [trap Push (norm Scope X) E [apply (norm Scope H) [var E]]]))
 
 \\ A contiguous run emitted by shen.stpart. The binding vector is already a
 \\ variable, so it has no effects between reservations, and the offsets are
@@ -407,7 +414,7 @@
   [const _] -> []
   [let X V Body] -> (union (free V) (remove X (free Body)))
   [lambda X Body] -> (remove X (free Body))
-  [trap X E H] -> (union (free X) (remove E (free H)))
+  [trap _ X E H] -> (union (free X) (remove E (free H)))
   [X | Xs] -> (union-all (map (/. Y (free Y)) [X | Xs]))
   _ -> [])
 
@@ -444,7 +451,7 @@
 (define binds?
   X [let X _ _] -> true
   X [lambda X _] -> true
-  X [trap _ X _] -> true
+  X [trap _ _ X _] -> true
   _ _ -> false)
 
 (define apply-in

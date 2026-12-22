@@ -49,7 +49,8 @@
   (externals [!= <-- again any call call-sealed call-value capture closure code computed const defun
     done entry exception float-box float-call1 float-call2 float-call3 float-move float-unless<
     float-unless<= float-unless= float-unless> float-unless>= inline integer jump jump-if-false
-    jump-unless-entry label loop move pop-handler prim push-handler raise-cond relation return
+    jump-unless-entry label loop move pop-handler prim push-handler push-all-handler push-interrupt-handler
+    push-cleanup-handler raise-cond relation return
     return-float return-word rule simple-error skip symbol tail-call tail-call-sealed
     tail-call-value var vec-move word-box word-move word-unless-u< word-unless-u<= word-unless-u>
     word-unless-u>= word-unless< word-unless<= word-unless= word-unless> word-unless>=])
@@ -336,13 +337,14 @@
 \\ closed load set does not accept the supplied argument count. Open calls and unresolved sealed
 \\ calls keep their normal fallthrough because their runtime target arity is uncertain.
 (define always-raises?
-  [prim _ Op | _] _ -> (element? Op [simple-error raise-cond])
+  [prim _ Op | _] _ -> (element? Op [simple-error raise-cond shen-jit.rethrow-with])
   [call-sealed _ _ G N] ClosedArities -> (closed-arity-mismatch? G N ClosedArities)
   _ _ -> false)
 
 (define non-raising-op?
   Op -> (element? Op [label inline loop again jump move const capture word-move float-move
-                      vec-move push-handler pop-handler exception entry jump-unless-entry
+                      vec-move push-handler push-interrupt-handler push-all-handler push-cleanup-handler
+                      pop-handler exception entry jump-unless-entry
                       return return-float return-word]))
 
 \\ Primitives that neither allocate heap memory nor raise a Shen error on any input.
@@ -351,14 +353,14 @@
                       shen-jit.fixnum? shen-jit.symbol? shen-jit.symbol-kind shen-jit.tagged?
                       shen-jit.vector? shen-jit.integer? shen-jit.bytes? shen-jit.pvar?
                       shen-jit.pointer? shen-jit.quiet? shen-jit.sealed? shen-jit.arity?
-                      shen-jit.inlined? shen-jit.errno shen-jit.c-errno]))
+                      shen-jit.inlined? shen-jit.errno shen-jit.c-errno shen-jit.interrupt?]))
 
 \\ Primitives whose normal return value is always a Boolean.
 (define boolean-prim?
   Op -> (element? Op [= < > <= >= number? cons? string? absvector? char-stream? shen-jit.same?
                       shen-jit.fixnum? shen-jit.symbol? shen-jit.tagged? shen-jit.vector?
                       shen-jit.integer? shen-jit.bytes? shen-jit.pvar? shen-jit.pointer?
-                      shen-jit.quiet? shen-jit.sealed? shen-jit.arity? shen-jit.inlined?]))
+                      shen-jit.quiet? shen-jit.sealed? shen-jit.arity? shen-jit.inlined? shen-jit.interrupt?]))
 
 \\ Primitives whose normal return value is never a Boolean.
 (define non-bool-prim?
@@ -366,7 +368,7 @@
                       shen-jit.absvector3 shen-jit.filled-vector shen-jit.symbol-kind
                       shen-jit.errno shen-jit.c-errno shen-jit.bytes shen-jit.string->bytes
                       shen-jit.bytes-length shen-jit.u8 shen-jit.u16 shen-jit.u32
-                      shen-jit.s32 shen-jit.s64 shen-jit.f32 shen-jit.f64]))
+                      shen-jit.s32 shen-jit.s64 shen-jit.f32 shen-jit.f64 shen-jit.interrupt-id]))
 
 \\ 3-bit powerset lattice for possible outcomes at jump-if-false:
 \\   1 = true, 2 = false, 4 = non-bool (raises); 7 = any (absent from map).
@@ -466,9 +468,35 @@
   _ _ _ -> [])
 
 (define step-handlers
-  [push-handler L] Hs -> [L | Hs]
+  [Op L] Hs -> [[Op L] | Hs] where (element? Op [push-handler push-interrupt-handler push-all-handler push-cleanup-handler])
   [pop-handler] [_ | Hs] -> Hs
   _ Hs -> Hs)
+
+\\ Errors and interrupts may resume at different labels. A call, channel
+\\ wait, input or rethrow may deliver either kind. Popping a masked cleanup
+\\ can deliver a deferred interrupt to an enclosing handler.
+(define raise-edges
+  _ [] _ _ _ -> []
+  [pop-handler] [[push-cleanup-handler _] | Hs] Map Masks _
+  -> (catch-edges Hs Map Masks push-handler)
+  I Hs Map Masks Consts
+  -> (catch-edges Hs Map (raise-masks I Masks) (if (may-interrupt? I) none push-interrupt-handler))
+      where (may-raise? I Masks Consts)
+  _ _ _ _ _ -> [])
+
+(define may-interrupt?
+  [prim _ P | _] -> (element? P [read-byte shen-jit.isolate shen-jit.apply shen-jit.track-exit shen-jit.rethrow-with])
+  [Op | _] -> (element? Op [call call-sealed call-value float-call1 float-call2 float-call3]))
+
+(define catch-edges
+  [] _ _ _ -> []
+  [[Op _] | Hs] Map Masks Op -> (catch-edges Hs Map Masks Op)
+  [[Op L] | Hs] Map Masks Seen
+  -> (let Pc (label-pc L Map)
+          More (if (and (= Seen none) (element? Op [push-handler push-interrupt-handler]))
+                   (catch-edges Hs Map Masks Op)
+                   [])
+       (if (>= Pc 0) [[raise Pc Masks Hs] | More] More)))
 
 (define fill-insns
   Vec _ [] -> Vec
@@ -501,10 +529,7 @@
   -> (let Op (hd I)
           Next (if (< (+ Pc 1) N) (+ Pc 1) -1)
           NextHs (step-handlers I Hs)
-          RaiseS (if (and (cons? Hs) (may-raise? I Masks Consts))
-                     (let Hpc (label-pc (hd Hs) Map)
-                       (if (>= Hpc 0) [[raise Hpc (raise-masks I Masks) (tl Hs)]] []))
-                     [])
+          RaiseS (raise-edges I Hs Map Masks Consts)
           SelfT (confirmed-self-target F Entries ClosedArities I)
           MaybeT (possible-self-target F Entries ClosedArities I)
           NormalS (cases (= Op jump-if-false)

@@ -29,6 +29,9 @@
     X(OP_TAIL_CALL_VALUE,      "tail-call-value",      "an", FLOW_STOP)                 \
     X(OP_RETURN,               "return",               "o", FLOW_STOP)                  \
     X(OP_PUSH_HANDLER,         "push-handler",         "l", FLOW_SPLIT)                 \
+    X(OP_PUSH_INTERRUPT_HANDLER, "push-interrupt-handler", "l", FLOW_SPLIT)             \
+    X(OP_PUSH_ALL_HANDLER,       "push-all-handler",       "l", FLOW_SPLIT)             \
+    X(OP_PUSH_CLEANUP_HANDLER,   "push-cleanup-handler",   "l", FLOW_SPLIT)             \
     X(OP_POP_HANDLER,          "pop-handler",          "", FLOW_NEXT)                   \
     X(OP_EXCEPTION,            "exception",            "d", FLOW_NEXT)                  \
     X(OP_ENTRY,                "entry",                "nl", FLOW_SPLIT)                \
@@ -138,7 +141,7 @@ enum {
 };
 
 /* Local successors for liveness. A target is always the last fixed operand.
-   Include the catch edge of push-handler as well as ordinary branches. */
+   Include the catch edge of each handler push as well as ordinary branches. */
 enum { FLOW_STOP = 0, FLOW_NEXT = 1, FLOW_JUMP = 2, FLOW_SPLIT = FLOW_NEXT | FLOW_JUMP };
 
 typedef struct {
@@ -147,6 +150,11 @@ typedef struct {
 } OpInfo;
 
 extern const OpInfo op_info[OP_COUNT];
+
+static inline bool pushes_handler(unsigned op)
+{
+    return op >= OP_PUSH_HANDLER && op <= OP_PUSH_CLEANUP_HANDLER;
+}
 
 static inline bool is_call(unsigned op)
 {
@@ -199,7 +207,7 @@ static inline CodeShape code_shape(const uint32_t *words, size_t length)
     for (size_t i = 0; i < length; i += insn_length(words + i)) {
         if ((words[i] == OP_LABEL || words[i] == OP_LOOP) && words[i + 1] >= shape.labels)
             shape.labels = (size_t)words[i + 1] + 1;
-        shape.pushes += words[i] == OP_PUSH_HANDLER;
+        shape.pushes += pushes_handler(words[i]);
         shape.marks += words[i] == OP_INLINE;
     }
     return shape;
@@ -321,6 +329,7 @@ enum Prim {
     P_TRIM_HEAP, /* shen-jit.trim-heap */
     P_TRACK, P_TRACK_BODY, P_TRACK_DEPTH, P_TRACK_EXIT,
     P_TRACE_THROUGH, P_TRACE_RESTORE, /* shen-jit.finally's handler lets a backtrace through (prims.c) */
+    P_INTERRUPTP, P_INTERRUPT_ID, P_RETHROW_WITH, /* classify and propagate exceptions */
     /* Only the lowerer emits these. The native checker refuses unchecked
        field reads (docs/bytecode.md). A dynamic index uses <-address. */
     PRIM_RAISE_COND, PRIM_FIELD,

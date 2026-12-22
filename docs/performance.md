@@ -60,7 +60,8 @@ Calling [`shen_jit_enable_interrupts`](ffi.md#interrupting-a-computation-from-c)
 a C host interrupt a running computation. The JIT adds checks to loop back edges and
 to some tail calls. These checks run even when the host never sends an interrupt.
 
-On an Apple M4 running macOS, enabling checks added **7.98%** to elapsed time
+In the original opt-in build (`abaf4eb`) on an Apple M4 running macOS,
+enabling checks added **7.98%** to elapsed time
 compared with leaving them off in the same library. The cost depended on the
 workload. In separate tests it was 19.60% for a tight integer sum, 1.07% for
 decoding 1,000 JSON objects and 0.63% for a Datalog reachability query.
@@ -80,6 +81,12 @@ the checks themselves.
 The table gives the geometric mean of the ratios of median elapsed times across
 122 kernel benchmarks in 12 rounds. Timing started after warm-up. No signals
 were sent, so these figures exclude the cost of delivering an interrupt.
+
+With checks enabled in both builds, selective traps added **0.36%** to elapsed
+time relative to `5e298eb` on an Apple M4 running macOS. This falls within
+the variation across six paired rounds (−1.35% to +1.10%). The builds ran
+in alternating order. The figure is the geometric mean of the ratios of
+median times for 122 warmed kernel benchmarks. No signals were sent.
 
 ## What the collector costs
 

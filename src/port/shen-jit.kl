@@ -439,8 +439,8 @@ with a monitor, and gives (G Started), Started being [[I | Monitor] ...]; if a
 spawn fails, or anything after it, G included, raises, it stops those it
 started, as (isolate.stop-each Started) does, and raises: that kills them all,
 waits for each to end, and closes the monitors. A kill of an isolate that has
-ended does nothing, and a monitor already read or closed is passed over; a
-Ctrl-C ends the wait, as it ends any. What spawn-each has started is in a vector
+ended does nothing, and a monitor already read or closed is passed over.
+During on-error cleanup a second Ctrl-C waits. What spawn-each has started is in a vector
 made first, [Started I Monitor], by stores, which do not allocate, so that a
 failure to allocate anywhere after a spawn stops it too."
 
@@ -487,6 +487,8 @@ that error once all have ended. If F raises, or the wait does, it kills those
 still running, waits for each to end, and raises the same error. A kill that
 comes during that wait does not cut it short: the wait goes on, and raises
 killed at its end, so that a scope in a killed isolate still waits for its own.
+An interrupt stops the children and propagates without waiting for them, even
+when an outer handler catches it before it reaches the REPL.
 A scope belongs to the isolate that made it: spawning in it from another, or
 once it has ended, raises.
 
@@ -501,8 +503,16 @@ what is left, and 16 at least."
 (defun isolate.scope (F)
   (let Scope (address-> (address-> (address-> (address-> (address-> (address-> (absvector 6)
                  0 shen-jit.print-scope) 1 (isolate.self)) 2 ()) 3 0) 4 16) 5 open)
-    (trap-error (shen-jit.scope-join Scope (F Scope) ())
-      (lambda E (shen-jit.scope-failed Scope (error-to-string E))))))
+    (shen-jit.trap-all (shen-jit.scope-join Scope (F Scope) ())
+      (lambda E
+        (do (shen-jit.trap-cleanup
+              (do (address-> Scope 5 ended)
+              (do (shen-jit.kill-each (<-address Scope 2))
+                  (if (shen-jit.interrupt? E) (shen-jit.rethrow-with E ()) skip)))
+              (lambda C (shen-jit.rethrow-with C ())))
+            (if (shen-jit.scope-await Scope false)
+                (simple-error "killed")
+                (shen-jit.rethrow E)))))))
 
 (defun isolate.spawn-in (Scope F X)
   (do (shen-jit.scope-check Scope)
@@ -567,16 +577,8 @@ rest."
                           (shen-jit.scope-join Scope Result Now))
                       (shen-jit.scope-join Scope Result Failure))))))))
 
-(defun shen-jit.scope-failed (Scope Message)
-  (do (address-> Scope 5 ended)
-  (do (shen-jit.kill-each (<-address Scope 2))
-      (if (and (shen-jit.scope-await Scope false) (not (= Message "killed")))
-          (simple-error "killed")
-          (simple-error Message)))))
-
-"Waits for each isolate left, and gives whether a kill came meanwhile. Any other
-error, such as a Ctrl-C's, ends the wait, as the REPL then kills what the input
-spawned."
+"Waits for each isolate left, and gives whether a kill came meanwhile.
+An interrupt can end this wait once the scope has sent every kill."
 
 (defun shen-jit.scope-await (Scope Killed)
   (if (= () (<-address Scope 2))
@@ -805,18 +807,30 @@ it again keeps that trace."
 
 (defun shen-jit.finally (Body Cleanup)
   (let Saved (shen-jit.trace-through)
-    (let Result (trap-error (thaw Body) (lambda E (do (shen-jit.trace-restore Saved) (shen-jit.failed E Cleanup))))
-      (do (shen-jit.trace-restore Saved) (do (thaw Cleanup) Result)))))
+    (let Result (shen-jit.trap-all (thaw Body)
+                  (lambda E (shen-jit.trap-cleanup
+                    (do (shen-jit.trace-restore Saved) (shen-jit.failed E Cleanup))
+                    (lambda C (shen-jit.rethrow-with C ())))))
+      (do (shen-jit.trace-restore Saved)
+          (do (shen-jit.trap-cleanup (thaw Cleanup) (lambda C (shen-jit.rethrow-with C ())))
+              Result)))))
 
 (defun shen-jit.on-error (Body Cleanup)
   (let Saved (shen-jit.trace-through)
-    (let Result (trap-error (thaw Body) (lambda E (do (shen-jit.trace-restore Saved) (shen-jit.failed E Cleanup))))
+    (let Result (shen-jit.trap-all (thaw Body)
+                  (lambda E (shen-jit.trap-cleanup
+                    (do (shen-jit.trace-restore Saved) (shen-jit.failed E Cleanup))
+                    (lambda C (shen-jit.rethrow-with C ())))))
       (do (shen-jit.trace-restore Saved) Result))))
+
+(defun shen-jit.rethrow (E)
+  (shen-jit.rethrow-with E ()))
 
 (defun shen-jit.failed (E Cleanup)
   (let Message (error-to-string E)
-    (simple-error (trap-error (do (thaw Cleanup) Message)
-                    (lambda C (cn Message (cn "; cleanup: " (error-to-string C))))))))
+    (do (shen-jit.trap-all (thaw Cleanup)
+          (lambda C (shen-jit.rethrow-with E (cn Message (cn "; cleanup: " (error-to-string C))))))
+        (shen-jit.rethrow-with E ()))))
 
 "Stage 1 calls this after the kernel and extensions are initialised: it
 registers the port functions meant for Shen code. (shen-jit.exit N) ends
@@ -864,7 +878,9 @@ from a template, which needs the arity."
                         (cons shen-jit.lower.code-form (cons 1 (cons shen-jit.lower.prim-arity (cons 1
                           (cons shen-jit.lower.fixed? (cons 1
                             (cons shen-jit.property (cons 3 (cons shen-jit.eval-checked (cons 1
-                              (cons shen-jit.finally (cons 2 (cons shen-jit.on-error (cons 2 (cons shen-jit.guard (cons 1 ())))))))))))))))))))))))))))))))))))))))))))))
+                              (cons shen-jit.finally (cons 2 (cons shen-jit.on-error (cons 2 (cons shen-jit.guard (cons 1
+                                (cons shen-jit.rethrow (cons 1 (cons shen-jit.trap-interrupt (cons 2
+                                  (cons shen-jit.trap-all (cons 2 ())))))))))))))))))))))))))))))))))))))))))))))))))))
       (do (shen.set-lambda-form-entry (shen.lambda-entry shen-jit.finally))
       (do (shen.set-lambda-form-entry (shen.lambda-entry shen-jit.on-error))
       (do (declare shen-jit.fixnum? (cons A (cons --> (cons boolean ()))))

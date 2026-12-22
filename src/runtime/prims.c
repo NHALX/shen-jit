@@ -170,6 +170,9 @@ const Primitive primitive_table[] = {
     [P_TRACK_EXIT] = {"shen-jit.track-exit", 3},
     [P_TRACE_THROUGH] = {"shen-jit.trace-through", 0},
     [P_TRACE_RESTORE] = {"shen-jit.trace-restore", 1},
+    [P_INTERRUPT_ID] = {"shen-jit.interrupt-id", 1},
+    [P_INTERRUPTP] = {"shen-jit.interrupt?", 1},
+    [P_RETHROW_WITH] = {"shen-jit.rethrow-with", 2},
     [PRIM_RAISE_COND] = {"raise-cond", 0},
     [PRIM_FIELD] = {"shen-jit.field", 2},
 };
@@ -204,7 +207,7 @@ static V message_string(VM *vm, const char *message)
    that handler's code never reads it (Handler, vm.h). */
 static bool quiet_handler(VM *vm)
 {
-    return vm->nhandlers && (vm->handlers[vm->nhandlers - 1].fp_offset & 1);
+    return vm->nhandlers && (vm->handlers[vm->nhandlers - 1].fp_offset & HANDLER_QUIET);
 }
 
 /* Backtraces: an error that the program does not
@@ -218,8 +221,10 @@ enum { TRACE_LINES = 24 };
 
 static inline bool trace_caught(VM *vm, size_t handlers)
 {
+    while (handlers > vm->trace_base && !handler_matches(&vm->handlers[handlers - 1], false))
+        --handlers;
     return handlers > vm->trace_base && (vm->trace_floor == SIZE_MAX ||
-           (vm->handlers[handlers - 1].fp_offset >> 1) > vm->trace_floor);
+           handler_offset(&vm->handlers[handlers - 1]) > vm->trace_floor);
 }
 
 static void capture_trace(VM *vm)
@@ -280,6 +285,16 @@ size_t sj_trace_text(VM *vm, char *text, size_t size, bool newline_first)
     return len;
 }
 
+/* An interrupt must retain its ID even if an inner error handler ignores
+   its argument. The unwinder uses that ID to select a matching handler. */
+V sj_raise_interrupt(VM *vm, uint32_t id)
+{
+    V s = message_string(vm, "interrupted");
+    V e = s == V_CLEARED ? V_CLEARED : make_exception(vm, s, V_CLEARED, id);
+    vm->exception = e == V_CLEARED ? V_NIL : e;
+    return V_CLEARED;
+}
+
 /* The exception, unless a quiet handler takes it: its message the text, made once for a message
    that lasts (message_string), or copied now. */
 static V raise_with(VM *vm, const char *text, V value, bool lasts)
@@ -291,7 +306,7 @@ static V raise_with(VM *vm, const char *text, V value, bool lasts)
     vm_root(vm, &value);
     capture_trace(vm);
     V s = lasts ? message_string(vm, text) : make_string(vm, text, strlen(text));
-    V e = s == V_CLEARED ? V_CLEARED : make_exception(vm, s, value);
+    V e = s == V_CLEARED ? V_CLEARED : make_exception(vm, s, value, 0);
     vm_unroot(vm, 1);
     vm->exception = e == V_CLEARED ? V_NIL : e;
     return V_CLEARED;
@@ -1211,20 +1226,26 @@ static V close_stream(VM *vm, V s)
     return V_NIL;
 }
 
-/* Whether to raise "interrupted" for a pending Ctrl-C. It is raised again from
-   every check until the REPL's handler is the innermost, so the program's own
-   handlers cannot keep it from reaching the REPL. Outside that handler the REPL
-   is printing its prompt or an error, with nothing to stop and nothing to
-   catch the error: the Ctrl-C is dropped. */
-bool sj_take_interrupt(VM *vm)
+/* Restore the limit before taking the ID. A new request after the exchange
+   clears the limit again. While masked, keep the ID and let the outermost
+   cleanup rearm the check, so a long cleanup does not poll through C. */
+uint32_t sj_take_interrupt(VM *vm)
 {
     if (!vm_interrupt_pending(vm))
-        return false;
-    if (SJ_SHARED)
-        return true; /* Only the outermost host call consumes the request. */
-    if (vm->nhandlers <= vm->repl_handlers)
-        vm_clear_interrupt(vm);
-    return vm->nhandlers >= vm->repl_handlers;
+        return 0;
+    __atomic_store_n(&vm->check_limit, vm->stack_limit, __ATOMIC_RELAXED);
+    if (vm->interrupt_mask)
+        return 0;
+    uint32_t id = __atomic_exchange_n(&vm->pending_interrupt, 0, __ATOMIC_RELEASE);
+    if (!SJ_SHARED) {
+        /* Drop Ctrl-C outside the REPL's protected read/eval, for example
+           while printing the prompt. There is no input to cancel there. */
+        for (size_t i = vm->nhandlers; i; i--)
+            if (handler_matches(&vm->handlers[i - 1], true) && vm->handlers[i - 1].catch_addr)
+                return id;
+        return 0;
+    }
+    return id;
 }
 
 /* Standard input is read here rather than through stdio, whose read would
@@ -1261,8 +1282,9 @@ static V read_stdin(VM *vm)
     if (!SJ_SHARED && !vm->program->isolates)
         return read_stdin_waiting(vm);
     while (pthread_mutex_trylock(&input_lock) != 0) {
-        if (sj_take_interrupt(vm))
-            return sj_raise(vm, "interrupted");
+        uint32_t id = sj_take_interrupt(vm);
+        if (id)
+            return sj_raise_interrupt(vm, id);
         if (sj_isolate_killed(vm))
             return sj_raise(vm, "killed");
 #ifdef _WIN32
@@ -1281,8 +1303,9 @@ static V read_stdin_waiting(VM *vm)
 {
     while (input_next == input_end) {
         /* A Ctrl-C is for the builder, which the REPL runs in. */
-        if (sj_take_interrupt(vm))
-            return sj_raise(vm, "interrupted");
+        uint32_t id = sj_take_interrupt(vm);
+        if (id)
+            return sj_raise_interrupt(vm, id);
         if (sj_isolate_killed(vm))
             return sj_raise(vm, "killed");
 #ifdef _WIN32
@@ -1339,7 +1362,7 @@ static VM *interrupt_vm;
 static void on_interrupt(int sig)
 {
     (void)sig;
-    vm_request_interrupt(interrupt_vm);
+    vm_request_interrupt(interrupt_vm, 1);
 }
 
 /* Code compiled so far has no loop checks, and from here on a loop without them
@@ -1875,7 +1898,7 @@ static __attribute__((noinline)) V track_primitive(VM *vm, size_t index)
         return fix(vm->trace_base);
     case P_TRACK_BODY: {
         if (!vm_owns_program(vm) || !is_symbol(a) || !vm->nhandlers ||
-            (vm->handlers[vm->nhandlers - 1].fp_offset >> 1) != (size_t)(vm->fp - vm->stack))
+            handler_offset(&vm->handlers[vm->nhandlers - 1]) != (size_t)(vm->fp - vm->stack))
             return sj_raise(vm, "missing tracking target");
         V body = jit_track(vm, a, V_CLEARED);
         if (body != V_CLEARED)
@@ -1970,10 +1993,29 @@ static V run_primitive(VM *vm, size_t index)
             return V_CLEARED;
         } else {
             capture_trace(vm);
-            V e = make_exception(vm, vm->args[0], V_CLEARED);
+            V e = make_exception(vm, vm->args[0], V_CLEARED, 0);
             vm->exception = e == V_CLEARED ? V_NIL : e;
             return V_CLEARED;
         }
+    case P_INTERRUPTP: return boolean(is_interrupt_exception(a));
+    case P_INTERRUPT_ID:
+        return is_type(a, T_EXCEPTION) ? fix(exception_interrupt_id(a))
+                                      : sj_raise_value(vm, "shen-jit.interrupt-id: ~S is not an exception", a);
+    case P_RETHROW_WITH: {
+        if (!is_type(a, T_EXCEPTION))
+            return sj_raise_value(vm, "shen-jit.rethrow: ~S is not an exception", a);
+        if (b != V_NIL && !is_type(b, T_STRING))
+            return sj_raise_value(vm, "shen-jit.rethrow-with: ~S is not a string", b);
+        if (!is_interrupt_exception(a))
+            capture_trace(vm);
+        /* With no replacement message keep the object itself. A second failure
+           during cleanup can add detail without changing the original cause. */
+        V e = vm->args[0];
+        if (vm->args[1] != V_NIL)
+            e = make_exception(vm, vm->args[1], V_CLEARED, exception_interrupt_id(e));
+        vm->exception = e == V_CLEARED ? V_NIL : e;
+        return V_CLEARED;
+    }
     case P_ERROR_TO_STRING:
         if (!is_type(a, T_EXCEPTION))
             return sj_raise_value(vm, "error-to-string: ~S is not an exception", a);
@@ -2078,7 +2120,6 @@ static V run_primitive(VM *vm, size_t index)
     case P_MARK_TOPLEVEL:
         vm->trace_floor = (size_t)(vm->fp - vm->stack);
         vm->trace = V_NIL;
-        vm->repl_handlers = vm->nhandlers;
         if (!SJ_SHARED)
             catch_interrupts(vm);
         return V_TRUE;

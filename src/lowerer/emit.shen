@@ -9,7 +9,7 @@
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
   (externals [apply call-sealed call-value capture closure const effect entry exit goto jump jump-if-false
-    jump-unless-entry label move none pop-handler prim push-handler skip slot tail-call
+    jump-unless-entry label move none pop-handler prim skip slot tail-call
     tail-call-sealed tail-call-value trap var w< w<= wof wu< wu<= new word- word-unless-u<])
 
 (define shen-jit.lower.slot
@@ -60,7 +60,7 @@
            (apply-all B Env Chain Target Top)
            (apply-value B Env [apply F A] [X] Target Top)))
   B Env [apply F | Args] Target Top -> (apply-value B Env F Args Target Top)
-  B Env [trap X E H] Target Top -> (shen-jit.lower.trap B Env X E H Target Top)
+  B Env [trap Push X E H] Target Top -> (shen-jit.lower.trap B Env Push X E H Target Top)
   B Env X tail Top -> (emit B [return (operand B Env X Top)])
   B Env X D Top -> (shen-jit.lower.value B Env X D Top))
 
@@ -173,8 +173,8 @@
   G [prim _ Args] _ -> (non-tail G Args)
   G [call _ Args] _ -> (non-tail G Args)
   G [apply F | Arg] _ -> (if (< (thaws G F false) 0) -1 (non-tail G Arg))
-  G [trap _ G _] _ -> -1
-  G [trap X _ H] _ -> (thaws-both G X false H false)
+  G [trap _ _ G _] _ -> -1
+  G [trap _ X _ H] _ -> (thaws-both G X false H false)
   _ _ _ -> 0)
 
 \\ (let G (freeze E) Body), where Body uses G once, as (thaw G): that thaw
@@ -195,7 +195,7 @@
 (define binders
   [let X V Body] -> [X | (union (binders V) (binders Body))]
   [lambda X Body] -> [X | (binders Body)]
-  [trap X E H] -> [E | (union (binders X) (binders H))]
+  [trap _ X E H] -> [E | (union (binders X) (binders H))]
   [X | Xs] -> (union-all (map (/. Y (binders Y)) [X | Xs]))
   _ -> [])
 
@@ -491,13 +491,13 @@
   _ -> false)
 
 \\ The protected expression is never in tail position; the handler is when
-\\ the trap-error is. E is bound to the exception in slot Top.
+\\ the trap is. E is bound to the exception in slot Top.
 (define shen-jit.lower.trap
-  B Env X E H Target Top
+  B Env Push X E H Target Top
   -> (let Handler (new-label B)
           End (if (final? Target) none (new-label B))
           S (if (= Target tail) Top Target)
-       (do (emit B [push-handler Handler])
+       (do (emit B [Push Handler])
            (shen-jit.lower.value B Env X S (if (= Target tail) (+ Top 1) Top))
            (emit B [pop-handler])
            (if (= Target tail)

@@ -17,7 +17,7 @@
          Result (protect TrackResult)
          Guard [let Depth [value *call*]
                 [let Saved [shen-jit.track-depth]
-                 [let Result [trap-error [let Target [shen-jit.track-body F] Trace]
+                 [let Result [shen-jit.trap-all [let Target [shen-jit.track-body F] Trace]
                               [lambda Err [do [set *call* Depth] [shen-jit.track-exit Saved true Err]]]]
                   [shen-jit.track-exit Saved false Result]]]]
          Code (nth 3 (shen-jit.lower.toplevel [defun shen-jit.track-wrapper Args Guard] []))

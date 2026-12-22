@@ -44,7 +44,9 @@
 - **Loops pay only under the REPL.** Self tail calls jump past the entry check, so loops test the flag at the back edge. That cost
   6 to 16% on the tightest loops and 2.6% over the canonical benchmarks, so only code compiled once the REPL catches Ctrl-C has it.
   Under `script` and `eval` SIGINT keeps its default and ends the process.
-- **A program's `trap-error` cannot swallow it:** "interrupted" is raised again at every check until the REPL's handler is innermost.
+- **The original REPL** raised "interrupted" at every check until its handler was innermost.
+  [Selective traps](ffi.md#selective-traps-2026-12-22-macos-arm64) later replaced repeated delivery.
+  The unwinder now skips `trap-error` on interrupts and allows explicit interrupt handlers and cleanup.
 - **Three bugs, each found by a real Ctrl-C through a pty (2026-11-04),** which earlier tests had missed:
   - At the prompt, or in a program reading stdin, it was dropped, so a half-typed expression could not be abandoned.
   - A loop compiled before the REPL started, as `eval -l FILE -r` allows, had no check, and with SIGINT caught nothing could stop

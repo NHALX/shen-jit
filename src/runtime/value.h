@@ -79,7 +79,7 @@ enum {
     T_FOREIGN,    /* size: arity; [entry raw][desc][address raw]: a C function (ffi.c) */
     T_CODE,       /* [native raw][arity][frame][cbase][nconst][ncode] raw,
                      then [name][bytecode][inline body] */
-    T_EXCEPTION,  /* [message][value]: the value goes before the message */
+    T_EXCEPTION,  /* size: interrupt ID, zero for ordinary errors; [message][value] */
     T_STREAM,     /* [flags raw][handle raw] */
     T_POINTER,    /* [kind][owner][address raw][length raw]: a C pointer, read only if its size is 1; an image clears all but the kind */
     T_LIMIT       /* at most 16, below the shared bit */
@@ -211,6 +211,11 @@ static inline void obj_values(uint64_t h, size_t *first, size_t *count)
 
 static inline unsigned obj_type(V v) { return hdr_type(ptr(v)[0]); }
 static inline bool is_type(V v, unsigned type) { return is_object(v) && obj_type(v) == type; }
+static inline uint32_t exception_interrupt_id(V v)
+{
+    return is_type(v, T_EXCEPTION) ? (uint32_t)hdr_size(ptr(v)[0]) : 0;
+}
+static inline bool is_interrupt_exception(V v) { return exception_interrupt_id(v) != 0; }
 
 /* Stream flags. */
 enum {

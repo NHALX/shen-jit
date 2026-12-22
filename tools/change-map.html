@@ -797,7 +797,8 @@ const memberBlocks = (members, showCallers) => {
     else if (op === 'capture') { rest = [args[1]]; }
     else if (op === 'closure') { rest = [(args.length - 2) + ' captured']; }
     else if (op === 'inline') { name = 'inline ' + args[0]; rest = []; kind = 'ctl'; }
-    else if (['label', 'jump', 'jump-if-false', 'return', 'push-handler', 'pop-handler', 'exception', 'entry', 'jump-unless-entry', 'loop', 'again'].includes(op)
+    else if (['label', 'jump', 'jump-if-false', 'return', 'push-handler', 'push-interrupt-handler', 'push-all-handler',
+              'push-cleanup-handler', 'pop-handler', 'exception', 'entry', 'jump-unless-entry', 'loop', 'again'].includes(op)
              || /^(word|float)-unless/.test(op)) {
       kind = 'ctl'; rest = op === 'return' ? vals : [];
     }

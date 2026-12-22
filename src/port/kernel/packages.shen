@@ -49,12 +49,12 @@
 (target "toplevel.shen")
 (exports [shen-jit.*input-mark* shen-jit.isolate shen-jit.mark-toplevel
           shen-jit.module.repl-input shen-jit.module.report-failure shen-jit.repl-read
-          shen-jit.trace-text skip])
+          shen-jit.trace-text shen-jit.trap-all shen-jit.interrupt? skip])
 
 (target "track.shen")
 (exports [shen-jit.install shen-jit.lower.toplevel shen-jit.remove-prefix shen-jit.track
           shen-jit.track-body shen-jit.track-depth shen-jit.track-exit
-          shen-jit.track-wrapper])
+          shen-jit.track-wrapper shen-jit.trap-all])
 
 (target "writer.shen")
 (exports [shen-jit.bytes-length shen-jit.insert-at shen-jit.newlines

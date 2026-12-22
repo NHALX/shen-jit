@@ -1059,13 +1059,14 @@ static int wait_turn_until(Isolates *ps, VM *vm, const struct timespec *until)
 }
 
 /* With the lock held, take a pending cancellation once. Only the builder gets Ctrl-C. */
-static const char *stopped(VM *vm)
+static const char *stopped(VM *vm, uint32_t *id)
 {
     if (vm->isolate->kill_pending) {
         vm->isolate->kill_pending = false;
         return "killed";
     }
-    return sj_take_interrupt(vm) ? "interrupted" : NULL;
+    *id = sj_take_interrupt(vm);
+    return *id ? "interrupted" : NULL;
 }
 
 /* Marks the endpoints of a receive as waited on, or not. */
@@ -1128,11 +1129,11 @@ static Channel *first_ready(Isolates *ps, VM *vm, V endpoints, int by, V *found,
    path needs no deadline checks while holding the lock. */
 static inline __attribute__((always_inline)) Channel *wait_ready(
     Isolates *ps, VM *vm, V endpoints, int by, const struct timespec *until,
-    V *from, const char **error)
+    V *from, const char **error, uint32_t *id)
 {
     bool poll = by == BY_WAIT_ANY && !until;
     for (;;) {
-        *error = stopped(vm);
+        *error = stopped(vm, id);
         if (*error)
             return NULL;
         Channel *ready = first_ready(ps, vm, endpoints, by, from, error);
@@ -1159,9 +1160,12 @@ static V wait_any(VM *vm, Isolates *ps, V endpoints, V ms)
         until = after_ms(fixval(ms));
     V from = V_NIL;
     const char *error;
+    uint32_t id = 0;
     pthread_mutex_lock(&ps->lock);
-    wait_ready(ps, vm, endpoints, BY_WAIT_ANY, fixval(ms) ? &until : NULL, &from, &error);
+    wait_ready(ps, vm, endpoints, BY_WAIT_ANY, fixval(ms) ? &until : NULL, &from, &error, &id);
     pthread_mutex_unlock(&ps->lock);
+    if (id)
+        return sj_raise_interrupt(vm, id);
     return error ? raise_copy(vm, error, from) : from;
 }
 
@@ -1173,8 +1177,9 @@ static V receive(VM *vm, Isolates *ps, V endpoints, bool any)
     vm_root(vm, &from);
     vm_root(vm, &got);
     const char *error = NULL;
+    uint32_t id = 0;
     pthread_mutex_lock(&ps->lock);
-    Channel *ready = wait_ready(ps, vm, endpoints, any ? BY_RECEIVE_ANY : BY_RECEIVE, NULL, &from, &error);
+    Channel *ready = wait_ready(ps, vm, endpoints, any ? BY_RECEIVE_ANY : BY_RECEIVE, NULL, &from, &error, &id);
     if (!ready) {
         pthread_mutex_unlock(&ps->lock);
         if (!error)
@@ -1191,7 +1196,7 @@ static V receive(VM *vm, Isolates *ps, V endpoints, bool any)
     }
     V result = got;
     if (error) {
-        result = raise_copy(vm, error, from);
+        result = id ? sj_raise_interrupt(vm, id) : raise_copy(vm, error, from);
     } else if (got != V_CLEARED && any) {
         V tail = make_pair(vm, got, V_NIL);
         result = tail == V_CLEARED ? V_CLEARED : make_pair(vm, from, tail);
@@ -1213,9 +1218,10 @@ static V send(VM *vm, Isolates *ps, V sender, V v)
     Fragment *f = fragment_out(vm, v, false, NULL, NULL, &error, &offender);
     if (!f)
         return raise_copy(vm, error, offender);
+    uint32_t id = 0;
     pthread_mutex_lock(&ps->lock);
     for (;;) {
-        if ((error = stopped(vm)))
+        if ((error = stopped(vm, &id)))
             break;
         Channel *c = channel_at(ps, index, generation);
         if (!c || c->closed) {
@@ -1241,7 +1247,7 @@ static V send(VM *vm, Isolates *ps, V sender, V v)
     pthread_mutex_unlock(&ps->lock);
     if (error) {
         fragment_free(f);
-        return sj_raise(vm, error);
+        return id ? sj_raise_interrupt(vm, id) : sj_raise(vm, error);
     }
     return v;
 }

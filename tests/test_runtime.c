@@ -502,6 +502,7 @@ static void check_world(V world)
     for (size_t i = 0; i < T_LIMIT; i++)
         CHECK(seen[i]);
     CHECK(ptr(ptr(world)[5])[CODE_INLINE] == ptr(world)[1]);
+    CHECK(exception_interrupt_id(ptr(world)[8]) == UINT32_MAX);
     CHECK(ptr(ptr(world)[8])[EXC_VALUE] == ptr(world)[1]);
 }
 
@@ -531,7 +532,7 @@ static V build_world(VM *vm, V *s)
     s[7] = make_pointer(vm, 0x1234, s[4]);
     ptr(s[0])[12] = s[7];
     s[7] = make_string(vm, "boom", 4);
-    s[7] = make_exception(vm, s[7], s[1]);
+    s[7] = make_exception(vm, s[7], s[1], UINT32_MAX);
     ptr(s[0])[8] = s[7];
     s[7] = make_stream(vm, STREAM_STDOUT | STREAM_OUTPUT | STREAM_OPEN, stdout);
     ptr(s[0])[9] = s[7];

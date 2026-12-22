@@ -1,5 +1,14 @@
 (target "toplevel.shen")
 
+(override loop)
+
+(define loop
+  -> (do (initialise_environment)
+         (prompt)
+         (shen-jit.trap-all (read-evaluate-print)
+                            (/. E (toplevel-display-exception E)))
+         (loop)))
+
 \\ Mark the REPL's handler for backtraces and remember which isolates
 \\ belong to this input. Only the REPL's own read exits on EOF.
 (override read-evaluate-print)
@@ -19,7 +28,7 @@
 
 (define toplevel-display-exception
   E -> (let Message (error-to-string E)
-         (do (if (= Message "interrupted")
+         (do (if (shen-jit.interrupt? E)
                  (shen-jit.isolate 14 (value shen-jit.*input-mark*) [])
                  skip)
              (pr Message (stoutput))

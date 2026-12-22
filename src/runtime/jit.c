@@ -466,11 +466,17 @@ static void fatal(const char *message)
 
 static void *h_unwind(VM *vm)
 {
-    if (vm->nhandlers == 0)
-        return NULL;
-    Handler *h = &vm->handlers[--vm->nhandlers];
-    vm->fp = vm->stack + (h->fp_offset >> 1);
-    return h->catch_addr;
+    bool interrupt = is_interrupt_exception(vm->exception);
+    while (vm->nhandlers) {
+        Handler *h = &vm->handlers[--vm->nhandlers];
+        if (!handler_matches(h, interrupt))
+            continue;
+        if ((h->fp_offset & HANDLER_MODE) == HANDLER_CLEANUP)
+            vm_unmask_interrupts(vm);
+        vm->fp = vm->stack + handler_offset(h);
+        return h->catch_addr;
+    }
+    return NULL;
 }
 
 V sj_raise_arity(VM *vm, V symbol, size_t arity, size_t given)
@@ -575,13 +581,12 @@ static V h_resolve(VM *vm, V *slot)
     return is_proc(target) ? target : sj_raise_value(vm, "undefined function ~S", target);
 }
 
-/* Ctrl-C clears check_limit, so the next
-   frame or loop check comes here. */
+/* An interrupt takes the same slow path as a full stack. */
 static V h_grow(VM *vm, size_t frame)
 {
-    if (sj_take_interrupt(vm)) {
-        return sj_raise(vm, "interrupted");
-    }
+    uint32_t id = sj_take_interrupt(vm);
+    if (id)
+        return sj_raise_interrupt(vm, id);
     size_t need = (size_t)(vm->fp - vm->stack) + frame;
     return vm_stack_reserve(vm, need) ? V_NIL : sj_raise(vm, "stack overflow");
 }
@@ -595,9 +600,17 @@ static V h_alloc(VM *vm, size_t words)
    the heap and does not raise, so it needs no published frame. */
 static V h_equal(V a, V b) { return sj_equal(a, b) ? V_TRUE : V_FALSE; }
 
-/* A closure of the code object in constant slot `code_slot`, capturing the
-   given slots of the current frame. The slots are read after allocating. */
-static V h_push_handler(VM *vm, void *catch_addr, size_t quiet)
+/* On normal exit deliver a deferred request while the outer traps are
+   still in scope. On exceptional exit h_unwind preserves the current error. */
+static V h_finish_cleanup(VM *vm)
+{
+    vm_unmask_interrupts(vm);
+    uint32_t id = sj_take_interrupt(vm);
+    return id ? sj_raise_interrupt(vm, id) : V_NIL;
+}
+
+/* The slow path for a full handler stack, also used by C entry points. */
+static V h_push_handler(VM *vm, void *catch_addr, size_t flags)
 {
     if (vm->nhandlers == vm->handlers_cap) {
         Handler *h = grow_array(vm->handlers, &vm->handlers_cap, vm->nhandlers, sizeof *h, 64);
@@ -605,7 +618,7 @@ static V h_push_handler(VM *vm, void *catch_addr, size_t quiet)
             return sj_raise(vm, "out of memory");
         vm->handlers = h;
     }
-    vm->handlers[vm->nhandlers++] = (Handler){(size_t)(vm->fp - vm->stack) << 1 | quiet, catch_addr};
+    vm->handlers[vm->nhandlers++] = (Handler){(size_t)(vm->fp - vm->stack) << HANDLER_SHIFT | flags, catch_addr};
     return V_NIL;
 }
 
@@ -684,6 +697,11 @@ typedef struct Slow {
 } Slow;
 
 typedef struct {
+    uint32_t quiet; /* direct branch target for an ordinary error, or NONE */
+    bool cleanup;
+} ActiveHandler;
+
+typedef struct {
     VM *vm;
     struct sljit_compiler *c;
     bool slow_prims;
@@ -740,9 +758,7 @@ typedef struct {
     /* Scratch buffers shared by dead_after's walks of this code. */
     size_t *todo;
     unsigned char *seen;
-    /* The handlers pushed by this code that are active here, innermost
-       last: each one's label, with NONE for one that reads the exception. */
-    uint32_t *handlers;
+    ActiveHandler *handlers; /* this code's active handlers, innermost last */
     size_t nhandlers;
     /* Words a run of conses has checked room for and not yet taken. */
     size_t reserved;
@@ -989,7 +1005,7 @@ static uint32_t fixnum_index(const Emit *e, const uint32_t *arg)
    without making an exception. */
 static uint32_t quiet_catch(const Emit *e)
 {
-    return e->nhandlers ? e->handlers[e->nhandlers - 1] : NONE;
+    return e->nhandlers ? e->handlers[e->nhandlers - 1].quiet : NONE;
 }
 
 static void jump_to_catch(Emit *e, uint32_t label)
@@ -1151,7 +1167,8 @@ static Calls calls_in(const Emit *e, const uint32_t *words, size_t nwords)
             }
             break;
         }
-        case OP_PUSH_HANDLER: case OP_ENTRY:
+        case OP_PUSH_HANDLER: case OP_PUSH_INTERRUPT_HANDLER: case OP_PUSH_ALL_HANDLER:
+        case OP_PUSH_CLEANUP_HANDLER: case OP_ENTRY:
             a.no_cache = true;
             break;
         case OP_POP_HANDLER: case OP_EXCEPTION:
@@ -3063,7 +3080,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         sljit_emit_op2(c, SLJIT_ADD, R0, R0, VMF(handlers));
         sljit_emit_op1(c, SLJIT_MOV, R0, SLJIT_MEM1(SLJIT_R0),
                        (sljit_sw)offsetof(Handler, fp_offset) - (sljit_sw)sizeof(Handler));
-        sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R0, IMM(1));
+        sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R0, IMM(HANDLER_QUIET));
         struct sljit_jump *no[] = {none, sljit_emit_jump(c, SLJIT_ZERO)};
         finish_test(e, dst, NONE, NULL, no, 2);
         break;
@@ -3250,7 +3267,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         store_result(e, dst);
         break;
     case P_SIMPLE_ERROR:
-        /* Under a quiet handler of this code an error is just a jump. */
+        /* A rethrow can be an interrupt, so only simple-error takes this shortcut. */
         if (quiet_catch(e) != NONE) {
             jump_to_catch(e, quiet_catch(e));
             return;
@@ -3764,11 +3781,11 @@ static bool writes_slot(const uint32_t *p, uint32_t s)
     return op_info[p[0]].roles[0] == 'd' && p[1] == s;
 }
 
-/* Both error primitives transfer to a handler or unwind. */
+/* Error primitives transfer to a handler or unwind. */
 static bool falls_through(const uint32_t *p)
 {
     if (p[0] == OP_PRIM)
-        return p[2] != P_SIMPLE_ERROR && p[2] != PRIM_RAISE_COND;
+        return p[2] != P_SIMPLE_ERROR && p[2] != P_RETHROW_WITH && p[2] != PRIM_RAISE_COND;
     return op_info[p[0]].flow & FLOW_NEXT;
 }
 
@@ -4268,7 +4285,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                 e.at_label[p[1]].insn = p;
             else if (info->flow & FLOW_JUMP) {
                 Label *l = &e.at_label[p[info->fixed]];
-                if (l->insn || *p == OP_PUSH_HANDLER) {
+                if (l->insn || pushes_handler(*p)) {
                     l->seen = true;
                     l->cache = empty_cache;
                 }
@@ -4525,35 +4542,52 @@ static void *compile_code(VM *vm, V code, bool wrapper)
                 sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_MEM1(FP), 0);
             }
             break;
-        case OP_PUSH_HANDLER: {
-            /* Inline while the handler array has room; C grows it. A handler
-               whose code does not start with exception never reads it. */
+        case OP_PUSH_HANDLER: case OP_PUSH_INTERRUPT_HANDLER:
+        case OP_PUSH_ALL_HANDLER: case OP_PUSH_CLEANUP_HANDLER: {
+            /* Only a handler that accepts ordinary errors and needs no
+               unmasking may jump straight to its label without an object. */
+            size_t mode = *p == OP_PUSH_HANDLER ? HANDLER_ERROR :
+                          *p == OP_PUSH_INTERRUPT_HANDLER ? HANDLER_INTERRUPT :
+                          *p == OP_PUSH_ALL_HANDLER ? HANDLER_ALL : HANDLER_CLEANUP;
             const uint32_t *h = e.at_label[p[1]].insn;
             h += insn_length(h);
-            size_t quiet = h >= words + nwords || h[0] != OP_EXCEPTION;
-            e.handlers[e.nhandlers++] = quiet ? p[1] : NONE;
+            bool quiet = (mode == HANDLER_ERROR || mode == HANDLER_ALL) &&
+                         (h >= words + nwords || h[0] != OP_EXCEPTION);
+            size_t flags = mode | (quiet ? HANDLER_QUIET : 0);
+            e.handlers[e.nhandlers++] = (ActiveHandler){quiet ? p[1] : NONE, mode == HANDLER_CLEANUP};
             sljit_emit_op1(c, SLJIT_MOV, R0, VMF(nhandlers));
             Slow *s = slow_path(&e, SLOW_PUSH_HANDLER,
                                 sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, R0, VMF(handlers_cap)));
             s->branch = p[1];
-            s->words = quiet;
+            s->words = flags;
             sljit_emit_op2(c, SLJIT_ADD, R1, R0, IMM(1));
             sljit_emit_op1(c, SLJIT_MOV, VMF(nhandlers), R1);
             sljit_emit_op2(c, SLJIT_SHL, R0, R0, IMM(4));
             sljit_emit_op2(c, SLJIT_ADD, R0, R0, VMF(handlers));
             sljit_emit_op2(c, SLJIT_SUB, R1, FP, 0, VMF(stack));
-            sljit_emit_op2(c, SLJIT_LSHR, R1, R1, IMM(2));
-            if (quiet)
-                sljit_emit_op2(c, SLJIT_OR, R1, R1, IMM(1));
+            /* The subtraction already gives the offset in bytes. */
+            _Static_assert(sizeof(V) == 1 << HANDLER_SHIFT && sizeof(Handler) == 16, "handler layout");
+            if (flags)
+                sljit_emit_op2(c, SLJIT_OR, R1, R1, IMM(flags));
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), offsetof(Handler, fp_offset), R1);
             fixup(&e, sljit_emit_op_addr(c, SLJIT_MOV_ADDR, R1), p[1]);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R0), offsetof(Handler, catch_addr), R1);
             s->back = sljit_emit_label(c);
+            if (mode == HANDLER_CLEANUP) {
+                sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
+                call_leaf(&e, SLJIT_ARGS1V(P), (void *)vm_mask_interrupts);
+            }
             break;
         }
         case OP_POP_HANDLER: {
-            e.nhandlers--;
+            if (!e.nhandlers)
+                goto done;
             sljit_emit_op2(c, SLJIT_SUB, VMF(nhandlers), VMF(nhandlers), IMM(1));
+            if (e.handlers[--e.nhandlers].cleanup) {
+                publish(&e);
+                sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
+                call_runtime(&e, inline_chain(&e), SLJIT_ARGS1(W, P), (void *)h_finish_cleanup);
+            }
             break;
         }
         case OP_EXCEPTION:
@@ -4563,7 +4597,7 @@ static void *compile_code(VM *vm, V code, bool wrapper)
         if (e.post.slot == NONE && pre.slot != NONE && keeps_cache(p) && !writes_slot(p, pre.slot))
             e.post.slot = pre.slot;
         const OpInfo *info = &op_info[*p];
-        if (!(info->flow & FLOW_NEXT) || *p == OP_PUSH_HANDLER || *p == OP_LOOP || is_call(*p))
+        if (!(info->flow & FLOW_NEXT) || pushes_handler(*p) || *p == OP_LOOP || is_call(*p))
             e.facts = (SlotFacts){0};
         else if (info->roles[0] == 'd' && p[1] < FACT_SLOTS && words + i == p)
             e.facts.slot[p[1]] = result_fact(&e, p);
@@ -4704,7 +4738,7 @@ Jit *jit_create(void)
     sljit_emit_op1(c, SLJIT_MOV, R0, IMM(V_CLEARED));
     sljit_emit_return(c, SLJIT_MOV, R0);
 
-    /* Unwind: resume at the innermost handler, or leave the adapter. */
+    /* Unwind to the innermost matching handler, or leave the adapter. */
     struct sljit_label *unwind = sljit_emit_label(c);
     sljit_emit_op1(c, SLJIT_MOV, R0, VMR, 0);
     call_c(c, SLJIT_ARGS1(P, P), (void *)h_unwind);
@@ -4949,23 +4983,24 @@ V jit_call(VM *vm, V proc, size_t n, const V *args)
     return result;
 }
 
-/* jit_call from C that guest code called. A handler with no address stops an error
-   here: h_unwind pops it and returns NULL, so the adapter returns V_CLEARED instead
+/* jit_call from C that guest code called. A handler with no address stops
+   both errors and interrupts here: h_unwind pops it and returns NULL, so the adapter returns V_CLEARED instead
    of jumping to a handler across the C frames, and C decides. It is never quiet, so
    the message is built for C to read. A backtrace stops here too. */
 V jit_call_nested(VM *vm, V proc, size_t n, const V *args)
 {
     char here;
     size_t handlers = vm->nhandlers;
-    if (h_push_handler(vm, NULL, 0) == V_CLEARED)
+    if (h_push_handler(vm, NULL, HANDLER_ALL) == V_CLEARED)
         return V_CLEARED;
     /* Raised past the handler just pushed, so not quietly, whatever handler the guest has. */
     V result = (uintptr_t)&here < vm->c_stack_limit ? sj_raise(vm, "stack overflow") : jit_call(vm, proc, n, args);
-    /* Keep the interrupt pending through trap-error and nested callbacks.
-       Even if a guest handler returned a value, report the interruption to C. */
-    if (SJ_SHARED && !handlers && vm_interrupt_pending(vm)) {
-        vm_clear_interrupt(vm);
-        result = sj_raise(vm, "interrupted");
+    /* A late request can replace a normal result. Keep any exception
+       that is already propagating out of the outermost call. */
+    if (SJ_SHARED && !handlers && result != V_CLEARED && vm_interrupt_pending(vm)) {
+        uint32_t id = sj_take_interrupt(vm);
+        if (id)
+            result = sj_raise_interrupt(vm, id);
     }
     vm->nhandlers = handlers;
     return result;

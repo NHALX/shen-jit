@@ -114,8 +114,11 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(tail-call-sealed A F N)` | Sealed named tail call. |
 | `(tail-call-value A N)` | Dynamic tail call; the callee is in A+1. |
 | `(return O)` | Return O. |
-| `(push-handler L)` | Install a handler: if anything raises before the matching `pop-handler`, continue at L. When L is not followed by `exception`, the handler is quiet: it never reads the exception, so none is built for it. |
-| `(pop-handler)` | Remove the innermost handler. |
+| `(push-handler L)` | Handle an ordinary error at L. If L lacks an `exception` instruction, an ordinary error can go there without an exception object. |
+| `(push-interrupt-handler L)` | Handle an interrupt at L. Ordinary errors continue outward. |
+| `(push-all-handler L)` | Handle either cause at L. |
+| `(push-cleanup-handler L)` | Defer interrupts through protected cleanup and restore delivery on both exits. Errors and explicit rethrows go to L. |
+| `(pop-handler)` | Remove the innermost handler. A normal exit from the outermost masked cleanup checks for a deferred interrupt. |
 | `(exception D)` | D := the exception being handled; the first instruction at a handler label. |
 | `(entry N L)` | First, in a `lambda` that returns lambdas: a call with N arguments, more than the arity, continues at L with them in slots 2..N+1. |
 | `(jump-unless-entry S N L)` | Continue at L unless slot S holds a procedure that takes N arguments at once: a closure whose code has `(entry N _)` or whose ordinary arity is N, or a foreign function of arity N. |
@@ -207,6 +210,10 @@ raises an error if invoked directly. Additional primitives are listed below.
   port's REPL marks its frame with the first; the second gives the last
   captured backtrace as lines to print after an error's message; the third
   returns the names of the frames on the stack now, innermost first.
+- `shen-jit.interrupt?` and `shen-jit.interrupt-id` (arity 1) test for
+  an interrupt and read an exception's ID. `shen-jit.rethrow-with` (arity 2)
+  takes an exception and either `()` to propagate that object or a replacement
+  message for a failure during cleanup. Both preserve the ID.
 - `shen-jit.trace-through` (arity 0) and `shen-jit.trace-restore` (1): the first
   gives how many handlers let a backtrace through, and if an error raised now would
   record one, lets the next handler pushed pass it too; the second puts back what the
@@ -667,8 +674,11 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
   lowerer binds E to the exception and lowers Body inline instead of creating a
   closure. The handler application is in tail position when the `trap-error`
   is. When Body does not use E, the handler label has no `exception`: such a
-  handler is *quiet*, and an error raised while it is the innermost one
-  builds no exception object.
+  handler is *quiet*, and an ordinary error can skip building an exception
+  when its innermost handler is a quiet error handler. Interrupts bypass
+  `trap-error`. `shen-jit.trap-interrupt` and `shen-jit.trap-all` lower the
+  same way with different push instructions. The first catches only
+  interrupts and the second catches both kinds of exception.
 - `((lambda X Body) A)` is `(let X A Body)`, so no closure is made; further
   arguments apply to the result. The kernel's compiler writes calls to other
   packages' functions this way.
@@ -692,7 +702,8 @@ shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
 - A call whose head is a fixed name lowers to `prim`, or for special forms, to
   the rules above. Fixed names are the primitives, the special forms (`if`,
   `and`, `or`, `cond`, `let`, `lambda`, `defun`, `freeze`, `type`,
-  `trap-error`) and `do`, `thaw` and `protect`. A fixed name used with the wrong number of
+  `trap-error`, `shen-jit.trap-interrupt`, `shen-jit.trap-all` and the internal
+  `shen-jit.trap-cleanup`) and `do`, `thaw` and `protect`. A fixed name used with the wrong number of
   arguments, or a malformed `cond` clause, is a lowering error.
 - Any other symbol head is a named call: `call-sealed` when the name is
   sealed, `call` otherwise.
@@ -865,7 +876,7 @@ value, such as a vector, is refused when it is installed.
 | `(tail-call F O1 ... On)` | The same in tail position. |
 | `(return O)` | Return O. |
 | `(closure D (P) (C1 ... Cn) I1 ... Im)` | D := a closure of the instructions I, taking P or nothing, and seeing C1..Cn under the same names. |
-| `(push-handler L)`, `(pop-handler)`, `(exception D)` | As above. |
+| `(push-handler L)`, `(push-interrupt-handler L)`, `(push-all-handler L)`, `(push-cleanup-handler L)`, `(pop-handler)`, `(exception D)` | As above. |
 
 The builder numbers the slots: the parameters from 2, then the other variables as
 they first appear, with call windows above them all, and it works out the frame.

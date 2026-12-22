@@ -1315,10 +1315,10 @@ b" (n->string 0) (n->string 255)] (o.strings)))
   Path -> (let Bytes (read-file-as-bytelist Path)
             (and (cons? Bytes) (cons? (tl Bytes)) (= (hd Bytes) 35) (= (hd (tl Bytes)) 33))))
 
-\\ The sessions that these three wire together are for tests/cli.sh: they read the REPL's input, display
+\\ The sessions that these functions wire together are for tests/cli.sh: they read the REPL's input, display
 \\ what reaches the top and end the process.
 (define o.left-out
-  -> [shen.read-evaluate-print shen.toplevel-display-exception shen.x.launcher.main
+  -> [shen.loop shen.read-evaluate-print shen.toplevel-display-exception shen.x.launcher.main
       shen.x.launcher.eval-command-h shen.x.launcher.help-text shen.x.launcher.script-command
       shen.x.launcher.launch-shen shen.x.launcher.eval-string
       \\ Compiles datatypes and records module ownership, covered by tests/modules.shen.

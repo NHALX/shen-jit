@@ -27,8 +27,10 @@ returns the isolate. Once `F` returns, the scope waits for each isolate spawned 
   raises that error once all have ended. `isolate.spawn-in` raises it too, if it sees it first.
 - **If `F` raises,** or the scope's wait does, it kills those still running, waits for each to end, and raises the
   same error. A kill of the isolate that waits does not cut the wait short: it raises "killed" once the wait is
-  over, so that a scope in a killed isolate waits for its own too. After a Ctrl-C, the REPL kills what the input
-  spawned instead.
+  over, so that a scope in a killed isolate waits for its own too.
+- **If Ctrl-C interrupts the scope,** it sends kill requests to its remaining isolates and rethrows the
+  interrupt without waiting. This also happens when a surrounding `shen-jit.trap-interrupt` catches it
+  before it reaches the REPL.
 - **A kill takes effect at a channel operation,** as [Ending and killing](#ending-and-killing) says: an isolate
   busy computing goes on until its next one, so the wait after a failure lasts until then.
 - **A scope belongs to the isolate that made it:** spawning in it from another isolate, or once it has returned,

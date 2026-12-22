@@ -29,13 +29,21 @@ void shen_jit_enable_interrupts(shen_vm *sv)
     __atomic_store_n(&vm->host_interrupts, true, __ATOMIC_RELAXED);
 }
 
-void shen_jit_interrupt(shen_vm *sv)
+/* Both exported requests call a private helper so resolving either one is
+   sufficient even when the host uses lazy symbol binding. */
+static void request_interrupt(shen_vm *sv, uint32_t id)
 {
-    if (!sv)
-        return;
-    VM *vm = vm_of(sv);
-    if (vm_host_interrupts(vm))
-        vm_request_interrupt(vm);
+    if (sv && id && vm_host_interrupts(vm_of(sv)))
+        vm_request_interrupt(vm_of(sv), id);
+}
+
+void shen_jit_raise_interrupt(shen_vm *sv, uint32_t id) { request_interrupt(sv, id); }
+
+void shen_jit_raise_keyboard_interrupt(shen_vm *sv) { request_interrupt(sv, 1); }
+
+uint32_t shen_jit_interrupt_id(shen_vm *sv)
+{
+    return sv ? exception_interrupt_id(vm_of(sv)->exception) : 0;
 }
 
 void shen_jit_close(shen_vm *sv)

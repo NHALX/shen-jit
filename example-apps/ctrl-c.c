@@ -2,6 +2,7 @@
    Build from the checkout with
    cc -std=c11 -Iinclude example-apps/ctrl-c.c -Lbuild -lshen-jit -Wl,-rpath,"$PWD/build" -o build/ctrl-c
    build/ctrl-c build/shen-jit.img
+   build/ctrl-c build/shen-jit.img --trap
 */
 #define _POSIX_C_SOURCE 200809L
 #include "shen-jit.h"
@@ -16,13 +17,14 @@ static _Atomic(shen_vm *) active;
 static void on_sigint(int sig)
 {
     (void)sig;
-    shen_jit_interrupt(atomic_load_explicit(&active, memory_order_relaxed));
+    shen_jit_raise_keyboard_interrupt(atomic_load_explicit(&active, memory_order_relaxed));
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "Usage: %s IMAGE\n", argv[0]);
+    int trap = argc == 3 && !strcmp(argv[2], "--trap");
+    if (argc != 2 && !trap) {
+        fprintf(stderr, "Usage: %s IMAGE [--trap]\n", argv[0]);
         return 1;
     }
     shen_vm *vm = shen_jit_open(argv[1]);
@@ -31,14 +33,17 @@ int main(int argc, char **argv)
         shen_jit_close(vm);
         return 1;
     }
-    shen_jit_enable_interrupts(vm); /* On the VM thread, before compiling any Shen code. */
+    shen_jit_enable_interrupts(vm);
     int rc = 1;
-    if (shen_jit_eval(vm, "(define spin N -> (spin (+ N 1)))") == SHEN_ERROR) {
-        fprintf(stderr, "Cannot define spin.\n");
+    if (shen_jit_eval(vm,
+        "(define spin N -> (spin (+ N 1)))"
+        "(define run-loop N -> (shen-jit.trap-interrupt (spin N)"
+        "  (/. E (if (= (shen-jit.interrupt-id E) 1) 42 (shen-jit.rethrow E)))))") == SHEN_ERROR) {
+        fprintf(stderr, "Cannot define the loop.\n");
         goto done;
     }
 
-    shen_jit_interrupt(NULL); /* Resolve any lazy binding before installing the handler. */
+    shen_jit_raise_keyboard_interrupt(NULL); /* Resolve any lazy binding before installing the handler. */
     struct sigaction action = {0}, previous;
     sigemptyset(&action.sa_mask);
     action.sa_handler = on_sigint;
@@ -50,21 +55,21 @@ int main(int argc, char **argv)
     puts("Running. Press Ctrl-C to stop the Shen loop.");
     fflush(stdout);
     shen_value zero = shen_make_fixnum(0);
-    shen_value result = shen_jit_call(vm, "spin", 1, &zero);
+    shen_value result = shen_jit_call(vm, trap ? "run-loop" : "spin", 1, &zero);
     atomic_store(&active, NULL);
     if (sigaction(SIGINT, &previous, NULL) != 0) {
         perror("restore SIGINT");
         goto done;
     }
 
-    char message[128];
-    shen_value error = shen_exception_message(vm);
-    if (result != SHEN_ERROR || error == SHEN_NONE || error == SHEN_ERROR ||
-        shen_string_copy(vm, error, message, sizeof message) < 0 || strcmp(message, "interrupted")) {
-        fprintf(stderr, "Expected an interruption error.\n");
+    if (trap && result == shen_make_fixnum(42))
+        puts("Shen caught the interrupt and returned 42.");
+    else if (!trap && result == SHEN_ERROR && shen_jit_interrupt_id(vm) == 1)
+        puts("C caught the interrupt after SHEN_ERROR.");
+    else {
+        fprintf(stderr, "Unexpected result from the loop.\n");
         goto done;
     }
-    printf("Shen returned SHEN_ERROR with message \"%s\".\n", message);
     if (shen_jit_eval(vm, "(+ 40 2)") != shen_make_fixnum(42)) {
         fprintf(stderr, "VM reuse check failed.\n");
         goto done;

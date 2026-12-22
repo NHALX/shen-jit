@@ -9,9 +9,14 @@ All notable changes to this project are documented in this file. The format is b
 
 - `make shared` builds a macOS or Linux dynamic library. C hosts can open a separate
   image, call a Shen function by name with Shen values, evaluate forms and close the VM.
-- A C host can enable cancellation with `shen_jit_enable_interrupts(vm)` and call
-  `shen_jit_interrupt(vm)` from its own SIGINT handler. Interrupt checks are off
-  by default in the shared library. The REPL still enables them automatically.
+- A C host can opt in with `shen_jit_enable_interrupts(vm)` and request
+  Ctrl-C with `shen_jit_raise_keyboard_interrupt(vm)` or a numbered interrupt
+  with `shen_jit_raise_interrupt(vm, id)`. Both requests are signal-safe.
+  After `SHEN_ERROR`, `shen_jit_interrupt_id(vm)` distinguishes the cause.
+- `shen-jit.trap-interrupt` catches interrupts, `trap-error` handles ordinary
+  errors and `shen-jit.trap-all` handles both. `shen-jit.rethrow` preserves
+  the exception and ID. `shen-jit.finally` and `shen-jit.on-error` defer
+  further interrupts while cleaning up.
 
 ## [0.21] - 2026-12-17
 

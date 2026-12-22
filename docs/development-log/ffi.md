@@ -20,11 +20,28 @@ also paid for those checks, so the library now leaves them off until the host ca
 invalidation because no guest functions have been compiled. A test also enables
 checks after compiling a loop and interrupts the cached procedure on its next call.
 
-The host owns SIGINT. The signal handler calls `shen_jit_interrupt`, which checks
-the VM's enable flag and clears the stack-check pointer using lock-free operations.
-A conditional update of the pointer when the stack mark changes keeps a collection
-from erasing a request. The outermost call consumes it so a nested `trap-error`
-cannot swallow the interruption.
+The host owns SIGINT. The initial implementation kept the interrupt pending
+until the outermost call returned. A nested `trap-error` could run side effects
+and a repeated check could interrupt its cleanup.
+
+## Selective traps (2026-12-22, macOS arm64)
+
+A language targeting KLambda needed separate traps for errors and interrupts.
+The VM now takes the ID once and uses the existing unwinder to skip nonmatching
+handlers. The ID fits in the exception header and the handler flags fit in the
+aligned frame offset. The generated loop poll is unchanged. Masked cleanup
+delays a second request until the outermost cleanup exits.
+
+The C entry points `shen_jit_raise_keyboard_interrupt` and
+`shen_jit_raise_interrupt` share one pending ID per VM. Tests cover SIGINT,
+the maximum 32-bit ID, nested cleanup, channel copies, the REPL and VM reuse.
+An error with the exact text `"interrupted"` still has ID 0.
+
+With checks enabled in both builds, selective traps added **0.36%** to elapsed
+time relative to `5e298eb` on an Apple M4 running macOS. This falls within
+the variation across six paired rounds (−1.35% to +1.10%). The builds ran
+in alternating order. The figure is the geometric mean of the ratios of
+median times for 122 warmed kernel benchmarks. No signals were sent.
 
 See [shared library interrupt costs](benchmarks.md#shared-library-interrupt-costs)
 for the C call timings and the comparison with the original REPL checks.

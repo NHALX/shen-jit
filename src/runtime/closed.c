@@ -546,7 +546,7 @@ static void argument_name(unsigned prim, Use use, Fact value)
 
 static void follow_primitive(const uint32_t *op, Fact first, Fact value)
 {
-    _Static_assert(P_COUNT == 149, "review result and follow_primitive for new closed dependencies");
+    _Static_assert(P_COUNT == 152, "review result and follow_primitive for new closed dependencies");
     unsigned prim = op[2];
     const uint32_t *args = op + 4;
     switch (prim) {
@@ -685,7 +685,7 @@ static void read_instruction(Flow *flow, const uint32_t *op, bool follow)
         flow->live = test != V_FALSE;
         break;
     }
-    case OP_PUSH_HANDLER:
+    case OP_PUSH_HANDLER: case OP_PUSH_INTERRUPT_HANDLER: case OP_PUSH_ALL_HANDLER: case OP_PUSH_CLEANUP_HANDLER:
         reach(flow, op[1]);
         handlers[flow->nhandlers++] = op[1];
         break;

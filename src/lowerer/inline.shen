@@ -23,7 +23,8 @@
 
 (define inlinable?
   F [F | _] _ -> false
-  _ [Head | _] _ -> false where (element? Head [trap-error defun eval-kl])
+  _ [Head | _] _ -> false where (element? Head [trap-error shen-jit.trap-interrupt shen-jit.trap-all
+                                                shen-jit.trap-cleanup defun eval-kl])
   F [X | Xs] Stage0 -> (and (inlinable? F X Stage0) (inlinable? F Xs Stage0))
   _ X Stage0 -> (not (and Stage0 (number? X) (not (integer? X)))))
 

@@ -1,0 +1,21 @@
+# What tools/check-roots.shen flags in legacy/runtime, include/shen.h and the C over it that is safe, each with the
+# reason, which the syntax alone cannot see. A flag or a skipped function not listed here fails `make check-roots`,
+# and so does an entry here that no longer shows. Read 2026-11-30 (legacy/runtime) and 2026-12-01 (the rest).
+
+flag ffi.c define_foreign name: a symbol from vm->args, published if replacing a tracked function, otherwise only make_pair allocates and roots it
+flag ffi.c ffi_primitive b: a fixnum by then, which a type test checked
+flag isolate.c handle tag: a published symbol, which collections keep
+flag isolate.c release_rounds run: a procedure read from a function cell, in the program space
+flag jit.c jit_call_nested proc: h_push_handler collects only when it fails, and then the caller returns
+flag jit.c jit_redefine proc: program_define receives a promoted procedure in program space
+flag program.c program_define name: a nonmoving symbol, and stop_tracking can collect only for an existing binding that keeps the symbol live
+flag program.c program_define proc: the loader and foreign installer promote the procedure to nonmoving program space before publication
+flag program.c program_install name: rooted by make_pair, and jit_redefine allocates only for a tracked name, already published
+flag program.c program_install proc: a promoted procedure, in the program space
+flag track.h jit_track name: stop_tracking allocates only for an installed procedure whose name is published
+flag track.h jit_track code: read from the original procedure in program space, checked before allocating the wrapper roots
+flag curl.c stream_event args: an array, both of whose elements are rooted; the left side writes an element
+flag ffi_lib.c allocated_past before: stale on purpose, for the tests that the runtime catches a value from before a collection
+
+skip ffi.c call_double: read by hand; calls C with raw words and doubles, no Shen value
+skip ffi.c call_word: read by hand; calls C with raw words and doubles, no Shen value

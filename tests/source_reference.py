@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible runtime-source coverage and compiler-symbol checks for source-facts."""
+"""Reproducible C source coverage and compiler-symbol checks for source-facts."""
 import json
 import os
 from pathlib import Path
@@ -23,20 +23,29 @@ def run(args, cwd=ROOT):
 
 def main():
     executable, adapter, grammar, fs_adapter, process_adapter = map(lambda p: Path(p).resolve(), sys.argv[1:6])
-    if not (ROOT / 'src/runtime/heap.c').is_file() or not (ROOT / 'Makefile').is_file():
-        print('source reference: skipped (runtime sources and Makefile are needed)', flush=True)
-        return
-    full = '--all' in sys.argv[6:]
-    selected = {'heap.c', 'reader.c', 'dict.c'}
+    # Use the shipped adapters even in a source archive with no C runtime.
+    # The Windows SDK expands inline assembly that the C grammar cannot parse.
+    sources = ['tests/net_tun_probe.c']
+    if os.name == 'nt':
+        sources.extend(['tests/tree_sitter_fixture.c', 'tests/bench/trace.c'])
+    else:
+        sources.extend(['lib/fs.c', 'tests/ffi_lib.c'])
+    selected = {Path(source).name for source in sources}
+    # Linux headers use the GCC spelling even in C11 mode. Give the
+    # compiler and the syntax oracle the same standard type spelling.
+    flags = ['-D__signed__=signed'] if sys.platform.startswith('linux') else []
     commands = []
-    for line in run(['make', '-Bn', 'build/runtime']).splitlines():
-        args = shlex.split(line)
-        if '-c' not in args:
-            continue
-        source = args[args.index('-c') + 1]
-        if source.startswith('src/runtime/') and (full or Path(source).name in selected):
-            commands.append(dict(directory=str(ROOT), file=source, arguments=args))
-    assert len(commands) >= 3, commands
+    for source in sources:
+        args = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', *flags, '-Iinclude',
+                '-c', source, '-o', 'unused.o']
+        commands.append(dict(directory=str(ROOT), file=source, arguments=args))
+    if '--all' in sys.argv[6:]:
+        for line in run(['make', '-Bn', 'build/legacy/c-runtime']).splitlines():
+            args = shlex.split(line)
+            if '-c' in args:
+                source = args[args.index('-c') + 1]
+                if source.startswith('legacy/runtime/'):
+                    commands.append(dict(directory=str(ROOT), file=source, arguments=args))
     with tempfile.TemporaryDirectory(prefix='shen-source-reference-') as directory:
         root = Path(directory)
         database, facts, report = root / 'compile_commands.json', root / 'facts.ndjson', root / 'report.ndjson'
@@ -86,7 +95,7 @@ def main():
         assert symbols > 0
         print(f'source reference: {len(commands)} units, {rows[0]["functions"]} functions, '
               f'{rows[0]["edges"]} edges, {len(bad)} exclusions; {symbols} compiler symbols covered', flush=True)
-        print('3 passed, 0 failed (runtime extraction, graph oracle and compiler symbols)', flush=True)
+        print('3 passed, 0 failed (source extraction, graph oracle and compiler symbols)', flush=True)
 
 
 if __name__ == '__main__':

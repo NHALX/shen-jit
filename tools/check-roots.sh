@@ -1,6 +1,6 @@
 #!/bin/sh
 # Values held across a collection, checked over C syntax (tools/check-roots.shen).
-#   sh tools/check-roots.sh SHEN sources [ADAPTER GRAMMAR]   src/runtime, include/shen.h and the C over it
+#   sh tools/check-roots.sh SHEN sources [ADAPTER GRAMMAR]   include/shen.h and the C over it
 #       (each file that names shen_vm) against tools/check-roots-known.txt (make check-roots, test-tree-sitter)
 #   sh tools/check-roots.sh SHEN fixture [ADAPTER GRAMMAR]   tests/check_roots_fixture.c (test-tree-sitter)
 # It takes the Tree-sitter adapter and C grammar from tools/tree-sitter-c.sh, built once into
@@ -20,15 +20,20 @@ else
     adapter=$(echo "$built" | sed -n 1p)
     grammar=$(echo "$built" | sed -n 2p)
 fi
+known=tools/check-roots-known.txt
 case $mode in
-    sources) files="$(ls src/runtime/*.c src/runtime/*.h) $(find include lib tests -name '*.[ch]' \
-        ! -name check_roots_fixture.c | xargs grep -l shen_vm | sort)" ;;
+    sources|legacy) files="$(find include lib tests -name '*.[ch]' \
+        ! -name check_roots_fixture.c | xargs grep -l shen_vm | sort)"
+        if [ "$mode" = legacy ]; then
+            files="$(ls legacy/runtime/*.c legacy/runtime/*.h) $files"
+            known=legacy/tools/check-roots-known.txt
+        fi ;;
     fixture) files=tests/check_roots_fixture.c ;;
-    *) echo "usage: sh tools/check-roots.sh SHEN sources|fixture [ADAPTER GRAMMAR]" >&2; exit 2 ;;
+    *) echo "usage: sh tools/check-roots.sh SHEN sources|legacy|fixture [ADAPTER GRAMMAR]" >&2; exit 2 ;;
 esac
 list=$(for f in $files; do printf ' "%s"' "$f"; done)
 "$SHEN" eval -e "(set treesitter.*adapter-files* [\"$adapter\"])" -m tools/check-roots.shenmod \
-    -e "(check-roots.main \"$grammar\" \"$mode\" [$list] \"tools/check-roots-known.txt\")" > "$dir/out" 2>&1 ||
+    -e "(check-roots.main \"$grammar\" \"$mode\" [$list] \"$known\")" > "$dir/out" 2>&1 ||
     status=$?
 if [ "$mode" = fixture ]; then
     grep -a '^FAIL\|^[0-9]* passed' "$dir/out" | awk '{ print } END { exit !/ 0 failed/ }'

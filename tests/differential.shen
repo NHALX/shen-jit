@@ -6,7 +6,8 @@
    must hold whatever the values: = is an equivalence that hash respects, the comparisons agree, and so on.
 
    With an argument FILE it also writes each result to FILE. tests/differential.sh runs this twice, the second
-   time with SHEN_JIT_SLOW_PRIMS=1, which sends every primitive to C, and compares the files. With --portable it
+   time with SHEN_JIT_SLOW_PRIMS=1, which forces runtime helpers. SHEN_REFERENCE adds a third run
+   with the C reference. The driver compares the output files. With --portable it
    runs on Shen/Scheme too, for tests/differential_scheme.py. *\
 
 (set d.*portable* (or (= (language) "Scheme") (and (cons? (tl (value *argv*))) (= (hd (tl (value *argv*))) "--portable"))))

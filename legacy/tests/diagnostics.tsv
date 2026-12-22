@@ -1,0 +1,26 @@
+shen-jit.gc-pvars	1	1	shen-jit.gc: <<shen.fail! 2 shen.fail! shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.gc-pvars: -1 is not a positive count
+shen-jit.gc-pvars	1	1	shen-jit.gc: <<shen.fail! 2 shen.fail! shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.gc-pvars: 0 is not a positive count
+shen-jit.gc-pvars	1	1	shen-jit.gc: <<shen.fail! 2 shen.fail! shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.gc-pvars: 0.5 is not a positive count
+shen-jit.newpv	114	108	shen-jit.newpv: <... ...> is not a vector of bindings	shen-jit.newpv: no room for a variable at shen.fail!
+shen-jit.newpv	228	216	shen-jit.newpv: <<shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.newpv: no room for a variable at shen.fail!
+shen-jit.newpv	114	108	shen-jit.newpv: <a b> is not a vector of bindings	shen-jit.newpv: no room for a variable at a
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: 0 is not a vector of bindings	shen-jit.reserve-pvars: -1 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: 0 is not a vector of bindings	shen-jit.reserve-pvars: 0 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: 0 is not a vector of bindings	shen-jit.reserve-pvars: 0.5 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<>> is not a vector of bindings	shen-jit.reserve-pvars: -1 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<>> is not a vector of bindings	shen-jit.reserve-pvars: 0 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<>> is not a vector of bindings	shen-jit.reserve-pvars: 0.5 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<shen.fail! 2 shen.fail! shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.reserve-pvars: -1 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<shen.fail! 2 shen.fail! shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.reserve-pvars: 0 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<shen.fail! 2 shen.fail! shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.reserve-pvars: 0.5 is not a positive count
+shen-jit.reserve-pvars	16	16	shen-jit.newpv: <<shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.newpv: no room for a variable at shen.fail!
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.reserve-pvars: -1 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.reserve-pvars: 0 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <<shen.fail! shen.fail! shen.fail!>> is not a vector of bindings	shen-jit.reserve-pvars: 0.5 is not a positive count
+shen-jit.reserve-pvars	16	16	shen-jit.newpv: <a b> is not a vector of bindings	shen-jit.newpv: no room for a variable at a
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <a b> is not a vector of bindings	shen-jit.reserve-pvars: -1 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <a b> is not a vector of bindings	shen-jit.reserve-pvars: 0 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: <a b> is not a vector of bindings	shen-jit.reserve-pvars: 0.5 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: foo is not a vector of bindings	shen-jit.reserve-pvars: -1 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: foo is not a vector of bindings	shen-jit.reserve-pvars: 0 is not a positive count
+shen-jit.reserve-pvars	4	4	shen-jit.newpv: foo is not a vector of bindings	shen-jit.reserve-pvars: 0.5 is not a positive count

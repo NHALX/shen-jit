@@ -14,10 +14,10 @@
    With --stress, the cases run with a collection before every allocation
    and the self-hosting check is skipped. */
 #define _DEFAULT_SOURCE /* clock_gettime under -std=c11 with glibc */
-#include "../src/runtime/jit.h"
-#include "../src/runtime/ops.h"
-#include "../src/runtime/reader.h"
-#include "../src/runtime/stage0.h"
+#include "../runtime/jit.h"
+#include "../runtime/ops.h"
+#include "../runtime/reader.h"
+#include "../../src/lowerer/stage0.h"
 
 #include <stdlib.h>
 #include <string.h>

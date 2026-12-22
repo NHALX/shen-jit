@@ -1,8 +1,8 @@
 /* Runtime tests: collector, stack invariants, symbols and the image
    round trip over every object family; and the file stream sweep. */
-#include "../src/runtime/delta.h"
-#include "../src/runtime/reader.h"
-#include "../src/runtime/ops.h"
+#include "../runtime/delta.h"
+#include "../runtime/reader.h"
+#include "../runtime/ops.h"
 
 #include <stdarg.h>
 #include <stdlib.h>

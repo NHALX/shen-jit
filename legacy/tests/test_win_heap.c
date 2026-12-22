@@ -1,6 +1,6 @@
 /* Test Windows heap growth without depending on the machine's commit limit. */
 #define WIN32_LEAN_AND_MEAN
-#include "../src/runtime/win32.h"
+#include "../runtime/win32.h"
 #include <windows.h>
 
 static bool reserved(void *p)

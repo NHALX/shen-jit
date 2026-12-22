@@ -31,7 +31,7 @@
 #include "jit.h"
 #include "ops.h"
 #include "reader.h"
-#include "stage0.h"
+#include "../../src/lowerer/stage0.h"
 #include <errno.h>
 #include <signal.h>
 
@@ -306,8 +306,8 @@ static bool push_string(VM *vm, V *slot, const char *text, size_t len)
 }
 
 /* The directories modules are looked for under, in order (docs/modules.md): those SHEN_JIT_PATH
-   lists, then the installation's lib/, beside the executable in an archive, or one directory up
-   from build/ in a source tree. Set for each run, as the executable may have moved. */
+   lists, then the installation's lib/, beside the executable in an archive, or two directories up
+   from build/legacy/ in a source tree. Set for each run, as the executable may have moved. */
 static bool set_module_roots(VM *vm, const char *self)
 {
     V *slot = reserve_global_slot(vm, "shen-jit.*module-roots*");
@@ -320,7 +320,7 @@ static bool set_module_roots(VM *vm, const char *self)
     const char *dir = end > self ? self : ".";
     int dir_len = end > self ? (int)(end - self - 1) : 1;
     char root[4096];
-    const char *installed[] = {"/../lib", "/lib"};
+    const char *installed[] = {"/../../lib", "/lib"};
     for (int i = 0; i < 2; i++) {
         int n = snprintf(root, sizeof root, "%.*s%s", dir_len, dir, installed[i]);
         if (n < 0 || (size_t)n >= sizeof root || !push_string(vm, slot, root, (size_t)n))

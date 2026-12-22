@@ -8,7 +8,7 @@
 #include <string.h>
 
 #define XXH_INLINE_ALL
-#include "../../vendor/xxhash/xxhash.h"
+#include "../vendor/xxhash/xxhash.h"
 
 #define FAILED V_CLEARED
 

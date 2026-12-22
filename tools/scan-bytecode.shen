@@ -938,7 +938,7 @@
   Bs I End -> (let J (if (element? (shen-jit.u8 Bs I) [43 45]) (+ I 1) I)
                 (and (< J End) (sbc-digits? Bs J End))))
 
-\\ Full-token stage-0 float matching src/runtime/reader.c:136 (optional leading '-', never '+').
+\\ Full-token stage-0 float matching legacy/runtime/reader.c:136 (optional leading '-', never '+').
 (define sbc-float?
   _ Start End -> false where (>= Start End)
   Bs Start End
@@ -1031,7 +1031,7 @@
 (define analyze-sbc-files
   Paths -> (analyze-closed-codes (sbc-files-codes Paths)))
 
-\\ The stage 0 files, as src/runtime/stage0.h lists them for the executable.
+\\ The stage 0 files, as src/lowerer/stage0.h lists them for the executable.
 (define stage0-paths
   Dir -> (map (/. Name (make-string "~A/~A.sbc" Dir Name))
               ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"

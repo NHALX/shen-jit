@@ -8,7 +8,7 @@
 #include "jit.h"
 #include "ops.h"
 
-#include "../../vendor/sljit/sljit_src/sljitLir.h"
+#include "../vendor/sljit/sljit_src/sljitLir.h"
 
 #ifdef __APPLE__
 #include <pthread.h>

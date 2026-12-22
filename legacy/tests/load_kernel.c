@@ -2,7 +2,7 @@
    what was loaded, then checks an image round trip of the result.
    With --image IMAGE, reloads a written image and dumps it as image2.img. */
 #define _DEFAULT_SOURCE /* clock_gettime under -std=c11 with glibc */
-#include "../src/runtime/reader.h"
+#include "../runtime/reader.h"
 
 #include <stdlib.h>
 #include <string.h>

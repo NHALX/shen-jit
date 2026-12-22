@@ -1,6 +1,6 @@
 /* pack-runtime BUILDER RUNNER DELTA. The native files are already stripped.
    Match bytes without interpreting the platform's executable format. */
-#include "../src/runtime/delta.h"
+#include "../runtime/delta.h"
 
 #include <stdio.h>
 #include <stdlib.h>

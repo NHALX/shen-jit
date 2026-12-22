@@ -1,7 +1,7 @@
 /* Independent tests for each instruction and primitive path (tests/kl/ops.kl),
    run normally and under GC stress. */
-#include "../src/runtime/jit.h"
-#include "../src/runtime/reader.h"
+#include "../runtime/jit.h"
+#include "../runtime/reader.h"
 
 #include <stdlib.h>
 #include <string.h>

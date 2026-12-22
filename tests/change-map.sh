@@ -150,7 +150,7 @@ awk 'BEGIN {
 cmp "$dir/expected" "$dir/escaped"
 
 repo="$dir/repo"
-mkdir -p "$repo/lib" "$repo/src/lowerer" "$repo/src/port" "$repo/src/runtime" "$repo/tests"
+mkdir -p "$repo/lib" "$repo/src/lowerer" "$repo/src/port" "$repo/legacy/runtime" "$repo/tests"
 cd "$repo"
 git init -q
 git() { command git -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false \
@@ -332,7 +332,7 @@ EOF
 put src/port/base.kl << 'EOF'
 (defun shen-jit.tack (X) X)
 EOF
-put src/runtime/vm.h << 'EOF'
+put legacy/runtime/vm.h << 'EOF'
 typedef struct VM {
     int limit;
     int count;
@@ -346,7 +346,7 @@ static inline int count_of(VM *vm)
     return vm->count;
 }
 EOF
-put src/runtime/limits.c << 'EOF'
+put legacy/runtime/limits.c << 'EOF'
 #include "vm.h"
 
 int heap_floor = 4;
@@ -361,7 +361,7 @@ void limits_tighten(VM *vm)
     heap_grow(vm);
 }
 EOF
-put src/runtime/raise.c << 'EOF'
+put legacy/runtime/raise.c << 'EOF'
 #include "vm.h"
 
 int sj_raise_text_value(VM *vm, const char *text, int value)
@@ -374,7 +374,7 @@ int sj_raise_text(VM *vm, const char *text)
     return sj_raise_text_value(vm, text, 0);
 }
 EOF
-put src/runtime/heap.c << 'EOF'
+put legacy/runtime/heap.c << 'EOF'
 #include "vm.h"
 
 void at_exit(void (*f)(void));
@@ -402,7 +402,7 @@ void collect(Collector *c)
     c->vm->count = 1;
 }
 EOF
-put src/runtime/ops.h << 'EOF'
+put legacy/runtime/ops.h << 'EOF'
 #define OPS(X) X(OP_FLOAT_LOAD, "float-load", 3, "r", FLOW_NEXT)
 enum Prim {
     P_ADD, P_WOBBLE, P_EMIT, P_OLD
@@ -412,7 +412,7 @@ put src/lowerer/rules.shen << 'EOF'
 (define emits
   X -> [prim shen-jit.emit [X]])
 EOF
-put src/runtime/prims.c << 'EOF'
+put legacy/runtime/prims.c << 'EOF'
 #include "vm.h"
 #include "ops.h"
 
@@ -761,7 +761,7 @@ put src/port/shen-jit.kl << 'EOF'
 
 (defun shen-jit.tock (X Y Z) (+ X (+ Y Z)))
 EOF
-put src/runtime/heap.c << 'EOF'
+put legacy/runtime/heap.c << 'EOF'
 #include "vm.h"
 
 void at_exit(void (*f)(void));
@@ -798,7 +798,7 @@ void collect(Collector *c)
     c->vm->limit = c->vm->count;
 }
 EOF
-put src/runtime/prims.c << 'EOF'
+put legacy/runtime/prims.c << 'EOF'
 #include "vm.h"
 #include "ops.h"
 
@@ -834,7 +834,7 @@ int sj_primitive(VM *vm, int index)
     return 0;
 }
 EOF
-put src/runtime/ops.h << 'EOF'
+put legacy/runtime/ops.h << 'EOF'
 #define OPS(X) X(OP_FLOAT_LOAD, "float-load", "roo", FLOW_NEXT) \
                X(OP_POP_HANDLER, "pop-handler", "", FLOW_NEXT)
 enum Prim {
@@ -929,7 +929,7 @@ check 'the working tree' "$dir/tree.out"
 "$SHEN" script "$here/tools/change-map-gather.shenmod" "$SHEN" --html "$dir/page.html" HEAD > /dev/null 2>> "$dir/tree.err" ||
     { echo 'change-map: FAIL writing the page:'; cat "$dir/tree.err"; exit 1; }
 for field in '"binds":[' '"unbound":{' '"bindings":[' '"field vm->count"' '"still":[' '"what":"cond clauses"' \
-    '"named":[{' '"used":true' '"moved":[{' '"local":"on_grow","area":"src/runtime/heap.c"}' \
+    '"named":[{' '"used":true' '"moved":[{' '"local":"on_grow","area":"legacy/runtime/heap.c"}' \
     '"changing":["' '"effects":[{"effect":"collect"' '"kinds":[{"kind":"interface","text":"arity of scale 2 -> 3;' \
     '"lowered":{"functions":12,"lowered":7,' '"deltas":[["move",-2],["slots",-2]],"specimens":[{"name":"f","corpus":"kernel",' \
     '"of":"the kernel, the port, the programs lowered as tests, and the typed code of the libraries, of the typed programs among the tests and of the tests this change touches"' \
@@ -944,7 +944,7 @@ for field in '"binds":[' '"unbound":{' '"bindings":[' '"field vm->count"' '"stil
     '"`double` now calls `+` where it called `*` and no longer has `2`."' '"`arith` now has `3` where it had `2`."' \
     '"`c-count` now gives `shen_thing_count` 1 argument, not 2, where it takes 2."' \
     '"comments":[{"name":"measures","status":"added","text":"What a shape measures: its area, then its perimeter."}]' \
-    '"inventories":[{"kind":"primitives","file":"src/runtime/prims.c","before":4,"after":3,"cells":[{"name":"+","status":"same","detail":"2"},' \
+    '"inventories":[{"kind":"primitives","file":"legacy/runtime/prims.c","before":4,"after":3,"cells":[{"name":"+","status":"same","detail":"2"},' \
     '{"name":"float-load","status":"same","detail":"3"}' \
     '{"name":"pop-handler","status":"added","before":"","after":"0"}' \
     '{"name":"shen-jit.old-prim","status":"removed","before":"1","after":""}' '{"name":"paint","status":"added","before":"","after":"hue --> hue"}' \

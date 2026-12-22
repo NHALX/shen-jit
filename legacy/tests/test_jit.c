@@ -2,8 +2,8 @@
    benchmark programs (tests/bench/programs.kl), checks their results, runs them
    under GC stress and times them. */
 #define _DEFAULT_SOURCE /* clock_gettime under -std=c11 with glibc */
-#include "../src/runtime/jit.h"
-#include "../src/runtime/reader.h"
+#include "../runtime/jit.h"
+#include "../runtime/reader.h"
 
 #include <stdarg.h>
 #include <stdlib.h>

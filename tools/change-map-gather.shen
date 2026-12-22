@@ -490,8 +490,9 @@
              ["TREE_SITTER_SOURCE" "TREE_SITTER_C_SOURCE"]))
 
 (define all-c
-  Here -> (append (sorted-unique (append (map (/. N (fs.join "src/runtime" N))
-                                              (filter (fn c-path?) (listed Here "src/runtime")))
+  Here -> (append (sorted-unique (append (mapcan (/. Dir (map (/. N (fs.join Dir N))
+                                                               (filter (fn c-path?) (listed Here Dir))))
+                                                 ["legacy/runtime" "src/old-c-runtime"])
                                          (if (= (stat-kind (fs.join Here "include/shen.h")) file) ["include/shen.h"] [])))
                   (filter (fn c-path?) (files-below Here "lib"))))
 
@@ -533,12 +534,17 @@
 \\ their layouts (value.h) and the VM's fields with their types (vm.h), a line NAME<TAB>DETAIL each, in
 \\ DIR/inventory/KIND.base and KIND.head, empty at a side without the file.
 
+(define inventory-file
+  Changed Name -> (let Path (cn "legacy/runtime/" Name)
+                    (if (element? Path (map (/. Row (hd (tl Row))) Changed))
+                        Path (cn "src/old-c-runtime/" Name))))
+
 (define inventories
   G Changed -> (let Dir (slot G 2)
                     _ (mkdirs (fs.join Dir "inventory"))
-                 (map (/. Spec (inventory-side G Changed (hd Spec) (hd (tl Spec))))
-                      [["primitives" "src/runtime/prims.c"] ["instructions" "src/runtime/ops.h"]
-                       ["types" "src/runtime/value.h"] ["vm" "src/runtime/vm.h"]])))
+                 (map (/. Spec (inventory-side G Changed (hd Spec) (inventory-file Changed (hd (tl Spec)))))
+                      [["primitives" "prims.c"] ["instructions" "ops.h"]
+                       ["types" "value.h"] ["vm" "vm.h"]])))
 
 (define inventory-side
   G Changed Kind File ->

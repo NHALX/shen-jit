@@ -2,7 +2,7 @@
 \\ region headers and commitment policy as storage.with, but releases
 \\ the mappings explicitly after the last host entry has returned.
 (namespace embed
-  (export get-api)
+  (export get-api open close enter leave status)
   (import api entries foreign heap image io isolates launch objects paths primitives
           runtime settings (storage state space) (value vm tag)))
 
@@ -13,7 +13,7 @@
 (pre.record session (lo i32 0) (hi i32 0) (ffi i32 0) (entered i32 0))
 (layout config words size image length maximum modules flags)
 (layout table words open close enter leave eval load)
-(enum status ok incompatible busy memory image-error invalid)
+(enum status ok incompatible busy memory image-error invalid exception result-type)
 
 (define owner {usize --> usize}
   _ -> (bit-or (usize.from-u32 (u32.bits-i32 (pre.get session lo)))
@@ -113,7 +113,7 @@
                      (state.fail-> VM (objects.lookup VM (bytes "shen.fail!")))
                      (state.trace-> VM #vm.nil)
                      (runtime.window VM)
-                     (if (and (modules VM (config.modules C)) (launch.settings VM))
+                     (if (if-builder (and (modules VM (config.modules C)) (launch.settings VM)) true)
                          #status.ok #status.memory)))))
 
 (define dispose {(handle state) --> i32}

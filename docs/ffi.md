@@ -314,3 +314,50 @@ signal dispositions in place. Use trusted code and images. File I/O remains
 available, and `SHEN_ALLOW_FOREIGN` in `flags` enables native calls.
 This API provides no sandbox. Native misuse of `shen.h`, including passing
 `SHEN_ERROR` as a value, remains fatal.
+
+## Delivering a closed Shen library
+
+Use `make closed-library` to expose a fixed set of integer functions without
+shipping the compiler or a separate image. For example, from a checkout run
+
+```sh
+make closed-library LIBRARY=example \
+  SOURCE=tests/shen0/runtime/library.shen \
+  EXPORTS=tests/shen0/runtime/library.exports
+```
+
+Ship `build/example.h` and `build/libexample.so` (or `.dylib` or `.dll`).
+[The consumer](../tests/shen0/runtime/library.c) only needs these two files.
+`make test-closed-library` runs it. The source runs once at build time.
+Every function named in the export file is a root for the same analysis
+as a closed executable. Dynamic calls must be resolvable at build time.
+
+Each form names a public suffix, a Shen function, the argument types and
+the result type. For example, `("add" demo.plus (fixnum fixnum) fixnum)`
+declares a two-argument function. Use `()` for zero arguments. Suffixes
+are nonempty and contain only ASCII letters, digits and underscores.
+The initial interface accepts zero to four signed 62-bit integers, passed
+in `int64_t`, and returns one through the final pointer. It checks the
+declared arity at build time and the returned value at run time.
+
+```c
+#include "example.h"
+
+int main(void)
+{
+    void *rt;
+    int64_t result;
+    if (shen_library_open(&rt)) return 1;
+    uintptr_t status = shen_export_add(rt, 20, 22, &result);
+    if (shen_library_close(rt)) return 1;
+    return status || result != 42;
+}
+```
+
+Use one session per library on the main thread. Globals persist until
+close. The output is written only on success. Status 0 means success,
+1 incompatible configuration, 2 busy, 3 insufficient memory, 4 invalid
+image or missing function, 5 invalid input, 6 a Shen exception and 7 a
+result outside the declared type. No Shen value, borrowed pointer or
+callback crosses this interface. Use the embedding API for general values,
+persistent roots or exception details.

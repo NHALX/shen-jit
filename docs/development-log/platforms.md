@@ -661,3 +661,13 @@ made 100,000 calls to an increment function at about 50 ns per call.
 Opening, evaluating a sum and closing took about 6 ms per iteration.
 Separate concurrent sessions would require changes to global platform
 state and callback ownership. Version 1 confines use to one owner.
+
+## Closed programs as shared libraries (2026-12-22)
+
+A terminal save with multiple retained functions feeds the ordinary
+closed runner. The library writer copies only the trailing image and
+emits named integer wrappers. No process startup, compiler entry or
+general embedding table is exported. The macOS ARM64 four-function
+example measured 262,880 unsigned bytes against 1,655,136 for the full
+embedding library. The example exercised 40 independent sessions and
+100,000 calls. It checks arguments and results at the host boundary.

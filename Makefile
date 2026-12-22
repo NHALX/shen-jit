@@ -465,6 +465,40 @@ test-embed: shared
 	  $(BUILD)/embed-test$(EXE) $(BUILD)/shen-jit.img tests/shen0/runtime/embed.shen
 endif
 
+# The terminal save and the library writer run in separate processes.
+# Only the header and library in BUILD are distribution artifacts.
+LIBRARY ?= example
+CLOSED_DIR = $(BUILD)/embed/$(LIBRARY)
+CLOSED_LIB = lib$(LIBRARY).$(LIBEXT)
+.PHONY: closed-library test-closed-library
+ifdef STATIC
+closed-library:
+	@echo "closed libraries require a dynamic build" >&2; exit 1
+test-closed-library:
+	@echo "static build, skipping closed libraries"
+else
+closed-library: $(BUILD)/shen-jit
+	@test -n "$(SOURCE)" && test -n "$(EXPORTS)" || { echo "set SOURCE and EXPORTS" >&2; exit 1; }
+	@case "$(LIBRARY)" in ''|*[!a-zA-Z0-9_]*) echo "invalid LIBRARY name" >&2; exit 1;; esac
+	mkdir -p $(CLOSED_DIR)
+	unset SHEN_JIT_IMAGE && $< script tools/shen0/save-library.shen "$(SOURCE)" "$(EXPORTS)" \
+	  $(CLOSED_DIR)/program $(CLOSED_DIR)/exports.h $(CLOSED_DIR)/wrappers.shen0
+	unset SHEN_JIT_IMAGE && SHEN_JIT_PATH=lib $(HOST_ENV) $< script tools/shen0/runtime.shen \
+	  --unsafe --smt --closed-library $(SHEN0_TARGET) $(BUILD)/shen0-image.id \
+	  $(CLOSED_DIR)/program $(CLOSED_DIR)/wrappers.shen0 $(CLOSED_DIR)/$(CLOSED_LIB)
+ifeq ($(SHEN0_TARGET),macos-arm64)
+	codesign -s - -f $(CLOSED_DIR)/$(CLOSED_LIB)
+endif
+	mv $(CLOSED_DIR)/$(CLOSED_LIB) $(BUILD)/
+	mv $(CLOSED_DIR)/exports.h $(BUILD)/$(LIBRARY).h
+
+test-closed-library: $(BUILD)/shen-jit
+	$(MAKE) closed-library SOURCE=tests/shen0/runtime/library.shen EXPORTS=tests/shen0/runtime/library.exports LIBRARY=example
+	$(CC) -O2 -I$(BUILD) tests/shen0/runtime/library.c $(BUILD)/libexample.$(LIBEXT) -o $(BUILD)/library-test$(EXE)
+	LD_LIBRARY_PATH="$(abspath $(BUILD))" DYLD_LIBRARY_PATH="$(abspath $(BUILD))" $(BUILD)/library-test$(EXE)
+	python3 -B tests/shen0/runtime/library.py $(BUILD)/shen-jit$(EXE)
+endif
+
 # Generated inputs: what takes a Shen to make, the stage 0 output, the lowerer as
 # KLambda and the lowered test programs. A release tarball carries them in
 # generated/ (make dist) and uses them with a supplied compiler host, whatever
@@ -1157,7 +1191,7 @@ $(BUILD):
 
 clean:
 	rm -rf $(BUILD)/legacy $(BUILD)/cross $(BUILD)/embed
-	rm -f $(EMBED) $(BUILD)/embed-test$(EXE)
+	rm -f $(EMBED) $(BUILD)/embed-test$(EXE) $(BUILD)/library-test$(EXE) $(BUILD)/libexample.$(LIBEXT) $(BUILD)/example.h
 	rm -f $(BUILD)/*.o $(BUILD)/test_* $(BUILD)/*.img
 	rm -f $(addprefix $(BUILD)/,runtime runtime$(EXE) shen-jit shen-jit$(EXE) shen-jit-stlib shen-jit-stlib$(EXE) \
 	  shen0-runtime$(EXE) shen0-runner$(EXE) shen0-jit$(EXE) shen0-native$(EXE))

@@ -1,0 +1,499 @@
+(namespace channels
+  (export destroy end generation give? index invoke monitor move send)
+  (import fragments heap (isolates actor group isolate) message objects runtime
+          (storage state space) (value vm tag)))
+
+\\ The table lock protects channel records and their fragment rings.
+\\ Handles carry indices and generations. Waiting releases the lock, so
+\\ never keep a record address across a wait, even for an owned receiver.
+(layout chan words
+  owner generation next queue limit head count closed monitor version waiting senders words)
+
+(define index {usize --> usize}
+  X -> (shr (vm.load (value.ptr X) 2) 2))
+
+(define generation {usize --> usize}
+  X -> (bit-and (shr (vm.load (value.ptr X) 3) 2) 4294967295))
+
+(define slot {(handle group) --> usize --> usize}
+  G I -> (heap.after (group.channels G) (wrap* I #chan.words)))
+
+(define position {(handle state) --> usize --> usize --> usize}
+  VM I Gen ->
+    (let G (group.make (isolates.group-of VM))
+      (if (< I (group.count G))
+          (let C (chan.make (slot G I))
+            (if (and (> (chan.owner C) 0) (= Gen (chan.generation C))) (chan.base C) 0))
+          0)))
+
+(define find {(handle state) --> usize --> usize}
+  VM X -> (position VM (index X) (generation X)))
+
+(define give? {(handle state) --> usize --> usize --> boolean}
+  VM I Gen -> (let C (chan.make (position VM I Gen))
+                (and (> (chan.base C) 0) (= (chan.owner C) (isolates.self VM)))))
+
+(define move {(handle state) --> usize --> usize --> usize --> usize}
+  VM I Gen Actor -> (let C (chan.make (position VM I Gen))
+                      (if (= (chan.base C) 0) 0 (do (chan.owner-> C Actor) 1))))
+
+(define room? {(handle state) --> (handle group) --> usize --> boolean}
+  VM G N ->
+    (or (< N (group.capacity G))
+        (and (< N 4294967296)
+             (let Capacity (if (= N 0) (usize.of 64) (shl N 1))
+                  P (isolates.allocate VM (wrap* Capacity #chan.words))
+                  Old (group.channels G)
+               (and (> P 0)
+                    (do (if (= N 0) (usize.of 0)
+                            (do (vm.copy P Old (wrap* N #chan.words)) (isolates.free VM Old)))
+                        (group.channels-> G P)
+                        (group.capacity-> G Capacity)
+                        true))))))
+
+\\ Return the index plus one, also used for the free list. A freed
+\\ record keeps its incremented generation until the next use.
+(define reserve {(handle state) --> usize}
+  VM ->
+    (let G (group.make (isolates.group-of VM)) Free (group.free-channel G) N (group.count G)
+      (cases (> Free 0)
+               (do (group.free-channel-> G (chan.next (chan.make (slot G (wrap- Free 1)))))
+                   Free)
+             (room? VM G N)
+               (do (chan.generation-> (chan.make (slot G N)) (group.seed G))
+                   (group.count-> G (wrap+ N 1))
+                   (wrap+ N 1))
+             true 0)))
+
+(define offset {(handle chan) --> usize --> usize}
+  C N -> (let I (wrap+ (chan.head C) N) Limit (chan.limit C)
+           (if (< I Limit) I (wrap- I Limit))))
+
+\\ Each blocked sender is on exactly one list. A dequeue or close
+\\ detaches that list. On timeout, cancellation or a spurious wake the
+\\ sender must unlink itself before it can wait on another channel.
+(define notify {(handle state) --> (handle chan) --> usize}
+  VM C -> (if (= (chan.waiting C) 0) 0
+              (isolates.signal VM (actor.make (chan.owner C)))))
+
+(define senders {(handle state) --> usize --> usize}
+  _ 0 -> 0
+  VM P -> (let Next (actor.link (actor.make P))
+            (do (actor.link-> (actor.make P) 0)
+                (isolates.signal VM (actor.make P))
+                (senders VM Next))))
+
+(define writers {(handle state) --> (handle chan) --> usize}
+  VM C -> (let P (chan.senders C)
+            (do (chan.senders-> C 0) (senders VM P))))
+
+(define unlink {usize --> (handle actor) --> usize}
+  Slot P ->
+    (let Head (actor.make (vm.load Slot 0))
+      (cases (= (actor.base Head) 0) 0
+             (= (actor.base Head) (actor.base P)) (do (vm.store Slot 0 (actor.link P)) (usize.of 0))
+             true (unlink (actor.link-address Head) P))))
+
+(define block {(handle state) --> (handle chan) --> usize --> usize --> usize}
+  VM C I Gen ->
+    (let P (actor.make (isolates.self VM))
+         _ (actor.link-> P (chan.senders C))
+         _ (chan.senders-> C (actor.base P))
+         _ (isolates.wait VM 0)
+         After (chan.make (position VM I Gen))
+      (if (= (chan.base After) 0) 0 (unlink (chan.senders-address After) P))))
+
+(define push {(handle state) --> (handle chan) --> usize --> usize}
+  VM C F ->
+    (let N (chan.count C)
+         Limit (chan.limit C)
+      (if (= Limit N) 0
+          (do (vm.store (chan.queue C) (offset C N) F)
+              (chan.count-> C (wrap+ N 1))
+              (notify VM C)
+              1))))
+
+(define pop {(handle chan) --> usize}
+  C ->
+    (let I (chan.head C)
+         F (vm.load (chan.queue C) I)
+      (do (chan.head-> C (offset C 1))
+          (chan.count-> C (wrap- (chan.count C) 1))
+          F)))
+
+\\ The ring holds aligned fragments or inline fixnums. Set the low bit
+\\ so even a message of zero stays distinct from the end of a stream.
+(define drop {(handle state) --> usize --> usize}
+  VM F -> (if (= (bit-and F 1) 0) (fragments.free VM F) 0))
+
+(define drain {(handle state) --> (handle chan) --> usize}
+  VM C -> (if (= (chan.count C) 0) (isolates.free VM (chan.queue C))
+              (do (drop VM (pop C)) (drain VM C))))
+
+(define release {(handle state) --> usize --> (handle chan) --> usize}
+  VM I C ->
+    (let G (group.make (isolates.group-of VM))
+         Gen (bit-and (wrap+ (chan.generation C) 1) 4294967295)
+      (do (writers VM C)
+          (drain VM C)
+          (storage.fill (chan.base C) 0 #chan.words 0)
+          (chan.generation-> C Gen)
+          (chan.next-> C (group.free-channel G))
+          (group.free-channel-> G (wrap+ I 1))
+          (usize.of 0))))
+
+(define new {(handle state) --> usize --> usize}
+  VM Limit ->
+    (let X (objects.new VM #value.type.vector 3)
+         Q (if (= X #vm.cleared) 0 (isolates.allocate VM Limit))
+      (cases (= X #vm.cleared) X
+             (= Q 0) (objects.oom VM)
+             true (let _ (isolates.lock VM)
+                       Slot (reserve VM)
+                    (if (= Slot 0)
+                        (do (isolates.unlock VM 0) (isolates.free VM Q) (objects.oom VM))
+                        (let I (wrap- Slot 1)
+                             C (chan.make (slot (group.make (isolates.group-of VM)) I))
+                          (do (chan.queue-> C Q)
+                              (chan.limit-> C Limit)
+                              (chan.owner-> C (isolates.self VM))
+                              (isolates.unlock VM (isolates.identify X (isolates.tag VM #group.receiver)
+                                                                     I (chan.generation C))))))))))
+
+(define stop {(handle state) --> (handle chan) --> usize}
+  VM C -> (do (chan.closed-> C 1) (writers VM C) (notify VM C)))
+
+\\ A monitor receives at most one down message. Even if that message
+\\ cannot be made, close the sending side so the owner always wakes.
+(define tell {(handle state) --> (handle chan) --> usize --> usize}
+  VM C F ->
+    (do (chan.monitor-> C 0)
+        (if (and (> F 0) (= (push VM C F) 0)) (drop VM F) (usize.of 0))
+        (stop VM C)))
+
+(define monitor {(handle state) --> usize --> usize --> usize}
+  VM I Gen ->
+    (let X (new VM 1)
+      (if (= X #vm.cleared) X
+          (let _ (isolates.lock VM) C (chan.make (find VM X))
+               Actor (actor.make (isolates.lookup-actor VM I Gen))
+            (do (if (or (= (actor.base Actor) 0) (= (actor.ended Actor) 1))
+                    (tell VM C (fragments.down VM I Gen Actor))
+                    (do (chan.monitor-> C (wrap+ I 1))
+                        (chan.version-> C Gen)
+                        (usize.of 1)))
+                (isolates.unlock VM X))))))
+
+(define end {(handle state) --> usize --> usize}
+  VM Actor -> (sweep (state.base VM) Actor (group.count (group.make (isolates.group-of VM)))))
+
+(define destroy {(handle state) --> usize}
+  VM -> (let G (group.make (isolates.group-of VM))
+          (do (sweep (state.base VM) 0 (group.count G))
+              (if (= (group.channels G) 0) 0 (isolates.free VM (group.channels G))))))
+
+(define sweep {usize --> usize --> usize --> usize}
+  _ _ 0 -> 1
+  VM Actor N ->
+    (let I (wrap- N 1) C (chan.make (slot (group.make (isolates.group-of (state.make VM))) I))
+         Owner (chan.owner C)
+      (do (cases (= Owner 0) (usize.of 0)
+                 (= Actor 0) (drain (state.make VM) C)
+                 (= Actor Owner) (release (state.make VM) I C)
+                 (and (= (chan.monitor C) (wrap+ (actor.index (actor.make Actor)) 1))
+                      (= (chan.version C) (actor.generation (actor.make Actor))))
+                   (tell (state.make VM) C (fragments.down (state.make VM) (actor.index (actor.make Actor))
+                                             (actor.generation (actor.make Actor)) (actor.make Actor)))
+                 true 0)
+          (sweep VM Actor I))))
+
+(define close {(handle state) --> usize --> usize}
+  VM X ->
+    (let Receiver (isolates.valid? X (isolates.tag VM #group.receiver))
+      (if (or Receiver (isolates.valid? X (isolates.tag VM #group.sender)))
+          (let _ (isolates.lock VM)
+               C (chan.make (find VM X))
+               Ok (cases (= (chan.base C) 0) true
+                         (not Receiver) (do (stop VM C) true)
+                         (= (chan.owner C) (isolates.self VM)) (do (release VM (index X) C) true)
+                         true false)
+            (do (isolates.unlock VM 0)
+                (if Ok X (message.message VM (bytes "channel.close: ") X
+                                          (bytes " belongs to another isolate")))))
+          (message.message VM (bytes "channel.close: ") X (bytes " is not an endpoint")))))
+
+(define send {(handle state) --> usize --> usize --> usize}
+  VM X Value ->
+    (if (isolates.valid? X (isolates.tag VM #group.sender))
+        (let I (index X) Gen (generation X)
+             F (if (value.fix? Value) (bit-or Value 1) (fragments.out VM Value false))
+          (if (= F 0) #vm.cleared
+              (do (isolates.lock VM) (offer VM I Gen F Value))))
+        (message.message VM (bytes "channel.send: ") X (bytes " is not a send endpoint"))))
+
+(define offer {(handle state) --> usize --> usize --> usize --> usize --> usize}
+  VM I Gen F Value ->
+    (let C (chan.make (position VM I Gen)) Stop (isolates.stopped VM)
+      (cases (> Stop 0) (do (isolates.unlock VM 0) (drop VM F) (isolates.raise-stop VM Stop))
+             (or (= (chan.base C) 0) (> (chan.closed C) 0))
+               (do (isolates.unlock VM 0) (drop VM F) (runtime.error VM (bytes "channel closed")))
+             (> (push VM C F) 0) (isolates.unlock VM Value)
+             true (do (block VM C I Gen) (offer VM I Gen F Value)))))
+
+(define error {(handle state) --> usize --> usize --> (slice u8) --> usize}
+  VM #isolate.receive X Why -> (message.message VM (bytes "channel.receive: ") X Why)
+  VM #isolate.receive-any X Why -> (message.message VM (bytes "channel.receive-any: ") X Why)
+  VM _ X Why -> (message.message VM (bytes "channel.wait-any: ") X Why))
+
+(define check {(handle state) --> usize --> usize --> usize}
+  VM Op X ->
+    (if (isolates.valid? X (isolates.tag VM #group.receiver))
+        (let C (chan.make (find VM X))
+          (cases (= (chan.base C) 0) X
+                 (not (= (chan.owner C) (isolates.self VM)))
+                   (do (isolates.unlock VM 0) (error VM Op X (bytes " belongs to another isolate")))
+                 (or (> (chan.count C) 0) (> (chan.closed C) 0)) X
+                 true #vm.nil))
+        (do (isolates.unlock VM 0) (error VM Op X (bytes " is not a receive endpoint")))))
+
+(define ready {(handle state) --> usize --> usize --> usize}
+  VM #isolate.receive X -> (check VM #isolate.receive X)
+  VM Op L ->
+    (if (= (value.tag L) #tag.pair)
+        (let From (check VM Op (vm.load (value.ptr L) 0))
+          (if (= From #vm.nil) (ready VM Op (vm.load (value.ptr L) 1)) From))
+        #vm.nil))
+
+\\ No record address escapes the critical section. From here on the
+\\ dequeued fragment belongs to the receiver, including on allocation
+\\ failure. Root a receive-any endpoint before materializing its graph.
+(define take {(handle state) --> usize --> usize --> usize}
+  VM Op X ->
+    (let C (chan.make (find VM X))
+      (cases (= Op #isolate.wait-any) (isolates.unlock VM X)
+             (= (chan.base C) 0) (do (isolates.unlock VM 0) (runtime.error VM (bytes "channel closed")))
+             true
+               (let F (if (= (chan.count C) 0)
+                          (do (release VM (index X) C) (usize.of 0))
+                          (do (writers VM C) (pop C)))
+                 (do (isolates.unlock VM 0)
+                     (if (= Op #isolate.receive) (read VM F)
+                         (take-any VM X F)))))))
+
+(define read {(handle state) --> usize --> usize}
+  VM 0 -> (isolates.tag VM #group.end)
+  VM F -> (if (= (bit-and F 1) 0) (fragments.in VM (fragments.message.make F)) (wrap- F 1)))
+
+(define take-any {(handle state) --> usize --> usize --> usize}
+  VM X F ->
+    (let I (storage.used VM #space.roots) Root (storage.address VM #space.roots I)
+      (if (storage.ensure VM #space.roots (wrap+ I 1))
+          (let _ (vm.store Root 0 X)
+               Tail (with-roots VM I 1
+                      (let Got (read VM F)
+                        (if (= Got #vm.cleared) Got (objects.pair VM Got #vm.nil))))
+            (if (= Tail #vm.cleared) Tail (objects.pair VM (vm.load Root 0) Tail)))
+          (do (drop VM F) (objects.oom VM)))))
+
+\\ Only mark a validated list for the duration of the actual wait.
+\\ Recompute each slot afterwards as the table may have grown.
+(define listen {(handle state) --> usize --> usize --> usize --> i32}
+  VM #isolate.receive X On -> (chan.waiting-> (chan.make (find VM X)) On)
+  VM Op L On ->
+    (if (= (value.tag L) #tag.pair)
+        (do (listen VM #isolate.receive (vm.load (value.ptr L) 0) On)
+            (listen VM Op (vm.load (value.ptr L) 1) On))
+        0))
+
+(define wait {(handle state) --> usize --> usize --> usize --> usize}
+  VM Op L Deadline ->
+    (let Stop (isolates.stopped VM)
+      (if (> Stop 0) (isolates.raise-stop VM (isolates.unlock VM Stop))
+          (let From (ready VM Op L)
+            (cases (= From #vm.cleared) From
+                   (not (= From #vm.nil)) (take VM Op From)
+                   (and (= Op #isolate.receive-any) (not (= (value.tag L) #tag.pair)))
+                     (do (isolates.unlock VM 0)
+                         (runtime.error VM (bytes "channel.receive-any: no channels")))
+                   (and (= Op #isolate.wait-any) (>= (isolates.now VM) Deadline))
+                     (isolates.unlock VM #vm.nil)
+                   true (do (listen VM Op L 1)
+                            (isolates.wait VM Deadline)
+                            (listen VM Op L 0)
+                            (wait VM Op L Deadline)))))))
+
+(define invoke {(handle state) --> usize --> usize --> usize --> usize}
+  VM #isolate.channel A _ ->
+    (if (and (value.fix? A) (> A 0) (<= (shr A 2) 16777216)) (new VM (shr A 2))
+        (message.message VM (bytes "channel.new: ") A (bytes " is not a capacity from 1 to 2^24")))
+  VM #isolate.close A _ -> (close VM A)
+  VM #isolate.wait-any A B ->
+    (if (and (value.fix? B) (<= (shr B 2) 86400000))
+        (do (isolates.lock VM) (wait VM #isolate.wait-any A (isolates.after VM (shr B 2))))
+        (message.message VM (bytes "channel.wait-any: ") B
+                         (bytes " is not a number of milliseconds up to a day")))
+  VM Op A _ ->
+    (cases (or (= Op #isolate.receive) (= Op #isolate.receive-any)) (do (isolates.lock VM) (wait VM Op A 0))
+           (isolates.valid? A (isolates.tag VM #group.receiver))
+             (isolates.resource VM (isolates.tag VM (if (= Op #isolate.sender) #group.sender #group.given))
+                                (index A) (generation A))
+           (= Op #isolate.sender)
+             (message.message VM (bytes "channel.sender: ") A (bytes " is not a receive endpoint"))
+           true (message.message VM (bytes "channel.give: ") A (bytes " is not a receive endpoint"))))
+
+(namespace fragments
+  (export message down free give? in move out)
+  (import channels (heap block) (isolates actor group) objects primitives share
+          (storage state space) threads (value tag)))
+
+\\ A message owns a graph and detachable raw blocks. Its root and copied
+\\ graph use normal tagged pointers. The transfer list that follows
+\\ contains untagged (channel index, generation) pairs.
+(layout message words root size given blocks data)
+(constant inline-words 32)
+
+(define end {(handle message) --> usize}
+  F -> (heap.after (message.data-address F) (message.size F)))
+
+(define new {(handle state) --> usize --> usize --> usize}
+  VM Words Given ->
+    (let Room (if (< Words #inline-words) (usize.of #inline-words) Words)
+         F (message.make (isolates.allocate VM (wrap+ #message.data Room (shl Given 1))))
+      (do (unless (= (message.base F) 0) (do (message.size-> F Words) (message.given-> F Given)))
+          (message.base F))))
+
+(define free {(handle state) --> usize --> usize}
+  _ 0 -> 0
+  VM F -> (do (heap.release-adopted (message.blocks (message.make F))) (isolates.free VM F)))
+
+\\ The graph plan maps each identity to one word offset. Rebase it
+\\ before writing so references into detached blocks (including the
+\\ root) all use the same address. Offsets wrap modulo the word size.
+(define layout {(handle state) --> (handle message) --> usize --> usize --> boolean}
+  VM F I Offset ->
+    (or (= I (storage.used VM #space.mapping))
+        (let Entry (storage.address VM #space.mapping I)
+             H (vm.load (value.ptr (vm.load Entry 0)) 0)
+             Words (value.words H)
+          (if (heap.raw-large? H)
+              (let P (block.make (threads.raw VM (wrap+ #block.payload Words)))
+                (and (> (block.base P) 0)
+                     (do (block.size-> P Words)
+                         (block.service-> P (threads.service VM #storage.pthread.free))
+                         (vm.store (block.base P) #heap.block-next (message.blocks F))
+                         (message.blocks-> F (block.base P))
+                         (vm.store Entry 1 (shr (wrap- (block.payload-address P)
+                                                       (message.data-address F)) 3))
+                         (layout VM F (wrap+ I 2) Offset))))
+              (do (vm.store Entry 1 Offset)
+                  (layout VM F (wrap+ I 2) (wrap+ Offset Words)))))))
+
+(define out {(handle state) --> usize --> boolean --> usize}
+  VM X Spawn ->
+    (let S (stack-record sharing)
+      (if (share.plan S VM X Spawn)
+          (let N (sharing.words S)
+               F (message.make (new VM (wrap- N (sharing.large S)) (sharing.given S)))
+            (cases (= (message.base F) 0) (do (objects.oom VM) (usize.of 0))
+                   (= N 0) (do (message.root-> F X) (message.base F))
+                   (and (> (sharing.large S) 0) (not (layout VM F 0 0)))
+                     (do (free VM (message.base F)) (objects.oom VM) (usize.of 0))
+                   true (let Root (heap.after (message.data-address F)
+                                              (vm.load (storage.base VM #space.mapping) 1))
+                          (do (share.write VM (message.data-address F) 0 (end F))
+                              (message.root-> F (bit-or Root (value.tag X)))
+                              (message.base F)))))
+          (do (share.error S) (usize.of 0)))))
+
+(define check {usize --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  VM P N -> (and (channels.give? (state.make VM) (vm.load P 0) (vm.load P 1))
+                 (check VM (wrap+ P 16) (wrap- N 1))))
+
+(define give? {(handle state) --> (handle message) --> boolean}
+  VM F -> (check (state.base VM) (end F) (message.given F)))
+
+(define transfer {usize --> usize --> usize --> usize --> usize}
+  _ _ 0 _ -> 0
+  VM P N Actor -> (do (channels.move (state.make VM) (vm.load P 0) (vm.load P 1) Actor)
+                      (transfer VM (wrap+ P 16) (wrap- N 1) Actor)))
+
+(define move {(handle state) --> (handle message) --> usize --> usize}
+  VM F Actor -> (transfer (state.base VM) (end F) (message.given F) Actor))
+
+\\ One reservation may collect. After it succeeds, a single delta
+\\ relocates only pointers internal to the message, preserving cycles.
+(define fields {usize --> usize --> usize --> usize --> usize --> i32}
+  _ 0 _ _ _ -> 0
+  P N Start Bytes Delta ->
+    (let X (vm.load P 0)
+      (do (when (and (value.pointer? X) (< (wrap- X Start) Bytes))
+            (vm.store P 0 (wrap+ X Delta)))
+          (fields (wrap+ P 8) (wrap- N 1) Start Bytes Delta))))
+
+(define scan {usize --> usize --> usize --> usize --> usize --> i32}
+  End End _ _ _ -> 0
+  P End Start Bytes Delta ->
+    (let H (vm.load P 0)
+      (do (fields (heap.after P (value.first H)) (value.count H) Start Bytes Delta)
+          (scan (heap.after P (value.words H)) End Start Bytes Delta))))
+
+(define adopt {(handle state) --> usize --> i32}
+  _ 0 -> 0
+  VM P ->
+    (let Next (vm.load P #heap.block-next)
+      (do (heap.register VM (block.make P))
+          (adopt VM Next))))
+
+\\ Reserve both budgets before taking ownership. On failure the
+\\ fragment still owns all blocks. Nothing below commit can collect.
+(define receive {(handle state) --> (handle message) --> usize}
+  VM F ->
+    (let N (message.size F)
+         X (message.root F)
+         Blocks (message.blocks F)
+         Large (heap.adopted-words Blocks 0)
+      (cases (and (= N 0) (= Blocks 0)) X
+             (not (heap.reserve-fragment? VM N Large)) (objects.oom VM)
+             true
+               (let Start (message.data-address F)
+                    A (state.hp VM)
+                    End (heap.after A N)
+                    Delta (wrap- A Start)
+                 (do (state.hp-> VM End)
+                     (heap.charge VM Large)
+                     (adopt VM Blocks)
+                     (message.blocks-> F 0)
+                     (vm.copy A Start N)
+                     (scan A End Start (shl N 3) Delta)
+                     (if (= N 0) X (wrap+ X Delta)))))))
+
+(define in {(handle state) --> (handle message) --> usize}
+  VM F -> (let X (receive VM F)
+            (do (free VM (message.base F)) X)))
+
+\\ Build [down Handle Reason] under the table lock without touching a
+\\ moving heap. Even a permanent reason string arrives as a fresh copy.
+(define down {(handle state) --> usize --> usize --> (handle actor) --> usize}
+  VM Index Gen Actor ->
+    (let Reason (if (= (actor.base Actor) 0) (isolates.tag VM #group.ended) (actor.reason Actor))
+         N (if (primitives.is? Reason #value.type.string)
+               (value.words (vm.load (value.ptr Reason) 0)) (usize.of 0))
+         F (message.make (new VM (wrap+ 10 N) 0))
+      (if (= (message.base F) 0) 0
+          (let P (message.data-address F)
+               V (heap.after P 6)
+               Text (heap.after V 4)
+            (do (message.root-> F (bit-or P #tag.pair))
+                (vm.store P 0 (isolates.tag VM #group.down))
+                (vm.store P 1 (bit-or (heap.after P 2) #tag.pair))
+                (vm.store P 2 (bit-or V #tag.object))
+                (vm.store P 3 (bit-or (heap.after P 4) #tag.pair))
+                (vm.store P 4 (if (= N 0) Reason
+                                  (do (vm.copy Text (value.ptr Reason) N) (bit-or Text #tag.object))))
+                (vm.store P 5 #value.vm.nil)
+                (vm.store V 0 (value.header #value.type.vector 3))
+                (vm.store V 1 (isolates.tag VM #group.isolate))
+                (vm.store V 2 (shl Index 2))
+                (vm.store V 3 (shl Gen 2))
+                (message.base F))))))

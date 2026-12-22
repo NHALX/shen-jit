@@ -1,0 +1,692 @@
+(namespace convert
+  (export call clean?)
+  (import api binary data (foreign ctype) (inventory prim) io message numbers objects outgoing
+          pointer primitives runtime (storage state space) (value vm type)))
+
+\\ Ordinary calls cannot reenter Shen. The per-VM scratch holds six
+\\ word arguments and eight doubles (in source order on Win64),
+\\ then zero-terminated copies of strings.
+\\ A byte buffer is passed directly so aliases see the same writes.
+(constant words 6)
+(constant slots 14)
+
+(define reject {(handle state) --> usize --> (slice u8) --> boolean}
+  VM X Why -> (do (message.message VM (bytes "foreign: ") X Why) false))
+
+(define oom {(handle state) --> boolean}
+  VM -> (do (runtime.error VM (bytes "out of memory")) false))
+
+(define put {(handle state) --> usize --> usize --> boolean}
+  VM I Value -> (do (vm.store (storage.base VM #space.convert) I Value) true))
+
+(define clean? {usize --> usize --> usize --> boolean}
+  _ N N -> true
+  X I N -> (and (> (objects.byte X I) 0) (clean? X (wrap+ I 1) N)))
+
+(define string {(handle state) --> usize --> usize --> boolean}
+  VM I X ->
+    (let N (data.size X)
+         Start (storage.used VM #space.convert)
+         End (wrap+ Start (shr N 3) 1)
+      (cases (not (clean? X 0 N)) (reject VM X (bytes " has a NUL in it"))
+             (> End (storage.maximum #space.convert)) (oom VM)
+             (storage.ensure VM #space.convert End)
+               (let P (storage.address VM #space.convert Start)
+                 (do (vm.store P (shr N 3) 0)
+                     (io.copy VM P (pointer.base X) N)
+                     (storage.publish VM #space.convert End)
+                     (put VM I P)))
+             true (oom VM))))
+
+(define word {(handle state) --> usize --> usize --> usize --> boolean}
+  VM I T X ->
+    (jump-table T
+      #ctype.int64 -> (if (value.fix? X) (put VM I (usize.bits-i64 (value.fixval X)))
+                          (reject VM X (bytes " is not an integer")))
+      #ctype.int32 -> (if (binary.fits? #prim.set-s32 X)
+                          (put VM I (usize.bits-i64 (value.fixval X)))
+                          (reject VM X (bytes " is not an int32")))
+      #ctype.uint32 -> (if (binary.fits? #prim.set-u32 X) (put VM I (shr X 2))
+                           (reject VM X (bytes " is not a uint32")))
+      #ctype.bool -> (cases (= X #vm.true) (put VM I 1)
+                            (= X #vm.false) (put VM I 0)
+                            true (reject VM X (bytes " is not a boolean")))
+      #ctype.string -> (if (primitives.is? X #type.string) (string VM I X)
+                           (reject VM X (bytes " is not a string")))
+      #ctype.pointer ->
+        (cases (= X #vm.nil) (put VM I 0)
+               (pointer.live? X) (put VM I (pointer.base X))
+               (primitives.is? X #type.pointer)
+                 (reject VM X (bytes " is dead: it was closed, or came from an image"))
+               true (reject VM X (bytes " is not a pointer")))
+      #ctype.bytes -> (if (primitives.is? X #type.bytes) (put VM I (pointer.base X))
+                          (reject VM X (bytes " is not a byte buffer")))
+      _ -> (do (runtime.error VM (bytes "foreign: a description with a type it should not have")) false)))
+
+\\ Argument conversion can collect only on failure. The caller has
+\\ published the full argument window before entering the foreign stub.
+(define args {usize --> usize --> usize --> usize --> usize --> usize --> boolean}
+  _ _ N N _ _ -> true
+  VM D I N Words Doubles ->
+    (let T (shr (vm.load D (wrap+ #foreign.desc.types I)) 2)
+         X (vm.load (state.raw-fp (state.make VM)) (wrap+ I 2))
+      (if (= T #ctype.double)
+          (if (numbers.number? X)
+              (do (put (state.make VM) (if (= (usize.of #outgoing.windows) 1) I (wrap+ #words Doubles))
+                       (usize.bits-float (numbers.value X)))
+                  (args VM D (wrap+ I 1) N Words (wrap+ Doubles 1)))
+              (reject (state.make VM) X (bytes " is not a number")))
+          (and (word (state.make VM) (if (= (usize.of #outgoing.windows) 1) I Words) T X)
+               (args VM D (wrap+ I 1) N (wrap+ Words 1) Doubles)))))
+
+(define overflow {(handle state) --> usize --> usize}
+  VM Bits ->
+    (let Negative (> (shr Bits 63) 0)
+         Magnitude (if Negative (wrap- (usize.of 0) Bits) Bits)
+         Prefix (bytes "foreign: the result ")
+         Suffix (bytes " does not fit in an integer")
+         End (wrap+ (length Prefix) (if Negative 1 0) (numbers.digits Magnitude))
+         S (objects.new VM #type.string (wrap+ End (length Suffix)))
+      (if (= S #vm.cleared) S
+          (do (message.copy S 0 Prefix 0 (length Prefix))
+              (when Negative (objects.put S (length Prefix) 45))
+              (numbers.write S Magnitude (wrap- End 1))
+              (message.copy S End Suffix 0 (length Suffix))
+              (runtime.raise VM S)))))
+
+\\ The low byte alone carries a C bool. For returned strings api.text
+\\ copies before allocating, even if the address is inside an argument.
+(define result {(handle state) --> (handle foreign.desc) --> usize --> usize --> usize}
+  VM D T Bits ->
+    (jump-table T
+      #ctype.void -> #vm.nil
+      #ctype.int32 -> (binary.load-field VM #prim.s32 (bit-and Bits 4294967295))
+      #ctype.uint32 -> (shl (bit-and Bits 4294967295) 2)
+      #ctype.bool -> (primitives.bool (> (bit-and Bits 255) 0))
+      #ctype.double -> (numbers.box VM (float.bits-usize Bits))
+      #ctype.string -> (if (= Bits 0) #vm.nil (api.text VM Bits))
+      #ctype.pointer -> (pointer.make (state.base VM) Bits (foreign.desc.kind D))
+      _ -> (let X (shl Bits 2)
+             (if (= Bits (usize.bits-i64 (value.fixval X))) X (overflow VM Bits)))))
+
+(define call {(handle state) --> usize --> usize --> usize --> usize}
+  VM Address F N ->
+    (let D (foreign.desc.make (foreign.descriptor F))
+         T (shr (foreign.desc.result D) 2)
+         Fixed (shr (foreign.desc.flags D) 3)
+         Args (storage.base VM #space.convert)
+      (if (storage.ensure VM #space.convert #slots)
+          (do (storage.fill Args 0 #slots 0)
+              (storage.publish VM #space.convert #slots)
+              (if (args (state.base VM) (foreign.desc.base D) 0 N 0 0)
+                  (let Bits (outgoing.call VM Address Args (= T #ctype.double) Fixed)
+                       _ (when (= (usize.of #outgoing.windows) 1)
+                           (state.win-error-> VM (ffi.call (state.win-get VM) 0 0 0 0 0 0)))
+                       _ (state.errno-> VM (foreign.errno VM))
+                    (result VM D T Bits))
+                  #vm.cleared))
+          (runtime.error VM (bytes "out of memory")))))
+
+(namespace paths
+  (export beside env lib modules self)
+  (import api entries outgoing io objects (storage state space) (value vm)))
+
+\\ Three page-sized buffers hold the executable name, its canonical
+\\ directory (including the slash), and a candidate file beside it.
+(define lib {(handle state) --> (slice u8) --> usize}
+  VM Name -> (entries.symbol (io.service VM #io.stdio.library) Name))
+
+(define self {(handle state) --> usize}
+  VM ->
+    (if (storage.ensure VM #space.paths 1537)
+        (let P (storage.address VM #space.paths 1)
+             Path (lib VM (bytes "_NSGetExecutablePathc#0;"))
+          (if (= Path 0)
+              (do (objects.byte-data (bytes "/proc/self/exec#0;") (wrap- P 8) 0) P)
+              (do (vm.store (wrap- P 8) 0 4096)
+                  (if (= (ffi.call Path P (wrap- P 8) 0 0 0 0) 0) P 0))))
+        0))
+
+(define start {usize --> usize --> usize --> usize}
+  _ 0 _ -> 0
+  Base N Sep -> (if (= (objects.byte Base (wrap- N 1)) Sep) N
+                    (start Base (wrap- N 1) Sep)))
+
+(define beside {(handle state) --> usize --> usize}
+  VM Name ->
+    (let Dir (storage.address VM #space.paths 513)
+         Buf (storage.address VM #space.paths 1025)
+         N (storage.used VM #space.paths)
+         M (wrap+ (api.get-length VM Name) 1)
+         Copy (io.service VM #io.stdio.memcpy)
+      (if (and (> N 0) (<= (wrap+ N M) 4096))
+          (do (ffi.call Copy Buf Dir N 0 0 0)
+              (ffi.call Copy (wrap+ Buf N) Name M 0 0 0) Buf)
+          0)))
+
+(define push {(handle state) --> usize --> usize --> boolean}
+  VM P N ->
+    (let R (storage.base VM #space.roots)
+         X (api.make VM P N #value.type.string)
+      (and (not (= X #vm.cleared))
+           (let Y (objects.pair VM X (vm.load R 0))
+             (and (not (= Y #vm.cleared)) (= (vm.store R 0 Y) 0))))))
+
+(define installed {(handle state) --> (slice u8) --> boolean}
+  VM Tail ->
+    (let P (storage.base VM #space.paths)
+         _ (objects.byte-data Tail P 0)
+         Name (beside VM (wrap+ P 8))
+      (and (> Name 0) (push VM Name (api.get-length VM Name)))))
+
+(define env {(handle state) --> (slice u8) --> usize}
+  VM Key ->
+    (let Get (lib VM (bytes "getenvc#0;"))
+         P (storage.base VM #space.paths)
+      (if (= Get 0) 0
+          (do (objects.byte-data Key P 0)
+              (if (= (usize.of #outgoing.windows) 1)
+                  (if (storage.ensure VM #space.paths 28672)
+                      (ffi.call Get (wrap+ P 8) (storage.address VM #space.paths 16384) 0 0 0 0)
+                      0)
+                  (ffi.call Get (wrap+ P 8) 0 0 0 0 0))))))
+
+(define split {usize --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  VM Base N ->
+    (let Start (start Base N (if (= (usize.of #outgoing.windows) 1) 59 58))
+      (and (or (= Start N) (push (state.make VM) (wrap+ Base 8 Start) (wrap- N Start)))
+           (or (= Start 0) (split VM Base (wrap- Start 1))))))
+
+(define modules {(handle state) --> boolean}
+  VM ->
+    (let Self (self VM)
+         Dir (storage.address VM #space.paths 513)
+         Real (lib VM (bytes "realpathc#0;"))
+         R (storage.base VM #space.roots)
+      (and (> Self 0) (> Real 0) (= (ffi.call Real Self Dir 0 0 0 0) Dir)
+           (= (storage.publish VM #space.paths (start (wrap- Dir 8) (api.get-length VM Dir) 47)) 0)
+           (installed VM (bytes "../libc#0;"))
+           (installed VM (bytes "libc#0;"))
+           (let Env (env VM (bytes "SHEN_JIT_PATHc#0;"))
+             (or (= Env 0)
+                 (let N (api.get-length VM Env)
+                      Copy (storage.address VM #space.paths 1537)
+                   (and (storage.ensure VM #space.paths (wrap+ 1538 (shr N 3)))
+                        (= (io.copy VM Copy Env N) Copy)
+                        (split (state.base VM) (wrap- Copy 8) N)))))
+           (let Key (objects.intern VM (objects.string (state.base VM) (bytes "shen-jit.*module-roots*")))
+             (and (= (value.tag Key) #value.tag.symbol)
+                  (= (objects.set VM Key (vm.load R 0)) (vm.load R 0))
+                  (= (vm.store R 0 #vm.nil) 0))))))
+
+(namespace foreign
+  (export call close ctype definition desc descriptor double errno foreign name open root unroot)
+  (import api convert data heap install io isolates jit message numbers objects paths
+          primitives runtime (storage state space) (value vm type tag)))
+
+\\ The descriptor is copied to permanent storage only after validation.
+\\ Slots count from the first vector element, after its header.
+(layout desc words name library files symbol result flags kind types)
+(enum ctype void int64 int32 uint32 double string pointer bytes bool limit)
+
+(define descriptor {usize --> usize}
+  F -> (heap.after (value.ptr (data.get F #value.foreign.desc)) 1))
+
+(define name {usize --> usize}
+  F -> (desc.name (desc.make (descriptor F))))
+
+(define files? {usize --> boolean}
+  #vm.nil -> true
+  X -> (and (= (value.tag X) #tag.pair) (primitives.is? (data.get X 0) #type.string)
+            (files? (data.get X 1))))
+
+(define valid? {(handle desc) --> boolean}
+  D -> (let T (desc.result D)
+         (and (value.fix? T) (<= T (shl #ctype.limit 2)) (not (= T (shl #ctype.bytes 2)))
+              (value.fix? (desc.flags D))
+              (= (value.tag (desc.name D)) #tag.symbol)
+              (= (value.tag (desc.library D)) #tag.symbol)
+              (= (value.tag (desc.kind D)) #tag.symbol)
+              (primitives.is? (desc.symbol D) #type.string)
+              (files? (desc.files D)))))
+
+(define doubles {usize --> usize --> usize --> boolean --> usize}
+  _ 0 Count _ -> Count
+  P N Count Proc ->
+    (let T (vm.load P 0)
+      (if (and (value.fix? T) (> T 0) (<= T (shl #ctype.limit 2)) (= Proc (= T (shl #ctype.limit 2))))
+          (doubles (heap.after P 1) (wrap- N 1)
+                   (if (= T (shl #ctype.double 2)) (wrap+ Count 1) Count) Proc)
+          #storage.failed)))
+
+(define install {(handle state) --> usize --> usize --> usize}
+  VM Name N ->
+    (let A (heap.alloc VM #value.foreign.words)
+         I (storage.used VM #space.roots)
+         Slot (storage.address VM #space.roots I)
+      (if (and (> A 0) (storage.roots VM #space.roots (wrap+ I 1)))
+          (do (vm.store A 0 (value.header #type.foreign N))
+              (vm.store A #value.proc.entry (state.foreign-stub VM))
+              (vm.store A #value.foreign.desc (primitives.arg VM 1))
+              (vm.store A #value.foreign.address 0)
+              (vm.store Slot 0 (bit-or A #tag.proc))
+              (let Result (install.publish VM Name Slot 0)
+                (do (storage.publish VM #space.roots I)
+                    (if (= Result #vm.cleared) (runtime.error VM (bytes "out of memory")) Result))))
+          (runtime.error VM (bytes "out of memory")))))
+
+(define invalid {(handle state) --> usize --> usize}
+  VM X -> (message.message VM (bytes "shen-jit.foreign: ") X (bytes " is not a description")))
+
+(define definition {(handle state) --> usize --> usize --> usize}
+  VM Name X ->
+    (cases (isolates.worker? VM) (runtime.error VM (bytes "only the builder can define functions"))
+           (isolates.running? VM)
+             (runtime.error VM (bytes "the program cannot change while other isolates run"))
+           (not (= (value.tag Name) #tag.symbol))
+             (message.message VM (bytes "shen-jit.foreign: ") Name (bytes " is not a symbol"))
+           (install.sealed? Name) (install.refuse VM Name)
+           (or (not (primitives.is? X #type.vector)) (< (data.size X) #desc.types))
+             (invalid VM X)
+           true
+             (let D (desc.make (heap.after (value.ptr X) 1))
+                  N (wrap- (data.size X) #desc.types)
+                  T (desc.result D)
+                  Proc (= T (shl #ctype.limit 2))
+                  Fixed (shr (desc.flags D) 3)
+                  Floats (doubles (desc.types-address D) N 0 Proc)
+               (cases (or (= Floats #storage.failed) (not (valid? D))) (invalid VM X)
+                      (and Proc (> N 8))
+                        (message.message VM (bytes "foreign: ") Name
+                                         (bytes " has too many arguments: at most 8"))
+                      (and (not Proc) (or (> (wrap- N Floats) 6) (> Floats 8)))
+                        (message.message VM (bytes "foreign: ") Name
+                                         (bytes " has too many arguments: at most 6, and 8 doubles"))
+                      (or (> Fixed 3) (> Fixed N))
+                        (message.message VM (bytes "foreign: ") Name
+                                         (bytes " takes 1 to 3 fixed arguments, and no more than it has"))
+                      (and (> Fixed 0) (or (> Floats 0) (= T (shl #ctype.double 2))))
+                        (message.message VM (bytes "foreign: ") Name
+                                         (bytes " is variadic, so it cannot use doubles"))
+                      true (install VM Name N)))))
+
+(define windows? {usize --> boolean}
+  _ -> (= (usize.of #outgoing.windows) 1))
+
+(define win-api {(handle state) --> usize --> boolean}
+  VM DL ->
+    (let Main (ffi.symbol DL (bytes "GetModuleHandleWc#0;"))
+         Get (ffi.symbol DL (bytes "GetLastErrorc#0;"))
+         Set (ffi.symbol DL (bytes "SetLastErrorc#0;"))
+      (and (> Main 0) (> Get 0) (> Set 0)
+           (= (state.win-get-> VM Get) 0)
+           (= (state.win-set-> VM Set) 0)
+           (= (state.win-main-> VM (ffi.call Main 0 0 0 0 0 0)) 0)
+           (> (state.win-main VM) 0))))
+
+(define open {(handle state) --> boolean}
+  VM -> (if-static (and (= (state.error-slot-> VM (wrap+ (linux.thread 0) 40)) 0)
+                        (storage.ensure VM #space.convert 512))
+                   (open-linked VM)))
+
+(define open-linked {(handle state) --> boolean}
+  VM ->
+    (let DL (foreign.dl 0)
+         Lib (io.libc 0)
+         Error (foreign.error-slot Lib)
+         Open (if (windows? 0) (ffi.symbol DL (bytes "LoadLibraryWc#0;"))
+                  (ffi.symbol DL (bytes "dlopenc#0;")))
+         Find (if (windows? 0) (ffi.symbol DL (bytes "GetProcAddressc#0;"))
+                  (ffi.symbol DL (bytes "dlsymc#0;")))
+      (do (state.dl-> VM DL)
+          (state.open-> VM Open)
+          (state.find-> VM Find)
+          (when (> Lib 0) (ffi.close Lib))
+          (and (> Error 0) (> Open 0) (> Find 0)
+               (or (not (windows? 0)) (win-api VM DL))
+               (do (state.error-slot-> VM (ffi.call Error 0 0 0 0 0 0))
+                   (storage.ensure VM #space.convert 512))))))
+
+(define errno {(handle state) --> usize}
+  VM -> (usize.from-u32 (u32.bits-i32 (vm.acquire (state.error-slot VM)))))
+
+\\ The builder owns one handle per list of candidate names. Each row
+\\ is a handle, byte count and zero-padded sequence of C strings.
+(define close {(handle state) --> i32}
+  VM -> (if-static (i32.of 0) (do (release VM 0) (ffi.close (state.dl VM)))))
+
+(define next {usize --> usize --> usize}
+  I N -> (wrap+ I 2 (shr (wrap+ N 7) 3)))
+
+(define release {(handle state) --> usize --> i32}
+  VM I ->
+    (if (= I (storage.used VM #space.libraries)) 0
+        (let P (storage.address VM #space.libraries I)
+          (do (unless (and (windows? 0) (= (vm.load P 0) (state.win-main VM))) (ffi.close (vm.load P 0)))
+              (release VM (next I (vm.load P 1)))))))
+
+(define cstr {(handle state) --> usize --> usize}
+  VM X ->
+    (let P (storage.base VM #space.convert)
+         N (data.size X)
+      (if (and (< N 4096) (convert.clean? X 0 N))
+          (do (vm.store P (shr N 3) 0)
+              (io.copy VM P (heap.after (value.ptr X) 1) N))
+          0)))
+
+\\ RTLD_NOW | RTLD_LOCAL. Search all names as written first.
+(define load {(handle state) --> usize --> usize}
+  VM Name ->
+    (cases (not (windows? 0))
+             (ffi.call (state.open VM) Name (if (= #outgoing.apple (usize.of 1)) 6 2) 0 0 0 0)
+           (= Name 0) (state.win-main VM)
+           (storage.ensure VM #space.convert 1536)
+             (let Wide (foreign.wide Name (storage.address VM #space.convert 512) 4096)
+               (if (= Wide 0) 0 (ffi.call (state.open VM) Wide 0 0 0 0 0)))
+           true 0))
+
+(define try {usize --> usize --> boolean --> usize}
+  _ #vm.nil _ -> 0
+  VM Files Beside ->
+    (let File (data.get Files 0)
+         P (cstr (state.make VM) File)
+         Name (cases (= P 0) (usize.of 0)
+                     (not Beside) P
+                     (or (= (data.size File) 0) (= (objects.byte File 0) 47)) (usize.of 0)
+                     (and (windows? 0) (or (= (objects.byte File 0) 92)
+                                           (and (> (data.size File) 1)
+                                                (= (objects.byte File 1) 58)))) (usize.of 0)
+                     true (paths.beside (state.make VM) P))
+         H (if (= Name 0) (usize.of 0) (load (state.make VM) Name))
+      (if (> H 0) H (try VM (data.get Files 1) Beside))))
+
+(define key {usize --> usize --> usize --> usize --> usize}
+  _ _ #vm.nil N -> N
+  VM P Files N ->
+    (let Name (data.get Files 0)
+         Size (data.size Name)
+         End (wrap+ N Size 1)
+      (if (or (> End 2048) (not (convert.clean? Name 0 Size))) 2049
+          (do (io.copy (state.make VM) (wrap+ P N) (wrap+ (value.ptr Name) 8) Size)
+              (vm.store-byte (wrap+ P N Size) 0)
+              (key VM P (data.get Files 1) End)))))
+
+(define cached {(handle state) --> usize --> usize --> usize --> usize}
+  B Key N I ->
+    (if (= I (storage.used B #space.libraries)) 0
+        (let P (storage.address B #space.libraries I)
+             Size (vm.load P 1)
+          (if (and (= N Size) (data.word-equal? (heap.after Key 1) (heap.after P 1) (shr (wrap+ N 7) 3)))
+              (vm.load P 0)
+              (cached B Key N (next I Size))))))
+
+(define library {(handle state) --> usize --> usize}
+  VM Files ->
+    (let B (state.make (isolates.builder VM))
+         I (storage.used B #space.libraries)
+      (if (storage.ensure B #space.libraries (next I 2048))
+          (let Row (storage.address B #space.libraries I)
+               Key (heap.after Row 2)
+               _ (storage.fill Key 0 256 0)
+               N (key (state.base VM) Key Files 0)
+               Known (if (> N 2048) (usize.of 0) (cached B Row N 0))
+            (cases (> N 2048) 0
+                   (> Known 0) Known
+                   true (let First (if (= Files #vm.nil) (load VM 0) (try (state.base VM) Files false))
+                             H (if (= First 0) (try (state.base VM) Files true) First)
+                          (do (when (> H 0)
+                                (do (vm.store Row 0 H)
+                                    (vm.store Row 1 N)
+                                    (storage.publish B #space.libraries (next I N))))
+                              H))))
+          0)))
+
+(define missing {(handle state) --> (handle desc) --> usize}
+  VM D ->
+    (let B (stack-bytes 256)
+         I (message.text B 0 (bytes "foreign: cannot find ") 0)
+         J (message.string B I (desc.symbol D) 0)
+         K (message.text B J (bytes " in ") 0)
+         N (message.string B K (data.get (desc.library D) #value.sym.name) 0)
+      (do (runtime.raise VM (objects.prefix VM (read-only B) (heap.minimum N 256))) (usize.of 0))))
+
+(define version {(handle state) --> (handle desc) --> i32 --> usize}
+  VM D Version ->
+    (let B (stack-bytes 256)
+         I (message.text B 0 (bytes "foreign: ") 0)
+         J (message.string B I (data.get (desc.library D) #value.sym.name) 0)
+         K (message.text B J (bytes " was built for Shen C API ") 0)
+         L (message.string B K (numbers.str VM (shl (usize.from-u32 (u32.bits-i32 Version)) 2)) 0)
+         M (message.text B L (bytes ", and this runtime's is ") 0)
+         N (message.string B M (numbers.str VM (shl #api.version 2)) 0)
+         End (message.text B N (bytes ": build it again") 0)
+      (do (runtime.raise VM (objects.prefix VM (read-only B) (heap.minimum End 256))) (usize.of 0))))
+
+\\ The address is cached on a program object. The builder owns its
+\\ dlopen reference even when a worker first resolves the function.
+(define address {(handle state) --> usize --> usize}
+  VM F ->
+    (let Shared (> (isolates.group-of VM) 0)
+         _ (when Shared (storage.program-lock VM))
+         Known (data.get F #value.foreign.address)
+      (if (> Known 0) (if Shared (storage.unlock VM Known) Known)
+          (let D (desc.make (descriptor F))
+               H (library VM (desc.files D))
+               \\ A missing optional version must not change the error a
+               \\ foreign procedure such as WSAGetLastError will observe.
+               Saved (if (windows? 0) (ffi.call (state.win-get VM) 0 0 0 0 0 0) (usize.of 0))
+               Version (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "shen_api_versionc#0;")))
+               Bad (and (> Version 0) (not (= (vm.acquire Version) #api.version)))
+               P (cstr VM (desc.symbol D))
+               Address (if (or Bad (= H 0) (= P 0)) (usize.of 0)
+                           (ffi.call (state.find VM) H P 0 0 0 0))
+               _ (if (windows? 0) (ffi.call (state.win-set VM) Saved 0 0 0 0 0) (usize.of 0))
+               _ (when (> Address 0)
+                   (isolates.publish-word VM (value.ptr F) #value.foreign.address Address))
+               _ (when Shared (storage.unlock VM 0))
+            (cases Bad (version VM D (vm.acquire Version))
+                   (= Address 0) (missing VM D)
+                   true Address)))))
+
+(define double {(handle state) --> usize --> usize --> usize}
+  VM F N ->
+    (let D (desc.make (descriptor F))
+      (if (and (= (data.size F) N) (= (desc.flags D) 0)
+               (= (desc.result D) (shl #ctype.double 2))
+               (= (doubles (desc.types-address D) N 0 false) N))
+          (if-static (usize.of 0) (address VM F)) 0)))
+
+\\ C owns these locations. Only addresses live on this stack, and
+\\ unroot may never cross the floor of the current procedure.
+(define root {(handle state) --> usize --> usize}
+  VM Local ->
+    (let N (storage.used VM #space.locals)
+         _ (api.checked VM (vm.load Local 0) (bytes "shen_root was given"))
+      (if (storage.ensure VM #space.locals (wrap+ N 1))
+          (do (vm.store (storage.base VM #space.locals) N Local)
+              (storage.publish VM #space.locals (wrap+ N 1))
+              (usize.of 0))
+          (api.misuse VM (bytes "shen_root") (bytes "out of memory")))))
+
+(define unroot {(handle state) --> usize --> usize}
+  VM N ->
+    (let Top (storage.used VM #space.locals)
+      (if (> N (wrap- Top (state.root-floor VM)))
+          (api.misuse VM (bytes "shen_unroot was given") (bytes "more than are rooted"))
+          (do (storage.publish VM #space.locals (wrap- Top N)) (usize.of 0)))))
+
+(define arguments {usize --> usize --> usize --> usize --> i32}
+  _ _ _ 0 -> 0
+  VM To From N ->
+    (let X (api.checked (state.make VM) (vm.load From 0) (bytes "shen_call was given"))
+      (do (vm.store To 0 X)
+          (arguments VM (heap.after To 1) (heap.after From 1) (wrap- N 1)))))
+
+\\ A null handler stops exceptions at the C entry. The outer frame
+\\ and its arguments stay below this nested window throughout.
+(define call {(handle state) --> usize --> usize --> usize --> usize}
+  VM F N Args ->
+    (let _ (api.checked VM F (bytes "shen_call was given"))
+         H (storage.used VM #space.handlers)
+      (if (= (runtime.push VM 0 0) #vm.cleared) #vm.cleared
+          (let Result (nested VM F N Args)
+            (do (storage.publish VM #space.handlers H)
+                Result)))))
+
+\\ C can inspect the exception even when the caller ignores it.
+\\ Check the limits inside the null handler for that reason.
+(define nested {(handle state) --> usize --> usize --> usize --> usize}
+  VM F N Args ->
+    (let Top (state.top VM)
+         Frame (storage.address VM #space.stack Top)
+         Limit (state.c-limit VM)
+      (cases (not (= (value.tag F) #tag.proc))
+               (message.message VM (bytes "") F (bytes " is not a function"))
+             (or (< (vm.stack-position 0) Limit) (> N #runtime.rt-arguments)
+                 (not (runtime.reserve-stack VM (heap.after Frame (wrap+ N 2 #jit.leaf)))))
+               (runtime.error VM (bytes "stack overflow"))
+             true
+               (let FP (state.raw-fp VM)
+                    Count (state.count VM)
+                    Site (state.site VM)
+                    _ (vm.store Frame 1 F)
+                    _ (arguments (state.base VM) (heap.after Frame 2) Args N)
+                    _ (state.raw-fp-> VM Frame)
+                    _ (state.count-> VM N)
+                    _ (runtime.note VM (wrap+ 2 N #jit.leaf))
+                    _ (runtime.window VM)
+                    Result (ffi.call (state.adapter VM) (state.base VM) 0 0 0 0 0)
+                 (do (state.raw-fp-> VM FP)
+                     (state.count-> VM Count)
+                     (state.site-> VM Site)
+                     (runtime.window VM)
+                     Result)))))
+
+(define procedure {(handle state) --> usize --> usize}
+  VM Address ->
+    (let Roots (storage.used VM #space.locals)
+         Floor (state.root-floor VM)
+         _ (state.root-floor-> VM Roots)
+         Args (heap.after (state.raw-fp VM) 2)
+         Result (ffi.call Address (state.api-address VM) Args 0 0 0 0)
+      (do (state.root-floor-> VM Floor)
+          (storage.publish VM #space.locals Roots)
+          (if (= Result #vm.cleared) Result (api.checked VM Result (bytes "it returned"))))))
+
+(define foreign {usize --> usize}
+  VM ->
+    (let _ (runtime.window (state.make VM))
+         F (vm.load (state.raw-fp (state.make VM)) 1)
+         N (state.count (state.make VM))
+      (if (= N (data.size F))
+          (if-static (runtime.error (state.make VM) (bytes "foreign: this static build cannot load libraries"))
+            (invoke-linked VM F))
+          (runtime.arity VM))))
+
+(define invoke-linked {usize --> usize --> usize}
+  VM F ->
+    (let Address (address (state.make VM) F)
+            (cases (= Address 0) #vm.cleared
+                   (= (desc.result (desc.make (descriptor F))) (shl #ctype.limit 2))
+                     (procedure (state.make VM) Address)
+                   true (convert.call (state.make VM) Address F (state.count (state.make VM))))))
+
+(namespace outgoing
+  (export call close open)
+  (import (decode build) (emit r machine) encoder heap lower (storage state)))
+
+\\ One ABI bridge per VM. Its four saved input registers are S0 (the
+\\ 14-word bank), S1 (target address), S2 (double result?) and S3 (first
+\\ variable argument). The backend supplies the prologue and epilogue.
+(define floats {(handle build) --> usize --> usize}
+  _ 8 -> 1
+  E I ->
+    (if (and (= (usize.of #outgoing.sysv) 1) (= I 4))
+        (floats E 5)
+        (let F (if (and (= (usize.of #outgoing.sysv) 1) (> I 4)) (wrap- I 1) I)
+          (do (encoder.op E #machine.load-float F #r.fp (wrap+ 48 (shl I 3)))
+              (floats E (wrap+ I 1))))))
+
+\\ Linux x86-64. The three registers used as internal
+\\ temporaries are loaded last from S0 (rbx). Variadic calls accept
+\\ words only and require al = 0.
+(define x86 {(handle build) --> usize}
+  E ->
+    (do (emit.load E #r.r2 #r.fp 0)
+        (emit.load E #r.r1 #r.fp 8)
+        (emit.load E #r.r3 #r.fp 24)
+        (emit.load E #r.r4 #r.fp 32)
+        (emit.imm E #r.r0 0)
+        (floats E 0)
+        \\ mov 16(%rbx), %rdx
+        (encoder.op E #machine.raw 273910600 4 0)
+        \\ mov 40(%rbx), %r9
+        (encoder.op E #machine.raw 676039500 4 0)
+        \\ movsd 80(%rbx), %xmm4
+        (encoder.op E #machine.raw 345259380722 5 0)
+        (encoder.op E #machine.fast-call #r.vm 0 0)))
+
+\\ Apple ARM64 puts variadic words on the stack. S3 (x22) already
+\\ points past the fixed arguments. Copy three pairs in a temporary
+\\ 16-byte aligned area, within the 14 available input words.
+(define apple {(handle build) --> usize}
+  E ->
+    (do (encoder.op E #machine.raw 3506488319 4 0)  \\ sub sp, sp, 48
+        (encoder.op E #machine.raw 2839551686 4 0)  \\ ldp x6, x7, [x22]
+        (encoder.op E #machine.raw 2835357670 4 0)  \\ stp x6, x7, [sp]
+        (encoder.op E #machine.raw 2839617222 4 0)  \\ ldp x6, x7, [x22, 16]
+        (encoder.op E #machine.raw 2835423206 4 0)  \\ stp x6, x7, [sp, 16]
+        (encoder.op E #machine.raw 2839682758 4 0)  \\ ldp x6, x7, [x22, 32]
+        (encoder.op E #machine.raw 2835488742 4 0)  \\ stp x6, x7, [sp, 32]
+        (encoder.op E #machine.fast-call #r.vm 0 0)
+        (encoder.op E #machine.raw 2432746495 4 0)))  \\ add sp, sp, 48
+
+(define arm {(handle build) --> usize}
+  E ->
+    (do (emit.load E #r.r0 #r.fp 0)
+        (emit.load E #r.r1 #r.fp 8)
+        (emit.load E #r.r2 #r.fp 16)
+        (emit.load E #r.r3 #r.fp 24)
+        (emit.load E #r.r4 #r.fp 32)
+        (emit.load E #r.r5 #r.fp 40)
+        (floats E 0)
+        (if (= (usize.of #outgoing.apple) 1)
+            (apple E)
+            (encoder.op E #machine.fast-call #r.vm 0 0))))
+
+(define emit {(handle build) --> usize}
+  E ->
+    (let _ (cases (= (usize.of #outgoing.windows) 1) (encoder.op E #machine.fast-call #r.vm 0 0)
+                  (= (usize.of #outgoing.sysv) 1) (x86 E)
+                  true (arm E))
+         _ (emit.imm E #r.r1 0)
+         Word (emit.eq E #r.cache #r.r1)
+      (do (encoder.op E #machine.float-bits 0 #r.r0 0)
+          (lower.here E Word)
+          (emit.return E #r.r0)
+          (emit.finish E))))
+
+(define build {(handle state) --> (arena u8) --> i32}
+  VM A ->
+    (let W (arena-words A 2 1)
+         E (build.make (ffi.address (read-only W)))
+         _ (build.vm-> E (state.base VM))
+         Base (if (emit.create E #machine.enter4) (emit E) 0)
+      (do (emit.close E)
+          (state.outgoing-> VM Base)
+          (if (= Base 0) 1 0))))
+
+(define open {(handle state) --> boolean}
+  VM -> (= (arena.with (usize.of 4096) (build VM)) 0))
+
+(define close {(handle state) --> i32}
+  VM -> (let Base (state.outgoing VM)
+          (if (= Base 0) 0
+              (do (emit.free VM Base)
+                  (state.outgoing-> VM 0)))))
+
+(define call {(handle state) --> usize --> usize --> boolean --> usize --> usize}
+  VM Address Args Double Fixed ->
+    (ffi.call (state.outgoing VM) Args Address (if Double 1 0)
+              (heap.after Args Fixed) 0 0))

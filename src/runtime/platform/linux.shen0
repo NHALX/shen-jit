@@ -1,0 +1,73 @@
+(namespace entries
+  (export prepare symbol)
+  (import storage))
+
+(define prepare {(handle storage.state) --> boolean}
+  VM -> (if-static (prepare-static VM) (prepare-linked VM)))
+
+(define prepare-linked {(handle storage.state) --> boolean}
+  VM ->
+    (let H (ffi.open (bytes "libc.so.6c#0;"))
+      (and (> H 0)
+           (let Ready (streams VM
+                               (ffi.symbol H (bytes "stdinc#0;"))
+                               (ffi.symbol H (bytes "stdoutc#0;"))
+                               (ffi.symbol H (bytes "stderrc#0;")))
+             (and (= (ffi.close H) 0) Ready)))))
+
+(define symbol {usize --> (slice u8) --> usize}
+  H Name -> (if-static (binding Name) (ffi.symbol H Name)))
+
+(namespace pages
+  (export drop open open-slab sync write)
+  (import heap io (machine cursor) outgoing slab))
+
+\\ A memfd has two MAP_SHARED aliases. The executable mapping
+\\ never loses execute permission, including during reclamation.
+(define open {(handle cursor) --> boolean}
+  H -> (and (= (cursor.flush-> H (linux.cache-policy (cursor.base H))) 0)
+            (io.link (cursor.base H) #cursor.create (bytes "memfd_createc#0;"))
+            (io.link (cursor.base H) #cursor.truncate (bytes "ftruncatec#0;"))
+            (io.link (cursor.base H) #cursor.close (bytes "closec#0;"))
+            (io.link (cursor.base H) #cursor.protect (bytes "mprotectc#0;"))))
+
+(define write {(handle cursor) --> usize --> i32}
+  H On -> 0)
+
+(define sync {(handle cursor) --> usize --> usize --> usize --> boolean --> i32}
+  H RW RX N Ran ->
+    (do (linux.sync-with (cursor.flush H) RW RX N)
+        (when (and Ran (= (usize.of #outgoing.sysv) 1)) (retranslate H RX N))))
+
+\\ Coherent caches cover a processor, but not Rosetta. It keeps its
+\\ translation of code changed through the other alias until protection
+\\ on the executable one gains write access. Never drop execute access,
+\\ since other isolates can be running in the same pages.
+(define retranslate {(handle cursor) --> usize --> usize --> i32}
+  H RX N ->
+    (let P (shl (shr RX 12) 12)
+         Size (wrap- (shl (shr (wrap+ RX N 4095) 12) 12) P)
+      (do (ffi.call (cursor.protect H) P Size 7 0 0 0)
+          (ffi.call (cursor.protect H) P Size 5 0 0 0)
+          0)))
+
+(define alias {(handle cursor) --> usize --> usize --> usize}
+  H Fd N ->
+    (let Map (cursor.map H)
+         RW (ffi.call Map 0 N 3 1 Fd 0)
+      (if (= RW (wrap- 0 1)) 0
+          (let RX (ffi.call Map 0 N 5 1 Fd 0)
+            (if (= RX (wrap- 0 1))
+                (do (vm.free-pages RW N) (usize.of 0))
+                (do (slab.code-slab.delta-> (slab.code-slab.make RW) (wrap- RX RW)) RW))))))
+
+(define open-slab {(handle cursor) --> usize --> usize}
+  H N ->
+    (let Fd (ffi.call (cursor.create H) (cursor.name-address H) 1 0 0 0 0)
+      (if (> Fd 2147483647) 0
+          (let S (if (= (ffi.call (cursor.truncate H) Fd N 0 0 0 0) 0)
+                     (alias H Fd N) 0)
+            (do (ffi.call (cursor.close H) Fd 0 0 0 0 0) S)))))
+
+(define drop {(handle cursor) --> usize --> usize --> usize --> i32}
+  H S D N -> (do (vm.free-pages (wrap+ S D) N) (vm.free-pages S N)))

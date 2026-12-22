@@ -1,0 +1,111 @@
+(namespace value
+  (export clo code count exc extent first fix fix? fixval float foreign header header? pointer
+          pointer? proc ptr size stream sym tag type vm vm-pvar-tag vm-shared words))
+
+\\ Value words and object layouts shared with legacy/runtime/value.h.
+(enum tag (object 1) special pair (proc 5) symbol header)
+(enum vm (nil 2) (false 10) (true 18) (cleared 26) (forward 34) (none 42))
+(constant vm-pvar-tag 250)
+(constant vm-shared 128)
+
+(enum type
+  (string 1) bytes symbol float vector closure foreign code
+  exception stream pointer limit)
+
+(layout sym words (name 1) hash cell words)
+(enum float (value 1) words)
+(enum proc (entry 1))
+(enum clo (code 2) caps)
+(enum foreign (desc 2) address words)
+(layout code words (native 1) arity frame cbase nconst ncode name bytecode inline words)
+(enum exc (message 1) value words)
+(enum stream (flags 1) handle words)
+(enum pointer (kind 1) owner address length words)
+
+(define tag {usize --> usize}
+  X -> (bit-and X 7))
+
+(define ptr {usize --> usize}
+  X -> (shl (shr X 3) 3))
+
+(define pointer? {usize --> boolean}
+  X -> (let T (tag X)
+         (or (= T #tag.object) (= T #tag.pair) (= T #tag.proc) (= T #tag.symbol))))
+
+(define fix? {usize --> boolean}
+  X -> (= (bit-and X 3) 0))
+
+\\ The caller checks the signed 62-bit range before encoding.
+(define fix {i64 --> usize}
+  N -> (shl (usize.bits-i64 N) 2))
+
+(define fixval {usize --> i64}
+  X -> (i64.shr (i64.bits-usize X) 2))
+
+\\ Size occupies the upper 56 bits. Bit 7 marks shared vectors and buffers.
+(define header {usize --> usize --> usize}
+  T N -> (bit-or (shl N 8) (bit-or (shl T 3) #tag.header)))
+
+(define header? {usize --> boolean}
+  H -> (= (bit-and H 7) #tag.header))
+
+(define type {usize --> usize}
+  H -> (bit-and (shr H 3) 15))
+
+(define size {usize --> usize}
+  H -> (shr H 8))
+
+\\ At an object boundary a non-header is the head of a pair. Every
+\\ object has room for a forwarding marker and its new address.
+(define words {usize --> usize}
+  H -> (if (header? H) (extent (type H) (size H)) 2))
+
+(define extent {usize --> usize --> usize}
+  T N ->
+    (jump-table T
+      K -> (if (= N 0) 2 (wrap+ 1 (shr (wrap+ N 7) 3)))
+        where (one-of K #type.string #type.bytes)
+      #type.symbol -> #sym.words
+      #type.float -> #float.words
+      #type.vector -> (if (= N 0) 2 (wrap+ 1 N))
+      #type.closure -> (wrap+ #clo.caps N)
+      #type.foreign -> #foreign.words
+      #type.code -> #code.words
+      #type.exception -> #exc.words
+      #type.stream -> #stream.words
+      #type.pointer -> #pointer.words
+      _ -> 0))
+
+\\ Only this consecutive run of words contains managed values.
+(define first {usize --> usize}
+  H -> (if (header? H)
+           (jump-table (type H)
+             #type.closure -> #clo.code
+             #type.foreign -> #foreign.desc
+             #type.code -> #code.name
+             _ -> 1)
+           0))
+
+(define count {usize --> usize}
+  H -> (if (header? H)
+           (jump-table (type H)
+             T -> 1 where (one-of T #type.symbol #type.foreign)
+             #type.vector -> (size H)
+             #type.closure -> (wrap+ 1 (size H))
+             #type.code -> 3
+             T -> 2 where (one-of T #type.exception #type.pointer)
+             _ -> 0)
+           2))
+
+(namespace inventory
+  (export boundary op prim))
+
+(host-macros "src/runtime/inventory.shen"
+  (inventory-table expand)
+  role)
+
+(inventory-table enums)
+
+(define boundary {(slice u8) --> usize --> usize}
+  B I -> (if (or (>= I (length B)) (<= (at B I) 32)) I
+             (boundary B (wrap+ I 1))))

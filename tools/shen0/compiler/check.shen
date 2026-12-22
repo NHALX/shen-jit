@@ -1,0 +1,645 @@
+(shen.x.namespace shen0
+  (use shen-jit)
+  (externals [handle base wrap+ vm.load vm.store jump-table dispatch sub ref bound arena arena-record arena-words arena-space sys.room sys.take stack-record read-field write-field field-index
+              address array array-view at at-i32 at-usize binary bor branch bxor byte-array bytes construct
+              convert eq err fetch ffi ffi.callback first fl* fl+ fl- fl/ fl< fl> float fn-i32 functions halves i32 i64
+              inc indirect install into invert known le literal local lt main ok pair pre.bind
+              pre.failure pre.get pre.invoke pre.ok? pre.put pre.sequence-into pre.success
+              read-le16 read-le32 read-le64 load-le quot read-only readable rem result.t rotl rotr scratch second seq
+              sequence shl shr size skip sle slice slt span stack-bytes stack-i32 store sys sys.boot sys.interrupt
+              sys.restorer sys.sample sys.worker tag tagged u32 u8 usize usize.inc variant wide word word.t write write-bytes])
+  (export library-program check-library edges prepare-plain public-form source-name
+          expand-space body-events entry-keys call-info)
+
+\\ Independently check representations before any native lowering.
+(define expect
+  [slice T] [[span T] Expr] -> Expr
+  T [T Expr] -> Expr
+  T [U _] -> (error "expected ~A, got ~A" T U))
+
+(define variable
+  X [[X [known _]] | _] -> (error "callback ~A must be applied directly" X)
+  X [[X T _] | _] -> [T [local (kind T) X]]
+  X [[X T] | _] -> [T [local (kind T) X]]
+  X [_ | Rest] -> (variable X Rest)
+  X [] -> (error "unbound variable ~A" X))
+
+(define need
+  T E Env Ctx -> (expect T (expr E T Env Ctx)))
+
+\\ Until guards can prove safety, require literal evidence for partial operations.
+(define negatable?
+  T A -> (and (shen-jit.fixnum? A)
+              (or (= (bits T) 64) (fits? T (- 0 A)))))
+
+(define check-operands
+  Op T _ B -> (error "expected a literal shift count in range for ~A" T)
+    where (and (element? Op (shifts)) (not (= T word.t))
+               (not (and (shen-jit.fixnum? B) (>= B 0) (< B (bits T)))))
+  Op T A B -> (error "unproved divisor for ~A.~A, need a nonzero literal and proof that the quotient fits" T Op)
+    where (and (element? Op [quot rem])
+               (or (not (shen-jit.fixnum? B)) (= B 0)
+                   (and (= B -1) (not (negatable? T A)))))
+  _ _ _ _ -> true)
+
+\\ The two logical shifts cover disjoint bits of the same u32.
+\\ Only immutable locals may be evaluated once instead of twice.
+(define u32-or
+  [binary u32 shr [local u32 X] [literal R]]
+  [binary u32 shl [local u32 X] [literal L]] ->
+    [binary u32 rotr [local u32 X] [literal R]] where (= (+ R L) 32)
+  A B -> [binary u32 bor A B])
+
+(define primitive
+  [_ halves _ _ R] [Hi Lo] _ _ -> [R [wide (part u32 Hi) (part u32 Lo)]]
+  [_ literal _ _ word.t] [N] _ _ -> [word.t (constant i64 N)]
+  [_ literal _ _ R] [N] _ _ -> [R (constant R N)]
+  [_ invert T _ R] [A] Env Ctx ->
+    [R [binary T bxor (need T A Env Ctx) [wide 4294967295 4294967295]]]
+  [_ convert T _ R] [A] Env Ctx -> [R [convert T R (need T A Env Ctx)]]
+  [_ Op T U R] [A B] Env Ctx ->
+    (do (check-operands Op T A B)
+        (combine Op T R (need T A Env Ctx) (need U B Env Ctx)))
+    where (and (not (= U [])) (not (= Op halves)))
+  [F | _] _ _ _ -> (error "invalid operands for ~A" F))
+
+(define combine
+  bor u32 _ A B -> [u32 (u32-or A B)]
+  Op word.t boolean A B -> [boolean [binary i64 (if (= Op slt) lt le) A B]]
+    where (element? Op [slt sle])
+  Op T R A B -> [R [binary T Op A B]])
+
+\\ A typed operand sets the width. In its absence an unqualified
+\\ rotation retains its original word.t default. The i32 count
+\\ supplies no evidence about the width of the value.
+(define stronger
+  known _ -> known
+  _ known -> known
+  literal literal -> literal
+  _ _ -> word)
+
+(define evidence
+  X -> literal where (shen-jit.fixnum? X)
+  [if _ X Y] -> (stronger (evidence X) (evidence Y))
+  [do _ X] -> (evidence X)
+  [let _ _ X] -> (evidence X)
+  [F X Y] -> (stronger (evidence X) (evidence Y)) where (element? F (arithmetic))
+  [F X _] -> (stronger word (evidence X)) where (element? F [rotl rotr])
+  [F X _] -> (evidence X) where (element? F [shl shr])
+  _ -> known)
+
+(define infer-right?
+  X Y -> (prefer-right? (evidence X) Y))
+
+(define prefer-right?
+  known _ -> false
+  literal Y -> (not (= (evidence Y) literal))
+  word Y -> (= (evidence Y) known))
+
+(define operator
+  T F -> (let Op (assoc (op-name T F) (value *ops*))
+           (if (= Op []) (error "unsupported operator ~A for ~A" F T) Op))
+    where (element? T (integers))
+  T F -> (error "expected an integer for ~A, got ~A" F T))
+
+\\ Typecheck the informative operand once. Keep both operands in source
+\\ order in the IR, even when the right one supplied the type.
+(define directed
+  F X Y Want Env Ctx ->
+    (primitive (operator Want F) [X Y] Env Ctx)
+    where (and (element? Want (integers)) (not (element? F (relations))))
+  F X Y _ Env Ctx ->
+    (let Left (evidence X)
+         Right (if (or (= Left known) (element? F (shifts))) literal (evidence Y))
+      (cases (= Left known) (infer-op F X Y false Env Ctx)
+             (= Right known) (infer-op F X Y true Env Ctx)
+             (or (element? F [rotl rotr]) (= Left word) (= Right word))
+               (primitive (operator word.t F) [X Y] Env Ctx)
+             true (error "ambiguous ~A, specify an integer type" F))))
+
+(define infer-op
+  F X Y Right Env Ctx ->
+    (let Known (expr (if Right Y X) [] Env Ctx)
+         T (hd Known)
+         Row (operator T F)
+         Op (nth 2 Row)
+         _ (check-operands Op T X Y)
+         A (if Right (need T X Env Ctx) (nth 2 Known))
+         B (if Right (nth 2 Known) (need (nth 4 Row) Y Env Ctx))
+      (combine Op T (nth 5 Row) A B)))
+
+(define arguments
+  [T --> More] [A | Rest] Env Ctx ->
+    [[(kind T) (need T A Env Ctx)] | (arguments More Rest Env Ctx)]
+  [result.t _] [] _ _ -> []
+  [handle _] [] _ _ -> []
+  T [] _ _ -> [] where (or (view? T) (not (cons? T)))
+  _ _ _ _ -> (error "wrong argument count"))
+
+(define result
+  [_ --> More] -> (result More)
+  T -> T)
+
+\\ Supply a declared slice context even on paths that normally infer
+\\ their input type. A generic template still specializes on the actual.
+(define contextual
+  [readable] E Env Ctx -> (readable-view (expr E [readable] Env Ctx))
+  [slice T] E Env Ctx -> [[slice T] (need [slice T] E Env Ctx)]
+  T E Env Ctx -> (expr E T Env Ctx))
+
+(define field-place
+  Base At E [] [] _ _ -> [[At E] Base]
+  Base At E N [Index] Env Ctx ->
+    (array-field Base At E N (need usize Index Env Ctx)) where (number? N)
+  _ _ _ _ _ _ _ -> (error "wrong number of field arguments"))
+
+(define array-field
+  Base At E N [wide 0 I] -> [[(+ At (* (field-width E) I)) E] Base] where (< I N)
+  _ _ _ N [wide _ _] -> (error "field index outside length ~A" N)
+  Base At E N I -> [[At E] [field-index Base N I E]])
+
+(define check-call
+  [_ as-word [T --> U]] [X] Env Ctx -> [U (need T X Env Ctx)]
+  [_ [word-address T I] _] [X] Env Ctx ->
+    (expr [wrap+ [(member T base) X] (* 8 I)] usize Env Ctx)
+  [_ [word-get T I] _] [X] Env Ctx ->
+    (expr [vm.load [(member T base) X] I] usize Env Ctx)
+  [_ [word-set T I] _] [X V] Env Ctx ->
+    (expr [vm.store [(member T base) X] I V] i32 Env Ctx)
+  [_ [read-field At E N] [T --> _]] [B | Args] Env Ctx ->
+    [E [read-field | (field-place (need T B Env Ctx) At E N Args Env Ctx)]]
+  [_ [write-field At E N] [T --> _]] [B | Args] Env Ctx ->
+    (let Rev (reverse Args)
+         Place (field-place (need T B Env Ctx) At E N (reverse (tl Rev)) Env Ctx)
+      [E [write-field | (append Place [(need E (hd Rev) Env Ctx)])]]) where (cons? Args)
+  [F _ _ _ _ [sequence | _]] _ _ _ -> (error "~A requires an explicit into destination" F)
+  D [Arg Callback] Env Ctx ->
+    (let T (hd (nth 3 D))
+         Want (if (element? T [[slice u8] [slice i32] [slice usize]]) T [])
+      (instance D (contextual Want Arg Env Ctx) (callback Callback Env Ctx) Env Ctx))
+    where (template? D)
+  D _ _ _ -> (error "expected a value and a known callback") where (template? D)
+  [_ construct [A --> T]] [X] Env Ctx ->
+    [T [pair (need A X Env Ctx) [literal 0]]] where (not (cons? T))
+  [_ construct [A --> [B --> T]]] [X Y] Env Ctx ->
+    [T [pair (need A X Env Ctx) (need B Y Env Ctx)]]
+  [_ Access [T --> U]] [X] Env Ctx ->
+    [U [Access (need T X Env Ctx)]] where (element? Access [first second])
+  [F N Sig _ _ | _] Args Env Ctx ->
+    (let Actual (arguments Sig Args Env Ctx)
+         _ (record-edge F Actual Env Ctx)
+      [(result Sig) [call F (actuals Actual)]]) where (> N 0)
+  _ _ _ _ -> (error "expected a declared function with arguments"))
+
+\\ Want supplies the context for literal leaves. A let needs its own evidence.
+(define double
+  N -> (let B (shen-jit.f64! (shen-jit.bytes 8) 0 (shen-jit.float N))
+         [float [wide (shen-jit.u32 B 4) (shen-jit.u32 B 0)]]))
+
+(define equal
+  [boolean [tag E]] true _ _ -> [boolean [tag E]]
+  [T A] Y Env Ctx -> [boolean [binary T eq A (need T Y Env Ctx)]]
+    where (element? T [boolean | (integers)])
+  _ _ _ _ -> (error "equality needs a boolean or integer"))
+
+\\ Retain the private operation until after the specialized body audit.
+(define private
+  Op [T Expr] -> [T [sys Op Expr]])
+
+\\ Record keys and literal array indices keep their static offsets.
+\\ A computed array index is an unsigned word, as for byte views.
+(define place
+  O K Env Ctx ->
+    (array-place (assoc O (program.slots (checker.program Ctx))) (need usize K Env Ctx))
+    where (or (variable? K) (cons? K))
+  O K _ Ctx -> [(offset O K i32 (program.slots (checker.program Ctx)))])
+
+(define array-place
+  [O [] array At N] [wide 0 I] -> [(+ At (* 4 I))] where (< I N)
+  [O [] array At N] [wide _ _] -> (error "index outside ~A (length ~A)" O N)
+  [_ [] array At N] I -> [At N I]
+  _ _ -> (error "dynamic index requires an i32 array"))
+
+\\ Check even literals in bodies that may never reach the emitter.
+(define checked-string
+  S -> (if (> (shen-jit.bytes-length S) 65535) (error "literal exceeds 65535 bytes (got ~A)" (shen-jit.bytes-length S)) S))
+
+\\ Restore the enclosing expression on success. On failure keep the
+\\ innermost list for the definition or specialization boundary to report.
+(define expr
+  E Want Env Ctx ->
+    (let Trace (checker.trace Ctx)
+         Outer (trace.expression Trace)
+         _ (trace.expression-> Trace E)
+         R (expression E Want Env Ctx)
+         _ (trace.expression-> Trace Outer)
+      R) where (cons? E)
+  E Want Env Ctx -> (expression E Want Env Ctx))
+
+(define readable-view
+  [[K T] V] -> [[slice T] V] where (element? K [span slice])
+  _ -> (error "expected a readable view"))
+
+(define borrow-slice
+  [[span T] V] -> [[slice T] V]
+  _ -> (error "expected a span"))
+
+(define array-borrow
+  [_ [] array At N] -> [[span i32] [array-view At N]]
+  [_ [] byte-array At N] -> [[span u8] [array-view At N]]
+  _ -> (error "expected a declared array"))
+
+(define expression
+  [jump-table X [dispatch [] Lo Last Rows] Body] Want Env Ctx ->
+    (let T (hd (variable X Env))
+         _ (if (element? T (integers)) true (error "jump-table requires an integer selector"))
+         _ (table-key T Lo)
+         _ (table-key T (+ Lo Last))
+         R (expr Body Want Env Ctx)
+      [(hd R) (dispatch-expression T X Lo Last Rows (nth 2 R))])
+  [ok X] [result.t [E * A]] Env Ctx ->
+    [[result.t [E * A]] [variant 1 (kind A) (need A X Env Ctx)]]
+  [err X] [result.t [E * A]] Env Ctx ->
+    [[result.t [E * A]] [variant 0 (kind E) (need E X Env Ctx)]]
+  [Op X] _ Env Ctx -> (project-result Op (expr X [] Env Ctx))
+    where (element? Op [pre.ok? pre.success pre.failure])
+  [type E T] _ Env Ctx ->
+    [T (need T E Env Ctx)] where (sum? T (program.values (checker.program Ctx)))
+  [let X V Body] Want Env Ctx ->
+    (expr Body Want [[X [known (known-function V Env)]] | Env] Ctx)
+    where (and (variable? X) (variable? V) (alias? (assoc V Env)))
+  [F Arg] _ Env Ctx -> (apply-known (known-function F Env) Arg Env Ctx)
+    where (variable? F)
+  [Op | Args] _ Env Ctx -> (private Op (service (assoc Op (value *linux*)) Args Env Ctx))
+    where (cons? (assoc Op (value *linux*)))
+  [bytes S] _ _ _ -> [[slice u8] [bytes (checked-string S)]] where (string? S)
+  [read-only B] _ Env Ctx -> (borrow-slice (expr B [] Env Ctx))
+  [length B] _ Env Ctx -> [usize [size (nth 2 (contextual [readable] B Env Ctx))]]
+  [Op B I] _ Env Ctx ->
+    (let K (cases (= Op read-le16) 2 (= Op read-le32) 4 true 8)
+      [usize [load-le K (need [slice u8] B Env Ctx) (need usize I Env Ctx)]])
+    where (element? Op [read-le16 read-le32 read-le64])
+  [at B I] _ Env Ctx ->
+    (let View (contextual [readable] B Env Ctx)
+         Base (nth 2 View)
+         T (nth 2 (hd View))
+      [T [(cases (= T u8) at (= T i32) at-i32 true at-usize) Base (checked-index T Base I Env Ctx)]])
+  [Op B I V] _ Env Ctx ->
+    (let T (put-type Op)
+         Base (need [span T] B Env Ctx)
+      [[span T] [Op Base (checked-index T Base I Env Ctx) (need T V Env Ctx)]])
+    where (put? Op)
+  [pre.sequence-into Out [fn F] In] _ Env Ctx ->
+    (check-sequence (assoc F (checker.definitions Ctx)) (need [span u8] Out Env Ctx)
+                       (need [slice u8] In Env Ctx) Env Ctx)
+  [into Out F In] _ Env Ctx ->
+    (map-into (need [span u8] Out Env Ctx) (known-function F Env)
+                  (need [slice u8] In Env Ctx) Env Ctx)
+  [inc I] _ Env Ctx -> (increment I Env Ctx) where (= [] (assoc inc (checker.definitions Ctx)))
+  [usize.inc I] _ Env Ctx -> (increment I Env Ctx)
+  [let X [arena-words A N Failure] Body] _ Env Ctx ->
+    (let _ (if (and (variable? X) (fits? i32 Failure)
+                    (cons? (assoc sys.take (checker.definitions Ctx))))
+               skip
+               (error "arena-words requires arena service, variable and i32 failure literal"))
+         Owner (need [arena u8] A Env Ctx)
+         Count (need usize N Env Ctx)
+         Depth (length Env)
+         Inner [[X [span usize] [[bound Depth] Depth [bound Depth]]] | Env]
+         R (need i32 Body Inner Ctx)
+      [i32 [bind X pair [arena-space Owner [span Count]]
+             [branch [binary usize eq [first [local pair X]] [wide 0 0]] (constant i32 Failure) R]]])
+  [let X [arena-record A T Failure] Body] _ Env Ctx ->
+    (let Layout (assoc [ref T] (program.values (checker.program Ctx)))
+         _ (if (and (variable? X) (cons? Layout) (fits? i32 Failure)
+                    (cons? (assoc sys.take (checker.definitions Ctx))))
+               skip
+               (error "arena-record requires arena service, variable, mutable record and i32 failure literal"))
+         Owner (need [arena u8] A Env Ctx)
+         R (need i32 Body [[X [ref T]] | Env] Ctx)
+      [i32 [bind X usize [arena-space Owner [ref (nth 2 Layout)]]
+             [branch [binary usize eq [local usize X] [wide 0 0]] (constant i32 Failure) R]]])
+  [let X [stack-record T] Body] Want Env Ctx ->
+    (check-record X (assoc [ref T] (program.values (checker.program Ctx))) Body Want Env Ctx)
+  [let X [stack-bytes N] Body] Want Env Ctx -> (check-scratch X u8 N Body Want Env Ctx)
+  [let X [stack-i32 N] Body] Want Env Ctx -> (check-scratch X i32 N Body Want Env Ctx)
+  [float N] _ _ _ -> (double N) where (number? N)
+  N _ _ _ -> (double N) where (and (number? N) (not (shen-jit.fixnum? N)))
+  [Op A B] _ Env Ctx ->
+    [(if (element? Op [fl+ fl* fl- fl/]) float boolean)
+     [binary float Op (need float A Env Ctx) (need float B Env Ctx)]]
+    where (element? Op [fl+ fl* fl- fl/ fl< fl>])
+  [not X] _ Env Ctx -> [boolean [binary boolean eq (need boolean X Env Ctx) [literal 0]]]
+    where (= (assoc not (checker.definitions Ctx)) [])
+  [= N Y] _ Env Ctx -> (equal (expr Y [] Env Ctx) N Env Ctx) where (number? N)
+  [= X Y] _ Env Ctx ->
+    (let B (expr Y [] Env Ctx) T (hd B)
+      [boolean [binary T eq (need T X Env Ctx) (nth 2 B)]])
+    where (infer-right? X Y)
+  [= X Y] _ Env Ctx -> (equal (expr X [] Env Ctx) Y Env Ctx)
+  N [] _ _ -> (error "ambiguous literal ~S, specify its type with (type ~S i32) or another integer type" N N) where (number? N)
+  N T _ _ -> [T (constant T N)] where (and (number? N) (element? T (integers)))
+  true _ _ _ -> [boolean [literal 1]]
+  false _ _ _ -> [boolean [literal 0]]
+  X _ Env _ -> (variable X Env) where (variable? X)
+  O _ _ Ctx -> (array-borrow (assoc O (program.slots (checker.program Ctx)))) where (name? O)
+  [type E T] _ Env Ctx -> [T (need T E Env Ctx)] where (element? T (integers))
+  [pre.get O K] _ Env Ctx -> [i32 [fetch | (place O K Env Ctx)]]
+  [pre.put O K V] _ Env Ctx ->
+    [i32 [store | (append (place O K Env Ctx) [(need i32 V Env Ctx)])]]
+  [pre.invoke O K V] _ Env Ctx ->
+    [i32 [indirect (offset O K fn-i32 (program.slots (checker.program Ctx))) (need i32 V Env Ctx)]]
+  [pre.bind O K F] _ _ Ctx ->
+    [i32 [install (offset O K fn-i32 (program.slots (checker.program Ctx))) F]]
+    where (element? F (program.callbacks (checker.program Ctx)))
+  [write-bytes Fd S] _ _ _ -> [i32 [write Fd (checked-string S)]]
+    where (and (element? Fd [1 2]) (string? S))
+  [do A B] Want Env Ctx ->
+    (let First (expr A [] Env Ctx)
+         Last (expr B Want Env Ctx)
+      [(hd Last) [seq (hd (tl First)) (hd (tl Last))]])
+  [let X Value Body] Want Env Ctx ->
+    (let V (expr Value [] Env Ctx)
+         R (expr Body Want [(binding X (hd V) (hd (tl V)) Env (checker.definitions Ctx)) | Env] Ctx)
+      [(hd R) [bind X (kind (hd V)) (hd (tl V)) (hd (tl R))]]) where (variable? X)
+  [if Test Yes No] [] Env Ctx ->
+    (let P (need boolean Test Env Ctx)
+         B (expr No [] (facts (assumptions P false []) Env (checker.definitions Ctx)) Ctx)
+         A (need (hd B) Yes (facts (assumptions P true []) Env (checker.definitions Ctx)) Ctx)
+      [(hd B) [branch P A (nth 2 B)]])
+    where (infer-right? Yes No)
+  [if Test Yes No] Want Env Ctx ->
+    (let P (need boolean Test Env Ctx)
+         A (contextual Want Yes (facts (assumptions P true []) Env (checker.definitions Ctx)) Ctx)
+         B (need (hd A) No (facts (assumptions P false []) Env (checker.definitions Ctx)) Ctx)
+      [(hd A) [branch P (hd (tl A)) B]])
+  [F | Args] _ Env Ctx -> (primitive (operator word.t F) Args Env Ctx)
+    where (element? F (word-only))
+  [F A B] Want Env Ctx -> (directed F A B Want Env Ctx) where (operator? F)
+  [F | Args] _ Env Ctx ->
+    (let Op (assoc F (value *ops*))
+      (if (= Op [])
+          (check-call (assoc F (checker.definitions Ctx)) Args Env Ctx)
+          (primitive Op Args Env Ctx)))
+  E _ _ _ -> (error "unsupported expression ~S" E))
+
+\\ Match the flat source annotation against Shen's right-associated signature.
+(define clause
+  [T --> More] [T --> | Rest] -> (clause More Rest)
+  U [U } | Rest] -> Rest
+  _ _ -> (error "expected a flat native signature"))
+
+(define body
+  F [T --> More] [X | Rest] Env Ctx ->
+    (body F More Rest [[X T] | Env] Ctx)
+    where (and (variable? X) (= [] (assoc X Env)))
+  F U [Arrow Body] Env Ctx ->
+    (let _ (trace.caller-> (checker.trace Ctx) [F (reverse Env)])
+         E (need U Body Env Ctx)
+         Definitions (checker.definitions Ctx)
+         _ (if (carries-loan? U)
+               (check-owner (assoc F Definitions) E Env Definitions)
+               skip)
+      [F (formals Env) E])
+    where (and (or (view? U) (not (cons? U)) (element? (hd U) [result.t handle])) (= Arrow (intern "->")))
+  _ _ _ _ _ -> (error "expected one clause with distinct variable parameters"))
+
+(define check-function
+  [F N Sig _ [define F { | Rest]] Ctx ->
+    (body F Sig (clause Sig Rest) [] Ctx) where (> N 0)
+  [main 0 [--> i32] _ [define main { --> i32 } Arrow Body]] Ctx ->
+    (do (trace.caller-> (checker.trace Ctx) [main []]) [main [] (need i32 Body [] Ctx)]) where (= Arrow (intern "->"))
+  _ _ -> (error "invalid native clause"))
+
+(define callback-arguments
+  [] -> []
+  [[F 1 [i32 --> i32] _ _ | _] | Rest] -> [F | (callback-arguments Rest)]
+  [_ | Rest] -> (callback-arguments Rest))
+
+\\ Keep private names out of source and the audited application body.
+\\ Both reachability and instruction selection see these same two calls.
+\\ Bind the owner once before checking space and advancing the cursor.
+(define reserve-space
+  A Bytes ->
+    (let Args [[pair [local pair A]] [usize Bytes]]
+      [branch [call sys.room Args] [call sys.take Args] [wide 0 0]]))
+
+(define expand-space
+  Owner [ref N] ->
+    (let A (fresh-parameter Owner)
+      [bind A pair Owner (reserve-space A [wide 0 N])])
+
+  \\ Check count <= UINT64_MAX >> 3 before scaling. A zero-length
+  \\ reservation succeeds with the current nonzero payload address.
+  Owner [span Count] ->
+    (let A (fresh-parameter Count)
+         N (fresh-parameter A)
+         K [local usize N]
+         Fits [binary usize le K [wide 536870911 4294967295]]
+         P [branch Fits (reserve-space A [binary usize shl K [literal 3]]) [wide 0 0]]
+      [bind A pair Owner [bind N usize Count [pair P K]]]))
+
+\\ Structural facts for reachability, worker checks and Datalog.
+\\ A key is opaque. Only the actual arguments can contain more calls.
+(define body-events
+  [arena-space A Size] -> (body-events (expand-space A Size))
+  [call F Args] -> [[call F] | (body-events Args)]
+  [address F | _] -> [[address F]]
+  [install Offset F] -> [[install Offset F]]
+  [indirect Offset Arg] -> [[indirect Offset] | (body-events Arg)]
+  [sys Op E] -> [[sys Op] | (body-events E)]
+  [Op | Kids] -> [[Op] | (body-events Kids)]
+    where (or (put? Op)
+              (element? Op [load-le read-field write-field fetch store array-view write at at-i32 at-usize]))
+  Xs -> (mapcan (function body-events) Xs) where (cons? Xs)
+  _ -> [])
+
+\\ clone and signals can enter these bodies without a checked call.
+(define entry-keys
+  Ds ->
+    (let Keys (mapcan (/. F (if (cons? (assoc F Ds)) [F] []))
+                      [main sys.boot sys.worker sys.interrupt sys.sample])
+      (if (element? sys.sample Keys) [sys.restorer | Keys] Keys)))
+
+\\ Installations in dead code still contribute possible pointer targets.
+(define pointer
+  [address F] -> [F]
+  [install _ F] -> [F]
+  _ -> [])
+
+(define callee
+  [call F] -> [F]
+  _ -> [])
+
+(define initial-root
+  [_ _ fn-i32 _ F] -> [F]
+  _ -> [])
+
+(define call-info
+  Ds Slots ->
+    (let Graph (map (/. D [(hd D) | (body-events (nth 3 D))]) Ds)
+         Roots (append (entry-keys Ds)
+                       (mapcan (function initial-root) Slots)
+                       (mapcan (/. Row (mapcan (function pointer) (tl Row))) Graph))
+      [Roots (map (/. Row [(hd Row) | (mapcan (function callee) (tl Row))]) Graph)]))
+
+\\ Direct tail cycles through other functions would still grow the stack.
+\\ Keep ordinary non-tail recursion available without a constant-stack claim.
+(define edges
+  F [dispatch _ _ _ Body] -> (edges F Body)
+  F [scratch _ [T _] E] ->
+    (let Edges (edges [] E)
+      (if (element? F Edges)
+          (error "self tail transfer inside ~A scope in ~A" (cases (= T u8) stack-bytes (= T ref) stack-record true stack-i32) F)
+          Edges))
+  F [call G _] -> (if (= F G) [] [G])
+  F [branch _ A B] -> (append (edges F A) (edges F B))
+  F [bind _ _ _ E] -> (edges F E)
+  F [seq _ E] -> (edges F E)
+  _ _ -> [])
+
+(define visit
+  [] _ _ Done -> Done
+  [F | Rest] Graph Path Done -> (visit Rest Graph Path Done) where (element? F Done)
+  [F | _] _ Path _ -> (error "unsupported mutual tail recursion through ~A" F)
+    where (element? F Path)
+  [F | Rest] Graph Path Done ->
+    (let Seen (visit (tl (assoc F Graph)) Graph [F | Path] Done)
+      (visit Rest Graph Path [F | Seen])))
+
+(define outgoing
+  [F _ Body] -> [F | (edges F Body)])
+
+(define functions-checked
+  Ds -> (let Graph (map (function outgoing) Ds)
+             _ (visit (map (function hd) Ds) Graph [] [])
+          Ds))
+
+\\ Keep the checked branch tree for analysis and proof paths. Normalize
+\\ narrow selectors in 32 bits so subtraction cannot wrap at 8 or 16.
+(define dispatch-expression
+  T X Lo Last Rows Body ->
+    (let Width (if (= (bits T) 64) T i32)
+         Index [binary Width sub [local T X] (constant T Lo)]
+      [dispatch Index Last Rows Body]))
+
+(define dispatch-body
+  [[dispatch T Lo Last Rows]] [F [X] Body] ->
+    [F [X] (dispatch-expression T X Lo Last Rows Body)]
+  [[dispatch | _]] _ -> (error "expected unary table body")
+  _ D -> D)
+
+(define checked
+  [F _ _ _ _ [sequence Rows]] _ -> (sequence-loop F Rows)
+  [F N Sig Site Form | Info] Program ->
+    (let Ctx (checking Program)
+         Trace (checker.trace Ctx)
+      (trap-error
+        (let Input (normal Sig Form (program.values Program) Trace)
+          (dispatch-body Info (check-function [F N Sig Site Input] Ctx)))
+        (/. Error (error "~S: in ~A: ~A" (blame Site Form Trace) F (error-to-string Error))))))
+
+(define check-with
+  [[[main 0 [--> i32] Site [define main { --> i32 } Arrow N]]] [] [] []] _ ->
+    (trap-error [return i32 (part i32 N)]
+                (/. E (error "~S: ~A" (site Site) (error-to-string E))))
+    where (and (= Arrow (intern "->")) (number? N))
+  [Definitions Records Arrays Values] Trusted ->
+    (let Callbacks (callback-arguments Definitions)
+         Layout (storage-layout (records Records Callbacks [0 []]) Arrays)
+         Slots (nth 3 Layout)
+      (if (= [] (assoc main Definitions))
+          (error "missing main")
+          [functions (compile-defs Definitions Slots Callbacks Values Trusted) Layout])))
+
+\\ Keep the raw interface private even when the application names a function
+\\ or field that would otherwise capture one of the compiler's helpers.
+(define internal?
+  Name -> (and (>= (shen-jit.bytes-length Name) 4)
+               (= "s" (pos Name 0))
+               (= "y" (pos Name 1))
+               (= "s" (pos Name 2))
+               (= "." (pos Name 3))))
+
+\\ Source never has access to sys. After checking, allow only the
+\\ address node for a validated C entry when ffi was requested.
+(define public
+  [sys ffi.callback [address F _]] true -> (public F false)
+  [sys ffi.callback _] false -> (error "ffi.callback requires the ffi service")
+  [A | D] Ffi -> (do (public A Ffi) (public D Ffi))
+  X _ -> (error "reserved Linux service name ~A" X)
+    where (and (symbol? X) (or (= X sys) (internal? (str X))))
+  _ _ -> true)
+
+(define public-form
+  [Site Form] ->
+    (trap-error (public Form false)
+      (/. E (error "~S: ~A" (site Site) (error-to-string E)))))
+
+\\ Only injected definitions may contain private calls. For specialized
+\\ keys the defining template determines origin, never the callback.
+(define origin
+  [Template _ _] -> Template
+  F -> F)
+
+\\ A generated loop is reported at its producer or callback. It never
+\\ inherits that declaration's privileges.
+(define source-name
+  [into F] -> F
+  Key -> (origin Key))
+
+(define trusted
+  [_ [define F | _]] -> [F]
+  _ -> [])
+
+(define audit-body
+  Definition Trusted Ffi ->
+    (if (element? (origin (hd Definition)) Trusted)
+        skip
+        (public Definition Ffi)))
+
+(define audit
+  [functions Bodies Layout] Trusted Ffi ->
+    (do (map (/. Body (audit-body Body Trusted Ffi)) Bodies)
+        [functions Bodies Layout])
+  Literal _ _ -> Literal)
+
+\\ collect has rejected duplicate declarations across both origins.
+\\ Only names taken from compiler-injected forms receive privileges.
+(define check-library
+  Typed Library Modules ->
+    (let Trusted (mapcan (function trusted) Library)
+         Checked (check-with Typed Trusted)
+      (audit Checked Trusted (element? ffi Modules))))
+
+(define reachable-bodies
+  [] _ Seen -> Seen
+  [F | More] Graph Seen -> (reachable-bodies More Graph Seen) where (element? F Seen)
+  [sys.restorer | More] Graph Seen -> (reachable-bodies More Graph [sys.restorer | Seen])
+  [F | More] Graph Seen ->
+    (let Calls (tl (assoc F Graph))
+      (reachable-bodies (append Calls More) Graph [F | Seen])))
+
+\\ Without --prune every application definition stays available, even
+\\ unused callers. Follow their edges plus native and callback roots
+\\ only after checking all bodies and the worker isolation rules.
+(define library-program
+  [Checked _ []] _ -> Checked
+  [Checked _ _] true -> Checked
+  [[Kind Ds Layout] _ Library] false ->
+    (let Trusted (mapcan (function trusted) Library)
+         User (mapcan (/. D (if (element? (source-name (hd D)) Trusted) [] [(hd D)])) Ds)
+         Calls (call-info Ds (nth 3 Layout))
+         Keep (reachable-bodies (append (hd Calls) User) (nth 2 Calls) [])
+      [Kind (mapcan (/. D (if (element? (hd D) Keep) [D] [])) Ds) Layout]))
+
+\\ Both targets accept a plain program with no injected services.
+(define prepare-plain
+  Forms ->
+    (let _ (map (function public-form) Forms)
+         Typed (typed (source-profile Forms))
+         Declarations (hd Typed)
+         Main (assoc main Declarations)
+      (if (and (cons? Main) (= (nth 2 Main) 2))
+          (error "two-argument main needs Linux startup")
+          [(audit (check-with Typed []) [] false) Declarations []]))))

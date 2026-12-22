@@ -1,0 +1,102 @@
+(namespace sys.fd-open
+  (export sys.open-file sys.input-fd sys.output-fd))
+
+\\ AT_FDCWD, O_CLOEXEC. Exclusive new outputs have mode 0600 before umask.
+(define sys.open-file {usize --> usize --> i64}
+  P Flags -> (let Fd (sys.openat -100 P Flags 384)
+               (if (= Fd -4) (sys.open-file P Flags) Fd)))
+
+(define sys.input-fd {usize --> i64}
+  P -> (sys.open-file P 524288))
+
+(define sys.output-fd {usize --> i64}
+  P -> (sys.open-file P 524481))
+
+(namespace sys.fd-files
+  (export linux.write-all linux.read)
+  (import (sys.io sys.drain sys.fill)
+          (sys.path sys.path?)))
+
+(define linux.write-all {i64 --> (slice u8) --> i32}
+  Fd B -> (sys.drain Fd (sys.address B) (length B)))
+
+\\ Retry an interrupted open, but never retry close on a released fd.
+(define open-read {usize --> i64}
+  P -> (let Fd (sys.openat -100 P 0 0)
+         (if (= Fd -4) (open-read P) Fd)))
+
+(define linux.read {(slice u8) --> (span u8) --> i64}
+  Path B ->
+    (if (sys.path? Path 0)
+        (let Fd (open-read (sys.address Path))
+          (if (< Fd 0)
+              Fd
+              (let V (read-only B)
+                   R (sys.fill Fd (sys.address V) (length V))
+                   Closed (sys.close Fd)
+                (cases (< R 0) R
+                       (< Closed 0) Closed
+                       true R))))
+        -22))
+
+(namespace sys.fd-table
+  (export sys.truncate-fd sys.process-clock)
+  (import (sys.fd-open sys.open-file)))
+
+\\ O_CLOEXEC | O_WRONLY | O_CREAT | O_TRUNC
+(define sys.truncate-fd {usize --> i64}
+  P -> (sys.open-file P 524865))
+
+(define sys.process-clock {i32 --> i32}
+  _ -> 2)
+
+(namespace sys.fd-process
+  (export linux.executable linux.run)
+  (import (sys.io sys.drain)
+          (sys.path sys.path?)))
+
+\\ Fresh paths in a private build directory. Use O_WRONLY|O_CREAT|O_EXCL.
+\\ Set owner execute only after all bytes arrive. Never retry close.
+(define create {usize --> (slice u8) --> i32}
+  Path B ->
+    (let Fd (sys.openat -100 Path 193 384)
+      (if (< Fd 0)
+          -1
+          (let Mode (if (= (sys.drain Fd (sys.address B) (length B)) 0)
+                        (sys.fchmod Fd 448)
+                        (i64.of -1))
+               Closed (sys.close Fd)
+            (if (= (bit-or Mode Closed) 0) 0 (do (sys.unlinkat -100 Path 0) -2))))))
+
+(define linux.executable {(slice u8) --> (slice u8) --> i32}
+  Path B -> (if (sys.path? Path 0) (create (sys.address Path) B) -1))
+
+(define wait {i64 --> usize --> i32}
+  Pid Status ->
+    (let R (sys.wait4 Pid Status 0 0)
+      (cases (= R -4) (wait Pid Status)
+             (= R Pid)
+               (let W (i32.truncate-usize (sys.word Status))
+                 (if (= (bit-and W 127) 0)
+                     (bit-and (shr W 8) 255)
+                     (wrap+ 128 (bit-and W 127))))
+             true -1)))
+
+\\ Single-threaded build driver only. SIGCHLD and a null child stack give
+\\ fork semantics. Child sees argv = [path, NULL] and an empty environment.
+(define launch {usize --> usize --> i32}
+  Path Args ->
+    (let _ (sys.save Args Path)
+         Pid (sys.fork 17 0 0 0 0)
+      (cases (< Pid 0) -1
+             (= Pid 0)
+               (do (sys.execve Path Args (wrap+ Args 8))
+                   (i32.truncate-i64 (sys.quit 127)))
+             true (wait Pid (wrap+ Args 16)))))
+
+(define linux.run {(slice u8) --> i32}
+  Path ->
+    (if (sys.path? Path 0)
+        (let Args (stack-bytes 24)
+          (launch (sys.address Path) (sys.address (read-only Args))))
+        -1))

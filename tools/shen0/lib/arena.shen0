@@ -1,0 +1,323 @@
+(namespace sys.arena
+  (export arena.with arena.used sys.room sys.take sys.descriptor sys.lookup sys.expect sys.payload
+          sys.len sys.extra sys.add-slot arena.alloc arena.length arena.get arena.put arena.put-le32
+          arena.get-le32 arena.put-le32x5 sys.copy-bytes arena.copy arena.copy-into))
+
+\\ One zero-filled mapping per callback. Words at 0 and 8 track the
+\\ next payload byte and handle count. The interner owns words 16..32.
+\\ Payloads advance upwards, 32-byte descriptors downwards. A handle
+\\ is a one-based index local to this arena. Zero denotes failure.
+(define arena.with {usize --> ((arena u8) --> i32) --> i32}
+  N Use ->
+    (if (or (< N 40) (> N 1073741824) (> (bit-and N 7) 0))
+        115
+        (let R (sys.mmap 0 N 3 34 -1 0)
+          (if (< R 0)
+              110
+              (let P (usize.bits-i64 R)
+                   _ (sys.save P 40)
+                   Status (Use (sys.arena P N))
+                (if (= (sys.munmap P N) 0) Status 113))))))
+
+(define count-slots {(arena u8) --> usize}
+  A -> (sys.word (wrap+ (sys.origin A) 8)))
+
+(define arena.used {(arena u8) --> usize}
+  A -> (wrap+ (sys.word (sys.origin A)) (shl (count-slots A) 5)))
+
+\\ Requests must fit before rounding. All remaining space is 8-aligned.
+(define sys.room {(arena u8) --> usize --> boolean}
+  A N -> (<= N (wrap- (sys.limit A) (arena.used A))))
+
+(define sys.take {(arena u8) --> usize --> usize}
+  A N ->
+    (let Base (sys.origin A)
+         I (sys.word Base)
+         Words (shr (wrap+ N 7) 3)
+         _ (sys.save Base (wrap+ I (shl Words 3)))
+      (wrap+ Base I)))
+
+\\ Descriptor fields are kind (1 allocation, 2 buffer, 3 string, 4 sealed buffer),
+\\ payload address, byte length and auxiliary word (capacity or hash).
+(define sys.descriptor {(arena u8) --> usize --> usize}
+  A H -> (wrap+ (sys.origin A) (wrap- (sys.limit A) (shl H 5))))
+
+(define sys.lookup {(arena u8) --> usize --> usize}
+  A H ->
+    (cond ((= H 0) 0)
+          ((> H (count-slots A)) 0)
+          (true (sys.descriptor A H))))
+
+(define sys.expect {(arena u8) --> usize --> usize --> usize}
+  A H Kind ->
+    (let D (sys.lookup A H)
+      (cases (= D 0)               0
+             (= (sys.word D) Kind) D
+             true                  0)))
+
+(define sys.payload {usize --> usize}
+  D -> (sys.word (wrap+ D 8)))
+
+(define sys.len {usize --> usize}
+  D -> (sys.word (wrap+ D 16)))
+
+(define sys.extra {usize --> usize}
+  D -> (sys.word (wrap+ D 24)))
+
+\\ The caller checks space for both payload and descriptor first.
+(define sys.add-slot {(arena u8) --> usize --> usize --> usize --> usize --> usize}
+  A Kind P N Extra ->
+    (let H (wrap+ (count-slots A) 1)
+         D (sys.descriptor A H)
+         _ (sys.save D Kind)
+         _ (sys.save (wrap+ D 8) P)
+         _ (sys.save (wrap+ D 16) N)
+         _ (sys.save (wrap+ D 24) Extra)
+         _ (sys.save (wrap+ (sys.origin A) 8) H)
+      H))
+
+(define arena.alloc {(arena u8) --> usize --> usize}
+  A N ->
+    (cond ((= N 0) 0)
+          ((sys.room A N)
+             (if (sys.room A (wrap+ N 32)) (sys.add-slot A 1 (sys.take A N) N 0) 0))
+          (true 0)))
+
+(define arena.length {(arena u8) --> usize --> usize}
+  A H -> (let D (sys.lookup A H) (if (= D 0) 0 (sys.len D))))
+
+(define arena.get {(arena u8) --> usize --> usize --> i32}
+  A H I -> (let D (sys.lookup A H)
+             (if (= D 0)
+                 -1
+                 (let B (read-only (sys.span (sys.payload D) (sys.len D)))
+                   (if (< I (length B)) (i32.from-u8 (at B I)) -1)))))
+
+(define arena.put {(arena u8) --> usize --> usize --> u8 --> i32}
+  A H I V -> (let D (sys.expect A H 1)
+               (if (= D 0)
+                   -1
+                   (let B (sys.span (sys.payload D) (sys.len D))
+                     (if (< I (length (read-only B))) (do (put-byte B I V) 0) -1)))))
+
+\\ Fixed allocations start on eight-byte boundaries. All targets are
+\\ little-endian. Use the existing aligned 32-bit store after checking
+\\ the full range. Failure leaves the allocation unchanged.
+(define arena.put-le32 {(arena u8) --> usize --> usize --> i32 --> i32}
+  A H I X ->
+    (let D (sys.expect A H 1)
+      (if (or (= D 0) (> (bit-and I 3) 0))
+          -1
+          (let N (sys.len D)
+            (if (and (<= I N) (<= 4 (wrap- N I)))
+                (do (sys.release (wrap+ (sys.payload D) I) X) 0)
+                -1)))))
+
+\\ As with arena.get, return -1 on failure. All ones is also a
+\\ valid word, so callers needing to distinguish it must recheck.
+(define arena.get-le32 {(arena u8) --> usize --> usize --> i32}
+  A H I ->
+    (let D (sys.expect A H 1)
+      (if (or (= D 0) (> (bit-and I 3) 0))
+          -1
+          (let N (sys.len D)
+            (if (and (<= I N) (<= 4 (wrap- N I)))
+                (sys.acquire (wrap+ (sys.payload D) I))
+                -1)))))
+
+\\ Validate the entire range before writing any of the five words.
+(define arena.put-le32x5 {(arena u8) --> usize --> usize --> i32 --> i32 --> i32 --> i32 --> i32 --> i32}
+  A H I X0 X1 X2 X3 X4 ->
+    (let D (sys.expect A H 1)
+      (if (or (= D 0) (> (bit-and I 3) 0))
+          -1
+          (let N (sys.len D)
+            (if (and (<= I N) (<= 20 (wrap- N I)))
+                (let P (wrap+ (sys.payload D) I)
+                     _ (sys.release P X0)
+                     _ (sys.release (wrap+ P 4) X1)
+                     _ (sys.release (wrap+ P 8) X2)
+                     _ (sys.release (wrap+ P 12) X3)
+                     _ (sys.release (wrap+ P 16) X4)
+                  0)
+                -1)))))
+
+(define sys.copy-bytes {(slice u8) --> (span u8) --> usize --> i32}
+  Src Dst I ->
+    (if (< I (length Src))
+        (if (< I (length (read-only Dst)))
+            (sys.copy-bytes Src (put-byte Dst I (at Src I)) (usize.inc I))
+            -1)
+        0))
+
+\\ Copy up to the caller's capacity, including a short final prefix.
+(define arena.copy {(arena u8) --> usize --> usize --> (span u8) --> i32}
+  A H Start B ->
+    (let D (sys.lookup A H)
+      (cond ((= D 0) -1)
+            ((> Start (sys.len D)) -1)
+            (true
+               (let Left (wrap- (sys.len D) Start)
+                    Cap (length (read-only B))
+                    N (if (< Left Cap) Left Cap)
+                    S (sys.span (wrap+ (sys.payload D) Start) N)
+                    _ (sys.copy-bytes (read-only S) B 0)
+                 (i32.truncate-usize N))))))
+
+\\ Validate the destination window before forming its address. As in
+\\ arena.copy, a short source returns the actual number of bytes copied.
+(define arena.copy-into {(arena u8) --> usize --> usize --> (span u8) --> usize --> usize --> i32}
+  A H Start B Offset N ->
+    (let Cap (length (read-only B))
+      (if (and (<= Offset Cap) (<= N (wrap- Cap Offset)))
+          (arena.copy A H Start (sys.span (wrap+ (sys.address (read-only B)) Offset) N))
+          -1)))
+
+(namespace sys.buffer
+  (export buffer.new buffer.capacity sys.reserve buffer.reserve buffer.clear buffer.push
+          buffer.append buffer.append-range buffer.seal buffer.sealed)
+  (import (sys.arena sys.add-slot sys.copy-bytes sys.expect sys.extra sys.len sys.lookup
+             sys.payload sys.room sys.take)))
+
+\\ A stable handle points at the newest backing allocation. Growth
+\\ doubles capacity. Old payloads stay in the arena until scope exit.
+(define buffer.new {(arena u8) --> usize}
+  A -> (if (sys.room A 32) (sys.add-slot A 2 (sys.origin A) 0 0) 0))
+
+(define buffer.capacity {(arena u8) --> usize --> usize}
+  A H -> (let D (sys.expect A H 2) (if (= D 0) 0 (sys.extra D))))
+
+(define grow-size {usize --> usize --> usize}
+  Cap Need -> (if (>= Cap Need) Cap (grow-size (shl Cap 1) Need)))
+
+\\ Extend the tail in place. Otherwise allocate before publishing the
+\\ new address so exhaustion leaves length, capacity and contents intact.
+(define grow {(arena u8) --> usize --> usize --> boolean}
+  A D Cap ->
+    (let Top (wrap+ (sys.origin A) (sys.word (sys.origin A)))
+         Tail (= (wrap+ (sys.payload D) (sys.extra D)) Top)
+         N (if Tail (wrap- Cap (sys.extra D)) Cap)
+      (and (sys.room A N)
+           (let P (sys.take A N)
+                _ (if Tail
+                      (i32.of 0)
+                      (let Old (read-only (sys.span (sys.payload D) (sys.len D)))
+                           _ (sys.copy-bytes Old (sys.span P Cap) 0)
+                        (sys.save (wrap+ D 8) P)))
+                _ (sys.save (wrap+ D 24) Cap)
+             true))))
+
+(define sys.reserve {(arena u8) --> usize --> usize --> boolean}
+  A D Need ->
+    (cases (<= Need (sys.extra D)) true
+           (> Need (sys.limit A)) false
+           true                   (grow A D (grow-size 16 Need))))
+
+(define buffer.reserve {(arena u8) --> usize --> usize --> i32}
+  A H N ->
+    (let D (sys.expect A H 2)
+      (cases (= D 0)             -1
+             (sys.reserve A D N) 0
+             true                -1)))
+
+(define buffer.clear {(arena u8) --> usize --> i32}
+  A H -> (let D (sys.expect A H 2)
+           (if (= D 0) -1 (sys.save (wrap+ D 16) 0))))
+
+(define buffer.push {(arena u8) --> usize --> u8 --> i32}
+  A H V ->
+    (let D (sys.expect A H 2)
+      (if (= D 0)
+          -1
+          (let I (sys.len D)
+               End (wrap+ I 1)
+            (if (sys.reserve A D End)
+                (let B (sys.span (sys.payload D) End)
+                  (if (< I (length (read-only B)))
+                      (do (put-byte B I V) (sys.save (wrap+ D 16) End))
+                      -1))
+                -1)))))
+
+(define buffer.append {(arena u8) --> usize --> (slice u8) --> i32}
+  A H Src ->
+    (let D (sys.expect A H 2)
+      (if (= D 0)
+          -1
+          (let N (length Src)
+            (if (> N (sys.limit A))
+                -1
+                (let End (wrap+ (sys.len D) N)
+                  (if (sys.reserve A D End)
+                      (let P (wrap+ (sys.payload D) (sys.len D))
+                           _ (sys.copy-bytes Src (sys.span P N) 0)
+                        (sys.save (wrap+ D 16) End))
+                      -1)))))))
+
+\\ Read only initialized bytes of a distinct source. Growing Dst
+\\ never moves another payload in this arena.
+(define buffer.append-range {(arena u8) --> usize --> usize --> usize --> usize --> i32}
+  A Dst Src Start End ->
+    (let D (sys.lookup A Src)
+      (cond ((or (= D 0) (= Dst Src)) -1)
+            ((and (<= Start End) (<= End (sys.len D)))
+               (let P (wrap+ (sys.payload D) Start)
+                 (buffer.append A Dst (read-only (sys.span P (wrap- End Start))))))
+            (true -1))))
+
+\\ A sealed buffer (kind 4) keeps its handle and initialized bytes.
+\\ The transition is permanent. Even another copy of H cannot write,
+\\ clear or grow the payload. A failed lookup lends an empty slice.
+(define buffer.seal {(arena u8) --> usize --> i32}
+  A H -> (let D (sys.expect A H 2)
+           (if (= D 0) -1 (sys.save D 4))))
+
+(returns-from buffer.sealed 1)
+(define buffer.sealed {(arena u8) --> usize --> (slice u8)}
+  A H -> (let D (sys.expect A H 4)
+           (if (= D 0) (bytes "") (read-only (sys.span (sys.payload D) (sys.len D))))))
+
+(namespace sys.arena-seal
+  (export arena.seal)
+  (import (sys.arena sys.expect sys.len)))
+
+\\ Publish a prefix of a fixed allocation as a sealed buffer.
+\\ Only kind 1 has fixed, zero-initialized storage with no borrowed
+\\ views. Set the final length before changing the kind. All aliases
+\\ then fail the kind checks for fixed stores and buffer mutation.
+(define arena.seal {(arena u8) --> usize --> usize --> i32}
+  A H N ->
+    (let D (sys.expect A H 1)
+      (if (and (> D 0) (<= N (sys.len D)))
+          (do (sys.save (wrap+ D 16) N) (sys.save D 4))
+          -1)))
+
+(namespace sys.buffer-input
+  (export buffer.read)
+  (import (sys.arena sys.expect sys.len sys.payload)
+          (sys.buffer buffer.seal sys.reserve)
+          (sys.io sys.fill)))
+
+\\ Only the final length is public. Probe one byte at the limit so an
+\\ exact fit succeeds without writing beyond the reserved payload.
+(define read-buffer {usize --> i64 --> usize --> usize --> i32}
+  D Fd N Limit ->
+    (let R (if (= N Limit)
+               (let Byte (stack-bytes 1)
+                 (sys.fill Fd (sys.address (read-only Byte)) 1))
+               (sys.fill Fd (wrap+ (sys.payload D) N) (wrap- Limit N)))
+      (cases (< R 0) 111
+             (= R 0) (sys.save (wrap+ D 16) N)
+             (= N Limit) 101
+             true (read-buffer D Fd (wrap+ N (usize.bits-i64 R)) Limit))))
+
+\\ Reserve the full bound (rounded by sys.reserve) before borrowing Fd.
+\\ Oversize consumes one extra byte. Failure leaves an initially
+\\ empty buffer writable and empty, with any reservation still charged.
+(define buffer.read {(arena u8) --> usize --> i32 --> usize --> i32}
+  A H Fd Limit ->
+    (let D (sys.expect A H 2)
+      (cases (= D 0) 114
+             (> (sys.len D) 0) 114
+             (= false (sys.reserve A D Limit)) 114
+             true (let Status (read-buffer D (i64.from-i32 Fd) 0 Limit)
+                    (if (= Status 0) (buffer.seal A H) Status)))))

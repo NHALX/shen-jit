@@ -1,0 +1,78 @@
+(shen.x.namespace shen0.machine
+
+\\ Linux ET_DYN. No section table. Compact images put literals after
+\\ code. Split images place them between the headers and executable page.
+(define elf.page {usize --> usize}
+  Machine ->
+    (cases (= Machine 183) 65536
+           (= Machine 62) 4096
+           true 0))
+
+(define elf.entry {usize --> usize --> usize --> usize}
+  Machine Lit Mem ->
+    (if (= Mem 0) 176 (image.align (usize.wrap+ 288 Lit) (elf.page Machine))))
+
+(define elf.literals {usize --> usize --> usize}
+  Code Mem -> (if (= Mem 0) (usize.wrap+ 176 Code) 288))
+
+(define elf.data {usize --> usize --> usize --> usize}
+  Machine Code Lit ->
+    (image.align (usize.wrap+ (elf.entry Machine Lit 1) Code) (elf.page Machine)))
+
+(define elf.size {usize --> usize --> usize --> usize --> usize --> usize}
+  Machine Code Lit File Mem ->
+    (cases (= (elf.page Machine) 0) 0
+           (usize.> File Mem) 0
+           (usize.> Mem 262144) 0
+           (image.code? Code Lit)
+             (if (= (usize.bit-and Code (if (= Machine 183) 3 0)) 0)
+                 (if (= Mem 0)
+                     (usize.wrap+ 176 (usize.wrap+ Code Lit))
+                     (usize.wrap+ (elf.data Machine Code Lit) File))
+                 0)
+           true 0))
+
+(define elf.header {(span u8) --> usize --> usize --> usize --> usize}
+  B Machine Entry Count ->
+    (do (image.pair B 0 1179403647 65794)
+        (image.le B 16 2 3)
+        (image.le B 18 2 Machine)
+        (image.le B 20 4 1)
+        (image.le B 24 8 Entry)
+        (image.le B 32 8 64)
+        (image.le B 52 2 64)
+        (image.le B 54 2 56)
+        (image.le B 56 2 Count)))
+
+\\ PT_LOAD with identical offset and virtual address.
+(define elf.load {(span u8) --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  B I Flags Start File Mem Page ->
+    (do (image.pair B I 1 Flags)
+        (image.le B (usize.wrap+ I 8) 8 Start)
+        (image.le B (usize.wrap+ I 16) 8 Start)
+        (image.le B (usize.wrap+ I 32) 8 File)
+        (image.le B (usize.wrap+ I 40) 8 Mem)
+        (image.le B (usize.wrap+ I 48) 8 Page)))
+
+\\ Return the exact file length or zero without mutation on error.
+(define elf.write {(span u8) --> usize --> usize --> usize --> usize --> usize --> usize}
+  B Machine Code Lit File Mem ->
+    (let Size (elf.size Machine Code Lit File Mem)
+      (cases (= Size 0) 0
+             (usize.> Size (length (read-only B))) 0
+             true
+               (let Page (elf.page Machine)
+                 (if (= Mem 0)
+                     (do (elf.header B Machine 176 2)
+                         (elf.load B 64 5 0 Size Size Page)
+                         (image.pair B 120 1685382481 6)
+                         Size)
+                     (let R (usize.wrap+ 288 Lit)
+                          Entry (elf.entry Machine Lit Mem)
+                          _ (elf.header B Machine Entry 4)
+                          _ (elf.load B 64 4 0 R R Page)
+                          _ (elf.load B 120 5 Entry Code Code Page)
+                          _ (elf.load B 176 6 (usize.wrap- Size File) File Mem Page)
+                          _ (image.pair B 232 1685382481 6)
+                          _ (image.le B 280 8 16)
+                       Size)))))))

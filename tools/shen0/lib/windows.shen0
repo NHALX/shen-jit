@@ -1,0 +1,249 @@
+(namespace sys.win
+  (export sys.mmap sys.mprotect sys.munmap sys.wide sys.openat sys.close sys.read sys.write
+          sys.quotient sys.clock))
+
+\\ Virtual reservations use 64 KiB granularity. VirtualAlloc commits
+\\ whole pages and leaves the contents of already committed pages intact.
+(define sys.mmap {usize --> usize --> usize --> usize --> i64 --> usize --> i64}
+  0 Size Prot _ -1 0 ->
+    (let Base (if (= Prot 0) (sys.win-virtualalloc 0 Size 8192 1)
+                  (sys.win-virtualalloc 0 Size 12288 4))
+      (if (= Base 0) -12 (i64.bits-usize Base)))
+  _ _ _ _ _ _ -> -22)
+
+(define sys.mprotect {usize --> usize --> usize --> i64}
+  P N 3 -> (if (= (sys.win-virtualalloc P N 4096 4) 0) -12 0)
+  _ _ _ -> -22)
+
+(define sys.munmap {usize --> usize --> i64}
+  P _ -> (if (= (sys.win-virtualfree P 0 32768) 0) -22 0))
+
+(define sys.wide {usize --> usize --> usize --> usize}
+  P Into Units ->
+    (if (= (sys.win-multibytetowidechar 65001 8 P 4294967295 Into Units) 0) 0 Into))
+
+\\ File services use binary, non-inheritable descriptors. Match the
+\\ exclusive-create and truncate variants selected by the file table.
+(define sys.openat {i64 --> usize --> usize --> usize --> i64}
+  _ P Flags _ ->
+    (let Temp (sys.win-args-alloc 0 65536)
+         Path (if (= Temp 0) (usize.of 0) (sys.wide P Temp 32768))
+         Mode (cases (= Flags 524481) (usize.of 34177)
+                     (= Flags 524865) (usize.of 33665)
+                     true (usize.of 32896))
+         Fd (if (= Path 0) -22 (i32.truncate-usize (sys.win-wopen Path Mode 384)))
+         _ (sys.win-args-free Temp)
+      (i64.from-i32 Fd)))
+
+(define sys.close {i64 --> i64}
+  D -> (i64.from-i32 (i32.truncate-usize (sys.win-close (usize.bits-i64 D)))))
+
+(define sys.read {i64 --> usize --> usize --> i64}
+  D P N -> (i64.from-i32 (i32.truncate-usize (sys.win-read (usize.bits-i64 D) P N))))
+
+(define sys.write {i64 --> usize --> usize --> i64}
+  D P N -> (i64.from-i32 (i32.truncate-usize (sys.win-write (usize.bits-i64 D) P N))))
+
+(define sys.quotient {usize --> usize --> usize}
+  N D -> (usize.bits-i64 (i64.checked-quot (i64.bits-usize N) (i64.bits-usize D))))
+
+(define time-parts {usize --> usize --> usize --> i64}
+  Into T Rate ->
+    (let Seconds (sys.quotient T Rate)
+         Rest (wrap- T (wrap* Seconds Rate))
+      (do (sys.save Into Seconds)
+          (sys.save (wrap+ Into 8) (sys.quotient (wrap* Rest 1000000000) Rate))
+          0)))
+
+(define sys.clock {i32 --> usize --> i64}
+  Kind Into ->
+    (let Buf (stack-bytes 16)
+         P (sys.address (read-only Buf))
+      (if (= Kind 0)
+          (do (sys.win-getsystemtimepreciseasfiletime P)
+              (time-parts Into (wrap- (sys.word P) (usize.of-halves 27111902 3577643008)) 10000000))
+          (do (sys.win-queryperformancefrequency P)
+              (sys.win-queryperformancecounter (wrap+ P 8))
+              (time-parts Into (sys.word (wrap+ P 8)) (sys.word P))))))
+
+(namespace sys.win-args
+  (export sys.boot))
+
+\\ Windows limits the UTF-16 command line to 32767 units. Allow one
+\\ pointer, three UTF-8 bytes and a terminator per input unit. Keep
+\\ both buffers live through main and release them on return.
+(define convert-args {usize --> usize --> usize --> usize --> usize --> boolean}
+  Wide Args P End N ->
+    (if (= N 0)
+        true
+        (let Size (wrap- End P)
+             K (sys.win-WideCharToMultiByte 65001 0 (sys.word Wide) 4294967295 P Size)
+          (and (> K 0) (<= K Size)
+               (do (sys.save Args P)
+                   (convert-args (wrap+ Wide 8) (wrap+ Args 8)
+                                     (wrap+ P K) End (wrap- N 1)))))))
+
+(define run-args {usize --> usize --> i32}
+  Line Args ->
+    (let Wide (sys.win-CommandLineToArgvW Line Args)
+         N (sys.load32 Args)
+         Status (if (and (> Wide 0) (<= N 32767)
+                         (convert-args Wide Args (wrap+ Args (shl N 3)) (wrap+ Args 393216) N))
+                    (do (pre.put sys.argv lo (i32.truncate-usize Args))
+                        (pre.put sys.argv hi (i32.truncate-usize (shr Args 32)))
+                        (pre.put sys.argv count (i32.truncate-usize N))
+                        (main (i32.truncate-usize N) 4096))
+                    114)
+         _ (sys.win-args-free Wide)
+      Status))
+
+(define sys.boot {usize --> i32}
+  Line -> (let Args (sys.win-args-alloc 64 393216)
+            (if (= Args 0) 110
+                (let Status (run-args Line Args)
+                     _ (sys.win-args-free Args)
+                  Status))))
+
+(namespace sys.win-vm
+  (export sys.dlopen sys.dlsym sys.dlclose win.decommit win.wide win.narrow win.time win.control
+          win.initialize win.address win.stream win.binary win.executable win.open win.file
+          win.temporary win.replace win.remove win.mode win.environment win.usec win.main-thread
+          win.close-thread win.handler win.retry-cancel? win.stdin win.read)
+  (import (sys.win sys.clock sys.openat sys.quotient sys.wide)))
+
+\\ Only the unsafe FFI profile can expose a raw Win32 address.
+(define sys.dlopen {usize --> i32 --> usize}
+  P _ ->
+    (let Buf (sys.win-args-alloc 0 65536)
+         Name (if (= Buf 0) (usize.of 0) (sys.wide P Buf 32768))
+         H (if (= Name 0) (usize.of 0) (sys.win-loadlibraryw Name))
+         _ (sys.win-args-free Buf)
+      H))
+
+(define sys.dlsym {usize --> usize --> usize}
+  H Name -> (sys.win-getprocaddress H Name))
+
+(define sys.dlclose {usize --> i32}
+  H -> (if (= (sys.win-freelibrary H) 0) -1 0))
+
+(define win.decommit {usize --> usize --> usize}
+  P N -> (sys.win-virtualfree P N 16384))
+
+(define win.wide {usize --> usize --> usize --> usize}
+  From Into Units -> (sys.wide From Into Units))
+
+(define win.narrow {usize --> usize --> usize --> usize}
+  From Into Size ->
+    (if (= (sys.win-WideCharToMultiByte 65001 128 From 4294967295 Into Size) 0) 0 Into))
+
+(define win.time {usize --> usize --> usize}
+  Kind Into -> (usize.bits-i64 (sys.clock (i32.truncate-usize Kind) Into)))
+
+\\ Console callbacks can outlive main. Keep their small control block
+\\ until process exit, and publish the pointer before enabling callbacks.
+(pre.record win.process (lo i32 0) (hi i32 0))
+(define win.control {usize --> usize}
+  _ -> (bit-or (usize.from-u32 (u32.bits-i32 (pre.get win.process lo)))
+               (shl (usize.from-u32 (u32.bits-i32 (pre.get win.process hi))) 32)))
+
+(define win.initialize {usize --> usize}
+  _ -> (let P (sys.win-args-alloc 64 320)
+         (do (pre.put win.process lo (i32.truncate-usize P))
+             (pre.put win.process hi (i32.truncate-usize (shr P 32)))
+             P)))
+
+(define win.address {(slice u8) --> usize}
+  S -> (sys.address S))
+
+(define win.stream {usize --> usize}
+  N -> (sys.win-acrt-iob-func N))
+
+(define win.binary {usize --> usize}
+  N -> (sys.win-setmode N 32768))
+
+(define win.executable {usize --> usize}
+  Into ->
+    (let Wide (sys.win-args-alloc 0 8192)
+         N (if (= Wide 0) (usize.of 0) (sys.win-getmodulefilenamew 0 Wide 4096))
+         Path (if (and (> N 0) (< N 4096)) (win.narrow Wide Into 4096) (usize.of 0))
+         _ (sys.win-args-free Wide)
+      Path))
+
+(define win.open {usize --> usize}
+  P -> (usize.bits-i64 (sys.openat -100 P 0 0)))
+
+(define win.file {usize --> usize --> usize}
+  P Mode ->
+    (let Wide (sys.win-args-alloc 0 65552)
+         File (if (and (> Wide 0) (> (sys.wide P Wide 32768) 0)
+                       (> (sys.wide Mode (wrap+ Wide 65536) 8) 0))
+                  (sys.win-wfopen Wide (wrap+ Wide 65536)) (usize.of 0))
+         _ (sys.win-args-free Wide)
+      File))
+
+(define win.temporary {usize --> usize}
+  Path ->
+    (let Wide (sys.win-args-alloc 0 65536)
+         D (if (and (> Wide 0) (> (sys.wide Path Wide 32768) 0)
+                    (= (sys.win-wmktemp-s Wide 32768) 0)
+                    (> (win.narrow Wide Path 4096) 0))
+               (sys.win-wopen Wide 34177 384) (usize.of 4294967295))
+         _ (sys.win-args-free Wide)
+      D))
+
+(define win.replace {usize --> usize --> usize}
+  From To ->
+    (let Wide (sys.win-args-alloc 0 131072)
+         OK (and (> Wide 0) (> (sys.wide From Wide 32768) 0)
+                 (> (sys.wide To (wrap+ Wide 65536) 32768) 0)
+                 (> (sys.win-movefileexw Wide (wrap+ Wide 65536) 1) 0))
+         _ (sys.win-args-free Wide)
+      (if OK 0 1)))
+
+(define win.remove {usize --> usize}
+  Path ->
+    (let Wide (sys.win-args-alloc 0 65536)
+         Result (if (and (> Wide 0) (> (sys.wide Path Wide 32768) 0))
+                    (sys.win-wremove Wide) (usize.of 1))
+         _ (sys.win-args-free Wide)
+      Result))
+
+(define win.mode {usize --> usize}
+  Path ->
+    (let Wide (sys.win-args-alloc 0 65536)
+         Result (if (and (> Wide 0) (> (sys.wide Path Wide 32768) 0))
+                    (sys.win-wchmod Wide 384) (usize.of 1))
+         _ (sys.win-args-free Wide)
+      Result))
+
+\\ The longest Windows environment variable has 32767 UTF-16 units.
+(define win.environment {usize --> usize --> usize}
+  Key Into ->
+    (let W (sys.win-args-alloc 0 66048)
+         P (wrap+ W 512)
+         N (if (and (> W 0) (> (sys.wide Key W 256) 0))
+               (sys.win-getenvironmentvariablew W P 32768) (usize.of 0))
+         Result (if (and (> N 0) (< N 32768)) (win.narrow P Into 98304) (usize.of 0))
+         _ (sys.win-args-free W)
+      Result))
+
+(define win.usec {usize --> usize}
+  N -> (sys.quotient N 1000))
+
+(define win.main-thread {usize --> usize}
+  _ -> (sys.win-openthread 1 0 (sys.win-getcurrentthreadid 0)))
+
+(define win.close-thread {usize --> usize}
+  H -> (sys.win-closehandle H))
+
+(define win.handler {usize --> usize --> boolean}
+  F On -> (> (sys.win-setconsolectrlhandler F On) 0))
+
+(define win.retry-cancel? {usize --> boolean}
+  H -> (and (= (sys.win-cancelsynchronousio H) 0) (= (sys.win-getlasterror 0) 1168)))
+
+(define win.stdin {usize --> usize}
+  _ -> (sys.win-getstdhandle (wrap- 0 10)))
+
+(define win.read {usize --> usize --> usize --> usize}
+  H Data Count -> (sys.win-readfile H Data 4096 Count 0))

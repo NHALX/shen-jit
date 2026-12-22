@@ -1,0 +1,302 @@
+(namespace decode
+  (export bind build cold queue decode edges facts field fix label label-count next restore-slot room?
+          slow unpack words)
+  (import allocate arithmetic (emit r) encoder heap image (inventory op prim) lower primitives
+          (runtime helper) scalar sites (storage state space) (value code)))
+
+\\ Scratch belongs to one compilation. No collection or guest entry
+\\ during emission. Native code never retains pointers into this range.
+\\ Eight cached slot numbers and eight access modes, in first-use order.
+(layout build words
+  vm compiler code end labels fixes next scratch-end body cache dirty reserved caller tail floats
+  vectors integers homes kept0 kept1 following resident result
+  ranges (slots 24) (modes 32) (sites 40)
+  chain marks site-error arity-miss visit stopped raw refresh spill resume words)
+
+(constant edges 64)
+(constant facts 64)
+
+(define words {(handle build) --> usize}
+  E -> (heap.after (build.base E) (wrap+ #build.words #edges #facts)))
+
+(define field {(handle build) --> usize --> usize}
+  E Field -> (vm.load (build.code E) Field))
+
+\\ The loader checked the packed u32 stream. Each byte can produce
+\\ at most one decoded word. Undo the rotation of the constant flag.
+(define unpack {usize --> usize --> usize --> usize}
+  P N Dest ->
+    (expand 1 0 (wrap+ P N) P Dest))
+
+(define expand {usize --> usize --> usize --> usize --> usize --> usize}
+  _ _ End End Dest -> Dest
+  Scale Acc End P Dest ->
+    (let Byte (vm.load-byte P)
+         Value (bit-or Acc (wrap* Scale (bit-and Byte 127)))
+      (if (< Byte 128)
+          (do (vm.store Dest 0 (bit-or (shr Value 1) (shl (bit-and Value 1) 31)))
+              (expand 1 0 End (wrap+ P 1) (wrap+ Dest 8)))
+          (expand (shl Scale 7) Value End (wrap+ P 1) Dest))))
+
+\\ The bytecode format stores fixed operand counts as ASCII digits.
+\\ Move, const and capture occupy three words. Only closure and primitive
+\\ calls have a trailing operand list.
+(define next {usize --> usize}
+  P -> (let Op (vm.load P 0)
+            Bytes (cases (< Op #op.closure) (usize.of 24)
+                         (<= Op #op.prim) (shl (wrap+ (vm.load P 3) 4) 3)
+                         true (shl (wrap- (image.format Op) 47) 3))
+         (wrap+ P Bytes)))
+
+\\ Include the label *instruction* in the index so a handler can
+\\ distinguish a quiet catch before its native target is emitted.
+(define label {(handle build) --> usize --> usize}
+  E K -> (wrap+ (build.labels E) (shl K 6)))
+
+\\ Count every incoming jump. The emitter separately counts
+\\ edges with a known register map, so even one missing predecessor
+\\ (such as a loop backedge or handler) disables the whole map.
+(define edge {(handle build) --> usize --> usize --> usize --> i32}
+  E P Op Next ->
+    (if (or (= Op #op.jump-if-false) (= Op #op.jump) (= Op #op.push-handler)
+            (= Op #op.entry) (= Op #op.jump-unless-entry) (scalar.jump? Op))
+        (let L (label E (vm.load (wrap- Next 8) 0))
+          (if (< L (build.fixes E))
+              (do (when (= Op #op.again) (vm.store L 2 P))
+                  (vm.store L 3 (wrap+ (vm.load L 3) 1))) 0))
+        0))
+
+(define index {(handle build) --> usize --> boolean}
+  E P ->
+    (or (= P (build.end E))
+        (let Op (vm.load P 0)
+             VM (state.make (build.vm E))
+             Next (next P)
+             _ (edge E P Op Next)
+          (cases (= Op #op.inline)
+                   \\ The prefix is already in place. Compact only the suffix,
+                   \\ then index the first instruction moved over the marker.
+                   (do (sites.strip E P (build.end E)) (index E P))
+                 (not (scalar.supports? Op)) (do (runtime.unsupported VM Op) false)
+                 (and (= Op #op.prim)
+                      (or (> (vm.load P 3) 256) (= (primitives.supports? (vm.load P 2)) false)))
+                   (do (runtime.unsupported VM (wrap+ 256 (vm.load P 2))) false)
+                 (or (and (>= Op #op.call) (<= Op #op.call-value))
+                     (and (= Op #op.prim) (= (vm.load P 2) #prim.apply)))
+                   (do (build.caller-> E 1) (index E Next))
+                 (and (>= Op #op.tail-call) (<= Op #op.tail-call-value))
+                   (do (if (and (not (= Op #op.tail-call-value))
+                                (lower.self? E Op (vm.load P 2) (vm.load P 3)))
+                           (build.tail-> E 2)
+                           (if (= (build.tail E) 0) (build.tail-> E 1) 0))
+                       (when (> (vm.load P 1) 0) (build.resident-> E 0))
+                       (index E Next))
+                 (or (= Op #op.push-handler) (= Op #op.entry))
+                   (do (build.resident-> E 0) (index E Next))
+                 (scalar.label? Op)
+                   (let _ (when (= Op #op.loop)
+                            (build.homes-> E (heap.minimum 6 (wrap- (field E #code.frame) 2))))
+                        Label (label E (vm.load P 1))
+                     (and (= (vm.load Label 0) 0)
+                          (do (vm.store Label 0 P) (index E Next))))
+                 true (do (when (>= Op #op.float-number) (build.raw-> E 1)) (index E Next))))))
+
+(define label-count {usize --> usize --> usize --> usize}
+  End End N -> N
+  P End N ->
+    (let Op (vm.load P 0)
+         Max (if (and (or (= Op #op.label) (= Op #op.loop)) (>= (vm.load P 1) N))
+                 (wrap+ (vm.load P 1) 1) N)
+      (label-count (next P) End Max)))
+
+(define decode {(handle state) --> (handle code) --> boolean}
+  VM Code ->
+    (let E (build.make (storage.base VM #space.compiler))
+         Bytes (value.ptr (code.bytecode Code))
+         N (value.size (vm.load Bytes 0))
+      (and (> N 0) (storage.ensure VM #space.compiler (wrap+ #build.words #edges #facts N))
+           (let End (unpack (wrap+ Bytes 8) N (words E))
+                Labels (label-count (words E) End 0)
+                Fixes (heap.after End (shl Labels 3))
+                Size (wrap+ (shr (wrap- Fixes (build.base E)) 3) (wrap* N 5)
+                            #cold.words #cold.words 2 #scalar.scratch)
+             (and (<= Labels 1048576)
+                  (storage.ensure VM #space.compiler Size)
+                  (do (build.vm-> E (state.base VM))
+                      (build.code-> E (code.base Code))
+                      (build.end-> E End)
+                      (build.labels-> E End)
+                      (build.fixes-> E Fixes)
+                      (build.next-> E Fixes)
+                      (build.scratch-end-> E (heap.after (build.base E) Size))
+                      (build.caller-> E 0)
+                      (build.reserved-> E 0)
+                      (build.resident-> E 1)
+                      (build.visit-> E 0)
+                      (build.tail-> E 0)
+                      (build.stopped-> E 0)
+                      (build.raw-> E 0)
+                      (allocate.clear E)
+                      (build.floats-> E 0)
+                      (build.vectors-> E 0)
+                      (build.integers-> E 0)
+                      (build.homes-> E 0)
+                      (lower.forget E)
+                      (build.marks-> E End)
+                      (storage.fill End 0 (shl Labels 3) 0)
+                      (and (index E (words E)) (scalar.homes E))))))))
+
+\\ A three-byte conditional can need both a cold record and a fixup.
+\\ Bound each write independently. Even when the caller ignores the
+\\ emitter result, site.ready rejects an incomplete compilation.
+(define room? {(handle build) --> usize --> boolean}
+  E End -> (or (<= End (build.scratch-end E))
+               (do (build.site-error-> E 1) false)))
+
+\\ Ordinary fixups start with an aligned jump pointer. Zero marks an
+\\ arithmetic continuation. Small positive tags identify cold edges.
+(enum slow
+  (stack 1) alloc primitive vector memory loop push resolve foreign raise exit
+  pair bad-call shift pointer limit)
+(layout cold words kind param first second third fourth fifth back chain cache kept0 kept1 words)
+
+\\ No helper on the fall-through. Remember where to rejoin and which
+\\ inline span owns the helper. An allocation may move cached values.
+(define queue {(handle build) --> usize --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  E Kind Param A B C D F ->
+    (let P (cold.make (build.next E))
+         End (heap.after (cold.base P) #cold.words)
+      (if (room? E End)
+          (do (cold.kind-> P Kind)
+              (cold.param-> P Param)
+              (cold.first-> P A)
+              (cold.second-> P B)
+              (cold.third-> P C)
+              (cold.fourth-> P D)
+              (cold.fifth-> P F)
+              (cold.back-> P (emit.label E))
+              (cold.chain-> P (build.chain E))
+              (cold.cache-> P (build.cache E))
+              (cold.kept0-> P (build.kept0 E))
+              (cold.kept1-> P (build.kept1 E))
+              (build.next-> E End)
+              (usize.of 1)) 0)))
+
+(define restore-slot {usize --> usize --> usize --> usize}
+  _ _ 0 -> 1
+  E R Slot -> (emit.load (build.make E) R #r.fp (shl Slot 3)))
+
+(define cold-edges {usize --> usize --> usize --> usize --> boolean}
+  _ _ _ #cold.back -> true
+  E P Label I ->
+    (let Jump (vm.load P I)
+      (and (or (= Jump 0) (> (emit.bind (build.make E) Jump Label) 0))
+           (cold-edges E P Label (wrap+ I 1)))))
+
+\\ Failure transfers to the unwinder. Publish roots and the call
+\\ site, but no raw temporaries or register reloads survive the jump.
+(define raise {(handle build) --> usize --> usize --> boolean}
+  E Id N ->
+    (let _ (lower.spill E)
+         _ (emit.imm E #r.r1 (runtime.make (field E #code.frame) Id N))
+         Back (emit.address E #r.cache)
+         _ (emit.goto E (state.primitive (state.make (build.vm E))))
+         Label (emit.label E)
+      (do (if (= (build.chain E) 0) (usize.of 0) (sites.record E Label 0 0))
+          (> (emit.bind E Back Label) 0))))
+
+(define cold-body {(handle build) --> usize --> usize --> boolean}
+  E #slow.stack Words ->
+    \\ This check precedes frame setup. Spilling uninitialized homes
+    \\ would overwrite the arguments when a signal takes this edge.
+    (let Back (emit.address E #r.cache)
+      (do (emit.imm E #r.r1 (runtime.make Words #helper.stack 0))
+          (emit.goto E (state.primitive (state.make (build.vm E))))
+          (lower.here E Back)
+          (emit.load E #r.cache #r.fp 16)
+          true))
+  E #slow.vector P ->
+    (and (lower.args (build.base E) P 0 1)
+         (> (lower.helper E #prim.vectorp 1) 0)
+         (fix E (emit.eq-imm E #r.r0 #value.vm.false) (vm.load (next P) 2)))
+  E #slow.memory P ->
+    (> (scalar.access E (vm.load P 0) (vm.load P 1) (vm.load P 2) (vm.load P 3)) 0)
+  E #slow.exit Operand ->
+    (do (lower.operand E #r.r0 Operand)
+        (> (encoder.op E #emit.machine.jump-memory #r.fp 0 0) 0))
+  E #slow.push Quiet ->
+    (do (lower.arg E 0 #r.r0)
+        (emit.imm E #r.r0 Quiet)
+        (lower.arg E 1 #r.r0)
+        (> (lower.helper E #helper.push 2) 0))
+  E #slow.foreign N ->
+    (do (lower.arg E 0 #r.r0)
+        (emit.imm E #r.r1 N)
+        (lower.arg E 1 #r.r1)
+        (lower.helper E #helper.double 2)
+        (lower.vm E #r.r3 #state.args)
+        (> (emit.load E #r.r1 #r.r3 0) 0))
+  E #slow.resolve Slot ->
+    (do (emit.imm E #r.r0 Slot)
+        (lower.arg E 0 #r.r0)
+        (lower.helper E #helper.resolve 1)
+        (> (emit.mov E #r.r1 #r.r0) 0))
+  E #slow.loop _ -> (> (lower.helper E #helper.interrupt 0) 0)
+  E #slow.shift _ ->
+    (do (emit.shift-left E #r.r1 #r.r1 2)
+        (lower.arg E 0 #r.r1)
+        (raise E #helper.shift 1))
+  E #slow.raise Id ->
+    (do (lower.arg E 0 #r.r0)
+        (raise E Id 1))
+  E #slow.bad-call Cell ->
+    (do (lower.arg E 0 #r.r1)
+        (emit.imm E #r.r0 Cell)
+        (lower.arg E 1 #r.r0)
+        (raise E #helper.bad-call 2))
+  E #slow.alloc Words ->
+    (do (lower.continue E #state.alloc (runtime.make (field E #code.frame) Words 0))
+        true)
+  E _ P ->
+    (let Id (vm.load P 2)
+         _ (if (= Id #prim.value) (lower.quiet E) (usize.of 0))
+         N (vm.load P 3)
+         Stub (if (or (= Id #prim.get-address) (= Id #prim.set-address))
+                  (usize.of #state.bounds) #state.primitive)
+      (and (lower.args (build.base E) P 0 N)
+           (> (lower.request E Stub Id N) 0))))
+
+(define emit-cold {(handle build) --> (handle cold) --> boolean}
+  E P ->
+    (do (lower.forget E)
+        (build.chain-> E (cold.chain P))
+        (and (cold-edges (build.base E) (cold.base P) (emit.label E) #cold.first)
+             (cold-body E (cold.kind P) (cold.param P))
+             (or (>= (cold.kind P) #slow.raise)
+                 (do (restore-slot (build.base E) #r.cache (cold.cache P))
+                     (restore-slot (build.base E) #r.home0 (cold.kept0 P))
+                     (restore-slot (build.base E) #r.home1 (cold.kept1 P))
+                     (> (emit.bind E (emit.branch E) (cold.back P)) 0))))))
+
+(define fix {(handle build) --> usize --> usize --> boolean}
+  E Jump K ->
+    (let P (build.next E)
+         Label (label E K)
+      (and (room? E (wrap+ P 16)) (> Jump 0) (< Label (build.fixes E)) (> (vm.load Label 0) 0)
+           (do (vm.store P 0 Jump)
+               (vm.store P 1 Label)
+               (build.next-> E (wrap+ P 16))
+               true))))
+
+(define bind {(handle build) --> usize --> boolean}
+  E P ->
+    (cases (= P (build.next E)) true
+           (= (vm.load P 0) 0) (and (arithmetic.bind E (arithmetic.arith-fix.make P))
+                                    (bind E (heap.after P #arithmetic.arith-fix.words)))
+           (= (vm.load P 0) #slow.pointer)
+             (and (scalar.pointer E (cold.make P)) (bind E (heap.after P #cold.words)))
+           (< (vm.load P 0) #slow.limit)
+             (and (emit-cold E (cold.make P)) (bind E (heap.after P #cold.words)))
+           true (let Label (vm.load (vm.load P 1) 1)
+                  (and (> Label 0) (> (emit.bind E (vm.load P 0) Label) 0)
+                       (bind E (wrap+ P 16))))))

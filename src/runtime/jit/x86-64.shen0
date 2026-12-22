@@ -1,0 +1,544 @@
+(namespace encoder
+  (export align op patch redirect)
+  (import (decode build) (emit machine) (machine cursor) scalar))
+
+\\ SysV. Keep rdx, r9 and xmm4 private. The outgoing bridge loads
+\\ those three argument registers only after preparing the others.
+(enum xg ax cx dx bx sp bp si di r8 r9)
+
+(define low {usize --> usize}
+  R -> (bit-and R 7))
+
+(define byte? {usize --> boolean}
+  X -> (< (wrap+ X 128) 256))
+
+(define int? {usize --> boolean}
+  X -> (<= (wrap+ X 2147483648) 4294967295))
+
+\\ The opcode argument is a little-endian sequence of one to three
+\\ bytes. Mandatory SSE prefixes precede REX and are emitted separately.
+(define head {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> usize}
+  H W Op R M Mode ->
+    (let Rex (rex W R M)
+         Mod (modrm Mode R M)
+         Size (cases (< Op 256) (usize.of 1) (< Op 65536) 2 true 3)
+         Packed (bit-or Op (cases (= Size 1) (shl Mod 8) (= Size 2) (shl Mod 16) true (shl Mod 24)))
+      (if (= Rex 0)
+          (machine.put H Packed (wrap+ Size 1))
+          (machine.put H (bit-or (bit-or 64 Rex) (shl Packed 8)) (wrap+ Size 2)))))
+
+(define rr {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H W Op R M -> (head H W Op R M 192))
+
+(define mem {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> usize}
+  H W Op R M D ->
+    (let Mode (cases (and (= D 0) (not (= (low M) 5))) (usize.of 0)
+                     (byte? D) 64 true 128)
+         _ (head H W Op R M Mode)
+         _ (if (= (low M) 4) (machine.put H 36 1) (usize.of 1))
+      (cases (= Mode 0) 1
+             (= Mode 64) (machine.put H D 1)
+             (int? D) (machine.put H D 4)
+             true (machine.fail H))))
+
+\\ Frame and object operands usually need a single opcode byte
+\\ and a short displacement. Write the complete instruction once.
+(define word {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Op R M D ->
+    (if (and (byte? D) (not (= (low M) 4)))
+        (let Rex (rex (usize.of 72) R M)
+             Mod (modrm R M)
+             Code (wrap+ Rex (shl Op 8) (shl Mod 16))
+          (if (and (= D 0) (not (= (low M) 5)))
+              (machine.put H Code 3)
+              (machine.put H (wrap+ Code (hex "400000") (shl D 24)) 4)))
+        (mem H 8 Op R M D)))
+
+(define mov {(handle cursor) --> usize --> usize --> usize}
+  _ A A -> 1
+  H A B -> (rr H 8 (hex "89") B A))
+
+(define imm {(handle cursor) --> usize --> usize --> usize}
+  H A V ->
+    (cases (= V 0) (rr H 0 (hex "31") A A)
+           (<= V 4294967295)
+             (do (if (> A 7) (machine.put H 65 1) (usize.of 1))
+                 (machine.put H (wrap+ (hex "B8") (low A) (shl V 8)) 5))
+           (int? V) (do (rr H 8 (hex "C7") 0 A) (machine.put H V 4))
+           true (do (machine.put H (wrap+ 72 (shr A 3) (shl (wrap+ (hex "B8") (low A)) 8)) 2)
+                    (machine.put H V 8))))
+
+(define immediate {(handle cursor) --> usize --> usize --> usize --> usize}
+  H Group A V ->
+    (cases (byte? V) (do (rr H 8 131 Group A) (machine.put H V 1))
+           (int? V) (do (rr H 8 129 Group A) (machine.put H V 4))
+           true (do (imm H #xg.r9 V) (rr H 8 (wrap+ 1 (shl Group 3)) #xg.r9 A))))
+
+(define test {(handle cursor) --> usize --> usize --> usize}
+  H A Mask ->
+    (cases (< Mask 256) (do (rr H 64 246 0 A) (machine.put H Mask 1))
+           (int? Mask) (do (rr H 8 247 0 A) (machine.put H Mask 4))
+           true (do (imm H #xg.r9 Mask) (rr H 8 133 #xg.r9 A))))
+
+(define compare {(handle cursor) --> usize --> usize --> usize}
+  H A 0 -> (rr H 8 133 A A)
+  H A V -> (immediate H 7 A V))
+
+(define binary {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Op A B C ->
+    (cases (and (= A C) (not (= B C)) (= Op 41))
+             (do (mov H #xg.r9 B)
+                 (rr H 8 Op C #xg.r9)
+                 (mov H A #xg.r9))
+           (= A C) (rr H 8 Op B A)
+           true (do (mov H A B) (rr H 8 Op C A))))
+
+(define multiply {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B A -> (rr H 8 (hex "AF0F") A B)
+  H A B C -> (do (mov H A B) (rr H 8 (hex "AF0F") A C)))
+
+(define times {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B V ->
+    (cases (byte? V) (do (rr H 8 107 A B) (machine.put H V 1))
+           (int? V) (do (rr H 8 105 A B) (machine.put H V 4))
+           true (do (imm H #xg.r9 V) (multiply H A B #xg.r9))))
+
+(define shift {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Kind A B V ->
+    (do (mov H A B)
+        (if (= V 1) (rr H 8 209 Kind A)
+            (do (rr H 8 193 Kind A) (machine.put H V 1)))))
+
+(define variable {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Kind A B C ->
+    (do (mov H #xg.r9 B)
+        (mov H #xg.dx #xg.cx)
+        (mov H #xg.cx C)
+        (rr H 8 211 Kind #xg.r9)
+        (mov H #xg.cx #xg.dx)
+        (mov H A #xg.r9)))
+
+(define set {(handle cursor) --> usize --> usize --> usize}
+  H A CC -> (do (rr H 64 (wrap+ (hex "900F") (shl CC 8)) 0 A)
+                (rr H 64 (hex "B60F") A A)))
+
+(define count {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B Op ->
+    (do (imm H #xg.r9 (if (= Op (usize.of (hex "BD0F"))) 127 64))
+        (rr H 8 Op A B)
+        (rr H 8 (hex "440F") A #xg.r9)
+        (if (= Op (usize.of (hex "BD0F"))) (immediate H 6 A 63) (usize.of 1))))
+
+\\ Fixups point at the disp32 itself. All local branches and address
+\\ loads are relative to the byte immediately following that field.
+(define relative {(handle cursor) --> usize}
+  \\ fix reserves an eight-byte gap. patch fills all four bytes.
+  H -> (let F (machine.fix H 1)
+         (do (when (> F 0) (cursor.next-> H (wrap+ (cursor.next H) 4))) F)))
+
+(define patch {usize --> usize --> usize --> usize --> boolean}
+  At PC Target _ ->
+    (let D (wrap- (wrap- Target PC) 4)
+      (and (int? D) (= (vm.store32 At D) 0))))
+
+(define jcc {(handle cursor) --> usize --> usize}
+  H CC -> (do (machine.put H (usize.bits-i64 (x86-jcc-prefix (i64.bits-usize CC))) 2) (relative H)))
+
+(define address {(handle cursor) --> usize --> usize}
+  H A -> (do (head H 8 141 A 5 0) (relative H)))
+
+(define align {(handle cursor) --> usize --> usize}
+  H N ->
+    (if (= (bit-and (machine.pos H) (wrap- N 1)) 0) 1
+        (if (= (machine.put H 144 1) 0) 0 (align H N))))
+
+(constant pad (hex "00441F0F"))
+(define redirect {usize --> usize --> usize --> usize --> usize --> boolean}
+  At PC Target Undo Loop ->
+    (let D (wrap- (wrap- Target PC) 5)
+         Branch (bit-and (bit-or 233 (shl D 8)) (usize.of-halves 255 4294967295))
+         Restore (not (= Undo Loop))
+         Expected (if Restore Branch #pad)
+         Next (if Restore (usize.of #pad) Branch)
+      (and (int? D)
+           (= (vm.load32 At) (bit-and Expected 4294967295))
+           (= (vm.load-byte (wrap+ At 4)) (shr Expected 32))
+           (= (vm.store32 At Next) 0)
+           (= (vm.store-byte (wrap+ At 4) (shr Next 32)) 0))))
+
+\\ A single native frame spans the guest call chain. Both ABIs
+\\ preserve six registers. Win64 adds RSI, RDI and XMM6..15.
+(define vectors {(handle cursor) --> boolean --> usize --> usize}
+  _ _ 16 -> 1
+  H Save I ->
+    (do (vmem H Save I #xg.sp (wrap+ #scalar.locals (shl (wrap- I 6) 4)))
+        (vectors H Save (wrap+ I 1))))
+
+(define frame {usize --> usize}
+  _ -> (wrap+ (usize.of #scalar.locals) 8 (if (= (usize.of #outgoing.windows) 1) 160 0)))
+
+(define enter {(handle cursor) --> boolean --> usize}
+  H Four ->
+    (do (machine.put H (usize.of-halves (hex "5541") (hex "54415553")) 6)
+        (machine.put H (hex "57415641") 4)
+        (if (= (usize.of #outgoing.windows) 1) (machine.put H (hex "5756") 2) (usize.of 1))
+        (immediate H 5 #xg.sp (frame 0))
+        (if (= (usize.of #outgoing.windows) 1)
+            (do (vectors H true 6)
+                (mov H #xg.bx #xg.cx)
+                (if Four (do (mov H 15 #xg.dx) (mov H 14 #xg.r8) (mov H 13 #xg.r9)) (usize.of 1)))
+            (do (mov H #xg.bx #xg.di)
+                (if Four (do (mov H 15 #xg.si) (mov H 14 #xg.dx) (mov H 13 #xg.cx)) (usize.of 1))))))
+
+(define leave {(handle cursor) --> usize --> usize}
+  H A ->
+    (do (mov H #xg.ax A)
+        (if (= (usize.of #outgoing.windows) 1) (vectors H false 6) (usize.of 1))
+        (immediate H 0 #xg.sp (frame 0))
+        (if (= (usize.of #outgoing.windows) 1) (machine.put H (hex "5E5F") 2) (usize.of 1))
+        (machine.put H (usize.of-halves (hex "5C415D41") (hex "5E415F41")) 8)
+        (machine.put H (hex "C35B5D") 3)))
+
+\\ Win64 reserves four home slots below the caller's locals.
+(define invoke {(handle cursor) --> usize --> usize}
+  H Fn ->
+    (if (= (usize.of #outgoing.windows) 1)
+        (do (immediate H 5 #xg.sp 32)
+            (rr H 0 255 2 Fn)
+            (immediate H 0 #xg.sp 32))
+        (rr H 0 255 2 Fn)))
+
+(define call {(handle cursor) --> usize --> usize --> usize}
+  H Fn Count ->
+    (if (= (usize.of #outgoing.windows) 1)
+        (do (if (> Count 3) (mov H #xg.r9 #xg.cx) (usize.of 1))
+            (if (> Count 2) (mov H #xg.r8 #xg.di) (usize.of 1))
+            (if (> Count 1) (mov H #xg.dx #xg.si) (usize.of 1))
+            (mov H #xg.cx #xg.ax)
+            (imm H #xg.ax Fn)
+            (invoke H #xg.ax))
+        (do (if (> Count 2) (mov H #xg.dx #xg.di) (usize.of 1))
+            (mov H #xg.di #xg.ax)
+            (imm H #xg.r9 Fn)
+            (rr H 0 255 2 #xg.r9))))
+
+\\ Win64 assigns registers by position. Supply both representations
+\\ for the first four slots and push the remaining ten in reverse.
+(define stack-args {(handle cursor) --> usize --> usize}
+  _ 4 -> 1
+  H I -> (do (mem H 0 255 6 #xg.bx (shl (wrap- I 1) 3))
+             (stack-args H (wrap- I 1))))
+
+(define win-call {(handle cursor) --> usize --> usize}
+  H Fn ->
+    (do (stack-args H 14)
+        (word H 139 #xg.cx #xg.bx 0)
+        (word H 139 #xg.dx #xg.bx 8)
+        (word H 139 #xg.r8 #xg.bx 16)
+        (word H 139 #xg.r9 #xg.bx 24)
+        (bits H (hex "6E0F") 0 #xg.cx)
+        (bits H (hex "6E0F") 1 #xg.dx)
+        (bits H (hex "6E0F") 2 #xg.r8)
+        (bits H (hex "6E0F") 3 #xg.r9)
+        (invoke H Fn)
+        (immediate H 0 #xg.sp 80)))
+
+(define fr {usize --> usize}
+  I -> (if (< I 4) I (wrap+ I 1)))
+
+(define freg {usize --> usize}
+  V -> (fr (wrap+ (shr V 3) (if (= (bit-and V 2) 0) 3 0))))
+
+(define float? {usize --> boolean}
+  V -> (= (bit-and V 1) 1))
+
+(define sse {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Prefix Op R M -> (do (machine.put H Prefix 1) (rr H 0 Op R M)))
+
+(define bits {(handle cursor) --> usize --> usize --> usize --> usize}
+  H Op F A -> (do (machine.put H 102 1) (rr H 8 Op F A)))
+
+(define bridge {(handle cursor) --> usize --> boolean --> usize}
+  H Fn Arg ->
+    (do (machine.put H 80 1)
+        (if Arg
+            (if (= (usize.of #outgoing.windows) 1)
+                (bits H (hex "7E0F") 1 #xg.dx)
+                (bits H (hex "7E0F") 0 #xg.si))
+            (usize.of 1))
+        (imm H #xg.r9 Fn)
+        (invoke H #xg.r9)
+        (if Arg (usize.of 1) (bits H (hex "6E0F") 0 #xg.ax))
+        (machine.put H (hex "C359") 2)))
+
+(define float-op {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H W Op R Source ->
+    (do (machine.put H (if (= Op (usize.of (hex "2E0F"))) 102 242) 1)
+        (if (float? Source) (rr H W Op R (freg Source))
+            (mem H W Op R #xg.sp Source))))
+
+(define fmove {(handle cursor) --> usize --> usize --> usize}
+  _ R R -> 1
+  H R S -> (sse H 242 (hex "100F") R S))
+
+(define fsave {(handle cursor) --> usize --> usize --> usize}
+  H Dest R ->
+    (if (float? Dest) (fmove H (freg Dest) R)
+        (do (machine.put H 242 1) (mem H 0 (hex "110F") R #xg.sp Dest))))
+
+(define fin {(handle cursor) --> usize --> usize}
+  H X -> (if (float? X) (freg X)
+             (do (float-op H 0 (hex "100F") 4 X) (usize.of 4))))
+
+(define fout {usize --> usize}
+  D -> (if (float? D) (freg D) 4))
+
+(define real {(handle cursor) --> usize --> usize --> usize}
+  H A B ->
+    (let R (fout A)
+      (do (sse H 102 (hex "EF0F") R R)
+          (machine.put H 242 1)
+          (rr H 8 (hex "2A0F") R B)
+          (fsave H A R))))
+
+(define sign {(handle cursor) --> usize --> usize --> boolean --> usize}
+  H A B Neg ->
+    (do (bits H (hex "7E0F") (fin H B) #xg.r9)
+        (rr H 8 (hex "BA0F") (if Neg 7 6) #xg.r9)
+        (machine.put H 63 1)
+        (if (float? A) (bits H (hex "6E0F") (freg A) #xg.r9)
+            (mem H 8 137 #xg.r9 #xg.sp A))))
+
+(define fbinary {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Op A B C ->
+    (let R (if (and (= A C) (not (= A B))) (usize.of 4) (fout A))
+      (do (if (and (float? B) (= R (freg B))) (usize.of 1)
+              (float-op H 0 (hex "100F") R B))
+          (float-op H 0 Op R C)
+          (fsave H A R))))
+
+\\ UCOMISD sets CF and ZF on unordered inputs. Swap the operands
+\\ for < and <= to fold unordered into the false branch.
+(define fcmp {(handle cursor) --> usize --> usize --> usize --> usize}
+  H Op A B ->
+    (let Swap (or (= Op #machine.f-not-lt) (= Op #machine.f-not-le))
+         R (fin H (if Swap B A))
+         _ (float-op H 0 (hex "2E0F") R (if Swap A B))
+      (cases (= Op #machine.f-not-eq)
+               (do (machine.put H (hex "0574027A") 4) (machine.put H 233 1) (relative H))
+             (<= Op #machine.f-not-gt) (jcc H 6)
+             true (jcc H 2))))
+
+(define vmove {(handle cursor) --> usize --> usize --> usize}
+  _ A A -> 1
+  H A B -> (sse H 102 (hex "6F0F") A B))
+
+(define vmem {(handle cursor) --> boolean --> usize --> usize --> usize --> usize}
+  H Write A B D ->
+    (do (machine.put H 243 1)
+        (mem H 0 (if Write (hex "7F0F") (hex "6F0F")) A B D)))
+
+(define splat {(handle cursor) --> usize --> usize --> usize}
+  H A B ->
+    (do (bits H (hex "6E0F") A B)
+        (sse H 102 (hex "EF0F") 4 4)
+        (shuffle H A 4)))
+
+(define vshift {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B K ->
+    (do (vmove H A B)
+        (sse H 102 (hex "710F") 2 A)
+        (machine.put H K 1)
+        (imm H #xg.r9 (usize.bits-word.t (word.shr (word.bits-usize (usize.of 255))
+                                                   (i32.truncate-usize K))))
+        (splat H 1 #xg.r9)
+        (sse H 102 (hex "DB0F") A 1)))
+
+(define lookup {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B C ->
+    (do (vmove H 1 C)
+        (imm H #xg.r9 112)
+        (splat H 2 #xg.r9)
+        (sse H 102 (hex "DC0F") 1 2)
+        (vmove H 2 B)
+        (shuffle H 2 1)
+        (vmove H A 2)))
+
+(define vector {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Op A B C ->
+    (let R (if (= A C) (usize.of 4) A)
+      (do (vmove H R B) (sse H 102 Op R C) (vmove H A R))))
+
+(define shuffle {(handle cursor) --> usize --> usize --> usize}
+  H A B ->
+    (do (machine.put H 102 1)
+        (machine.put H (rex 64 A B) 1)
+        (machine.put H (hex "380F") 3)
+        (machine.put H (modrm 192 A B) 1)))
+
+(define store-imm {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B V ->
+    (if (int? V)
+        (do (mem H 8 199 0 A B) (machine.put H V 4))
+        (do (imm H #xg.r9 V) (mem H 8 137 #xg.r9 A B))))
+
+(define offset {(handle cursor) --> usize --> usize --> usize --> usize}
+  H A B 0 -> (mov H A B)
+  H A A V -> (immediate H 0 A V)
+  H A B V ->
+    (if (int? V) (mem H 8 141 A B V)
+        (do (imm H A V) (rr H 8 1 B A))))
+
+(define condition {usize --> usize}
+  0 -> 12
+  1 -> 15
+  2 -> 14
+  _ -> 13)
+
+(define simd {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  H Op A B D G Base ->
+    (let R (fr A) X (fr B) Y (fr D)
+      (jump-table Op
+        #machine.v-read -> (vmem H false R #xg.sp B)
+        #machine.v-write -> (vmem H true R #xg.sp B)
+        #machine.v-load -> (vmem H false R Base D)
+        #machine.v-store -> (vmem H true R Base D)
+        #machine.v-splat -> (splat H R Base)
+        #machine.v-move -> (vmove H R X)
+        #machine.v-eq -> (vector H (hex "740F") R X Y)
+        #machine.v-and -> (vector H (hex "DB0F") R X Y)
+        #machine.v-or -> (vector H (hex "EB0F") R X Y)
+        #machine.v-xor -> (vector H (hex "EF0F") R X Y)
+        #machine.v-mask -> (sse H 102 (hex "D70F") G X)
+        #machine.v-shr -> (vshift H R X D)
+        #machine.v-lookup -> (lookup H R X Y)
+        #machine.v-max -> (vector H (hex "DE0F") R X Y)
+        #machine.v-min -> (vector H (hex "DA0F") R X Y)
+        #machine.v-add -> (vector H (hex "FC0F") R X Y)
+        #machine.v-sub -> (vector H (hex "F80F") R X Y)
+        #machine.v-andnot -> (vector H (hex "DF0F") R Y X)
+        _ -> (machine.fail H))))
+
+\\ Registers 1..6 are the argument and temporary roles. The saved
+\\ register range starts at 19. R0 (32) maps to RAX.
+(define physical {usize --> usize}
+  I -> (let Map (bytes "c#0;c#6;c#7;c#1;c#8;c#11;c#10;c#0;c#0;c#0;c#0;c#0;c#0;c#0;c#0;c#0;c#0;c#0;c#0;c#3;c#15;c#14;c#13;c#5;c#12;c#11;c#10;")
+         (if (< I (length Map)) (usize.from-u8 (at Map I)) 0)))
+
+(define op {(handle build) --> usize --> usize --> usize --> usize --> usize}
+  E Op A B D ->
+    (let H (cursor.make (build.compiler E))
+         \\ Only register operands consume these indices. A displacement
+         \\ or immediate can be arbitrarily large.
+         R (physical A)
+         X (physical B)
+         Y (physical D)
+      (jump-table Op
+        #machine.enter -> (enter H false)
+        #machine.enter4 -> (enter H true)
+        #machine.return -> (leave H R)
+        #machine.raw -> (machine.put H A B)
+        #machine.mov -> (mov H R X)
+        #machine.imm -> (imm H R B)
+        #machine.load -> (word H 139 R X D)
+        #machine.store -> (word H 137 Y R B)
+        #machine.store-imm -> (store-imm H R B D)
+        #machine.store-pair -> (do (mem H 8 137 X R 0) (mem H 8 137 Y R 8))
+        #machine.local-read -> (mem H 8 139 R #xg.sp B)
+        #machine.local-write -> (mem H 8 137 X #xg.sp A)
+        #machine.load-byte -> (mem H 0 (hex "B60F") R X D)
+        #machine.load16 -> (mem H 0 (hex "B70F") R X D)
+        #machine.load32 -> (mem H 0 139 R X D)
+        #machine.load-s32 -> (mem H 8 99 R X D)
+        #machine.store8 -> (mem H 64 136 Y R B)
+        #machine.store16 -> (do (machine.put H 102 1) (mem H 0 137 Y R B))
+        #machine.store32 -> (mem H 0 137 Y R B)
+        #machine.add -> (binary H 1 R X Y)
+        #machine.offset -> (offset H R X D)
+        #machine.and -> (do (mov H R X) (immediate H 4 R D))
+        #machine.or -> (binary H 9 R X Y)
+        #machine.shr -> (shift H 5 R X D)
+        #machine.shl -> (shift H 4 R X D)
+        #machine.lshr -> (variable H 5 R X Y)
+        #machine.ashr -> (shift H 7 R X D)
+        #machine.sub -> (binary H 41 R X Y)
+        #machine.mul -> (multiply H R X Y)
+        #machine.band -> (binary H 33 R X Y)
+        #machine.xor -> (binary H 49 R X Y)
+        #machine.m-shl -> (variable H 4 R X Y)
+        #machine.m-sar -> (variable H 7 R X Y)
+        #machine.rotl -> (variable H 0 R X Y)
+        #machine.rotr -> (variable H 1 R X Y)
+        #machine.clz -> (count H R X (hex "BD0F"))
+        #machine.ctz -> (count H R X (hex "BC0F"))
+        #machine.rev32 -> (do (mov H R X)
+                              (if (> R 7) (machine.put H 65 1) (usize.of 1))
+                              (machine.put H (wrap+ (hex "C80F") (shl (low R) 8)) 2))
+        #machine.div-mod -> (do (rr H 0 49 #xg.dx #xg.dx)
+                                (rr H 8 247 6 #xg.si)
+                                (mov H #xg.si #xg.dx))
+        #machine.add-overflow -> (do (binary H 1 R X Y) (jcc H 0))
+        #machine.sub-overflow -> (do (binary H 41 R X Y) (jcc H 0))
+        #machine.mul-overflow -> (do (multiply H R X Y) (jcc H 0))
+        #machine.add-imm-overflow -> (do (mov H R X) (immediate H 0 R D) (jcc H 0))
+        #machine.sub-imm-overflow -> (do (mov H R X) (immediate H 5 R D) (jcc H 0))
+        #machine.mul-imm-overflow -> (do (times H R X D) (jcc H 0))
+        #machine.pad -> (machine.put H #pad 5)
+        #machine.jump -> (rr H 0 255 4 R)
+        #machine.goto -> (do (imm H #xg.r9 A) (rr H 0 255 4 #xg.r9))
+        #machine.absolute -> (do (imm H R B) (mem H 8 139 R R 0))
+        #machine.jump-memory -> (mem H 0 255 4 R B)
+        #machine.address -> (address H R)
+        #machine.store-label -> (let F (address H #xg.r9)
+                                  (do (mem H 8 137 #xg.r9 R B) F))
+        #machine.branch -> (do (machine.put H 233 1) (relative H))
+        #machine.eq -> (do (rr H 8 57 X R) (jcc H 4))
+        #machine.ne -> (do (rr H 8 57 X R) (jcc H 5))
+        #machine.gt -> (do (rr H 8 57 X R) (jcc H 7))
+        #machine.ge -> (do (rr H 8 57 X R) (jcc H 3))
+        #machine.slt -> (do (rr H 8 57 X R) (jcc H 12))
+        #machine.sge -> (do (rr H 8 57 X R) (jcc H 13))
+        #machine.gt-memory -> (do (mem H 8 59 R X D) (jcc H 7))
+        #machine.eq-imm -> (do (compare H R B) (jcc H 4))
+        #machine.ne-imm -> (do (compare H R B) (jcc H 5))
+        #machine.gt-imm -> (do (compare H R B) (jcc H 7))
+        #machine.bits-set -> (do (test H R B) (jcc H 5))
+        #machine.bits-clear -> (do (test H R B) (jcc H 4))
+        #machine.sge-imm -> (do (compare H R B) (jcc H 13))
+        #machine.sle-imm -> (do (compare H R B) (jcc H 14))
+        #machine.sgt-imm -> (do (compare H R B) (jcc H 15))
+        #machine.slt-imm -> (do (compare H R B) (jcc H 12))
+        #machine.set-eq -> (do (rr H 8 57 Y X) (set H R 4))
+        #machine.set-eq-imm -> (do (compare H X D) (set H R 4))
+        K -> (do (compare H X D) (set H R (condition (wrap- K #machine.set-lt-imm))))
+          where (in-range K #machine.set-lt-imm #machine.set-ge-imm)
+        K -> (do (rr H 8 57 Y X) (set H R (condition (wrap- K #machine.set-lt))))
+          where (in-range K #machine.set-lt #machine.set-ge)
+        #machine.call1 -> (call H A 1)
+        #machine.call2 -> (call H A 2)
+        #machine.call3 -> (call H A 3)
+        #machine.call4 -> (call H A 4)
+        #machine.fast-call -> (if (= (usize.of #outgoing.windows) 1) (win-call H R) (rr H 0 255 2 R))
+        #machine.float-arg -> (bridge H A true)
+        #machine.float-result -> (bridge H A false)
+        #machine.load-float -> (do (machine.put H 242 1) (mem H 0 (hex "100F") (fr A) X D))
+        #machine.float-bits -> (bits H (hex "7E0F") (fr A) X)
+        #machine.f-read -> (bits H (hex "7E0F") (freg B) R)
+        #machine.f-write -> (bits H (hex "6E0F") (freg A) X)
+        #machine.f-integer -> (real H A X)
+        #machine.integer-f -> (float-op H 8 (hex "2C0F") R B)
+        #machine.f-move -> (fsave H A (fin H B))
+        #machine.f-neg -> (sign H A B true)
+        #machine.f-abs -> (sign H A B false)
+        #machine.f-sqrt -> (do (float-op H 0 (hex "510F") (fout A) B)
+                               (fsave H A (fout A)))
+        #machine.f-arg -> (float-op H 0 (hex "100F") (fr A) B)
+        #machine.f-result -> (fsave H A 0)
+        #machine.f-call -> (invoke H X)
+        #machine.f-add -> (fbinary H (hex "580F") A B D)
+        #machine.f-sub -> (fbinary H (hex "5C0F") A B D)
+        #machine.f-mul -> (fbinary H (hex "590F") A B D)
+        #machine.f-div -> (fbinary H (hex "5E0F") A B D)
+        K -> (fcmp H K A B) where (in-range K #machine.f-not-lt #machine.f-not-eq)
+        K -> (simd H K A B D R X) where (in-range K #machine.v-read #machine.v-andnot)
+        _ -> (machine.fail H))))

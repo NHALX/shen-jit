@@ -1,0 +1,1023 @@
+(namespace lower
+  (export arg args arity? constant continue flush forget helper here indirect literal load op
+          operand quiet register reload reload-slots request self? slow slow-prims? source spill
+          store store-operand throw victim vm)
+  (import allocate arithmetic bindings (decode build) dict (emit r machine) encoder heap
+          interrupt (inventory op prim) isolates jit objects patch primitives runtime scalar
+          sites (storage state space) text (value type tag code sym clo exc) xxhash))
+
+\\ Each slot lives in the guest frame. Even a permanent body reads
+\\ movable values through stable constant slots after a collection.
+\\ S2 holds the most recent result. Slot zero is always a return address
+\\ and never cached. Labels and helper continuations end a straight run.
+(define forget {(handle build) --> i32}
+  E -> (do (build.cache-> E 0)
+           (build.dirty-> E 0)
+           (build.result-> E 0)
+           (build.kept0-> E 0)
+           (build.kept1-> E 0)))
+
+\\ A leaf loop with no handler or alternate entry can keep its homes
+\\ entirely in saved registers. Publish them before any helper or exit
+\\ to another body. No reload is needed at its joins or on a backedge.
+(define spill {(handle build) --> usize}
+  E -> (spill-slots E (build.resident E)))
+
+(define spill-slots {(handle build) --> usize --> usize}
+  _ 0 -> 1
+  E N -> (let I (wrap- N 1)
+           (do (emit.store E #r.fp (shl (wrap+ I 2) 3) (wrap+ #r.home0 I))
+               (spill-slots E I))))
+
+(define reload {(handle build) --> usize}
+  E -> (if (> (build.resident E) 0) 1
+           (reload-slots E 0 (build.homes E))))
+
+(define reload-slots {(handle build) --> usize --> usize --> usize}
+  _ N N -> 1
+  E I N -> (do (emit.load E (wrap+ #r.home0 I) #r.fp (shl (wrap+ I 2) 3))
+               (reload-slots E (wrap+ I 1) N)))
+
+(define register {(handle build) --> usize --> usize}
+  E I ->
+    (cases (< I 2) 0
+           (= I (build.cache E)) #r.cache
+           (< (wrap- I 2) (build.homes E)) (wrap+ #r.home0 (wrap- I 2))
+           (= I (build.kept0 E)) #r.home0
+           (= I (build.kept1 E)) #r.home1
+           true 0))
+
+(define load {(handle build) --> usize --> usize --> usize}
+  E R I -> (let Source (register E I)
+             (cases (= Source 0) (emit.load E R #r.fp (shl I 3))
+                    (= Source R) 1
+                    true (emit.mov E R Source))))
+
+\\ Prefer a displaced slot that is read again in the next eight
+\\ instructions. A write ends its lifetime and a label loses the cache.
+(define soon? {usize --> usize --> usize --> usize --> boolean}
+  _ _ _ 0 -> false
+  _ End End _ -> false
+  I P End N ->
+    (let Op (vm.load P 0)
+      (cases (= Op #op.return) (= I (vm.load P 1))
+             (and (>= Op #op.call) (<= Op #op.tail-call-value))
+               (= I (wrap+ 2 (vm.load P (if (>= Op #op.tail-call) 1 2))))
+             (= Op #op.jump-if-false)
+               (or (= I (vm.load P 1)) (soon? I (decode.next P) End (wrap- N 1)))
+             (or (= Op #op.move) (= Op #op.const) (= Op #op.prim))
+               (or (and (= Op #op.move) (= I (vm.load P 2)))
+                   (and (= Op #op.prim)
+                        (not (arithmetic.unused? (heap.after P 4) (vm.load P 3) I)))
+                   (and (not (= I (vm.load P 1)))
+                        (soon? I (decode.next P) End (wrap- N 1))))
+             true false)))
+
+(define victim {(handle build) --> usize --> usize --> usize}
+  E I Old ->
+    (let A (build.kept0 E)
+         B (build.kept1 E)
+         P (build.following E)
+         End (build.end E)
+      (cases (> (build.integers E) (scalar.registers 0)) 0
+             (= Old A) #build.kept0
+             (= Old B) #build.kept1
+             (not (soon? Old P End 8)) 0
+             (or (= A 0) (= A I)) #build.kept0
+             (or (= B 0) (= B I)) #build.kept1
+             (not (soon? A P End 8)) #build.kept0
+             (not (soon? B P End 8)) #build.kept1
+             true 0)))
+
+(define keep {(handle build) --> usize --> usize --> usize}
+  E I R ->
+    (let Old (build.cache E)
+         N (build.homes E)
+      (cases (< (wrap- I 2) N) (emit.mov E (wrap+ #r.home0 (wrap- I 2)) R)
+             (or (> N 0) (= Old 0) (= Old I)) 0
+             true (let K (victim E I Old)
+                    (if (= K 0) 0
+                        (do (vm.store (build.base E) K Old)
+                            (emit.mov E (if (= K #build.kept0) #r.home0 #r.home1) #r.cache)))))))
+
+(define store {(handle build) --> usize --> usize --> usize}
+  E I R ->
+    (cases
+      \\ A return immediately following the producer consumes R0
+      \\ directly. No other edge can enter without a label.
+      (and (= R #r.r0)
+           (let P (build.following E)
+             (and (< P (build.end E)) (= (vm.load P 0) #op.return)
+                  (= (vm.load P 1) I))))
+        (do (build.result-> E 1) (usize.of 1))
+      (< (wrap- I 2) (build.resident E))
+        (emit.mov E (wrap+ #r.home0 (wrap- I 2)) R)
+      \\ Store a short-lived result directly when nothing needs
+      \\ it in a register. Preserve an unrelated cached operand.
+      (and (= (build.homes E) 0)
+           (not (soon? I (build.following E) (build.end E) 4)))
+        (do (when (= I (build.cache E))
+              (do (build.dirty-> E 0) (build.cache-> E 0)))
+            (when (= I (build.kept0 E)) (build.kept0-> E 0))
+            (when (= I (build.kept1 E)) (build.kept1-> E 0))
+            (emit.store E #r.fp (shl I 3) R))
+      true (do (keep E I R)
+               (build.cache-> E I)
+               (build.dirty-> E I)
+               (if (= R #r.cache) (usize.of 1) (emit.mov E #r.cache R)))))
+
+\\ A branch or helper must see the current frame. Delay a store until
+\\ then or eviction. A return consumes its operand before the frame dies.
+\\ A fused tag test can discard its input only if neither edge needs it.
+(define flush {(handle build) --> usize --> usize --> usize --> usize}
+  E P Test Read ->
+    (let I (build.dirty E)
+         Op (vm.load P 0)
+      (cases (= I 0) 0
+             (= Op #op.return) 0
+             (and (or (<= Op #op.capture) (> (build.reserved E) 0))
+                  (= I (vm.load P 1))) 0
+             (and (> (build.reserved E) 0)
+                  (arithmetic.dead? E (build.following E) I))
+               (do (build.dirty-> E 0) (usize.of 0))
+             (and (> Test 0) (not (= (vm.load P 2) #prim.vectorp))
+                  (or (= I (vm.load P 4)) (and (= (vm.load P 2) #prim.eq) (= I (vm.load P 5))))
+                  (or (and (> Read 0) (= I (vm.load Read 1)))
+                      (arithmetic.dead? E (build.following E) I))
+                  (arithmetic.target-dead? E (vm.load Test 2) I))
+               (do (build.dirty-> E 0) (usize.of 0))
+             true (do (build.dirty-> E 0)
+                      (emit.store E #r.fp (shl I 3) #r.cache)))))
+
+(define vm {(handle build) --> usize --> usize --> usize}
+  E R I -> (emit.load E R #r.vm (shl I 3)))
+
+(define set {(handle build) --> usize --> usize --> usize}
+  E I N -> (encoder.op E #machine.store-imm #r.vm (shl I 3) N))
+
+(define constant {(handle build) --> usize --> usize}
+  E I -> (storage.constant (state.make (build.vm E)) (wrap+ (decode.field E #code.cbase) I)))
+
+(define indirect {(handle build) --> usize --> usize --> usize}
+  E R Address -> (encoder.op E #machine.absolute R Address 0))
+
+(define movable? {usize --> boolean}
+  V -> (and (value.pointer? V) (not (= (value.tag V) #tag.symbol))))
+
+\\ Only pointers need the stable slot after a collection. Return
+\\ whether the operand is a known fixnum for arithmetic guards.
+(define literal {(handle build) --> usize --> usize --> boolean}
+  E R I ->
+    (let Slot (constant E I)
+         V (vm.load Slot 0)
+      (do (if (movable? V)
+              (indirect E R Slot) (emit.imm E R V))
+          (value.fix? V))))
+
+(define operand {(handle build) --> usize --> usize --> usize}
+  E R X -> (if (= (shr X 31) 0)
+               (load E R X)
+               (do (literal E R (bit-and X 2147483647)) (usize.of 1))))
+
+\\ Use the register in place for a read-only operand.
+(define source {(handle build) --> usize --> usize --> usize}
+  E R X -> (let Reg (register E X)
+             (if (= Reg 0) (do (operand E R X) R) Reg)))
+
+(define here {(handle build) --> usize --> usize}
+  E Jump -> (emit.bind E Jump (emit.label E)))
+
+(define continue {(handle build) --> usize --> usize --> usize}
+  E Stub Param ->
+    (let Back (emit.address E #r.cache)
+      (do (forget E)
+          (spill E)
+          (if (= Stub #state.word-stub) (usize.of 0) (scalar.save E true))
+          (emit.imm E #r.r1 Param)
+          (emit.goto E (vm.load (build.vm E) Stub))
+          (let Label (emit.label E)
+            (do (if (= (build.chain E) 0) (usize.of 0)
+                    (sites.record E Label 0 0))
+                (emit.bind E Back Label)
+                \\ The word stub preserves the raw registers. A successful
+                \\ scalar access only reads or writes bytes. Errors unwind.
+                (if (= Stub #state.word-stub) 1
+                    (do (scalar.save E false)
+                        (reload-slots E 0 (build.homes E))
+                        (scalar.refresh E))))))))
+
+(define helper {(handle build) --> usize --> usize --> usize}
+  E Prim N ->
+    (request E (if (= Prim #prim.append) (usize.of #state.append-stub) #state.primitive)
+             Prim N))
+
+(define request {(handle build) --> usize --> usize --> usize --> usize}
+  E Stub Prim N ->
+    (continue E Stub (runtime.make (decode.field E #code.frame) Prim N)))
+
+(define store-operand {(handle build) --> usize --> usize --> usize --> usize}
+  E Base Offset X ->
+    (if (= (shr X 31) 0)
+        (emit.store E Base Offset (source E #r.r1 X))
+        (let Slot (constant E (bit-and X 2147483647))
+             V (vm.load Slot 0)
+          (if (movable? V)
+              (do (indirect E #r.r1 Slot) (emit.store E Base Offset #r.r1))
+              (encoder.op E #machine.store-imm Base Offset V)))))
+
+(define arg {(handle build) --> usize --> usize --> usize}
+  E I R -> (do (vm E #r.r3 #state.args) (emit.store E #r.r3 (shl I 3) R)))
+
+(define args {usize --> usize --> usize --> usize --> boolean}
+  _ _ N N -> true
+  E P I N -> (do (if (= I 0) (vm (build.make E) #r.r3 #state.args) (usize.of 0))
+                 (store-operand (build.make E) #r.r3 (shl I 3) (vm.load P (wrap+ 4 I)))
+                 (args E P (wrap+ I 1) N)))
+
+\\ R1 is the tagged callee. FP[0] is an aligned machine return
+\\ address, never a native call. A tail transfer leaves FP[0] alone.
+(define enter {(handle build) --> usize}
+  E -> (encoder.op E #machine.jump-memory #r.r1 (wrap- (shl #value.proc.entry 3) #tag.proc) 0))
+
+(define returning {(handle build) --> usize --> usize --> usize}
+  E Window D ->
+    (let Delta (shl Window 3)
+         Ret (encoder.op E #machine.store-label #r.fp Delta 0)
+      (do (emit.offset E #r.fp #r.fp Delta)
+          (enter E)
+          (let Label (emit.aligned E)
+            \\ An apply window starts just beyond the caller frame. Like
+            \\ jit_call_nested, this bounds the trace at the dynamic call.
+            (do (sites.record E Label (if (= Window (decode.field E #code.frame)) 0 Window) 0)
+                (emit.bind E Ret Label)))
+          (emit.offset E #r.fp #r.fp (wrap- 0 Delta))
+          (reload E)
+          (store E D #r.r0))))
+
+\\ A quiet catch needs neither a message nor a trace. No helper or
+\\ collection intervenes before the catch label reloads its homes.
+(define bump {(handle build) --> usize --> usize}
+  E Field ->
+    (do (vm E #r.r4 Field)
+        (emit.offset E #r.r4 #r.r4 1)
+        (emit.store E #r.vm (shl Field 3) #r.r4)))
+
+(define quiet-test {(handle build) --> usize --> boolean}
+  E P ->
+    (let _ (vm E #r.r0 (wrap+ #state.bases #space.handlers #space.count))
+         Empty (emit.eq-imm E #r.r0 0)
+         _ (vm E #r.r1 (wrap+ #state.bases #space.handlers))
+         _ (emit.shift-left E #r.r0 #r.r0 3)
+         _ (emit.add E #r.r0 #r.r0 #r.r1)
+         _ (emit.load E #r.r0 #r.r0 (wrap- 0 16))
+         _ (emit.and-bits E #r.r0 #r.r0 1)
+         _ (here E Empty)
+      (do (emit.shift-left E #r.r0 #r.r0 3)
+          (emit.offset E #r.r0 #r.r0 #value.vm.false)
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+(define quiet {(handle build) --> usize}
+  E -> (throw E 0 false))
+
+(define throw {(handle build) --> usize --> boolean --> usize}
+  E P Bounds ->
+    (let Used (wrap+ (usize.of #state.bases) #space.handlers #space.count)
+         _ (vm E #r.r1 Used)
+         Empty (emit.eq-imm E #r.r1 0)
+         _ (emit.offset E #r.r1 #r.r1 (wrap- 0 2))
+         _ (vm E #r.r2 (wrap+ #state.bases #space.handlers))
+         _ (emit.shift-left E #r.r3 #r.r1 3)
+         _ (emit.add E #r.r2 #r.r2 #r.r3)
+         _ (emit.load E #r.r3 #r.r2 0)
+         _ (emit.and-bits E #r.r0 #r.r3 1)
+         Loud (emit.eq-imm E #r.r0 0)
+      (do (set E #state.exception #value.vm.nil)
+          (catch E Used)
+          (here E Loud)
+          (if (or Bounds (> P 0)) (observed E P Used) (usize.of 0))
+          (here E Empty))))
+
+(define catch {(handle build) --> usize --> usize}
+  E Used ->
+    (do (emit.store E #r.vm (shl Used 3) #r.r1)
+        (bump E #state.raised)
+        (bump E #state.caught)
+        (vm E #r.fp (wrap+ #state.bases #space.stack))
+        (emit.shift-right E #r.r3 #r.r3 1)
+        (emit.shift-left E #r.r3 #r.r3 3)
+        (emit.add E #r.fp #r.fp #r.r3)
+        (emit.load E #r.r0 #r.r2 8)
+        (emit.jump E #r.r0)))
+
+\\ Match trace.caught? before allocating the exception. A trace,
+\\ collection or invalid message requires the full primitive path.
+(define observed {(handle build) --> usize --> usize --> usize}
+  E P Used ->
+    \\ A null catch target returns through shen_call's adapter. The
+    \\ regular unwinder handles this boundary instead of jumping to zero.
+    (let _ (emit.load E #r.r4 #r.r2 8)
+         Boundary (emit.eq-imm E #r.r4 0)
+         _ (vm E #r.r4 #state.trace-base)
+         _ (emit.shift-right E #r.r0 #r.r1 1)
+         Trace (emit.gt E #r.r4 #r.r0)
+         _ (vm E #r.r4 #state.floor)
+         _ (emit.shift-right E #r.r0 #r.r3 1)
+         Outer (emit.gt E #r.r4 #r.r0)
+         _ (emit.offset E #r.r0 #r.hp (shl #exc.words 3))
+         Full (emit.above-limit E #r.r0 #state.limit-hp)
+         \\ In the bounds stub a vector read has already failed. Only
+         \\ its index can be at fault. The first miss installs the template.
+         Index (= P 0)
+         _ (if Index (vm E #r.r0 #state.args) (operand E #r.r0 (vm.load P 4)))
+         _ (if Index (emit.load E #r.r0 #r.r0 0) (usize.of 0))
+         _ (emit.and-bits E #r.r4 #r.r0 7)
+         Other (emit.ne-imm E #r.r4 #tag.object)
+         _ (emit.load E #r.r4 #r.r0 (wrap- 0 #tag.object))
+         _ (emit.and-bits E #r.r4 #r.r4 127)
+         Wrong (emit.ne-imm E #r.r4 (value.header (if Index #type.vector #type.string) 0))
+         Write (if Index (do (emit.and-bits E #r.r4 #r.r5 #runtime.request-mask)
+                             (emit.ne-imm E #r.r4 #prim.get-address)) (usize.of 0))
+         Unset (if Index (do (vm E #r.r0 #state.invalid-index)
+                             (emit.eq-imm E #r.r0 #value.vm.cleared)) (usize.of 0))
+      (do (emit.imm E #r.r4 (value.header #type.exception 0))
+          (emit.store E #r.hp 0 #r.r4)
+          (emit.store E #r.hp (shl #exc.message 3) #r.r0)
+          (if Index
+              (do (vm E #r.r4 #state.args)
+                  (emit.load E #r.r4 #r.r4 8))
+              (emit.imm E #r.r4 #value.vm.cleared))
+          (emit.store E #r.hp (shl #exc.value 3) #r.r4)
+          (emit.offset E #r.r0 #r.hp #tag.object)
+          (emit.store E #r.vm (shl #state.exception 3) #r.r0)
+          (emit.offset E #r.hp #r.hp (shl #exc.words 3))
+          (catch E Used)
+          (here E Boundary)
+          (here E Trace)
+          (here E Outer)
+          (here E Full)
+          (here E Other)
+          (here E Wrong)
+          (if Index (do (here E Write) (here E Unset)) (usize.of 0)))))
+
+\\ Global slots never move. For symbols not yet bound at compile
+\\ time, read the current index, leaving first assignment to rt.set.
+(define global {(handle build) --> usize --> boolean}
+  E P ->
+    (let X (vm.load P 4)
+         S (if (= (shr X 31) 0) (usize.of 0)
+               (vm.load (constant E (bit-and X 2147483647)) 0))
+         K (if (= (value.tag S) #tag.symbol) (objects.global-index S) (usize.of 0))
+         Set (= (vm.load P 2) #prim.set)
+         Bad (if (> K 0) (usize.of 0)
+                 (do (operand E #r.r0 X) (allocate.miss E 7 #tag.symbol)))
+         _ (vm E #r.r1 (wrap+ #state.bases #space.globals))
+         _ (if (> K 0) (usize.of 0)
+               (do (emit.load E #r.r2 #r.r0 (wrap- (shl #sym.cell 3) #tag.symbol))
+                   (emit.shift-right E #r.r2 #r.r2 #heap.cell-bits)
+                   (emit.and-bits E #r.r2 #r.r2 #storage.sym-cell-mask)
+                   (emit.shift-left E #r.r2 #r.r2 3)
+                   (emit.add E #r.r1 #r.r1 #r.r2)))
+         Missing (if (and Set (= K 0))
+                     (emit.eq-imm E #r.r2 0) (usize.of 0))
+         MissingValue (if Set
+                          (do (operand E #r.r0 (vm.load P 5))
+                              (emit.store E #r.r1 (shl K 3) #r.r0)
+                              (usize.of 0))
+                          (do (emit.load E #r.r0 #r.r1 (shl K 3))
+                              (emit.eq-imm E #r.r0 #value.vm.cleared)))
+      (do (if (and Set (> K 0)) (usize.of 0)
+              (decode.queue E #decode.slow.primitive P Bad Missing MissingValue 0 0))
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+\\ Follow variable chains in registers. A missing binding leaves
+\\ the variable intact. Invalid vectors and offsets use rt.deref.
+(define deref {(handle build) --> usize --> boolean}
+  E P ->
+    (let _ (operand E #r.r0 (vm.load P 4))
+         Loop (emit.label E)
+         Plain (allocate.miss E 255 #value.vm-pvar-tag)
+         _ (operand E #r.r1 (vm.load P 5))
+         _ (emit.and-bits E #r.r2 #r.r1 7)
+         Bad (emit.ne-imm E #r.r2 #tag.object)
+         _ (emit.load E #r.r2 #r.r1 (wrap- 0 #tag.object))
+         _ (emit.and-bits E #r.r3 #r.r2 127)
+         Wrong (emit.ne-imm E #r.r3 (value.header #type.vector 0))
+         _ (emit.shift-right E #r.r2 #r.r2 8)
+         _ (emit.shift-right E #r.r3 #r.r0 8)
+         Outside (encoder.op E #machine.ge #r.r3 #r.r2 0)
+         _ (emit.shift-left E #r.r3 #r.r3 3)
+         _ (emit.add E #r.r1 #r.r1 #r.r3)
+         _ (emit.load E #r.r1 #r.r1 (wrap- 8 #tag.object))
+         _ (operand E #r.r2 (vm.load P 6))
+         Unbound (emit.eq E #r.r1 #r.r2)
+         _ (emit.mov E #r.r0 #r.r1)
+         _ (emit.bind E (emit.branch E) Loop)
+         _ (here E Bad)
+         _ (here E Wrong)
+         _ (here E Outside)
+      (and (allocate.slow E P Plain)
+           (do (here E Unbound)
+               (store E (vm.load P 1) #r.r0) true))))
+
+\\ A ticket is a tagged fixnum. The pvar keeps the same offset in
+\\ the high 56 bits and replaces the two fixnum bits with a byte.
+(define pack-pvar {(handle build) --> usize}
+  E -> (do (emit.shift-left E #r.r0 #r.r0 6)
+           (emit.offset E #r.r0 #r.r0 #value.vm-pvar-tag)))
+
+(define pvar {(handle build) --> usize --> boolean}
+  E P ->
+    (let _ (operand E #r.r0 (vm.load P 4))
+         Pack (= (vm.load P 2) #prim.pvar)
+         Bad (if Pack
+                 (allocate.miss E (wrap- 0 (wrap- (shl (usize.of 1) 58) 3)) 0)
+                 (allocate.miss E 255 #value.vm-pvar-tag))
+      (do (if Pack (pack-pvar E)
+              (do (emit.shift-right E #r.r0 #r.r0 8)
+                  (emit.shift-left E #r.r0 #r.r0 2)))
+          (decode.queue E #decode.slow.primitive P Bad 0 0 0 0)
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+(define mark-bindings {(handle build) --> usize --> usize}
+  _ 0 -> 1
+  E N -> (do (emit.store E #r.r2 (wrap- (shl N 3) #tag.object) #r.r3)
+             (mark-bindings E (wrap- N 1))))
+
+\\ Check the entire range before writing. On overflow the helper
+\\ must perform the partial reservation before raising.
+(define reserve {(handle build) --> usize --> usize --> usize}
+  E P Count ->
+    (let _ (emit.shift-right E #r.r3 #r.r0 2)
+         _ (emit.offset E #r.r4 #r.r3 Count)
+         Full (emit.gt E #r.r4 #r.r2)
+      (do (emit.shift-left E #r.r3 #r.r3 3)
+          (emit.add E #r.r2 #r.r1 #r.r3)
+          (operand E #r.r3 (vm.load P 5))
+          (mark-bindings E Count)
+          (emit.offset E #r.r3 #r.r0 (shl Count 2))
+          (emit.store E #r.r1 (wrap- 16 #tag.object) #r.r3)
+          (if (= Count 1) (pack-pvar E) (usize.of 0))
+          Full)))
+
+(define ticket {(handle build) --> usize --> usize --> boolean --> boolean}
+  E P Count Release ->
+    (let Keep (if Release (do (operand E #r.r0 (vm.load P 5))
+                              (emit.ne-imm E #r.r0 #value.vm.false)) (usize.of 0))
+         _ (operand E #r.r1 (vm.load P 4))
+         _ (emit.and-bits E #r.r2 #r.r1 7)
+         Bad (emit.ne-imm E #r.r2 #tag.object)
+         _ (emit.load E #r.r2 #r.r1 (wrap- 0 #tag.object))
+         _ (emit.and-bits E #r.r3 #r.r2 255)
+         Wrong (emit.ne-imm E #r.r3 (value.header #type.vector 0))
+         _ (emit.shift-right E #r.r2 #r.r2 8)
+         Short (encoder.op E #machine.bits-clear #r.r2 (wrap- 0 2) 0)
+         _ (emit.load E #r.r0 #r.r1 (wrap- 16 #tag.object))
+         Invalid (allocate.miss E 3 0)
+         Full (if Release
+                  (do (emit.offset E #r.r0 #r.r0 (wrap- 0 (shl Count 2)))
+                      (emit.store E #r.r1 (wrap- 16 #tag.object) #r.r0)
+                      (emit.imm E #r.r0 #value.vm.false)
+                      (here E Keep)
+                      (usize.of 0))
+                  (reserve E P Count))
+      (do (decode.queue E #decode.slow.primitive P Bad Wrong Short Invalid Full)
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+(define batch {(handle build) --> usize --> boolean}
+  E P ->
+    (let X (vm.load P 6)
+         Count (if (= (shr X 31) 0) (usize.of 0)
+                   (vm.load (constant E (bit-and X 2147483647)) 0))
+         Release (= (vm.load P 2) #prim.gc-pvars)
+      (if (and (value.fix? Count) (if Release (> (value.fixval Count) 0)
+                                      (and (>= Count 8) (<= Count 64))))
+          (ticket E P (shr Count 2) Release)
+          (slow E P))))
+
+(define bits {(handle build) --> usize --> usize --> boolean}
+  E P Id ->
+    (let _ (operand E #r.r0 (vm.load P 4))
+         Bad (encoder.op E #machine.bits-set #r.r0 3 0)
+         Wide (if (= Id #prim.bswap32) (emit.gt-imm E #r.r0 17179869180) (usize.of 0))
+      (do (cases (= Id #prim.clz) (do (emit.imm E #r.r1 2)
+                                      (emit.or-bits E #r.r0 #r.r0 #r.r1)
+                                      (encoder.op E #machine.clz #r.r0 #r.r0 0))
+                 (= Id #prim.ctz) (do (encoder.op E #machine.ctz #r.r0 #r.r0 0)
+                                      (emit.offset E #r.r0 #r.r0 (wrap- 0 2)))
+                 (= Id #prim.popcount) (scalar.popcount E)
+                 true (do (emit.shift-right E #r.r0 #r.r0 2)
+                          (encoder.op E #machine.rev32 #r.r0 #r.r0 0)))
+          (emit.shift-left E #r.r0 #r.r0 2)
+          (decode.queue E #decode.slow.primitive P Bad Wide 0 0 0)
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+(define hash {(handle build) --> usize --> boolean}
+  E P ->
+    (let _ (operand E #r.r0 (vm.load P 4))
+         Wrong (allocate.miss E 7 #tag.symbol)
+         _ (operand E #r.r1 (vm.load P 5))
+         Bad (encoder.op E #machine.bits-set #r.r1 3 0)
+         _ (emit.imm E #r.r2 0)
+         Small (emit.sge E #r.r2 #r.r1)
+         _ (emit.shift-right E #r.r1 #r.r1 2)
+         _ (emit.load E #r.r0 #r.r0 (wrap- (shl #sym.hash 3) #tag.symbol))
+         _ (encoder.op E #machine.div-mod 0 0 0)
+         Nonzero (emit.ne-imm E #r.r1 0)
+      (do (emit.imm E #r.r1 1)
+          (here E Nonzero)
+          (emit.shift-left E #r.r0 #r.r1 2)
+          (decode.queue E #decode.slow.primitive P Wrong Bad Small 0 0)
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+(define function {(handle build) --> usize --> boolean}
+  E P ->
+    (let R (source E #r.r0 (vm.load P 4))
+         Wrong (allocate.mask-miss E R 7 #tag.symbol)
+         _ (emit.load E #r.r1 R (wrap- (shl #sym.cell 3) #tag.symbol))
+         _ (emit.and-bits E #r.r1 #r.r1 #storage.sym-cell-mask)
+         _ (emit.shift-left E #r.r1 #r.r1 4)
+         _ (emit.imm E #r.r0 (storage.base (state.make (build.vm E)) #space.cells))
+         _ (emit.add E #r.r0 #r.r0 #r.r1)
+         _ (emit.load E #r.r0 #r.r0 0)
+         Missing (allocate.miss E 7 #tag.proc)
+      (do (decode.queue E #decode.slow.primitive P Wrong Missing 0 0 0)
+          (store E (vm.load P 1) #r.r0)
+          true)))
+
+(define arity-literal {(handle build) --> usize --> usize}
+  E X -> (vm.load (constant E (bit-and X 2147483647)) 0))
+
+(define arity? {(handle build) --> usize --> boolean}
+  E P ->
+    (and (= (vm.load P 2) #prim.arityp)
+         (> (shr (vm.load P 4) 31) 0)
+         (> (shr (vm.load P 5) 31) 0)
+         (= (value.tag (arity-literal E (vm.load P 4))) #tag.symbol)
+         (value.fix? (arity-literal E (vm.load P 5)))))
+
+(define arity-test {(handle build) --> usize --> boolean}
+  E P ->
+    (let K (vm.load (decode.next P) 2)
+         Name (arity-literal E (vm.load P 4))
+         N (shr (arity-literal E (vm.load P 5)) 2)
+         _ (indirect E #r.r0 (wrap- (bindings.arity-cell (state.make (build.vm E)) Name) 8))
+      (and (decode.fix E (allocate.miss E 7 #tag.proc) K)
+           (do (emit.load E #r.r1 #r.r0 (wrap- 0 #tag.proc))
+               (emit.and-bits E #r.r1 #r.r1 255)
+               (decode.fix E (emit.ne-imm E #r.r1 (value.header #type.closure 0)) K))
+           (do (emit.load E #r.r1 #r.r0 (wrap- (shl #clo.code 3) #tag.proc))
+               (emit.load E #r.r1 #r.r1 (wrap- (shl #code.arity 3) #tag.object))
+               (emit.and-bits E #r.r1 #r.r1 4294967295)
+               (decode.fix E (emit.ne-imm E #r.r1 N) K)))))
+
+(define intern {(handle build) --> usize --> boolean}
+  E P ->
+    (do (emit.offset E #r.r0 #r.vm (shl (storage.names-base 0) 3))
+        (operand E #r.r1 (vm.load P 4))
+        (scalar.save E true)
+        (emit.call2 E (ffi.callback (fn isolates.hit)))
+        (scalar.save E false)
+        (reload E)
+        (decode.queue E #decode.slow.primitive P (emit.eq-imm E #r.r0 0) 0 0 0 0)
+        (store E (vm.load P 1) #r.r0)
+        true))
+
+\\ Keep inline-site checks even when testing the runtime dispatcher.
+(define slow-prims? {(handle build) --> boolean}
+  E -> (> (state.slow-prims (state.make (build.vm E))) 0))
+
+(define prim {(handle build) --> usize --> boolean}
+  E P ->
+    (let Prim (vm.load P 2)
+      (cases (and (slow-prims? E) (not (= Prim #prim.inlinedp))) (slow E P)
+             (and (= Prim #prim.intern) (= (vm.load P 3) 1)) (intern E P)
+             (or (and (= Prim #prim.dict-find) (= (vm.load P 3) 2))
+                 (and (= Prim #prim.dict-put) (= (vm.load P 3) 3))) (dict E P)
+             (and (= Prim #prim.samep) (= (vm.load P 3) 2))
+               (let A (source E #r.r0 (vm.load P 4))
+                    B (source E #r.r1 (vm.load P 5))
+                 (do (arithmetic.boolean E #machine.set-eq A B)
+                     (store E (vm.load P 1) #r.r0)
+                     true))
+             (and (= (vm.load P 3) 3)
+                  (or (and (>= Prim #prim.set-u8) (<= Prim #prim.set-u32))
+                      (= Prim #prim.set-s64) (= Prim #prim.set-f64)))
+               (scalar.tagged-write E P Prim)
+             (or (and (>= Prim #prim.bytes-length) (<= Prim #prim.u32))
+                 (= Prim #prim.s32) (= Prim #prim.s64) (= Prim #prim.f64)) (scalar.tagged-read E P)
+             (= Prim #prim.copy-bytes) (scalar.copy E P)
+             (or (= Prim #prim.integerp)
+                 (and (>= Prim #prim.bit-and) (<= Prim #prim.shift-right))) (arithmetic.bits E P)
+             (and (or (= Prim #prim.pvar) (= Prim #prim.pvar-offset)) (= (vm.load P 3) 1))
+               (pvar E P)
+             (and (or (= Prim #prim.newpv) (= Prim #prim.gc)) (= (vm.load P 3) 2))
+               (ticket E P 1 (= Prim #prim.gc))
+             (and (or (= Prim #prim.reserve-pvars) (= Prim #prim.gc-pvars)) (= (vm.load P 3) 3))
+               (batch E P)
+             (and (= Prim #prim.deref) (= (vm.load P 3) 3)) (deref E P)
+             (or (= Prim #prim.value) (= Prim #prim.set)) (global E P)
+             (= Prim #prim.str)
+               (let R (source E #r.r0 (vm.load P 4))
+                    Other (allocate.mask-miss E R 7 #tag.symbol)
+                 (do (emit.load E #r.r0 R (wrap- (shl #sym.name 3) #tag.symbol))
+                     (decode.queue E #decode.slow.primitive P Other 0 0 0 0)
+                     (store E (vm.load P 1) #r.r0)
+                     true))
+             (= Prim #prim.float)
+               (let _ (operand E #r.r0 (vm.load P 4))
+                    Other (allocate.miss E 7 #tag.object)
+                    Bad (allocate.header E #type.float)
+                 (do (decode.queue E #decode.slow.primitive P Other Bad 0 0 0)
+                     (store E (vm.load P 1) #r.r0)
+                     true))
+             (= Prim #prim.function) (function E P)
+             (= Prim #prim.hash) (hash E P)
+             (and (>= Prim #prim.bswap32) (<= Prim #prim.ctz)) (bits E P Prim)
+             (= Prim #prim.quietp) (quiet-test E P)
+             (and (= Prim #prim.simple-error) (= (vm.load P 3) 1))
+               (do (throw E P false) (slow E P))
+             (= Prim #prim.raise-cond)
+               (do (quiet E) (slow E P))
+             (and (= Prim #prim.eq) (= (vm.load P 3) 2)
+                  (or (> (arithmetic.identity E (vm.load P 4)) 0)
+                      (> (arithmetic.identity E (vm.load P 5)) 0)))
+               (arithmetic.same E P (arithmetic.branch E P))
+             (and (= Prim #prim.eq) (= (vm.load P 3) 2) (text.literal? E P)) (text.equal E P)
+             (and (= (vm.load P 3) 2) (<= Prim #prim.eq))
+               (arithmetic.emit E P)
+             (and (= Prim #prim.arityp) (> (arithmetic.branch E P) 0)) (arity-test E P)
+             (and (= Prim #prim.inlinedp) (> (arithmetic.branch E P) 0)) (patch.inline E P)
+             (and (= Prim #prim.inlinedp) (= (vm.load P 3) 2)
+                  (< (decode.next P) (build.end E))
+                  (= (vm.load (decode.next P) 0) #op.jump-if-false)
+                  (= (vm.load (decode.next P) 1) (vm.load P 1)))
+               (if (and (> (shr (vm.load P 4) 31) 0) (> (shr (vm.load P 5) 31) 0))
+                   (patch.result E P)
+                   (and (args (build.base E) P 0 2)
+                        (do (helper E #runtime.helper.inline-guard 2)
+                            (store E (vm.load P 1) #r.r0) true)))
+             (or (= Prim #prim.cn) (= Prim #prim.pos) (= Prim #prim.tlstr) (= Prim #prim.string-n))
+               (text.primitive E P)
+             (allocate.handles? Prim) (allocate.prim E P)
+             true (slow E P))))
+
+(define slow {(handle build) --> usize --> boolean}
+  E P ->
+    (let D (vm.load P 1)
+         Prim (vm.load P 2)
+         N (vm.load P 3)
+      (and (args (build.base E) P 0 N)
+           (do (helper E Prim N)
+               (if (= Prim #prim.apply)
+                   (do (emit.mov E #r.r1 #r.r0)
+                       (vm E #r.r2 #state.count)
+                       (let Empty (emit.eq-imm E #r.r2 0)
+                         (do (emit.load E #r.cache #r.fp (shl (wrap+ (decode.field E #code.frame) 2) 3))
+                             (here E Empty)))
+                       (returning E (decode.field E #code.frame) D))
+                   (store E D #r.r0))
+               true))))
+
+\\ Use ascending copies for a potentially overlapping tail window.
+(define slide {usize --> usize --> usize --> usize --> boolean}
+  _ _ N N -> true
+  E Window I N ->
+    (let R (if (= I 0) (usize.of #r.cache) #r.r0)
+      (do (load (build.make E) R (wrap+ Window I 2))
+          (emit.store (build.make E) #r.fp (shl (wrap+ I 2) 3) R)
+          (forget (build.make E))
+          (slide E Window (wrap+ I 1) N))))
+
+\\ Resolve a sealed symbol without raising at compile time. An
+\\ unbound name may never execute, or may be installed by then.
+(define sealed {(handle state) --> usize --> usize}
+  VM Slot ->
+    (let X (vm.load Slot 0)
+      (if (= (value.tag X) #tag.symbol)
+          (let F (primitives.function VM X)
+            (if (= (value.tag F) #tag.proc) (do (vm.store Slot 0 F) F) X))
+          X)))
+
+(define callee {(handle build) --> usize --> usize --> usize --> usize}
+  E Op A F ->
+    (let VM (state.make (build.vm E))
+      (cases (or (= Op #op.call) (= Op #op.tail-call))
+               (indirect E #r.r1 (storage.function VM F))
+             (or (= Op #op.call-value) (= Op #op.tail-call-value))
+               (load E #r.r1 (wrap+ A 1))
+             true
+               (let Slot (storage.constant VM F)
+                    Target (sealed VM Slot)
+                 (cases (= (value.tag Target) #tag.proc)
+                          (if (storage.permanent? VM (value.ptr Target))
+                              (emit.imm E #r.r1 Target)
+                              (indirect E #r.r1 Slot))
+                        true
+                          (let _ (indirect E #r.r1 Slot)
+                               _ (emit.and-bits E #r.r2 #r.r1 7)
+                               Unbound (emit.ne-imm E #r.r2 #tag.proc)
+                            (decode.queue E #decode.slow.resolve Slot Unbound 0 0 0 0)))))))
+
+\\ Only a named, capture-free procedure has a stable self binding.
+\\ Other closures transfer through their regular entry.
+(define self? {(handle build) --> usize --> usize --> usize --> boolean}
+  E Op F N ->
+    (and (= N (bit-and (decode.field E #code.arity) 4294967295))
+         (or (= Op #op.tail-call) (= Op #op.tail-call-sealed))
+         (let VM (state.make (build.vm E))
+              X (if (= Op #op.tail-call)
+                    (vm.load (storage.function VM F) 0)
+                    (sealed VM (storage.constant VM F)))
+           (and (= (value.tag X) #tag.proc)
+                (= (vm.load (value.ptr X) 0) (value.header #type.closure 0))
+                (= (value.ptr (vm.load (value.ptr X) #clo.code)) (build.code E))))))
+
+(define check-call {(handle build) --> usize --> usize --> usize}
+  E Op F ->
+    (do (emit.and-bits E #r.r0 #r.r1 7)
+        (decode.queue E #decode.slow.bad-call (if (or (= Op #op.call) (= Op #op.tail-call)) F 0)
+                      (emit.ne-imm E #r.r0 #tag.proc) 0 0 0 0)))
+
+(define call {(handle build) --> usize --> usize --> boolean}
+  E Op P ->
+    (let Tail (>= Op #op.tail-call)
+         I (if Tail (usize.of 1) 2)
+         A (vm.load P I)
+         F (vm.load P (wrap+ I 1))
+         N (vm.load (wrap- (decode.next P) 8) 0)
+         Self (self? E Op F N)
+         _ (if Self (interrupt.poll E) (usize.of 0))
+         _ (if Self (usize.of 0) (callee E Op A F))
+         _ (if (and Tail (> A 0)) (slide (build.base E) A 0 N)
+               (do (if (and (> N 0) (or (not Self) (= (build.resident E) 0)))
+                       (load E #r.cache (wrap+ A 2)) (usize.of 0)) true))
+         _ (forget E)
+      (if (and Self (= Op #op.tail-call-sealed))
+          (> (emit.bind E (emit.branch E) (build.body E)) 0)
+          (and (or (not Self)
+                   (and (patch.self E F) (> (callee E Op A F) 0)))
+               (do (if (and Self (> N 0))
+                       (load E #r.cache 2) (usize.of 0))
+                   (spill E)
+                   (if (or (= Op #op.call-sealed) (= Op #op.tail-call-sealed))
+                       (usize.of 1) (check-call E Op F))
+                   (emit.imm E #r.r2 N)
+                   (emit.store E #r.fp (if Tail 8 (shl (wrap+ A 1) 3)) #r.r1)
+                   (if Tail (enter E) (returning E A (vm.load P 1)))
+                   true)))))
+
+(define captures {usize --> usize --> usize --> usize --> boolean}
+  _ _ N N -> true
+  E P I N ->
+    (do (load (build.make E) #r.r1 (vm.load P (wrap+ 4 I)))
+        (emit.store (build.make E) #r.r0 (shl (wrap+ #clo.caps I) 3) #r.r1)
+        (captures E P (wrap+ I 1) N)))
+
+\\ Allocation can move the child code, the parent and its captures.
+\\ Reload every edge from its home after returning from the stub.
+(define closure {(handle build) --> usize --> boolean}
+  E P ->
+    (let D (vm.load P 1)
+         Slot (constant E (wrap+ (decode.field E #code.nconst) (vm.load P 2)))
+         N (vm.load P 3)
+      (if (= (value.tag (vm.load Slot 0)) #tag.proc)
+          (do (indirect E #r.r0 Slot) (store E D #r.r0) true)
+          (let _ (allocate.bump E (wrap+ #clo.caps N))
+               _ (emit.imm E #r.r1 (value.header #type.closure N))
+               _ (emit.store E #r.r0 0 #r.r1)
+               _ (indirect E #r.r1 Slot)
+               _ (emit.store E #r.r0 (shl #clo.code 3) #r.r1)
+               _ (emit.load E #r.r1 #r.r1 (wrap- (shl #code.native 3) #tag.object))
+               Compiled (emit.ne-imm E #r.r1 0)
+            (do (vm E #r.r1 #state.compile-stub)
+                (here E Compiled)
+                (emit.store E #r.r0 (shl #value.proc.entry 3) #r.r1)
+                (captures (build.base E) P 0 N)
+                (emit.offset E #r.r0 #r.r0 #tag.proc)
+                (store E D #r.r0)
+                true)))))
+
+\\ A handler occupies two words. The low bit of the saved frame
+\\ index suppresses traces. Only commitment needs a helper call.
+(define push {(handle build) --> usize --> boolean}
+  E K ->
+    (and (decode.fix E (emit.address E #r.r0) K)
+         (let Next (decode.next (vm.load (decode.label E K) 0))
+              Quiet (or (= Next (build.end E))
+                        (not (= (vm.load Next 0) #op.exception)))
+              Used (wrap+ (usize.of #state.bases) #space.handlers #space.count)
+              _ (vm E #r.r1 Used)
+              _ (vm E #r.r2 (wrap+ Used #space.count))
+              Grow (emit.eq E #r.r1 #r.r2)
+              _ (vm E #r.r2 (wrap+ #state.bases #space.handlers))
+              _ (emit.shift-left E #r.r3 #r.r1 3)
+              _ (emit.add E #r.r2 #r.r2 #r.r3)
+              _ (vm E #r.r3 (wrap+ #state.bases #space.stack))
+              _ (encoder.op E #machine.sub #r.r3 #r.fp #r.r3)
+              _ (emit.shift-right E #r.r3 #r.r3 2)
+              _ (if Quiet (emit.offset E #r.r3 #r.r3 1) (usize.of 0))
+              _ (emit.store E #r.r2 0 #r.r3)
+              _ (emit.store E #r.r2 8 #r.r0)
+              _ (emit.offset E #r.r1 #r.r1 2)
+              _ (emit.store E #r.vm (shl Used 3) #r.r1)
+           (> (decode.queue E #decode.slow.push (if Quiet 1 0) Grow 0 0 0 0) 0))))
+
+(define pop {(handle build) --> boolean}
+  E -> (let Used (wrap+ (usize.of #state.bases) #space.handlers #space.count)
+            _ (vm E #r.r0 Used)
+            Empty (emit.eq-imm E #r.r0 0)
+         (do (emit.offset E #r.r0 #r.r0 (wrap- 0 2))
+             (emit.store E #r.vm (shl Used 3) #r.r0)
+             (here E Empty)
+             true)))
+
+(define test {(handle build) --> usize --> usize --> boolean}
+  E X K ->
+    (do (operand E #r.r0 X)
+        (and (decode.fix E (emit.eq-imm E #r.r0 #value.vm.false) K)
+             (> (decode.queue E #decode.slow.raise #runtime.helper.boolean
+                              (emit.ne-imm E #r.r0 #value.vm.true) 0 0 0 0) 0))))
+
+(define jump-unless-entry {(handle build) --> usize --> boolean}
+  E P ->
+    (let N (vm.load P 2)
+         K (vm.load P 3)
+         _ (load E #r.r0 (vm.load P 1))
+         _ (emit.and-bits E #r.r1 #r.r0 7)
+      (and (decode.fix E (emit.ne-imm E #r.r1 #tag.proc) K)
+           (let _ (emit.load E #r.r1 #r.r0 (wrap- 0 #tag.proc))
+                Foreign (emit.eq-imm E #r.r1 (value.header #type.foreign N))
+                _ (emit.and-bits E #r.r1 #r.r1 255)
+             (and (decode.fix E (emit.ne-imm E #r.r1 (value.header #type.closure 0)) K)
+                  (let _ (emit.load E #r.r1 #r.r0 (wrap- (shl #clo.code 3) #tag.proc))
+                       _ (emit.load E #r.r1 #r.r1 (wrap- (shl #code.arity 3) #tag.object))
+                       Exact (emit.eq-imm E #r.r1 N)
+                       _ (emit.shift-right E #r.r1 #r.r1 32)
+                    (and (decode.fix E (emit.ne-imm E #r.r1 N) K)
+                         (do (here E Foreign) (here E Exact) true))))))))
+
+(define op {usize --> (handle build) --> usize --> boolean}
+  Op E P ->
+    (jump-table Op
+      #op.move -> (let D (vm.load P 1)
+                       S (vm.load P 2)
+                    (cases (< (wrap- D 2) (build.resident E))
+                             (> (load E (wrap+ #r.home0 (wrap- D 2)) S) 0)
+                           (and (= (build.homes E) 0)
+                                (= (register E S) #r.cache))
+                             (do (store E D #r.cache) true)
+                           true (do (load E #r.r0 S) (store E D #r.r0) true)))
+      #op.const -> (do (literal E #r.r0 (vm.load P 2))
+                       (store E (vm.load P 1) #r.r0) true)
+      #op.capture -> (do (load E #r.r0 1)
+                         (emit.load E #r.r0 #r.r0 (wrap- (shl (wrap+ #clo.caps (vm.load P 2)) 3) #tag.proc))
+                         (store E (vm.load P 1) #r.r0) true)
+      #op.closure -> (closure E P)
+      #op.prim -> (prim E P)
+      #op.label -> (jit.join E (decode.label E (vm.load P 1)))
+      #op.jump -> (decode.fix E (emit.branch E) (vm.load P 1))
+      #op.jump-if-false -> (test E (vm.load P 1) (vm.load P 2))
+      X -> (call E Op P) where (in-range X #op.call #op.tail-call-value)
+      #op.return -> (do (if (= (build.result E) 0)
+                            (operand E #r.r0 (vm.load P 1)) (usize.of 0))
+                        (encoder.op E #machine.jump-memory #r.fp 0 0) (forget E) true)
+      #op.push-handler -> (push E (vm.load P 1))
+      #op.pop-handler -> (pop E)
+      #op.exception -> (do (vm E #r.r0 #state.exception)
+                           (store E (vm.load P 1) #r.r0) true)
+      #op.entry -> true
+      #op.jump-unless-entry -> (jump-unless-entry E P)
+      _ -> (scalar.emit E P Op)))
+
+(define untag {(handle build) --> usize --> usize --> usize --> usize}
+  E D X Tag ->
+    (do (emit.offset E D X (wrap- 0 Tag))
+        (encoder.op E #machine.bits-set D 7 0)))
+
+\\ R2 is either a short string or a symbol. Distinct symbols miss.
+\\ For a string, compare the complete header before its padded word.
+\\ Keep the tagged entry in R0 and both retry arguments intact.
+(define same-key {(handle build) --> boolean --> usize}
+  E true -> (emit.ne E #r.r4 #r.r2)
+  E false ->
+    (let Same (emit.eq E #r.r4 #r.r2)
+         Symbol (encoder.op E #machine.bits-clear #r.r2 1 0)
+         Other (untag E #r.r3 #r.r4 #tag.object)
+         _ (emit.load E #r.r3 #r.r3 0)
+         _ (emit.load E #r.r4 #r.r2 (wrap- 0 #tag.object))
+         Header (emit.ne E #r.r3 #r.r4)
+         _ (emit.load E #r.r3 #r.r0 (wrap- 0 #tag.pair))
+         _ (emit.load E #r.r3 #r.r3 (wrap- 8 #tag.object))
+         _ (emit.load E #r.r4 #r.r2 (wrap- 8 #tag.object))
+         Match (emit.eq E #r.r3 #r.r4)
+         _ (here E Symbol)
+         _ (here E Other)
+         _ (here E Header)
+         Miss (emit.branch E)
+      (do (here E Same) (here E Match) Miss)))
+
+\\ Keep the buckets and key in R1 and R2 for a retry. A cached
+\\ short string or symbol hash lets us test the first entry directly.
+(define dict-hit {(handle build) --> boolean --> usize}
+  E Write ->
+    (let Object (untag E #r.r0 #r.r2 #tag.object)
+         _ (emit.load E #r.r3 #r.r0 0)
+         _ (emit.offset E #r.r3 #r.r3 (wrap- 0 (value.header #type.string 1)))
+         Allowed (bit-or (usize.of #value.vm-shared) (shl 7 8))
+         String (encoder.op E #machine.bits-set #r.r3 (wrap- 0 (wrap+ Allowed 1)) 0)
+         _ (emit.load E #r.r4 #r.r0 8)
+         _ (emit.imm E #r.r0 (xxhash.p1 1))
+         _ (encoder.op E #machine.mul #r.r0 #r.r0 #r.r4)
+         _ (emit.shift-right E #r.r0 #r.r0 58)
+         _ (emit.imm E #r.r4 (shl 3 3))
+         _ (encoder.op E #machine.mul #r.r0 #r.r0 #r.r4)
+         _ (emit.add E #r.r0 #r.vm #r.r0)
+         _ (emit.shift-right E #r.r3 #r.r3 8)
+         _ (emit.offset E #r.r3 #r.r3 1)
+         Base (shl (storage.hashes 0) 3)
+         _ (emit.load E #r.r4 #r.r0 (wrap+ Base 8))
+         Length (emit.ne E #r.r4 #r.r3)
+         _ (emit.load E #r.r4 #r.r0 Base)
+         _ (emit.load E #r.r3 #r.r2 (wrap- 8 #tag.object))
+         Word (emit.ne E #r.r3 #r.r4)
+         _ (emit.load E #r.r0 #r.r0 (wrap+ Base 16))
+         Found (emit.branch E)
+         _ (here E Object)
+         Symbol (untag E #r.r0 #r.r2 #tag.symbol)
+         _ (emit.load E #r.r0 #r.r0 (shl #sym.hash 3))
+         _ (here E Found)
+         Array (untag E #r.r3 #r.r1 #tag.object)
+         _ (emit.load E #r.r3 #r.r3 0)
+         _ (emit.and-bits E #r.r4 #r.r3 127)
+         Vector (emit.ne-imm E #r.r4 (value.header #type.vector 0))
+         _ (emit.shift-right E #r.r3 #r.r3 8)
+         Empty (emit.eq-imm E #r.r3 0)
+         _ (emit.offset E #r.r4 #r.r3 (wrap- 0 1))
+         _ (encoder.op E #machine.band #r.r3 #r.r3 #r.r4)
+         Bad (emit.ne-imm E #r.r3 0)
+         _ (encoder.op E #machine.band #r.r3 #r.r4 #r.r0)
+         _ (emit.shift-left E #r.r3 #r.r3 3)
+         _ (emit.add E #r.r3 #r.r1 #r.r3)
+         _ (emit.load E #r.r3 #r.r3 (wrap- 8 #tag.object))
+         Bucket (untag E #r.r3 #r.r3 #tag.pair)
+         _ (emit.load E #r.r0 #r.r3 0)
+         Pair (untag E #r.r3 #r.r0 #tag.pair)
+         _ (emit.load E #r.r4 #r.r3 0)
+         Other (same-key E Write)
+         ReadOnly (if Write
+                      (do (vm E #r.r4 (wrap+ #state.bases #space.objects))
+                          (encoder.op E #machine.sub #r.r3 #r.r3 #r.r4)
+                          (vm E #r.r4 (wrap+ #state.bases #space.count #space.objects))
+                          (emit.shift-left E #r.r4 #r.r4 3)
+                          (emit.gt E #r.r4 #r.r3)) (usize.of 0))
+         Done (emit.branch E)
+      (do (here E Symbol) (here E String) (here E Word) (here E Length)
+          (here E Array) (here E Vector) (here E Empty) (here E Bad)
+          (here E Bucket) (here E Pair) (here E Other)
+          (if Write (here E ReadOnly) (usize.of 0)) Done)))
+
+\\ The probe cannot collect. Keep the guest state in saved registers,
+\\ restoring raw temporaries and volatile loop homes after the call.
+(define dict {(handle build) --> usize --> boolean}
+  E P ->
+    (let Write (= (vm.load P 2) #prim.dict-put)
+         _ (operand E #r.r0 (vm.load P 4))
+         Bad (allocate.miss E 7 #tag.object)
+         _ (emit.load E #r.r1 #r.r0 (wrap- 0 #tag.object))
+         _ (if Write (usize.of 0) (emit.and-bits E #r.r1 #r.r1 (wrap- 0 (wrap+ #value.vm-shared 1))))
+         Wrong (emit.ne-imm E #r.r1 (value.header #type.vector 3))
+         _ (emit.load E #r.r1 #r.r0 (wrap- (shl #dict.table.count 3) #tag.object))
+         Invalid (encoder.op E #machine.bits-set #r.r1 (bit-or (shl 1 63) 3) 0)
+         _ (emit.load E #r.r1 #r.r0 (wrap- (shl #dict.table.buckets 3) #tag.object))
+         _ (operand E #r.r2 (vm.load P 5))
+         Hit (if (= (usize.of #storage.short-hashes) 64) (dict-hit E Write) 0)
+         _ (emit.mov E #r.r0 #r.vm)
+         _ (if Write
+               (do (operand E #r.r1 (vm.load P 4))
+                   (emit.mov E #r.r3 #r.hp))
+               (emit.imm E #r.r3 0))
+         _ (scalar.save E true)
+         _ (encoder.op E #machine.call4 (ffi.callback (fn dict.probe)) 0 0)
+         _ (scalar.save E false)
+         _ (reload E)
+         Miss (emit.eq-imm E #r.r0 0)
+         _ (if Write
+               (let Existing (emit.ne E #r.r0 #r.hp)
+                 (do (emit.offset E #r.hp #r.hp 32)
+                     (emit.offset E #r.r0 #r.r0 #tag.pair)
+                     (here E Existing))) (usize.of 0))
+         _ (if (> Hit 0) (here E Hit) (usize.of 0))
+      (do (if Write
+              (do (operand E #r.r1 (vm.load P 6))
+                  (emit.store E #r.r0 (wrap- 8 #tag.pair) #r.r1)
+                  (emit.mov E #r.r0 #r.r1))
+              (usize.of 0))
+          (decode.queue E #decode.slow.primitive P Bad Wrong Invalid Miss 0)
+          (store E (vm.load P 1) #r.r0)
+          true)))

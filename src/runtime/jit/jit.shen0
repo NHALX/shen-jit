@@ -1,0 +1,428 @@
+(namespace patch
+  (export change inline redefine resolve result self)
+  (import (decode build) (emit r) encoder lower machine primitives (sites site) slab
+          (storage state) track (value vm sym)))
+
+\\ Guards share the slab's site list and hash table. A stable cell
+\\ address cannot alias executable memory. The window holds the pad
+\\ address and chain its target, both label handles until publication.
+(define record {(handle build) --> usize --> usize --> boolean}
+  E Cell Target ->
+    (let Key (storage.function (state.make (build.vm E)) Cell)
+         At (emit.label E)
+      (and (> At 0) (> (encoder.op E #emit.machine.pad 0 0 0) 0)
+           (let P (sites.record E Key At (if (= Target 0) #sites.guard #sites.test))
+             (and (> P 0) (= (site.chain-> (site.make P) Target) 0))))))
+
+(define self {(handle build) --> usize --> boolean}
+  E Cell ->
+    (let Key (storage.function (state.make (build.vm E)) Cell)
+         At (emit.label E)
+         Body (build.body E)
+      (and (> At 0) (> (emit.bind E (emit.branch E) Body) 0)
+           (let P (sites.record E Key At #sites.self)
+             (and (> P 0) (= (site.chain-> (site.make P) Body) 0))))))
+
+(define write {(handle state) --> (handle site) --> usize --> boolean}
+  VM P Undo ->
+    (let Self (= (site.end P) #sites.self)
+      (slab.redirect (machine.cursor.make (state.emit VM)) (site.allocation P)
+                     (site.window P) (site.chain P) Undo (if Self 1 0))))
+
+(define resolve {(handle build) --> usize --> boolean}
+  E P ->
+    (let VM (state.make (build.vm E))
+         Guard (site.make P)
+         At (emit.resolve E (site.window Guard))
+         Label (site.chain Guard)
+         Target (emit.resolve E (if (= (site.end Guard) #sites.test) (vm.load Label 1) Label))
+      (and (> At 0) (> Target 0)
+           (do (site.allocation-> Guard (site.key (site.make (build.sites E))))
+               (site.window-> Guard At)
+               (site.chain-> Guard Target)
+               (or (= (storage.used VM #storage.space.tracks) 0)
+                   (= (track.find VM (vm.load (site.key Guard) 0) 0) 0)
+                   (write VM Guard 0))))))
+
+\\ Tracking is reversible. Redefinition permanently unlinks each guard,
+\\ leaving the record for the owning slab to release at retirement.
+(define visit {(handle state) --> usize --> usize --> usize --> boolean --> boolean}
+  VM Link Key Undo Remove ->
+    (let P (site.make (vm.load Link 0))
+      (cases (= (site.base P) 0) true
+             (not (= (site.key P) Key))
+               (visit VM (wrap+ (site.base P) (offset-of sites.site link)) Key Undo Remove)
+             (not (write VM P Undo)) false
+             Remove (do (vm.store Link 0 (site.link P))
+                        (site.key-> P 0)
+                        (visit VM Link Key Undo Remove))
+             true (visit VM (wrap+ (site.base P) (offset-of sites.site link)) Key Undo Remove))))
+
+(define change {(handle state) --> usize --> usize --> boolean --> boolean}
+  VM Cell Undo Remove ->
+    (let Key (storage.function VM Cell)
+      (visit VM (sites.bucket VM Key) Key Undo Remove)))
+
+(define redefine {(handle state) --> usize --> boolean --> boolean}
+  VM Cell Same -> (or (= (vm.load (storage.function VM Cell) 0) #vm.cleared)
+                      (and (if-builder (track.stop VM Cell) true) (or Same (change VM Cell 0 true)))))
+
+\\ The lowerer guards an inlined body by comparing its identity with
+\\ the current definition. Fuse only constant operands and a dead flag.
+(define inline {(handle build) --> usize --> boolean}
+  E P ->
+    (let VM (state.make (build.vm E))
+         Name (vm.load (lower.constant E (bit-and (vm.load P 4) 2147483647)) 0)
+         Body (vm.load (lower.constant E (bit-and (vm.load P 5) 2147483647)) 0)
+         K (vm.load (decode.next P) 2)
+      (if (primitives.inlined? VM Name Body)
+          (record E (bit-and (sym.cell (sym.make (value.ptr Name)))
+                             #storage.sym-cell-mask) (decode.label E K))
+          (decode.fix E (emit.branch E) K))))
+
+\\ When the guard result is still live, patch the choice of Boolean.
+\\ Keep the original store and test so both successors see that value.
+(define result {(handle build) --> usize --> boolean}
+  E P ->
+    (let VM (state.make (build.vm E))
+         Name (vm.load (lower.constant E (bit-and (vm.load P 4) 2147483647)) 0)
+         Body (vm.load (lower.constant E (bit-and (vm.load P 5) 2147483647)) 0)
+      (and (if (primitives.inlined? VM Name Body)
+               (and (record E (bit-and (sym.cell (sym.make (value.ptr Name))) #storage.sym-cell-mask) 0)
+                    (let _ (emit.imm E #r.r0 #vm.true)
+                         Done (emit.branch E)
+                         Miss (emit.label E)
+                      (and (> Miss 0)
+                           (do (site.chain-> (site.make (build.sites E)) Miss)
+                               (emit.imm E #r.r0 #vm.false)
+                               (> (lower.here E Done) 0)))))
+               (> (emit.imm E #r.r0 #vm.false) 0))
+           (do (lower.store E (vm.load P 1) #r.r0) true))))
+
+(namespace jit
+  (export compile join leaf tag-miss)
+  (import allocate arithmetic (decode build) (emit r machine) encoder heap interrupt
+          (inventory op prim) isolates lower (machine cursor) profile runtime scalar sites
+          (storage state) track (value type tag code)))
+
+\\ Check the whole guest frame before touching its locals. Overflow
+\\ publishes just the return label and callee until the frame fits.
+(constant leaf 64)
+
+(define frame {(handle build) --> usize}
+  E -> (let Frame (decode.field E #code.frame)
+         (if (and (= (build.caller E) 0) (<= Frame #leaf)
+                  (or (= (build.tail E) 0) (not (interrupt.listening? E))))
+             (usize.of 1)
+             (check-frame E (wrap+ Frame #leaf)))))
+
+(define check-frame {(handle build) --> usize --> usize}
+  E Words ->
+    (let _ (emit.offset E #r.r0 #r.fp (shl Words 3))
+         Full (emit.above-limit E #r.r0 #state.check-limit)
+      (decode.queue E #decode.slow.stack Words Full 0 0 0 0)))
+
+\\ Bind after the body. An external stub can be outside conditional
+\\ branch reach, causing the assembler to invert the common case.
+(define arity {(handle build) --> usize --> boolean}
+  E N -> (let Miss (emit.ne-imm E #r.r2 N)
+           (and (> Miss 0) (= (build.arity-miss-> E Miss) 0))))
+
+\\ Only the argument window contains live roots on entry. Give the
+\\ remaining register homes a safe initial value before any spill.
+(define init-homes {(handle build) --> usize --> usize --> usize}
+  _ N N -> 1
+  E I N -> (do (emit.imm E (wrap+ #r.home0 I) #value.vm.nil)
+               (init-homes E (wrap+ I 1) N)))
+
+(define entry {(handle build) --> boolean}
+  E ->
+    (let Arity (decode.field E #code.arity)
+         All (shr Arity 32)
+         N (bit-and Arity 4294967295)
+         Cached (> N 0)
+      (and (if (= All 0) (arity E N)
+               (let P (decode.words E)
+                    Normal (emit.eq-imm E #r.r2 N)
+                 (and (= (vm.load P 0) #op.entry)
+                      (= (vm.load P 1) All)
+                      (arity E All)
+                      (do (frame E)
+                          (decode.fix E (emit.branch E) (vm.load P 2)))
+                      (> (lower.here E Normal) 0))))
+           (do (frame E)
+               (if (> (build.resident E) 0)
+                   (let Homes (build.homes E)
+                        Args (heap.minimum N Homes)
+                     (do (lower.reload-slots E 0 Args)
+                         (init-homes E Args Homes))) (usize.of 0))
+               (scalar.limits E 0)
+               (build.body-> E
+                 (if (= (build.tail E) 2)
+                     (emit.align E 32) (emit.label E)))
+               (lower.reload E)
+               (build.cache-> E (if (and Cached (= (build.resident E) 0)) 2 0))
+               true))))
+
+\\ Only fuse a tag test when the result dies on both edges.
+(define tag-branch {(handle build) --> usize --> usize}
+  E P ->
+    (if (and (= (vm.load P 0) #op.prim)
+             (not (lower.slow-prims? E))
+             (let Id (vm.load P 2)
+               (or (and (= (vm.load P 3) 2)
+                        (or (= Id #prim.samep) (= Id #prim.taggedp)
+                            (and (= Id #prim.eq)
+                                 (or (> (arithmetic.identity E (vm.load P 5)) 0)
+                                     (> (arithmetic.identity E (vm.load P 4)) 0)))))
+                   (and (= (vm.load P 3) 1)
+                        (or (= Id #prim.pointerp) (= Id #prim.numberp) (= Id #prim.vectorp)
+                            (= Id #prim.consp) (= Id #prim.symbolp) (= Id #prim.fixnump)
+                            (= Id #prim.pvarp) (= Id #prim.absvectorp) (= Id #prim.stringp))))))
+        (arithmetic.jump E P) 0))
+
+\\ A successful cons? proves the tag for an immediate read of the
+\\ same operand. The test must not have overwritten that operand.
+(define pair-read {(handle build) --> usize --> usize --> boolean}
+  E P Read ->
+    (and (= (vm.load P 2) #prim.consp) (< Read (build.end E))
+         (= (vm.load Read 0) #op.prim) (= (vm.load Read 3) 1)
+         (or (= (vm.load Read 2) #prim.hd) (= (vm.load Read 2) #prim.tl))
+         (= (vm.load Read 4) (vm.load P 4))
+         (not (= (vm.load P 1) (vm.load P 4)))))
+
+(define tag-miss {(handle build) --> usize --> usize --> usize}
+  E R #prim.fixnump -> (encoder.op E #machine.bits-set R 3 0)
+  E R Id ->
+    (let Tag (cases (= Id #prim.consp) (usize.of #tag.pair)
+                    (= Id #prim.symbolp) #tag.symbol
+                    (= Id #prim.pvarp) #value.vm-pvar-tag
+                    true #tag.object)
+      (allocate.mask-miss E R (if (= Id #prim.pvarp) 255 7) Tag)))
+
+\\ R3 holds the checked vector header. Exclude an empty vector
+\\ before loading slot zero. The tag operand can itself be a slot.
+(define tagged {(handle build) --> usize --> usize --> boolean}
+  E P K ->
+    (and (decode.fix E (allocate.header E #type.vector) K)
+         (do (emit.shift-right E #r.r3 #r.r3 8)
+             (decode.fix E (emit.eq-imm E #r.r3 0) K))
+         (let _ (emit.load E #r.r0 #r.r0 (wrap- 8 #tag.object))
+              X (vm.load P 5)
+              Tag (arithmetic.identity E X)
+              Miss (if (> Tag 0) (emit.ne-imm E #r.r0 Tag)
+                       (emit.ne E #r.r0 (lower.source E #r.r1 X)))
+           (decode.fix E Miss K))))
+
+\\ The tag is known. Check type and nonempty length together, as for
+\\ a fixed read of element zero. Only a boxed length needs the helper.
+(define vector {(handle build) --> usize --> usize --> usize --> boolean}
+  E P R K ->
+    (let _ (emit.load E #r.r1 R (wrap- 0 #tag.object))
+         _ (emit.offset E #r.r1 #r.r1 (wrap- 0 (value.header #type.vector 1)))
+         Sign (shl (usize.of 1) 63)
+      (and (decode.fix E (encoder.op E #machine.bits-set #r.r1 (bit-or Sign 127) 0) K)
+           (let _ (emit.load E #r.r0 R (wrap- 8 #tag.object))
+                Boxed (allocate.miss E 3 0)
+             (and (decode.fix E (encoder.op E #machine.bits-set #r.r0 Sign 0) K)
+                  (> (decode.queue E #decode.slow.vector P Boxed 0 0 0 0) 0))))))
+
+\\ Leave a checked pair in CACHE for the following field. The first
+\\ field can go straight to a kept register with its usual frame home.
+(define first-field {(handle build) --> usize --> usize --> usize}
+  E R Read ->
+    (let D (vm.load Read 1)
+         X (vm.load Read 4)
+         Offset (wrap- (if (= (vm.load Read 2) #prim.hd) (usize.of 0) 8) #tag.pair)
+         P (build.following E)
+         K (if (and (= R #r.cache) (= (build.homes E) 0)
+                    (not (= X D)) (< P (build.end E)) (second? X P))
+               (lower.victim E X D) 0)
+      (cases (< (wrap- D 2) (build.resident E))
+               (emit.load E (wrap+ #r.home0 (wrap- D 2)) R Offset)
+             (= K 0) (do (emit.load E #r.r0 R Offset) (lower.store E D #r.r0))
+             true (let Dest (if (= K #build.kept0) (usize.of #r.home0) #r.home1)
+                    (do (vm.store (build.base E) K D)
+                        (emit.load E Dest R Offset)
+                        (emit.store E #r.fp (shl D 3) Dest))))))
+
+(define number-test {(handle build) --> usize --> usize --> boolean}
+  E R K ->
+    (let Fix (encoder.op E #machine.bits-clear R 3 0)
+      (and (decode.fix E (allocate.mask-miss E R 7 #tag.object) K)
+           (do (emit.load E #r.r1 R (wrap- 0 #tag.object))
+               (decode.fix E (emit.ne-imm E #r.r1 (value.header #type.float 0)) K))
+           (> (lower.here E Fix) 0))))
+
+(define match {(handle build) --> usize --> usize --> usize --> boolean}
+  E P Test Read ->
+    (let Id (vm.load P 2)
+         X (vm.load P 4)
+         \\ Keep a frame pair for both field reads. A miss reaches
+         \\ the label with the original (empty) cache map.
+         R (if (and (> Read 0) (= (build.cache E) 0)
+                    (= (lower.register E X) 0) (= (shr X 31) 0))
+               (do (lower.load E #r.cache X)
+                   (build.cache-> E X)
+                   (usize.of #r.cache))
+               (lower.source E #r.r0 X))
+         K (vm.load Test 2)
+      (cases (= Id #prim.samep) (decode.fix E (emit.ne E R (lower.source E #r.r1 (vm.load P 5))) K)
+             (= Id #prim.numberp) (number-test E R K)
+             true (and (decode.fix E (tag-miss E R Id) K)
+                       (cases (> Read 0)
+                                (do (first-field E R Read) true)
+                              (= Id #prim.vectorp) (vector E P R K)
+                              (or (= Id #prim.pointerp) (= Id #prim.stringp)
+                                  (= Id #prim.absvectorp) (= Id #prim.taggedp))
+                                (do (if (= R #r.r0) (usize.of 0) (emit.mov E #r.r0 R))
+                                    (if (= Id #prim.taggedp) (tagged E P K)
+                                        (decode.fix E (allocate.header E (allocate.type Id)) K)))
+                              true true)))))
+
+\\ hd and tl often occur together. Carry the successful check for
+\\ just one more read, and only when the first left its input intact.
+(define second? {usize --> usize --> boolean}
+  0 _ -> false
+  X P -> (and (= (vm.load P 0) #op.prim)
+              (or (= (vm.load P 2) #prim.hd) (= (vm.load P 2) #prim.tl))
+              (= (vm.load P 3) 1) (= (vm.load P 4) X)))
+
+\\ A conditional test precedes writes on its successful path. Capture
+\\ the false edge first and keep agreement with any fall-through.
+(define intersect {usize --> usize --> usize --> i32}
+  L I X -> (vm.store L I (if (or (= (vm.load L 7) 0) (= (vm.load L I) X)) X 0)))
+
+(define incoming {(handle build) --> usize --> usize --> i32}
+  E P Test ->
+    (let Op (vm.load P 0)
+         Q (if (> Test 0) Test P)
+      (if (or (and (> Test 0) (not (= (vm.load P 2) #prim.vectorp)))
+              (= Op #op.jump-if-false) (= Op #op.jump))
+          (let L (decode.label E (vm.load (wrap- (decode.next Q) 8) 0))
+            (if (< L (build.fixes E))
+                (do (intersect L 4 (build.cache E))
+                    (intersect L 5 (build.kept0 E))
+                    (intersect L 6 (build.kept1 E))
+                    (vm.store L 7 (wrap+ (vm.load L 7) 1))) 0)) 0)))
+
+(define merge {(handle build) --> usize --> usize --> i32}
+  E Field I ->
+    (if (or (> (build.stopped E) 0) (= I (vm.load (build.base E) Field)))
+        (vm.store (build.base E) Field I) (vm.store (build.base E) Field 0)))
+
+(define join {(handle build) --> usize --> boolean}
+  E L -> (do (if (= (vm.load L 3) (vm.load L 7))
+                 (do (merge E #build.cache (vm.load L 4))
+                     (merge E #build.kept0 (vm.load L 5))
+                     (merge E #build.kept1 (vm.load L 6)))
+                 (lower.forget E))
+             (build.result-> E 0)
+             (vm.store L 1 (emit.label E))
+             (lower.reload E) true))
+
+(define body {(handle build) --> usize --> usize --> boolean}
+  E P Pair -> (if (= P (build.end E))
+                  (decode.bind E (build.fixes E))
+                  (let Op (vm.load P 0)
+                       Test (tag-branch E P)
+                       Identity (and (> Test 0) (= (vm.load P 2) #prim.eq))
+                       After (if (= Test 0) (arithmetic.next E P) (decode.next Test))
+                       Read (if (and (> Test 0) (pair-read E P After)) After 0)
+                       Next (if (= Read 0) After (decode.next Read))
+                       _ (sites.expire E P)
+                       _ (sites.enter E P)
+                       _ (build.following-> E Next)
+                       \\ A deferred return still reads its operand. Include it in
+                       \\ the liveness check before skipping it in the hot body.
+                       _ (lower.flush E P Test Read)
+                       _ (incoming E P Test)
+                       Exit (and Identity (arithmetic.exit? E Test))
+                       Known (if (and (> Read 0) (not (= (vm.load Read 1) (vm.load P 4))))
+                                 (vm.load P 4) 0)
+                    (and (cases Identity (arithmetic.same E P Test)
+                                (> Test 0) (match E P Test Read)
+                                (second? Pair P)
+                                  (do (emit.load E #r.r0 (lower.source E #r.r0 Pair)
+                                        (wrap- (if (= (vm.load P 2) #prim.hd) (usize.of 0) 8) #tag.pair))
+                                      (lower.store E (vm.load P 1) #r.r0)
+                                      true)
+                                true (lower.op (vm.load P 0) E P))
+                         (do (allocate.after E P Op Read)
+                             (build.stopped-> E
+                               (if (or Exit (= Op #op.jump) (= Op #op.return)
+                                       (and (>= Op #op.tail-call) (<= Op #op.tail-call-value))) 1 0))
+                             (body E (if Exit (decode.next Next) Next) Known))))))
+
+\\ The address returned by the executable allocator can differ from
+\\ the body's entry. Only publish after the owner has accepted the slab.
+(define publish {(handle build) --> usize --> usize}
+  E Label ->
+    (let VM (state.make (build.vm E))
+         Code (bit-or (build.code E) #tag.object)
+         Base (emit.finish E)
+      (if (= Base 0) 0
+          (let Entry (emit.resolve E Label)
+            (if (and (> Entry 0)
+                     (sites.ready E Base) (runtime.own VM Code Base (emit.size E)))
+                (do (sites.publish VM (build.sites E))
+                    (when (profile.active? VM)
+                      (profile.profile-code VM Entry (emit.size E) (decode.field E #code.name)))
+                    (isolates.publish-word VM (value.ptr Code) #code.native Entry)
+                    Entry)
+                (do (emit.release E Base) (usize.of 0)))))))
+
+\\ Retry a large body once if short PC-relative references failed.
+\\ All sites are still private until jit.publish succeeds.
+(define build {(handle state) --> (handle code) --> usize}
+  VM Code ->
+    (let H (cursor.make (state.emit VM))
+         Entry (attempt VM Code)
+      (if (and (= Entry 0) (>= (machine.pos H) 1048576) (= (usize.of #outgoing.sysv) 0))
+          (let _ (cursor.wide-> H 1)
+               Retry (attempt VM Code)
+            (do (cursor.wide-> H 0) Retry))
+          Entry)))
+
+(define attempt {(handle state) --> (handle code) --> usize}
+  VM Code ->
+    (let E (build.make (storage.base VM #storage.space.compiler))
+      (if (and (decode.decode VM Code) (emit.start E))
+          (let _ (sites.start E)
+               Label (emit.label E)
+               \\ A collection in the caller must leave room for a leaf
+               \\ entered later without its own watermark check.
+               Bound (wrap+ (decode.field E #code.frame) #leaf)
+               _ (when (> Bound (state.max-frame VM))
+                   (vm.release (state.max-frame-address VM) (i32.truncate-usize Bound)))
+               Entry (if (and (> Label 0) (entry E) (body E (decode.words E) 0)
+                              (> (lower.here E (build.arity-miss E)) 0)
+                              (> (emit.goto E (state.arity VM)) 0))
+                         (publish E Label)
+                         (usize.of 0))
+            (do (when (= Entry 0)
+                  (sites.release VM (build.sites E) false))
+                (emit.close E)
+                Entry))
+          0)))
+
+\\ The caller reaches this callback through the shared compile stub.
+\\ No collection while compiling. Closures sharing the same code only
+\\ need to update their own entry after the first compilation.
+(define compile {usize --> usize}
+  Address ->
+    (let VM (state.make Address)
+         _ (runtime.window VM)
+         Proc (if-builder (track.enter VM) (value.ptr (vm.load (state.raw-fp VM) 1)))
+         Code (code.make (value.ptr (vm.load Proc #value.clo.code)))
+         Shared (> (isolates.group-of VM) 0)
+         _ (when Shared (storage.program-lock VM))
+         Native (code.native Code)
+         Entry (if (= Native 0) (build (state.make (isolates.builder VM)) Code) Native)
+         Tracked (and (isolates.worker? VM)
+                      (> (track.find (state.make (isolates.builder VM)) (bit-or Proc #tag.proc) 0) 0))
+         _ (when (and (> Entry 0) (not Tracked)) (isolates.publish-word VM Proc #value.proc.entry Entry))
+         _ (when Shared (storage.unlock VM 0))
+      (if (> Entry 0)
+          Entry
+          (do (runtime.error VM (bytes "cannot compile function")) (usize.of 0)))))

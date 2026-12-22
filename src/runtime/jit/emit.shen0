@@ -1,0 +1,301 @@
+(namespace emit
+  (export above-limit add add-overflow address align aligned and-bits ashr bind branch call1
+          call2 close create eq eq-imm finish free goto gt gt-imm imm jump label load lshr
+          machine mov mul-overflow ne ne-imm offset or-bits r release resolve return sge
+          shift-left shift-right size slt start store sub-overflow)
+  (import (decode build) encoder (machine cursor) scalar slab (storage state)))
+
+\\ E begins with the VM and one opaque compiler handle. Each compiler
+\\ owns its labels until close. Generated memory lives until emit.free.
+\\ Keep zero for "no register". The low five bits encode the ARM64
+\\ register directly. The x86-64 writer maps the same roles to its GPRs.
+(enum r (r1 1) r2 r3 r4 r5 (fp 19) vm cache hp home0 home1 home2 home3 home4 home5 (r0 32))
+(enum machine
+  start enter
+  mov imm load store add offset and shr
+  jump goto address branch eq ne gt
+  call1 call2 return or shl lshr ashr slt sge
+  add-overflow sub-overflow mul-overflow pad
+  local-read local-write sub mul band xor m-shl m-sar rotl
+  rotr ge clz ctz rev32 f-integer integer-f f-move f-neg f-abs f-sqrt
+  f-add f-sub f-mul f-div f-not-lt f-not-gt f-not-le f-not-ge f-not-eq f-arg f-call
+  float-arg float-result
+  enter4 raw load-float float-bits fast-call f-read f-write f-result call4 load-byte load16 load32
+  load-s32 store8 store16 store32 bits-set bits-clear absolute jump-memory store-label
+  eq-imm ne-imm gt-imm target set-eq-imm set-eq store-pair add-imm-overflow sub-imm-overflow
+  gt-memory store-imm set-lt-imm set-gt-imm set-le-imm set-ge-imm
+  v-read v-write v-load v-store v-splat v-move v-eq v-and v-or v-xor
+  v-mask v-shr v-lookup v-max v-min v-add v-sub v-andnot
+  div-mod mul-imm-overflow set-lt set-gt set-le set-ge call3
+  sge-imm sle-imm sgt-imm slt-imm)
+
+(define create {(handle build) --> usize --> boolean}
+  E Kind ->
+    (let H (cursor.make (state.emit (state.make (build.vm E))))
+      (do (build.compiler-> E (cursor.base H))
+          (machine.start H)
+          (or (= Kind #machine.start) (> (encoder.op E Kind #scalar.locals 0 0) 0)))))
+
+(define start {(handle build) --> boolean}
+  E -> (create E #machine.start))
+
+(define close {(handle build) --> i32}
+  E -> (build.compiler-> E 0))
+
+(define free {(handle state) --> usize --> i32}
+  VM Base -> (if (= Base 0) 0 (slab.free (cursor.make (state.emit VM)) Base)))
+
+(define release {(handle build) --> usize --> i32}
+  E Base -> (free (state.make (build.vm E)) Base))
+
+(define finish {(handle build) --> usize}
+  E -> (machine.finish (cursor.make (build.compiler E))))
+
+(define resolve {(handle build) --> usize --> usize}
+  E Label -> (machine.resolve (cursor.make (build.compiler E)) Label))
+
+(define size {(handle build) --> usize}
+  E -> (machine.pos (cursor.make (build.compiler E))))
+
+\\ Direct emitters add a build handle before the listed machine words.
+(define-emitter mov          #machine.mov      Dest Src)
+(define-emitter imm          #machine.imm      Dest Value)
+(define-emitter load         #machine.load     Dest Base Bytes)
+(define-emitter store        #machine.store    Base Bytes Src)
+(define-emitter add          #machine.add      Dest A B)
+(define-emitter offset       #machine.offset   Dest Src Bytes)
+(define-emitter and-bits     #machine.and      Dest Src Mask)
+(define-emitter shift-right  #machine.shr      Dest Src Bits)
+(define-emitter jump         #machine.jump     Reg)
+(define-emitter goto         #machine.goto     Addr)
+
+(define label {(handle build) --> usize}
+  E -> (cursor.next (cursor.make (build.compiler E))))
+
+(define align {(handle build) --> usize --> usize}
+  E N -> (do (encoder.align (cursor.make (build.compiler E)) N) (label E)))
+
+(define aligned {(handle build) --> usize}
+  E -> (align E 4))
+
+(define-emitter address      #machine.address  Dest)
+(define-emitter branch       #machine.branch)
+(define-emitter eq           #machine.eq       A B)
+(define-emitter ne           #machine.ne       A B)
+
+(define above-limit {(handle build) --> usize --> usize --> usize}
+  E Reg Field -> (encoder.op E #machine.gt-memory Reg #r.vm (shl Field 3)))
+
+(define-emitter gt           #machine.gt       A B)
+(define-emitter eq-imm       #machine.eq-imm   R N)
+(define-emitter ne-imm       #machine.ne-imm   R N)
+(define-emitter gt-imm       #machine.gt-imm   R N)
+
+(define bind {(handle build) --> usize --> usize --> usize}
+  E Jump Label -> (machine.bind (cursor.make (build.compiler E)) Jump Label))
+
+(define-emitter call1        #machine.call1    Fn)
+(define-emitter call2        #machine.call2    Fn)
+(define-emitter return       #machine.return   Reg)
+(define-emitter or-bits      #machine.or       Dest A B)
+(define-emitter shift-left   #machine.shl      Dest Src Bits)
+(define-emitter lshr         #machine.lshr     Dest A B)
+(define-emitter ashr         #machine.ashr     Dest Src Bits)
+(define-emitter slt          #machine.slt      A B)
+(define-emitter sge          #machine.sge      A B)
+(define-emitter add-overflow #machine.add-overflow Dest A B)
+(define-emitter sub-overflow #machine.sub-overflow Dest A B)
+(define-emitter mul-overflow #machine.mul-overflow Dest A B)
+
+(namespace machine
+  (export bind cursor fail finish fix open pos put resolve scratch shutdown start)
+  (import encoder io pages slab (storage state)))
+
+\\ One writer under the program lock. Instructions grow up from
+\\ scratch and relocations down from the end. Keep labels and patch addresses
+\\ in scratch until publication translates labels to executable addresses.
+(layout cursor words
+  library map create truncate close protect flush name next top error origin wide bins)
+(constant scratch 4096)
+(constant space 134217728)
+(layout relocation words at kind label)
+
+(define open {(handle state) --> boolean}
+  VM ->
+    (let H (cursor.make (vm.map-pages #space))
+      (and (> (cursor.base H) 0)
+           (do (state.emit-> VM (cursor.base H))
+               (cursor.library-> H (if-static (usize.of 1)
+                                    (if (= (usize.of #outgoing.windows) 1) (foreign.dl 0) (io.libc 0))))
+               (and (or (= (usize.of #outgoing.windows) 1)
+                        (io.link (cursor.base H) #cursor.map (bytes "mmapc#0;")))
+                    (pages.open H))))))
+
+(define shutdown {(handle state) --> i32}
+  VM ->
+    (let H (cursor.make (state.emit VM))
+      (if (= (cursor.base H) 0) 0
+          (do (state.emit-> VM 0)
+              (if-static (i32.of 0) (ffi.close (cursor.library H)))
+              (vm.free-pages (cursor.base H) #space)))))
+
+(define start {(handle cursor) --> i32}
+  H ->
+    (do (cursor.next-> H (wrap+ (cursor.base H) #scratch))
+        (cursor.origin-> H 0)
+        (cursor.error-> H 0)
+        (cursor.top-> H (wrap+ (cursor.base H) #space))))
+
+(define fail {(handle cursor) --> usize}
+  H -> (do (cursor.error-> H 1) (usize.of 0)))
+
+(define pos {(handle cursor) --> usize}
+  H -> (wrap- (cursor.next H) (wrap+ (cursor.base H) #scratch)))
+
+(define put {(handle cursor) --> usize --> usize --> usize}
+  H X N ->
+    (let At (cursor.next H)
+      (if (and (<= (wrap- N 1) 7) (<= (wrap+ At 8) (cursor.top H)))
+          (do (vm.store64 At X) (cursor.next-> H (wrap+ At N)) (usize.of 1))
+          (fail H))))
+
+(define fix {(handle cursor) --> usize --> usize}
+  H Kind ->
+    (let F (relocation.make (wrap- (cursor.top H) (size-of relocation)))
+      (if (< (relocation.base F) (wrap+ (cursor.next H) 8)) (fail H)
+          (do (cursor.top-> H (relocation.base F))
+              (relocation.at-> F (cursor.next H))
+              (relocation.kind-> F Kind)
+              (relocation.label-> F 0)
+              (relocation.base F)))))
+
+(define bind {(handle cursor) --> usize --> usize --> usize}
+  H F L ->
+    (if (and (>= F (cursor.top H)) (< F (wrap+ (cursor.base H) #space))
+             (>= L (wrap+ (cursor.base H) #scratch)) (<= L (cursor.next H)))
+        (do (relocation.label-> (relocation.make F) L) (usize.of 1))
+        (fail H)))
+
+(define place {(handle relocation) --> usize --> boolean}
+  F End ->
+    (if (= (relocation.base F) End) true
+        (let At (relocation.at F)
+             L (relocation.label F)
+          (and (> L 0)
+               (encoder.patch At At L (relocation.kind F))
+               (place (relocation.make (wrap+ (relocation.base F) (size-of relocation))) End)))))
+
+(define finish {(handle cursor) --> usize}
+  H ->
+    (let N (pos H)
+      (if (and (> N 0) (= (cursor.origin H) 0) (= (cursor.error H) 0)
+               (place (relocation.make (cursor.top H)) (wrap+ (cursor.base H) #space)))
+          (let Base (with-write H (slab.copy H (wrap+ (cursor.base H) #scratch) N))
+            (do (cursor.origin-> H Base) Base))
+          0)))
+
+(define resolve {(handle cursor) --> usize --> usize}
+  H Label ->
+    (let Base (cursor.origin H)
+         Start (wrap+ (cursor.base H) #scratch)
+      (if (and (> Base 0) (>= Label Start) (<= Label (cursor.next H)))
+          (wrap+ Base (wrap- Label Start)) 0)))
+
+(namespace slab
+  (export code-slab copy free redirect)
+  (import encoder heap (machine cursor) pages))
+
+\\ Each bin links only slabs with space. All blocks in a slab have
+\\ the same stride. Their owner lives just before the aligned entry.
+(layout code-slab words next link bin delta size stride live free cursor)
+(constant minimum 262144)
+
+(define unlink {(handle code-slab) --> i32}
+  S ->
+    (let Link (code-slab.link S)
+         Next (code-slab.next S)
+      (if (= Link 0) 0
+          (do (vm.store Link 0 Next)
+              (when (> Next 0) (code-slab.link-> (code-slab.make Next) Link))
+              (code-slab.link-> S 0)))))
+
+(define link {(handle code-slab) --> i32}
+  S ->
+    (let Bin (code-slab.bin S)
+         Next (vm.load Bin 0)
+      (do (code-slab.next-> S Next)
+          (code-slab.link-> S Bin)
+          (when (> Next 0) (code-slab.link-> (code-slab.make Next) (code-slab.base S)))
+          (vm.store Bin 0 (code-slab.base S)))))
+
+(define new {(handle cursor) --> usize --> usize --> usize}
+  H Bin Stride ->
+    (let Size (if (<= (wrap+ Stride 96) #minimum) (usize.of #minimum)
+                  (shl (shr (wrap+ Stride 96 65535) 16) 16))
+         S (code-slab.make (pages.open-slab H Size))
+      (if (= (code-slab.base S) 0) 0
+          (do (code-slab.bin-> S Bin)
+              (code-slab.size-> S Size)
+              (code-slab.stride-> S Stride)
+              (code-slab.cursor-> S (wrap+ (code-slab.base S) 96))
+              (link S)
+              (code-slab.base S)))))
+
+\\ Four sizes per doubling above 128 bytes.
+(define find {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Bin Need Size Step ->
+    (if (> Need Size)
+        (find H (wrap+ Bin 8) Need (wrap+ Size Step)
+              (if (= (wrap+ Size Step) (shl Step 3)) (shl Step 1) Step))
+        (let S (vm.load Bin 0)
+          (if (> S 0) S (new H Bin Size)))))
+
+(define take {(handle code-slab) --> usize}
+  S ->
+    (let F (code-slab.free S)
+         Cursor (code-slab.cursor S)
+         Stride (code-slab.stride S)
+         P (if (> F 0) F Cursor)
+      (do (if (> F 0) (code-slab.free-> S (vm.load F 0))
+              (code-slab.cursor-> S (wrap+ Cursor Stride)))
+          (when (and (= (code-slab.free S) 0)
+                     (> (wrap+ (code-slab.cursor S) Stride) (wrap+ (code-slab.base S) (code-slab.size S))))
+            (unlink S))
+          (code-slab.live-> S (wrap+ (code-slab.live S) 1))
+          (vm.store (wrap- P 8) 0 (code-slab.base S))
+          P)))
+
+(define copy {(handle cursor) --> usize --> usize --> usize}
+  H Src N ->
+    (let S (code-slab.make (find H (cursor.bins-address H) (wrap+ N 8) 64 32))
+      (if (= (code-slab.base S) 0) 0
+          (let Ran (> (code-slab.free S) 0)
+               P (take S)
+               RX (wrap+ P (code-slab.delta S))
+            (do (vm.copy P Src (shr (wrap+ N 7) 3))
+                (pages.sync H P RX N Ran)
+                RX)))))
+
+(define free {(handle cursor) --> usize --> i32}
+  H Base ->
+    (let S (code-slab.make (vm.load (wrap- Base 8) 0))
+         D (code-slab.delta S)
+         P (wrap- Base D)
+         N (wrap- (code-slab.live S) 1)
+      (do (pages.write H 1)
+          (code-slab.live-> S N)
+          (if (= N 0)
+              (do (unlink S) (pages.drop H (code-slab.base S) D (code-slab.size S)))
+              (do (vm.store P 0 (code-slab.free S))
+                  (code-slab.free-> S P)
+                  (if (= (code-slab.link S) 0) (link S) 0)))
+          (pages.write H 0))))
+
+(define redirect {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> boolean}
+  H Base PC Target Undo Loop ->
+    (let S (code-slab.make (vm.load (wrap- Base 8) 0))
+         At (wrap- PC (code-slab.delta S))
+      (with-write H
+        (let OK (encoder.redirect At PC Target Undo Loop)
+             _ (when OK (pages.sync H At PC (if (= (usize.of #outgoing.sysv) 1) 5 4) true))
+          OK))))

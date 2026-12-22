@@ -1,0 +1,58 @@
+(pre.record visits (count i32 40))
+
+(define increment {usize --> usize}
+  X -> (wrap+ X 43))
+
+(define again {usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  F A B C D E ->
+    (let Before (wrap+ A B C D E)
+         _ (pre.put visits count (wrap+ (pre.get visits count) 1))
+         Result (ffi.call F 1 A B C D E)
+      (wrap+ Before Result)))
+
+\\ A C call still clobbers the cursor when the ffi.call wrapper is inlined.
+(define repeat-call {usize --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  F X N -> (and (= (ffi.call F X X 0 0 0 0) 1)
+                (repeat-call F X (wrap- N 1))))
+
+(define exercise {usize --> i32}
+  H ->
+    (let Run (ffi.symbol H (bytes "roundtripc#0;"))
+         Equal (ffi.symbol H (bytes "equalc#0;"))
+         Missing (ffi.symbol H (bytes "no-such-exportc#0;"))
+      (if (or (= Run 0) (= Equal 0) (> Missing 0)) 2
+          (let Same (ffi.call Equal (ffi.callback (fn increment)) (ffi.callback (fn increment))
+                               0 0 0 0)
+               Total (ffi.call Run 11 22 33 44 55 (ffi.callback (fn again)))
+            (if (and (repeat-call Equal (ffi.callback (fn increment)) 3)
+                     (= Same 1) (= Total 202) (= (pre.get visits count) 42)) 0 3)))))
+
+(define handle-ok? {usize --> boolean}
+  H -> (let Create (ffi.symbol H (bytes "createc#0;"))
+            Finish (ffi.symbol H (bytes "finishc#0;"))
+         (if (or (= Create 0) (= Finish 0)) false
+             (let C (ffi.call Create 0 0 0 0 0 0)
+               (if (= C 0) false (= (ffi.call Finish C 0 0 0 0 0) 0))))))
+
+(define frame-ok? {usize --> (span usize) --> boolean}
+  F W -> (if (and (< 0 (length W)) (< 1 (length W)))
+             (let _ (put-usize W 0 12)
+                  _ (put-usize W 1 30)
+               (= (ffi.call F (ffi.address (read-only W)) 0 0 0 0 0) 42))
+             false))
+
+(define test-foreign {(arena u8) --> i32}
+  A ->
+    (let H (ffi.open (bytes "./probe.soc#0;"))
+      (if (= H 0) 1
+          (let Frame (ffi.symbol H (bytes "framec#0;"))
+               W (arena-words A 2 114)
+               Status (cases (or (> (ffi.open (bytes "./probe.so")) 0)
+                                 (> (ffi.symbol H (bytes "framec#0;tailc#0;")) 0)
+                                 (> (ffi.symbol H (bytes "")) 0)) 7
+                             (= Frame 0) 8
+                             (frame-ok? Frame W)
+                               (if (handle-ok? H) (exercise H) 4)
+                             true 9)
+            (if (= (ffi.close H) 0) Status 6)))))

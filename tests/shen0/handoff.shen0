@@ -1,0 +1,18 @@
+(linux callbacks workers)
+
+(define worker {i32 --> i32} N -> (wrap+ N 1))
+(define twice {i32 --> i32} N -> (wrap* N 2))
+
+(define status {(result.t (i32 * i32)) --> i32}
+  (:ok N) -> N
+  (:err _) -> -1)
+
+(define main {i32 --> usize --> i32}
+  _ Page ->
+    (let Ticket (linux.register (i32.of 0) (fn twice))
+         Count (linux.workers Page 21)
+         Value (status (linux.dispatch Ticket Count))
+         Closed (linux.unregister Ticket)
+      (if (and (= Closed 0) (= (status (linux.dispatch Ticket Count)) -1))
+          Value
+          7)))

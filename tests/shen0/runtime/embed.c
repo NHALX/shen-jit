@@ -37,12 +37,25 @@ int main(int argc, char **argv)
 
     clock_t start = clock();
     for (int i = 0; i < 12; i++) {
+        cfg.flags = i == 3 ? SHEN_ALLOW_FOREIGN : 0;
         assert(shen_open(&api, i & 1 ? &cfg : NULL, &rt) == SHEN_OK);
         assert(shen_open(&api, NULL, &other) == SHEN_BUSY);
         shen_vm *vm = shen_enter(&api, rt);
         assert(vm && !shen_enter(&api, rt));
         assert(shen_close(&api, rt) == SHEN_BUSY);
         assert(shen_eval(&api, vm, "(+ 40 2)") == shen_make_fixnum(42));
+        if (i == 1 || i == 3) {
+            /* The second function compiles to a direct float-call1. */
+            const char *names[] = {"foreign-cos", "saved-foreign"};
+            for (int j = 0; j < 2; j++) {
+                shen_value arg = shen_make_fixnum(0);
+                shen_value fn = shen_function(vm, names[j]);
+                assert(fn != SHEN_NONE);
+                shen_value x = shen_call(vm, fn, 1, &arg);
+                if (!cfg.flags) assert(x == SHEN_ERROR);
+                else assert(shen_is_float(vm, x));
+            }
+        }
         if (i == 1) {
             assert(shen_eval(&api, vm, "(absvector 2000000)") == SHEN_ERROR);
             assert(shen_eval(&api, vm, "(+ 20 22)") == shen_make_fixnum(42));

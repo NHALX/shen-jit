@@ -495,7 +495,10 @@
       (if (and (= (data.size F) N) (= (desc.flags D) 0)
                (= (desc.result D) (shl #ctype.double 2))
                (= (doubles (desc.types-address D) N 0 false) N))
-          (if-static (usize.of 0) (address VM F)) 0)))
+          (if-static (usize.of 0)
+            (if-embedded (if (= (pre.get session ffi) 1) (address VM F) 0)
+                         (address VM F)))
+          0)))
 
 \\ C owns these locations. Only addresses live on this stack, and
 \\ unroot may never cross the floor of the current procedure.

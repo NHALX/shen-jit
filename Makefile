@@ -460,9 +460,11 @@ install-shared: shared
 	install -m 644 include/shen.h include/shen_embed.h $(DESTDIR)$(PREFIX)/include/
 
 test-embed: shared
+	unset SHEN_JIT_IMAGE && $(BUILD)/shen-jit --seal --save $(BUILD)/embed/foreign.img eval \
+	  -e '(optimise +)' -m tests/typed/foreign.shenmod -e '(tc +)' -l tests/typed/saved-foreign.shen >/dev/null
 	$(CC) -O2 -Iinclude tests/shen0/runtime/embed.c $(EMBED) -o $(BUILD)/embed-test$(EXE)
 	LD_LIBRARY_PATH="$(abspath $(BUILD))" DYLD_LIBRARY_PATH="$(abspath $(BUILD))" \
-	  $(BUILD)/embed-test$(EXE) $(BUILD)/shen-jit.img tests/shen0/runtime/embed.shen
+	  $(BUILD)/embed-test$(EXE) $(BUILD)/embed/foreign.img tests/shen0/runtime/embed.shen
 endif
 
 # The terminal save and the library writer run in separate processes.

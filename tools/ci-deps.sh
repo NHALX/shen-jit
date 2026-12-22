@@ -32,10 +32,25 @@ fetch() { # url, hash, directory
     # Cache archives by digest. Verify restored bytes just like a fresh download.
     if [ -n "${CI_DOWNLOAD_CACHE:-}" ] && [ -f "$CI_DOWNLOAD_CACHE/$2" ]; then
         cp "$CI_DOWNLOAD_CACHE/$2" "$3/$name"
+    elif [ -n "${CI_OFFLINE:-}" ]; then
+        echo "missing offline input $name ($2)" >&2
+        exit 1
     else
         curl -fsSL --retry 3 -o "$3/$name" "$1"
     fi
-    echo "$2  $3/$name" | { command -v sha256sum > /dev/null && sha256sum -c - || shasum -a 256 -c -; } > /dev/null
+    if command -v sha256sum >/dev/null; then
+        digest=$(sha256sum "$3/$name")
+    else
+        digest=$(shasum -a 256 "$3/$name")
+    fi
+    if [ "${digest%% *}" != "$2" ]; then
+        echo "checksum mismatch for $name" >&2
+        exit 1
+    fi
+    if [ -n "${CI_ARCHIVE_DIR:-}" ]; then
+        mkdir -p "$CI_ARCHIVE_DIR"
+        cp "$3/$name" "$CI_ARCHIVE_DIR/$2"
+    fi
     case "$name" in
     *.zip)
         unzip -q -o -d "$3" "$3/$name"
@@ -48,7 +63,7 @@ fetch() { # url, hash, directory
         tar -C "$3" --strip-components=1 -xzf "$3/$name"
         ;;
     esac
-    if [ -n "${CI_DOWNLOAD_CACHE:-}" ]; then
+    if [ -n "${CI_DOWNLOAD_CACHE:-}" ] && [ -z "${CI_OFFLINE:-}" ]; then
         mkdir -p "$CI_DOWNLOAD_CACHE"
         mv "$3/$name" "$CI_DOWNLOAD_CACHE/$2"
     else

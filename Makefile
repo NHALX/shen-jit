@@ -59,6 +59,9 @@ COMPOSE_SRC ?= .deps/shen-compose-src
 SEED := .deps/shen-jit/shen-jit$(EXE)
 ifdef SCHEME_BOOTSTRAP
 SHEN0_HOST := $(SHEN_SCHEME)
+ifdef SCHEME_OBJECT
+SCHEME_ARGS := --script "$(SCHEME_OBJECT)"
+endif
 SCHEME_TOOLS := $(BUILD)/tools/namespaces.shen $(BUILD)/tools/source-positions.shen tools/shen0/scheme.kl src/port/struct.shen
 HOST_DRIVER := tools/shen0/scheme.shen
 endif
@@ -74,9 +77,49 @@ deps-scheme:
 	sh tools/ci-deps.sh shen-scheme .deps/shen-scheme > /dev/null
 	sh tools/ci-deps.sh shen-compose-src .deps/shen-compose-src > /dev/null
 
-# Regenerate even when run after an ordinary build or in a source archive.
+# The offline kit contains these archives alongside the tracked sources.
+CHEZ ?= $(shell command -v scheme || command -v chez || command -v chezscheme)
+SOURCE_CACHE ?= .deps/sources
+KIT := shen-jit-$(VERSION)-bootstrap
+.PHONY: deps-source bootstrap-kit bootstrap-offline
+deps-source:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	for name in kernel shen-scheme-src shen-compose-src; do \
+	  CI_DOWNLOAD_CACHE="$(SOURCE_CACHE)" sh tools/ci-deps.sh $$name "$$tmp/$$name" >/dev/null; \
+	done
+
+bootstrap-kit: | $(BUILD)
+	rm -rf $(BUILD)/$(KIT)
+	mkdir -p $(BUILD)/$(KIT)
+	git ls-files -z -- . ':(exclude)legacy/**' > $(BUILD)/kit.files
+	tar --null -T $(BUILD)/kit.files -cf $(BUILD)/kit.tar
+	tar -C $(BUILD)/$(KIT) -xf $(BUILD)/kit.tar
+	rm $(BUILD)/kit.files $(BUILD)/kit.tar
+	$(MAKE) CI_ARCHIVE_DIR=$(BUILD)/$(KIT)/.deps/sources deps-source
+	COPYFILE_DISABLE=1 tar -C $(BUILD) --no-xattrs -czf $(BUILD)/$(KIT).tar.gz $(KIT)
+	rm -rf $(BUILD)/$(KIT)
+	$(SHA256) $(BUILD)/$(KIT).tar.gz
+
+# Regenerate stage 0 even in a release tree. Never execute a foreign target.
+CROSS_TARGETS := linux-arm64 linux-x86-64 $(if $(STATIC),,macos-arm64 windows-x86-64)
+ifneq ($(filter bootstrap-scheme bootstrap-offline cross-runtime,$(MAKECMDGOALS)),)
+CROSS_TARGET := $(firstword $(filter $(CROSS_TARGETS),$(TARGET)))
+ifneq ($(CROSS_TARGET),$(TARGET))
+$(error expected one TARGET from $(CROSS_TARGETS))
+endif
+endif
+RECOVER := -B SCHEME_BOOTSTRAP=1 CC=false check-generated $(if $(TARGET),cross-runtime,all)
 bootstrap-scheme:
-	$(MAKE) -B SCHEME_BOOTSTRAP=1 BOOTSTRAP="$(SHEN_SCHEME)" SHEN0_HOST="$(SHEN_SCHEME)" CC=false all check-generated
+	$(MAKE) $(RECOVER) BOOTSTRAP="$(SHEN_SCHEME)" SHEN0_HOST="$(SHEN_SCHEME)"
+
+bootstrap-offline: | $(BUILD)
+	@set -e; chez=$$(command -v "$(CHEZ)") || { echo "set CHEZ to a working Chez Scheme executable" >&2; exit 1; }; \
+	case "$$chez" in /*) ;; *) chez="$$PWD/$$chez";; esac; \
+	tmp=$$(mktemp -d $(BUILD)/recover.XXXXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	sh tools/shen0/recover.sh "$(SOURCE_CACHE)" "$$chez" "$$tmp"; \
+	$(MAKE) $(RECOVER) CHECK_INDEPENDENT=1 SHEN_SCHEME="$$chez" SHEN0_HOST="$$chez" BOOTSTRAP="$$chez" \
+	  KERNEL_KL="$$tmp/kernel/klambda" COMPOSE_SRC="$$tmp/shen-compose-src" \
+	  SCHEME_OBJECT="$$tmp/shen-scheme-src/out/host.so"
 
 .PHONY: check-bootstrap-independent
 check-bootstrap-independent:
@@ -110,21 +153,28 @@ $(BUILD)/shen0-image.id: $(BUILD)/shen0-profile VERSION generated.sha256 src/low
 	cat $^ | $(SHA256) | cut -c1-16 | tr -d '\r\n' > $@.tmp
 	mv $@.tmp $@
 
-$(BUILD)/shen0-runner$(EXE): SHEN0_ROLE := --runner
-$(BUILD)/shen0-runtime$(EXE) $(BUILD)/shen0-runner$(EXE): $(BUILD)/shen0-image.id $(SCHEME_TOOLS) $(HOST_DRIVER)
+# A cross build stops before signing, stage 1 and packing.
+CROSS := $(BUILD)/cross/$(CROSS_TARGET)$(if $(STATIC),-static)
+.PHONY: cross-runtime
+cross-runtime: $(CROSS)/runtime $(CROSS)/runner
+$(CROSS)/runtime $(CROSS)/runner: SHEN0_TARGET := $(CROSS_TARGET)
+$(CROSS)/runtime $(CROSS)/runner: CROSS_ONLY := 1
+$(BUILD)/shen0-runner$(EXE) $(CROSS)/runner: SHEN0_ROLE := --runner
+$(BUILD)/shen0-runtime$(EXE) $(BUILD)/shen0-runner$(EXE) $(CROSS)/runtime $(CROSS)/runner: $(BUILD)/shen0-image.id $(SCHEME_TOOLS) $(HOST_DRIVER)
+	@mkdir -p $(@D)
 	@command -v "$(SHEN0_HOST)" >/dev/null || { echo "run make deps or set SHEN0_HOST to a current launcher" >&2; exit 1; }
 ifndef SCHEME_BOOTSTRAP
 	@$(HOST_ENV) "$(SHEN0_HOST)" eval -e '(do (shen-jit.function module.load) true)' >/dev/null 2>&1 || \
 	  { echo "compiler host cannot load modules: run make deps or set SHEN0_HOST to a current launcher" >&2; exit 1; }
 endif
-	SHEN_JIT_PATH=lib SHEN_JIT_MAX_HEAP=1G $(HOST_ENV) "$(SHEN0_HOST)" script $(HOST_DRIVER) tools/shen0/runtime.shen \
+	SHEN_JIT_PATH=lib SHEN_JIT_MAX_HEAP=1G $(HOST_ENV) "$(SHEN0_HOST)" $(SCHEME_ARGS) script $(HOST_DRIVER) tools/shen0/runtime.shen \
 	  --unsafe --smt $(if $(STATIC),--static) $(SHEN0_ROLE) $(SHEN0_TARGET) $< $@.tmp
 	chmod +x $@.tmp
 ifdef CHECK_INDEPENDENT
 	cp $@.tmp $@.unsigned
 endif
 ifeq ($(SHEN0_TARGET),macos-arm64)
-	codesign --sign - --identifier shen0.runtime $@.tmp
+	$(if $(CROSS_ONLY),:,codesign --sign - --identifier shen0.runtime $@.tmp)
 endif
 	mv $@.tmp $@
 
@@ -439,18 +489,18 @@ $(BUILD)/stlib/stlib.kl: $(KERNEL_KL)/stlib.kl | host
 # The benchmark programs and the opcode tests, lowered by the lowerer.
 $(BUILD)/bench/programs.sbc: tests/bench/programs.kl $(STAGE0_TOOLS) | host
 	mkdir -p $(BUILD)/bench
-	$(HOST_ENV) "$(BOOTSTRAP)" script src/lowerer/stage0.shen tests/bench/ $(BUILD)/bench/ programs > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/stage0.shen tests/bench/ $(BUILD)/bench/ programs > /dev/null
 
 $(BUILD)/kl/ops.sbc: tests/kl/ops.kl $(STAGE0_TOOLS) | host
 	mkdir -p $(BUILD)/kl
-	$(HOST_ENV) "$(BOOTSTRAP)" script src/lowerer/stage0.shen tests/kl/ $(BUILD)/kl/ ops > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/stage0.shen tests/kl/ $(BUILD)/kl/ ops > /dev/null
 
 # Stage 0: the lowerer compiled to KLambda, then the kernel, the port and the
 # lowerer lowered under the host.
 # Only the checkout needs shen-compose. Combine its package fragments in a
 # fixed order so tokl compiles them in one pass, even under parallel make.
 ifdef SCHEME_BOOTSTRAP
-COMPOSE := "$(SHEN_SCHEME)" script tools/shen0/compose-port.shen "$(COMPOSE_SRC)"
+COMPOSE := "$(SHEN_SCHEME)" $(SCHEME_ARGS) script tools/shen0/compose-port.shen "$(COMPOSE_SRC)"
 COMPOSE_INPUTS := tools/shen0/compose-port.shen $(BUILD)/tools/source-positions.shen $(wildcard $(COMPOSE_SRC)/src/*.shen)
 else
 COMPOSE := "$(SHEN_COMPOSE)"
@@ -476,11 +526,11 @@ endif
 
 $(BUILD)/port/lower.kl $(BUILD)/port/overrides.kl: $(BUILD)/port/%.kl: $(BUILD)/port/%.shen src/lowerer/tokl.shen $(BUILD)/tools/namespaces.shen | host
 	mkdir -p $(BUILD)/port
-	$(HOST_ENV) "$(BOOTSTRAP)" script src/lowerer/tokl.shen $@ $< > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/tokl.shen $@ $< > /dev/null
 
 $(BUILD)/port/%.kl: src/port/%.shen src/lowerer/tokl.shen $(BUILD)/tools/namespaces.shen | host
 	mkdir -p $(BUILD)/port
-	$(HOST_ENV) "$(BOOTSTRAP)" script src/lowerer/tokl.shen $@ $< > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/tokl.shen $@ $< > /dev/null
 
 PORT_SOURCES := struct module overrides
 $(BUILD)/port/shen-jit.kl: src/port/shen-jit.kl $(addprefix $(BUILD)/port/,$(addsuffix .kl,$(PORT_SOURCES)))
@@ -488,7 +538,7 @@ $(BUILD)/port/shen-jit.kl: src/port/shen-jit.kl $(addprefix $(BUILD)/port/,$(add
 
 $(BUILD)/stage0/.done: $(BUILD)/port/lower.kl $(BUILD)/port/shen-jit.kl $(STAGE0_TOOLS) $(wildcard $(KERNEL_KL)/*.kl) | host
 	mkdir -p $(BUILD)/stage0
-	$(HOST_ENV) "$(BOOTSTRAP)" script src/lowerer/stage0.shen $(KERNEL_KL)/ $(BUILD)/stage0/ > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/stage0.shen $(KERNEL_KL)/ $(BUILD)/stage0/ > /dev/null
 	touch $@
 endif
 
@@ -623,7 +673,7 @@ $(BUILD)/tools/namespaces.shen: $(KERNEL_NAMESPACES)
 	sed 's/shen\.x\.namespaces/stage0.namespaces/g' $< > $@
 
 check-lowerer: $(BUILD)/stage0/.done $(BUILD)/tools/native.shen $(BUILD)/tools/namespaces.shen
-	$(HOST_ENV) "$(BOOTSTRAP)" script src/lowerer/check.shen $(KERNEL_KL)/ $(BUILD)/stage0/ | tail -1 | awk '{ print } END { exit !/^0 failures/ }'
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/check.shen $(KERNEL_KL)/ $(BUILD)/stage0/ | tail -1 | awk '{ print } END { exit !/^0 failures/ }'
 
 test-kl: $(BUILD)/shen-jit
 	cd $(BUILD) && $(call KL_CASES,../tests/kl/eval-cases.kl)

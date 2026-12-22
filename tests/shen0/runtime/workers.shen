@@ -1,0 +1,20 @@
+\\ Run from build after test-ffi. A worker resolves the library first.
+\\ The binding and library outlive it, but its global value does not.
+(shen-jit.library worker-test ["./ffi_test.so" "./ffi_test.dll"])
+(define-foreign-procedure worker-global worker-test "global_named" 1)
+(define-foreign-procedure worker-call worker-test "call_named" 2)
+(define worker-double X -> (* 2 X))
+(define worker-lookup
+  S -> (do (set worker-private 9)
+           (channel.send S [(worker-global "worker-private")
+                            (worker-call "worker-double" 21)])))
+(set worker-private 7)
+(let R (channel.new 1)
+     M (isolate.monitor (isolate.spawn worker-lookup (channel.sender R)))
+     D (channel.receive M)
+  (if (and (= (hd (tl (tl D))) normal)
+           (= (channel.receive R) [9 42])
+           (= (worker-global "worker-private") 7)
+           (= (worker-call "worker-double" 3) 6))
+      (output "worker lookup passed~%")
+      (simple-error "worker lookup failed")))

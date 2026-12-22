@@ -1,0 +1,24 @@
+"""Reject malformed instruction operands and unbalanced exception frames."""
+import subprocess
+
+# These violate the producer contract. The C loader deliberately trusts
+# the producer here, so keep them out of the C differential cases.
+MALFORMED = (
+    "[return [const 0 | 1]]", "[move 2 3 | 9] [return 2]",
+    "[prim 2 + 2 2 | 7] [return 2]", "[word-number 2 0 0] [return 2]",
+    "[return 2 2]",
+    "[move 0 2] [return 2]", "[const 1 0] [return 2]", "[return 0]",
+    "[call 3 0 m26-f 1] [return 3]", "[call-value 3 1 0] [return 3]",
+    "[exception 2] [return 2]", "[pop-handler] [return 2]",
+    "[push-handler 0] [return 2] [label 0] [return 2]",
+    "[push-handler 0] [pop-handler] [label 0] [exception 2] [return 2]",
+    "[push-handler 0] [jump 1] [pop-handler] [label 1] [return 2] [label 0] [return 2]",
+    "[push-handler 0] [pop-handler] [jump 0] [label 0] [return 2]",
+    "[label 1] [push-handler 0] [jump 1] [pop-handler] [return 2] [label 0] [return 2]",
+)
+
+command = ["build/shen-jit", "eval"]
+for instructions in MALFORMED:
+    form = f"[code invalid 1 4 [42] [{instructions}] []]"
+    command.extend(["-e", f"(trap-error (do (shen-jit.install {form}) 0) (/. E 42))"])
+assert subprocess.check_output(command, timeout=15).splitlines() == [b"42"] * len(MALFORMED)

@@ -1,0 +1,298 @@
+(namespace stage
+  (import data numbers objects (storage state space) (value vm)))
+
+\\ Stage 0 is a generated interchange format. This reader never runs
+\\ on user source. The full Shen reader lives in the booted image.
+(defstruct stage.reader (vm : usize) (at : usize))
+(mutable stage.reader)
+
+(define byte {(slice u8) --> usize --> usize}
+  B I -> (if (< I (length B)) (usize.from-u8 (at B I)) 256))
+
+(define space? {usize --> boolean}
+  C -> (or (= C 32) (and (>= C 9) (<= C 13))))
+
+(define next {(slice u8) --> usize --> usize}
+  B I -> (if (space? (byte B I)) (next B (wrap+ I 1)) I))
+
+(define stop {(slice u8) --> usize --> usize}
+  B I ->
+    (let C (byte B I)
+      (if (or (= C 256) (space? C) (= C 40) (= C 41) (= C 91) (= C 93) (= C 34))
+          I (stop B (wrap+ I 1)))))
+
+(define hex-digit {usize --> usize}
+  C -> (cases (and (>= C 48) (<= C 57)) (wrap- C 48)
+              (and (>= C 65) (<= C 70)) (wrap- C 55)
+              (and (>= C 97) (<= C 102)) (wrap- C 87)
+              true 256))
+
+\\ Decode escapes in the file scratch. The output cursor never passes
+\\ the input cursor. Only the token's payload crosses an allocation.
+(define quote {(ref stage.reader) --> (span u8) --> usize --> usize --> usize --> usize}
+  R B Start I K ->
+    (let C (byte B I)
+         J (wrap+ I 1)
+      (cases (= C 34) (do (stage.reader.at-> R J)
+                          (string (state.make (stage.reader.vm R)) B Start (wrap- K Start)))
+             (>= K (length B)) #vm.cleared
+             (= C 92)
+               (let Next (byte B J)
+                    High (hex-digit (byte B (wrap+ I 2)))
+                    Low (hex-digit (byte B (wrap+ I 3)))
+                 (cases (or (= Next 34) (= Next 92))
+                          (do (put-byte B K (u8.truncate-usize Next))
+                              (quote R B Start (wrap+ I 2) (wrap+ K 1)))
+                        (and (= Next 120) (< High 16) (< Low 16))
+                          (do (put-byte B K (u8.truncate-usize (bit-or (shl High 4) Low)))
+                              (quote R B Start (wrap+ I 4) (wrap+ K 1)))
+                        true #vm.cleared))
+             (< I (length B))
+               (do (put-byte B K (u8.truncate-usize C))
+                   (quote R B Start J (wrap+ K 1)))
+             true #vm.cleared)))
+
+(define copy {usize --> (slice u8) --> usize --> usize --> usize --> i32}
+  _ _ _ N N -> 0
+  X B Start I N -> (do (objects.put X I (byte B (wrap+ Start I)))
+                       (copy X B Start (wrap+ I 1) N)))
+
+(define string {(handle state) --> (slice u8) --> usize --> usize --> usize}
+  VM B Start N ->
+    (let X (objects.new VM #value.type.string N)
+      (do (unless (= X #vm.cleared) (copy X B Start 0 N)) X)))
+
+\\ Preserve exact signed 62-bit literals. The unsigned accumulator is
+\\ at most 2^61 before each digit, so check the last digit separately.
+(define integer {(slice u8) --> usize --> usize --> usize --> usize}
+  _ End End N -> N
+  B I End N ->
+    (let D (wrap- (byte B I) 48)
+      (if (or (> D 9) (> N (quot (shl (usize.of 1) 61) 10)))
+          (wrap- 0 1)
+          (integer B (wrap+ I 1) End (wrap+ (wrap* N 10) D)))))
+
+(define atom {(handle state) --> (slice u8) --> usize --> usize --> usize}
+  VM B I End ->
+    (let C (byte B I)
+         N (wrap- End I)
+         Negative (= C 45)
+         J (if (or Negative (= C 43)) (wrap+ I 1) I)
+         Digits (integer B J End 0)
+         Max (shl (usize.of 1) 61)
+      (cases (and (< N 64) (< J End) (or (< Digits Max) (and Negative (= Digits Max))))
+               (shl (if Negative (wrap- 0 Digits) Digits) 2)
+             true
+               (let X (string VM B I N)
+                 (if (= X #vm.cleared) X
+                     (let Bits (if (or (and (>= C 48) (<= C 57)) (and (> N 1) (or Negative (= C 46))))
+                                   (vm.with-input (vm.range.make (wrap+ (value.ptr X) 8) N)
+                                                  (numbers.parse (i64.of 0)))
+                                   (numbers.invalid 0))
+                       (if (= Bits (numbers.invalid 0)) (objects.intern VM X)
+                           (numbers.box VM (float.bits-usize Bits)))))))))
+
+(define reverse {usize --> usize --> usize}
+  #vm.nil Tail -> Tail
+  X Tail -> (let Rest (data.get X 1)
+              (do (vm.store (value.ptr X) 1 Tail) (reverse Rest X))))
+
+\\ One root per open list, built in reverse. The recursive step is per
+\\ nesting level, never per element. An inner collection can move every
+\\ outer list, so read the parent slot only after reading the item.
+(define list {(ref stage.reader) --> (span u8) --> usize --> usize --> usize}
+  R B Close Depth ->
+    (let VM (state.make (stage.reader.vm R))
+         I (next B (stage.reader.at R))
+         C (byte B I)
+         P (storage.address VM #space.roots Depth)
+      (cases (= C Close) (do (stage.reader.at-> R (wrap+ I 1))
+                             (reverse (vm.load P 0) #vm.nil))
+             (or (= C 256) (= C 41) (= C 93)) #vm.cleared
+             true (let X (item R B I (wrap+ Depth 1))
+                       Pair (if (= X #vm.cleared) X (objects.pair VM X (vm.load P 0)))
+                    (if (= Pair #vm.cleared) Pair
+                        (do (vm.store P 0 Pair)
+                            (list R B Close Depth)))))))
+
+(define item {(ref stage.reader) --> (span u8) --> usize --> usize --> usize}
+  R B I Depth ->
+    (let C (byte B I)
+         J (wrap+ I 1)
+         VM (state.make (stage.reader.vm R))
+      (cases (= C 34) (quote R B J J J)
+             (or (= C 40) (= C 91))
+               (if (and (< Depth 1024) (storage.roots VM #space.roots (wrap+ Depth 1)))
+                   (let _ (vm.store (storage.base VM #space.roots) Depth #vm.nil)
+                        _ (stage.reader.at-> R J)
+                        X (list R B (if (= C 91) 93 41) Depth)
+                     (do (storage.publish VM #space.roots Depth) X))
+                   #vm.cleared)
+             true (let End (stop B I)
+                    (do (stage.reader.at-> R End)
+                        (if (= I End) #vm.cleared (atom VM B I End)))))))
+
+(namespace stage
+  (export file run-main)
+  (import binary data heap image install io launch message objects primitives runtime save
+          (storage state space) (value vm tag sym)))
+
+\\ All files share a single pending sealed-slot table. Publish each
+\\ closure as soon as it is promoted. Bind the pending calls only when
+\\ every name has been installed, including forward references.
+(define publish {(handle state) --> usize --> usize --> boolean}
+  VM Name Slot ->
+    (and (install.promote-root VM 0)
+         (let P (sym.make (value.ptr Name))
+              Bits (sym.cell P)
+              Cell (bit-and Bits #storage.sym-cell-mask)
+           (do (vm.store (storage.function VM Cell) 0 (vm.load Slot 0))
+               (when (> (state.sealing VM) 0)
+                 (sym.cell-> P (bit-or Bits (shl 1 #install.seal-bit))))
+               true))))
+
+(define definition {(handle state) --> usize --> boolean}
+  VM Form ->
+    (let Name (install.nth Form 1)
+      (and (= (install.get-length Form 0) 3)
+           (objects.name? (install.nth Form 0) (bytes "defun"))
+           (= (value.tag Name) #tag.symbol)
+           (storage.roots VM #space.roots 3)
+           (let R (storage.base VM #space.roots)
+                Slot (heap.after R 2)
+                _ (vm.store R 1 Form)
+                Code (install.build VM (install.nth Form 2) 0 0)
+                _ (vm.store Slot 0 Code)
+                F (if (= Code #vm.cleared) Code (install.closure VM Slot))
+                _ (vm.store Slot 0 F)
+                Ok (and (= (value.tag F) #tag.proc) (publish VM Name Slot))
+             (do (storage.publish VM #space.roots 1) Ok)))))
+
+(define link {(handle state) --> usize --> boolean}
+  VM I -> (if (= I (storage.used VM #space.pending))
+              (do (install.finish VM 0 true) true)
+              (let K (vm.load (storage.base VM #space.pending) I)
+                   X (vm.load (storage.constant VM K) 0)
+                (and (= (value.tag (primitives.function VM X)) #tag.proc)
+                     (link VM (wrap+ I 1))))))
+
+(define forms {(ref stage.reader) --> (span u8) --> i32}
+  R B ->
+    (let I (next B (stage.reader.at R))
+      (cases (= I (length B)) 0
+             (definition (state.make (stage.reader.vm R)) (item R B I 1)) (forms R B)
+             true 1)))
+
+(define parse {(handle state) --> (span u8) --> i32}
+  VM B ->
+    (let R (stack-record stage.reader)
+      (do (stage.reader.vm-> R (state.base VM))
+          (stage.reader.at-> R 0)
+          (forms R B))))
+
+(define directory {(handle state) --> (slice u8) --> i32}
+  VM Path ->
+    (let X (objects.prefix VM Path (wrap- (length Path) 1))
+      (if (= X #vm.cleared) 1 (vm.store (storage.base VM #space.roots) 0 X))))
+
+(define file {usize --> (slice u8) --> boolean --> boolean}
+  Address Suffix Seal ->
+    (let VM (state.make Address)
+         R (storage.base VM #space.roots)
+         N (data.size (vm.load R 0))
+         Path (objects.new VM #value.type.string (wrap+ N (length Suffix)))
+      (and (not (= Path #vm.cleared))
+           (do (binary.copy Path 0 (vm.load R 0) 0 N 1)
+               (message.copy Path N Suffix 0 (length Suffix))
+               (state.sealing-> VM (if Seal 1 0))
+               (let F (io.path VM Path #io.stdio.rb)
+                 (and (> F 0)
+                      (let Size (io.slurp VM F 0)
+                        (and (= (io.one VM #io.stdio.fclose F) 0)
+                             (< Size (shl 1 31))
+                             (= (vm.with-bytes (vm.range.make (io.scratch VM) Size)
+                                               (parse VM)) 0)))))))))
+
+(define symbol {(handle state) --> (slice u8) --> usize}
+  VM Text -> (let S (objects.string (state.base VM) Text)
+               (if (= S #vm.cleared) S (objects.intern VM S))))
+
+(define set {(handle state) --> (slice u8) --> usize --> boolean}
+  VM Text Value ->
+    (let R (storage.base VM #space.roots)
+         _ (vm.store R 0 Value)
+         Name (symbol VM Text)
+      (and (not (= Value #vm.cleared)) (= (value.tag Name) #tag.symbol)
+           (not (= (objects.set VM Name (vm.load R 0)) #vm.cleared)))))
+
+(define stream {(handle state) --> usize --> usize --> usize}
+  VM Kind Field ->
+    (let X (objects.new VM #value.type.stream 0)
+         Extra (if (= Kind #image.stream-kind.stdin) (usize.of 0) #io.stream-output)
+      (if (= X #vm.cleared) X
+          (do (vm.store (value.ptr X) #value.stream.flags (bit-or Kind #image.stream-open Extra))
+              (vm.store (value.ptr X) #value.stream.handle (vm.load (state.base VM) Field))
+              X))))
+
+(define host {(handle state) --> boolean}
+  VM ->
+    (and (set VM (bytes "*stinput*") (stream VM #image.stream-kind.stdin #state.stdin))
+         (set VM (bytes "*stoutput*") (stream VM #image.stream-kind.stdout #state.stdout))
+         (set VM (bytes "*sterror*") (stream VM #image.stream-kind.stderr #state.stderr))
+         (set VM (bytes "*home-directory*") (objects.string (state.base VM) (bytes "")))
+         (set VM (bytes "shen-jit.*isolate*") #vm.false)
+         (set VM (bytes "*language*") (objects.string (state.base VM) (bytes "native")))
+         (set VM (bytes "*implementation*") (objects.string (state.base VM) (bytes "shen-jit")))
+         (set VM (bytes "*release*") (stage.version (state.base VM)))
+         (set VM (bytes "*port*") (stage.version (state.base VM)))
+         (set VM (bytes "*porters*") (objects.string (state.base VM) (bytes "Bruno Deferrari")))
+         (set VM (bytes "*os*") (stage.os (state.base VM)))))
+
+(define call {(handle state) --> (slice u8) --> usize --> boolean}
+  VM Text N ->
+    (let F (primitives.function VM (objects.lookup VM Text))
+      (and (= (value.tag F) #tag.proc)
+           (not (= (runtime.call VM F N) #vm.cleared)))))
+
+(define feature {(handle state) --> (slice u8) --> boolean}
+  VM Text ->
+    (let R (storage.base VM #space.roots)
+         X (symbol VM Text)
+      (and (= (value.tag X) #tag.symbol)
+           (let Pair (objects.pair VM X (vm.load R 0))
+             (and (= (value.tag Pair) #tag.pair) (= (vm.store R 0 Pair) 0))))))
+
+(define features {(handle state) --> boolean}
+  VM ->
+    (let R (storage.base VM #space.roots)
+         _ (vm.store R 0 #vm.nil)
+      (and (if-static true (feature VM (bytes "shen-jit/ffi")))
+           (feature VM (bytes "shen/shen-jit"))
+           (do (vm.store (storage.base VM #space.stack) 2 (vm.load R 0))
+               (call VM (bytes "shen.x.features.initialise") 1)))))
+
+(define initialise {(handle state) --> boolean}
+  VM ->
+    (and (host VM)
+         (do (state.sealing-> VM 0)
+             (state.trace-> VM #vm.nil)
+             (state.fail-> VM (symbol VM (bytes "shen.fail!")))
+             (and (= (value.tag (state.fail VM)) #tag.symbol)
+                  (call VM (bytes "shen.initialise") 0)))
+         (features VM)
+         (call VM (bytes "shen.x.programmable-pattern-matching.initialise") 0)
+         (call VM (bytes "shen.x.namespaces.initialise") 0)
+         (call VM (bytes "shen-jit.initialise") 0)))
+
+(define run-main {(handle state) --> i32}
+  VM ->
+    (cases (not (heap.init VM 4194304 (storage.maximum #space.area))) 1
+           (not (storage.roots VM #space.globals 1)) 1
+           (not (storage.roots VM #space.roots 1)) 1
+           (not (= (io.with-arg (i32.of 2) (directory VM)) 0)) 1
+           (not (stage.files (state.base VM)))
+             (do (launch.stderr (bytes "stage 0: cannot load definitionsc#10;")) 1)
+           (not (link VM 0)) (do (launch.stderr (bytes "stage 0: unresolved callc#10;")) 1)
+           (not (initialise VM)) (launch.failed VM)
+           true (do (storage.publish VM #space.roots 0)
+                    (save.image VM (i32.of 3)))))

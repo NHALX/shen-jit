@@ -4,11 +4,12 @@
 (module.load "tools/shen0/runtime.shenmod")
 
 (shen.x.namespace shen0.runtime
+  (use shen-jit)
   (use shen0 => core)
   (use shen0.runtime-input => input)
   (use shen0.machine => machine)
   (use shen0.mac => mac)
-  (externals [*argv* host-macros builder runner dynamic raw-linux raw-workers signals files input linux macos windows jit args file-in
+  (externals [*argv* embed standalone payload host-macros builder runner dynamic raw-linux raw-workers signals files input linux macos windows jit args file-in
               file-out file-table layout buffer-in file-exact stream branches words decimal
               region ffi vm-memory])
 
@@ -25,11 +26,14 @@
 
 (define block
   [Role Static] _ _ [Site [host-macros | Args]] ->
-    (let Selected (subst Role builder Args)
+    (let Selected (if (= Role embed)
+                       (subst builder standalone Args)
+                       (subst Role builder Args))
       [[Site [host-macros | (if Static (subst builder dynamic Selected) Selected)]]])
   [_ true] Target _ [_ [files | Names]] ->
     (mapcan (read-unit Target) (append Names ["platform/static" "platform/static-threads" "platform/static-io"]))
     where (element? "platform/OS" Names)
+  [embed _] _ _ [_ [input "entry"]] -> (read-file-unit "embed")
   _ Target IdFile [Site [input Part]] ->
     (map (/. F [[(hd Site) (nth 2 Site) [] []] F]) (input.forms Part Target IdFile))
   _ Target _ [_ [files | Names]] ->
@@ -67,6 +71,11 @@
                                      ["--unsafe" "--smt" "--prune"]))))
 
 (define command
+  ["--unsafe" "--smt" "--library" T Id Image Out] ->
+    (let _ (core.load-module "shared.shenmod")
+         Forms (assemble embed false T Id)
+         Flags ["--unsafe" "--smt" "--prune" [payload (shen-jit.read-file Image false)]]
+      (core.write-image Out (core.shared-build T Forms Flags (core.basename (reverse (explode Out)) ""))))
   ["--unsafe" "--smt" "--static" "--runner" T I O] -> (compile-runtime runner true T I O)
   ["--unsafe" "--smt" "--static" T I O] -> (compile-runtime builder true T I O)
   ["--unsafe" "--smt" "--runner" T I O] -> (compile-runtime runner false T I O)

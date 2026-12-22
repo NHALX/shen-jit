@@ -1,11 +1,12 @@
-(shen.x.namespace shen0.machine (export dylib dll-image elf-library))
+(shen.x.namespace shen0.machine (export image.align dylib dll-image elf-library))
 (shen.x.namespace shen0.mac (export emit shared libraries names))
 (shen.x.namespace shen0
   (use shen0.machine => machine)
   (use shen0.lower => lower)
+  (use shen-jit)
   (use shen0.mac => mac)
-  (externals [c-export linux macos windows args ffi fn-i32 main])
-  (export shared-command shared-build)
+  (externals [embed-anchor payload c-export linux macos windows args ffi fn-i32 main])
+  (export shared-command shared-build basename)
 
 \\ Only portable C identifiers reach an object writer. Store names as
 \\ ASCII byte lists in lexical order (required by the PE name table).
@@ -53,7 +54,9 @@
     (map (function mac.shared) (library (mac.libraries Modules Site Unsafe)))
   _ Machine Site Modules Unsafe ->
     (let Names (libraries Modules Machine Unsafe Site)
-      (library (if (= Machine 34404) [["windows" "sys.win"] | Names] Names))))
+      (library (if (= Machine 34404)
+                   [["windows" "sys.win"] ["io" "sys.arguments"] | Names]
+                   (remove ["linux" "sys.args"] Names)))))
 
 \\ Check every definition, including unreachable workers, before choosing
 \\ roots. No boot code, process argument vector or implicit main.
@@ -64,8 +67,7 @@
 
 (define shared-check
   Platform Machine [[Site [Platform | Modules]] | Forms] Unsafe ->
-    (let _ (if (element? args Modules) (error "libraries have no process arguments") true)
-         Source (source-profile Forms)
+    (let Source (source-profile Forms)
          _ (map (function public-form) Source)
          Exports (mapcan (/. P (if (export-form? P) [P] [])) Source)
          Bodies (mapcan (/. P (if (export-form? P) [] [P])) Source)
@@ -81,6 +83,21 @@
       [Checked (shared-exports Exports (hd Typed) Trusted [])])
   Platform Machine Forms Unsafe ->
     (shared-check Platform Machine [[["library" 0 [] []] [Platform]] | Forms] Unsafe))
+
+\\ An embedded snapshot follows ordinary globals. Only the runtime
+\\ driver supplies this payload. Its anchor holds two relative u32s.
+(define shared-data
+  _ Layout [] -> Layout
+  C [File Mem Slots] [[payload B] | _] ->
+    (let Anchor (assoc embed-anchor Slots)
+         At (nth 4 Anchor)
+         Start (machine.image.align Mem 8)
+         N (shen-jit.bytes-length B)
+         End (+ Start N)
+         _ (if (> End 2147483647) (error "embedded image too large") true)
+         Layout [End End [[payload At Start B] | Slots]]
+      (do (code.layout-> C Layout) Layout))
+  C Layout [_ | Rest] -> (shared-data C Layout Rest))
 
 (define shared-code
   Platform Machine Forms Options Emit ->
@@ -98,7 +115,7 @@
          Entries (lower.emit-exports C Selected Layout Exports)
          N (literal-size C)
       (if (> N (code-space C)) (error "code and literals exceed 512 KiB")
-          [C N Layout Entries])))
+          [C N (shared-data C Layout Options) Entries])))
 
 (define shared-build
   "macos-arm64" Forms Options Name ->

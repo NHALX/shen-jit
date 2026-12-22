@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Build native shared libraries from Shen/0 and embed Shen/JIT in a C host
+  with `make shared` and `include/shen_embed.h` on dynamic targets.
 - Shen/0 can emit shared libraries for Linux, macOS and Windows directly.
   Declare C entry points with `c-export` and use `tools/shen0/shared.shen`.
 - A separate offline bootstrap kit builds Shen/JIT from source with Chez

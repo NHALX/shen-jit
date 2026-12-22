@@ -570,7 +570,9 @@
              (if (pending? VM) (runtime.error VM (bytes "killed")) #vm.false)
            (and (= Op (value.fix #isolate.since)) (= (group-of VM) 0)) 0
            (and (= (group-of VM) 0) (not (start VM))) (objects.oom VM)
-           (= Op (value.fix #isolate.spawn)) (spawn VM (primitives.arg VM 1) (primitives.arg VM 2))
+           (= Op (value.fix #isolate.spawn))
+             (if-embedded (runtime.error VM (bytes "cannot spawn from an embedded runtime"))
+                          (spawn VM (primitives.arg VM 1) (primitives.arg VM 2)))
            (= Op (value.fix #isolate.share)) (share.copy VM (primitives.arg VM 1))
            (= Op (value.fix #isolate.send)) (channels.send VM (primitives.arg VM 1) (primitives.arg VM 2))
            (and (value.fix? Op) (<= Op (value.fix #isolate.since)))

@@ -11,7 +11,7 @@
 (define start {usize --> usize}
   _ -> (let State (win.initialize 0)
          (if (= State 0) 0
-             (do (win.binary 0) (win.binary 1) (win.binary 2)
+             (do (if-embedded (usize.of 0) (do (win.binary 0) (win.binary 1) (win.binary 2)))
                  (vm.store State 32 (microseconds 1)) State))))
 
 (define elapsed {usize --> usize}
@@ -93,8 +93,10 @@
       true (ffi.symbol H Name)))
 
 (namespace entries
-  (export prepare symbol)
+  (export prepare symbol dispose)
   (import storage windows))
+
+(define dispose {usize --> i32} _ -> (win.dispose 0))
 
 (define prepare {(handle storage.state) --> boolean}
   VM ->

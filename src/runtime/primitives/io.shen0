@@ -307,7 +307,8 @@
 (define invoke {(handle state) --> usize --> usize --> usize --> usize}
   VM Id A B ->
     (cases (= Id #prim.exit)
-             (if (byte? A) (exit VM (shr A 2))
+             (if (byte? A) (if-embedded (message.message VM (bytes "exit: ") A (bytes ""))
+                              (exit VM (shr A 2)))
                  (message.message VM (bytes "") A (bytes " is not an exit status")))
            (= Id #prim.read-file) (whole VM A B)
            (= Id #prim.write-bytes) (write-bytes VM A B)

@@ -103,7 +103,7 @@
 (shen.x.namespace shen0
   (use shen0.machine => machine)
   (use shen-jit)
-  (externals [data i32 patch])
+  (externals [data i32 patch payload])
   (export patch-imports fill-image literal-size write-image)
 
 \\ Resolve every reference relative to the start of code. Immutable bytes
@@ -118,6 +118,12 @@
 
 (define initial
   _ _ [] -> []
+  B RW [[payload At Start Bytes] | Rest] ->
+    (let N (shen-jit.bytes-length Bytes)
+         _ (shen-jit.u32! B (+ RW At) (- Start At))
+         _ (shen-jit.u32! B (+ RW (+ At 4)) N)
+         _ (shen-jit.copy-bytes B (+ RW Start) Bytes 0 N)
+      (initial B RW Rest))
   B RW [[_ _ i32 At N] | Rest] ->
     (do (shen-jit.u32! B (+ RW At) N) (initial B RW Rest))
   B RW [_ | Rest] -> (initial B RW Rest))

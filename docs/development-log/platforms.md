@@ -650,3 +650,14 @@ On macOS ARM64 the regular bootstrap comparison still matched 81 files
 in each of five generations. The Homebrew bottle reproduced the launcher
 and its components. Debian's Chez package reproduced the Linux ARM64
 launcher built with the pinned Shen/JIT release.
+
+## A host-owned Shen/JIT session (2026-12-22)
+
+The launcher scopes its mappings to one run. An embedding host returns
+between calls, so the library owns the same storage reservations explicitly
+from open to close. It restores a snapshot after the writable globals and
+enters through the existing callback ABI. On macOS ARM64 the C consumer
+made 100,000 calls to an increment function at about 50 ns per call.
+Opening, evaluating a sum and closing took about 6 ms per iteration.
+Separate concurrent sessions would require changes to global platform
+state and callback ownership. Version 1 confines use to one owner.

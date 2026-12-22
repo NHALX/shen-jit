@@ -4,7 +4,7 @@
   (externals [layout words jump-table bit-and bit-or bit-xor closed constant cycle enum hex into let-constant linux macos windows missing pre.program
               pre.sequence-into put-byte shen.x.namespace shen0.machine skip source
               stack-bytes wrap* wrap+])
-  (export read-source read-input hex-value source-profile)
+  (export shared-build basename read-source read-input hex-value source-profile)
 
 \\ Collect the original definitions before managed expansion or evaluation.
 \\ Box the reader tree to keep occurrences from walking byte tails.

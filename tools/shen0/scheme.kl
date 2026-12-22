@@ -42,3 +42,8 @@
           ((= Op wrotl) (scheme.rotate X Y))
           ((= Op wrotr) (scheme.rotate X (- 64 Y)))
           (true (simple-error "unsupported word operation")))))
+
+(defun shen-jit.read-file (Path Binary)
+  (let S (scm.open-file-input-port Path)
+    (let B (scm.get-bytevector-all S)
+      (do (scm.close-port S) B))))

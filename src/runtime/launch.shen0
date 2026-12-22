@@ -1,5 +1,5 @@
 (namespace launch
-  (export failed image-heap-limit line run-main stderr storage-run)
+  (export settings failed image-heap-limit line run-main stderr storage-run)
   (import api data entries outgoing foreign image interrupt (io stdio) isolates message
           objects paths pointer primitives profile runtime save settings stage stats
           (storage state space) trace (value vm type)))
@@ -355,7 +355,7 @@
                (= I (length B))))
 
 (namespace settings
-  (export start)
+  (export heap start)
   (import api heap launch paths pointer (storage state)))
 
 \\ getenv returns a borrowed NUL-terminated string. Consume it before

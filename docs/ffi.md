@@ -273,3 +273,44 @@ takes a lock around the cache of those loaded.
 
 **A later collector.** C reads through calls, allocates through calls, and writes only through `shen_vector_set` and `shen_root_set`, which is where a write barrier would go, and holds nothing across an allocation except in roots. The header names no tag, header bit or layout but
 the fixnum encoding and a few constants. The one assumption left is that the heap does not move while C makes no API call, which `shen_bytes_data`, `shen_string_bytes` and `shen_memory` need and any stop-the-world collector gives.
+
+## Embedding Shen/JIT in a native application
+
+On dynamic Linux, macOS and Windows, run `make shared` to build
+`build/libshen-jit.so`, `.dylib` or `.dll` with the standard image inside.
+`make install-shared PREFIX=...` installs it under `lib` and installs both
+headers under `include`. The ordinary launcher needs no shared library.
+`make test-embed` builds and runs [a C consumer](../tests/shen0/runtime/embed.c).
+
+Include [shen_embed.h](../include/shen_embed.h) and link the library, or
+resolve its only public entry point `shen_get_api` as a `shen_api_getter`.
+Pass `SHEN_EMBED_VERSION`, `sizeof(shen_embed_api)` and the address of a
+caller-owned table cast to `uintptr_t`. Check for `SHEN_OK` before use.
+
+1. Call `shen_open(&api, NULL, &rt)` for the default image. For a custom
+   configuration, zero a `shen_config`, set `size` to its size in bytes and
+   pass its address. An optional compatible image and its byte count, and
+   a NUL-terminated module search path (colon-separated, semicolons on
+   Windows), are borrowed during open. A nonzero `max_heap_words` limits
+   the moving heap in eight-byte words. Open reports a status without
+   requiring a VM. A failed open leaves the output null.
+2. Call `shen_enter(&api, rt)`. A null result means entry failed. With the
+   returned VM, use `shen_eval(&api, vm, "(+ 40 2)")`, `shen_load(&api, vm,
+   path)`, or `shen_function` and `shen_call` from `shen.h`. Input strings
+   are borrowed for the call. On `SHEN_ERROR`, inspect `shen_exception` or
+   `shen_exception_message` before another call. Guest exit requests and
+   attempts to save executables or spawn isolates raise exceptions.
+3. Follow the rooting rules in `shen.h`. A local value can move at the
+   next allocation. Keep a persistent root for values that must survive
+   `shen_leave(&api, vm)`. Leaving clears temporary roots and the exception.
+   Definitions and globals persist until close.
+4. Delete persistent roots, leave, then call `shen_close(&api, rt)`.
+   All handles become invalid. Unload only after close and discard the table.
+
+Version 1 supports one open runtime per library. Serialize all use on the
+process main thread. A second open or a close during entry returns
+`SHEN_BUSY`. The library uses the host's standard streams and leaves its
+signal dispositions in place. Use trusted code and images. File I/O remains
+available, and `SHEN_ALLOW_FOREIGN` in `flags` enables native calls.
+This API provides no sandbox. Native misuse of `shen.h`, including passing
+`SHEN_ERROR` as a value, remains fatal.

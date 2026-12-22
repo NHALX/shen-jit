@@ -1,6 +1,8 @@
 (namespace entries
-  (export prepare symbol)
+  (export prepare symbol dispose)
   (import storage))
+
+(define dispose {usize --> i32} _ -> 0)
 
 (define prepare {(handle storage.state) --> boolean}
   VM ->

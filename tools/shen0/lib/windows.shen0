@@ -106,7 +106,7 @@
 
 (namespace sys.win-vm
   (export sys.dlopen sys.dlsym sys.dlclose win.decommit win.wide win.narrow win.time win.control
-          win.initialize win.address win.stream win.binary win.executable win.open win.file
+          win.initialize win.dispose win.address win.stream win.binary win.executable win.open win.file
           win.temporary win.replace win.remove win.mode win.environment win.usec win.main-thread
           win.close-thread win.handler win.retry-cancel? win.stdin win.read)
   (import (sys.win sys.clock sys.openat sys.quotient sys.wide)))
@@ -151,6 +151,12 @@
          (do (pre.put win.process lo (i32.truncate-usize P))
              (pre.put win.process hi (i32.truncate-usize (shr P 32)))
              P)))
+
+(define win.dispose {usize --> i32}
+  _ -> (let P (win.control 0)
+         (do (pre.put win.process lo 0)
+             (pre.put win.process hi 0)
+             (if (= P 0) 0 (i32.truncate-usize (sys.win-args-free P))))))
 
 (define win.address {(slice u8) --> usize}
   S -> (sys.address S))

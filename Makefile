@@ -434,6 +434,37 @@ install: $(BUILD)/shen-jit
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(BUILD)/shen-jit $(DESTDIR)$(PREFIX)/bin/shen-jit
 
+# The library is opt-in. It carries its matching image, just like the launcher.
+.PHONY: shared install-shared test-embed
+LIBEXT := $(if $(EXE),dll,$(if $(filter macos-arm64,$(SHEN0_TARGET)),dylib,so))
+EMBED := $(BUILD)/libshen-jit.$(LIBEXT)
+ifdef STATIC
+shared install-shared:
+	@echo "shared libraries require a dynamic build" >&2; exit 1
+test-embed:
+	@echo "static build, skipping shared libraries"
+else
+shared: $(EMBED)
+$(EMBED): $(BUILD)/shen-jit $(BUILD)/shen0-image.id $(BUILD)/shen-jit.img Makefile
+	mkdir -p $(BUILD)/embed
+	unset SHEN_JIT_IMAGE && SHEN_JIT_PATH=lib $(HOST_ENV) $< script tools/shen0/runtime.shen \
+	  --unsafe --smt --library $(SHEN0_TARGET) $(BUILD)/shen0-image.id $(BUILD)/shen-jit.img $(BUILD)/embed/$(@F)
+ifeq ($(SHEN0_TARGET),macos-arm64)
+	codesign -s - -f $(BUILD)/embed/$(@F)
+endif
+	mv $(BUILD)/embed/$(@F) $@
+
+install-shared: shared
+	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include
+	install -m 755 $(EMBED) $(DESTDIR)$(PREFIX)/lib/
+	install -m 644 include/shen.h include/shen_embed.h $(DESTDIR)$(PREFIX)/include/
+
+test-embed: shared
+	$(CC) -O2 -Iinclude tests/shen0/runtime/embed.c $(EMBED) -o $(BUILD)/embed-test$(EXE)
+	LD_LIBRARY_PATH="$(abspath $(BUILD))" DYLD_LIBRARY_PATH="$(abspath $(BUILD))" \
+	  $(BUILD)/embed-test$(EXE) $(BUILD)/shen-jit.img tests/shen0/runtime/embed.shen
+endif
+
 # Generated inputs: what takes a Shen to make, the stage 0 output, the lowerer as
 # KLambda and the lowered test programs. A release tarball carries them in
 # generated/ (make dist) and uses them with a supplied compiler host, whatever
@@ -1125,7 +1156,8 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 clean:
-	rm -rf $(BUILD)/legacy $(BUILD)/cross
+	rm -rf $(BUILD)/legacy $(BUILD)/cross $(BUILD)/embed
+	rm -f $(EMBED) $(BUILD)/embed-test$(EXE)
 	rm -f $(BUILD)/*.o $(BUILD)/test_* $(BUILD)/*.img
 	rm -f $(addprefix $(BUILD)/,runtime runtime$(EXE) shen-jit shen-jit$(EXE) shen-jit-stlib shen-jit-stlib$(EXE) \
 	  shen0-runtime$(EXE) shen0-runner$(EXE) shen0-jit$(EXE) shen0-native$(EXE))

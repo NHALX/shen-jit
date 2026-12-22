@@ -128,7 +128,7 @@
           (runtime.error VM (bytes "out of memory")))))
 
 (namespace paths
-  (export beside env lib modules self)
+  (export beside env lib modules self split)
   (import api entries outgoing io objects (storage state space) (value vm)))
 
 \\ Three page-sized buffers hold the executable name, its canonical
@@ -581,7 +581,10 @@
          N (state.count (state.make VM))
       (if (= N (data.size F))
           (if-static (runtime.error (state.make VM) (bytes "foreign: this static build cannot load libraries"))
-            (invoke-linked VM F))
+            (if-embedded
+              (if (= (pre.get session ffi) 1) (invoke-linked VM F)
+                  (runtime.error (state.make VM) (bytes "foreign calls disabled")))
+              (invoke-linked VM F)))
           (runtime.arity VM))))
 
 (define invoke-linked {usize --> usize --> usize}

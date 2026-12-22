@@ -1,11 +1,12 @@
 (shen.x.namespace shen0.syntax
   (externals [storage.program-lock storage.unlock storage.publish #storage.space.roots
               pages.write wrap+ usize build handle encoder.op ffi.callback fn shl shr low])
-  (export builder runner dynamic on-true on-false write lock roots emitter callbacks rex modrm)
+  (export standalone builder runner dynamic on-true on-false write lock roots emitter callbacks rex modrm)
 
 \\ Select the release role before checking and pruning the call graph.
 (define builder [_ Full _] -> Full)
 (define runner [_ _ Closed] -> Closed)
+(define standalone [_ _ Normal] -> Normal)
 (define dynamic [_ _ Linked] -> Linked)
 
 \\ These are hosted Shen functions. The two conditional forms are

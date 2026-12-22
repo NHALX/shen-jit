@@ -402,7 +402,7 @@
     (cases (= Id #prim.mark-toplevel)
              (do (state.floor-> VM (wrap+ (state.fp VM) 1))
                  (state.trace-> VM #vm.nil)
-                 (interrupt.catch VM))
+                 (if-embedded #vm.false (interrupt.catch VM)))
            (and (>= Id #prim.track) (<= Id #prim.track-exit))
              (if-builder (tracking VM Id A B) (runtime.error VM (bytes "unknown primitive")))
            (= Id #prim.trace-through) (through VM (storage.used VM #space.handlers))

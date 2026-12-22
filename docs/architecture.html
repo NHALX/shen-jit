@@ -129,7 +129,7 @@ footer.band{font-size:14px;color:var(--mute)}
   <div class="intro">
     <a class="logo" href="index.html" aria-label="Shen/JIT guide home">[shen<b>/</b>jit]</a>
     <h1>How Shen/JIT turns Shen into native code</h1>
-    <div class="introcols"><p class="lead">Shen/JIT is an implementation of Shen with its own runtime, written in C. For an ordinary Shen definition, the kernel translates Shen to KLambda, a small Lisp. The lowerer, also written in Shen, turns KLambda into register bytecode. The JIT compiles a whole body to machine code on demand.</p>
+    <div class="introcols"><p class="lead">This walkthrough follows the Shen/JIT 0.21 C reference runtime (commit linked below, now kept under <code>legacy/</code>). The current production runtime uses the same lowerer, bytecode and calling model, with native emitters written in Shen/0. For an ordinary Shen definition, the kernel translates Shen to KLambda, a small Lisp. The lowerer, also written in Shen, turns KLambda into register bytecode. The JIT compiles a whole body to machine code on demand.</p>
     <ul class="facts">
       <li><b>No interpreter.</b> The first call compiles a body if it has no native entry yet. Closures of the same code share that entry.</li>
       <li><b>The lowerer is Shen.</b> The runtime receives symbolic instructions. C packs them into bytecode and compiles them to machine code.</li>
@@ -287,9 +287,9 @@ footer.band{font-size:14px;color:var(--mute)}
 (ps len)
 (shen-jit.code len)
 (len [a b c] 0)</code></pre>
-    <p class="prose" style="margin-top:1em">For the assembly above, use a noninteractive run from the repository root. The REPL enables interrupt checks that change the loop. Even in the same mode, alignment can change the padding, offsets and total size.</p>
+    <p class="prose" style="margin-top:1em">For the 0.21 assembly above, use a noninteractive run with a Shen/JIT 0.21 release (or <code>make legacy</code> and <code>build/legacy/c-shen-jit</code> in a checkout). The current Shen/0 runtime emits different machine code and byte counts for the same bytecode. The REPL enables interrupt checks that change the loop. Even in the same mode, alignment can change the padding, offsets and total size.</p>
     <div class="copy"><button type="button" data-copy="c4">Copy</button></div>
-    <pre id="c4"><code>SHEN_JIT_PERF_MAP=1 build/shen-jit eval \
+    <pre id="c4"><code>SHEN_JIT_PERF_MAP=1 shen-jit eval \
   -e '(define len
         [] Acc -&gt; Acc
         [_ | Xs] Acc -&gt; (len Xs (+ Acc 1)))' \
@@ -304,7 +304,7 @@ footer.band{font-size:14px;color:var(--mute)}
   <h2>Built in stages, started from an image</h2>
   <p class="prose">Loading Shen source does more than install definitions: it sets globals, registers packages, installs macros and types, and records arities. Shen/JIT avoids replaying all that at every start by running it once, at build time, and saving the resulting heap.</p>
   <ol class="flow big">
-    <li><b>Stage 0, under a host</b><span>A host, the pinned earlier Shen/JIT release or Shen/Scheme, which gives identical output, lowers the kernel's KLambda less the functions the port replaces, the port (Shen/JIT's own Shen code), the lowerer itself, and seven kernel extensions such as namespaces and type annotations. The output is text files of code objects, described below, in <code>build/stage0</code>. Their hashes are in <code>generated.sha256</code>; release tarballs carry them, so a C compiler alone can build.</span></li>
+    <li><b>Stage 0, under a host</b><span>A host, the pinned earlier Shen/JIT release or Shen/Scheme, which gives identical output, lowers the kernel's KLambda less the functions the port replaces, the port (Shen/JIT's own Shen code), the lowerer itself, and seven kernel extensions such as namespaces and type annotations. The output is text files of code objects, described below, in <code>build/stage0</code>. Their hashes are in <code>generated.sha256</code>; in 0.21, release tarballs carried them so a C compiler alone could build the C runtime.</span></li>
     <li><b>Stage 1, the runtime alone</b><span>Installs every stage 0 definition (no guest code runs yet), sets host globals such as <code>*os*</code>, calls <code>shen.initialise</code>, initialises features, programmable pattern matching and namespaces, then calls <code>shen-jit.initialise</code>, then writes the image.</span></li>
     <li class="acc"><b>One file</b><span>The image is appended to the runtime to make <code>build/shen-jit</code>. Saved executables and <code>make stlib</code> work the same way, through <code>shen-jit.save-executable</code>.</span></li>
     <li><b>Startup</b><span>Reads the image from the end of its own file, or from <code>SHEN_JIT_IMAGE</code>: program space first, then the heap, relocating pointers. No native code is ever saved.</span></li>

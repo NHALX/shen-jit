@@ -6,9 +6,10 @@ From a checkout, `make deps` fetches the pinned kernel, Shen/JIT bootstrap and [
 checked by hash. The kernel archive includes precompiled KLambda, sources and tests. CI downloads the same release
 for each platform.
 
-The earlier Shen/JIT release runs only to generate the files a source tarball already carries. It has executables for the platforms in
-[Install](getting-started.md#install), and on Windows `make deps` also needs `unzip`. Elsewhere, use a source tarball, or set `BOOTSTRAP`
-and `SHEN_COMPOSE` to your own executables.
+The pinned Shen/JIT release runs the lowerer and the Shen/0 compiler.
+The default composer is a binary from the matching shen-compose release.
+On Windows use UCRT64 with `unzip`. If you already have compatible executables,
+set `SHEN0_HOST` and `SHEN_COMPOSE` to their absolute paths.
 
 ```sh
 git clone https://github.com/tizoc/shen-jit
@@ -17,17 +18,153 @@ make deps
 make
 ```
 
-This writes `build/shen-jit`, a single file that carries its own image.
-[docs/design.md](design.md#build-stages-and-startup) explains the
-stages.
+This writes `build/shen-jit`, the Shen/0 launcher with its image and closed runner.
+If upgrading a checkout, rerun `make deps` to refresh the seed. See
+[build stages](design.md#build-stages-and-startup) for the order of compilation.
 
-[Shen/Scheme](https://github.com/tizoc/shen-scheme) can take that release's place, for a way in that does not start
-from Shen/JIT. It makes the same generated files, byte for byte, which `check-generated` shows:
+### Bootstrap the Shen/0 runtime
+
+Both checkout builds use Make, shell tools and, on macOS, `codesign`.
+Neither needs a C compiler. To check successive builds with the default
+seed, run `make check-bootstrap` after `make deps`. The checks need Python 3.
+
+For independent recovery from a clean checkout, use
+[Shen/Scheme](https://github.com/tizoc/shen-scheme) on Chez Scheme.
+This path downloads the kernel, Shen/Scheme and the pinned composer
+sources. It runs those sources, the lowerer and the compiler under
+Shen/Scheme. The resulting runtime builds its own image.
 
 ```sh
-sh tools/ci-deps.sh shen-scheme .deps/shen-scheme
-make BOOTSTRAP=.deps/shen-scheme/bin/shen-scheme check-generated all
+make deps-scheme
+make bootstrap-scheme
+build/shen-jit eval -e '(+ 20 22)'
 ```
+
+The published Shen/Scheme binary for Linux x86-64 needs a recent glibc.
+On older systems set `SHEN_SCHEME` to a compatible local build.
+For static Linux add `STATIC=1` to the build and checks.
+
+To compare the two paths, run `make deps deps-scheme` and then
+`make check-bootstrap-independent`. It starts each generation in a fresh
+directory with no C runtime or generated files. Host commands run with an
+empty `PATH`. Three generations from the release and two from Shen/Scheme
+must agree byte for byte, from composed overrides through the complete
+launcher. On macOS the check also compares unsigned code and verifies the
+signatures on the builder and runner.
+
+### Offline recovery from source
+
+Start with a working 64-bit [Chez Scheme](https://github.com/cisco/ChezScheme)
+installation including its boot files, GNU Make, a POSIX shell, tar, gzip,
+standard shell utilities and either sha256sum or shasum. Use MSYS2 UCRT64
+on Windows. macOS also needs codesign. Building Chez itself is a separate
+step that can require a C toolchain and Chez boot images. The recovery
+build needs no C compiler, Git, Python, network access or installed Shen
+implementation.
+
+Get `shen-jit-VERSION-bootstrap.tar.gz` and `SHA256SUMS` from a trusted
+release. Verify the archive before extracting it, for example with the
+following commands on Linux. Substitute the release number for VERSION.
+Use `shasum -a 256 -c -` on macOS if needed.
+
+```sh
+grep '  shen-jit-VERSION-bootstrap.tar.gz$' SHA256SUMS | sha256sum -c -
+tar xzf shen-jit-VERSION-bootstrap.tar.gz
+cd shen-jit-VERSION-bootstrap
+make bootstrap-offline
+build/shen-jit eval -e '(+ 20 22)'
+```
+
+Set `CHEZ` to the absolute path to the Chez executable if necessary.
+For static Linux add `STATIC=1`. Copy the complete `build/shen-jit`
+(`build/shen-jit.exe` on Windows) to install it. Keep its appended image
+and closed runner intact.
+
+The trust boundary includes Chez, the system tools and the kit's sources
+and pins. The release checksum checks integrity against the manifest.
+Authenticate the manifest independently if its origin is uncertain.
+The kit carries three upstream archives in `.deps/sources`. Each build
+checks them against the SHA-256 pins in `tools/ci-deps.sh` before extraction.
+A missing or changed archive stops the build. Chez compiles the Scheme
+sources in the Shen/Scheme distribution, including its published kernel
+translations. This host runs shen-compose from source, the lowerer over
+the kernel release's KLambda and the Shen/0 compiler. The build verifies
+stage 0 against `generated.sha256` and runs the new runtime for stage 1.
+Regular CI uses the pinned Shen/Scheme binary for the independent build.
+Nightly, manual and release runs use prebuilt Chez to check the offline
+kit against the packed launchers on all six targets, byte for byte.
+
+From a checkout, `make deps-source` fills the same cache while online.
+Run `make bootstrap-offline` later, or `make bootstrap-kit` to package
+the tracked sources and the three verified archives for another machine.
+Set `CI_OFFLINE=1` when packing to require a populated cache.
+
+### Cross-compiling the runtime
+
+With either Scheme path, set `TARGET` to `linux-arm64`, `linux-x86-64`,
+`macos-arm64` or `windows-x86-64` to stop after generating stage 0 and
+the unsigned runtime and runner. For example:
+
+```sh
+make bootstrap-offline TARGET=linux-x86-64 STATIC=1
+make bootstrap-scheme TARGET=windows-x86-64
+```
+
+The binaries are `runtime` and `runner` under `build/cross/TARGET/`
+(with `-static` appended to the directory for static Linux). Even with
+a matching target, this step never executes or signs the output.
+On the target, run the native build without `TARGET` for signing on
+macOS, stage 1, packing and verification. Compare cross output with the
+native offline build's `build/shen0-runtime.unsigned` and
+`build/shen0-runner.unsigned` (insert `.exe` before `.unsigned` on Windows).
+
+### Optional C reference
+
+A Git checkout retains the previous C implementation, SLJIT and xxHash
+under `legacy/`. Run `make legacy` to build `build/legacy/c-shen-jit`.
+The alias `make bootstrap-c` is still available. See `legacy/README.md`
+in the checkout for recovery using a matching stage 0 directory.
+Keep each launcher with its own image.
+
+Source and binary releases exclude this directory. In a source archive
+run `make deps-seed` or supply `SHEN0_HOST`. The regular checkout and
+the independent Scheme build work with the entire directory removed.
+
+### Package the Shen/0 runtime
+
+The normal `make release stlib` targets produce the same executables as the following packaging build.
+
+```sh
+make shen0-release SHEN0_HOST=/path/to/shen-jit
+make check-shen0-release SHEN0_HOST=/path/to/shen-jit
+```
+
+`shen0-release` writes `shen-jit` and `shen-jit-stlib` under
+`build/shen0-release/`. Both carry a smaller runtime for programs built
+with `--closed`. The development launcher from `make bootstrap` uses
+the full runtime for those programs.
+
+`make shen0-package` puts the two executables, libraries, examples, tests,
+headers, licenses and guide in a tarball beside the executables, or a ZIP
+on Windows. A checkout needs the guide build dependencies. A source
+archive already includes the rendered guide. `check-shen0-release` builds
+the package, reproduces the runner and its delta, and tests the unpacked
+archive. CI runs the bootstrap check on every target using the pinned kernel.
+
+On Linux ARM64 and x86-64, add `STATIC=1` to build a standalone Shen/0
+launcher and closed runner. For example, from a source archive with a
+working host and Python 3 and binutils for the checks, run
+
+```sh
+make STATIC=1 CC=false SHEN0_HOST=/path/to/shen-jit check-shen0-release
+```
+
+The archive name ends in `-static.tar.gz`. The launcher needs Linux with
+`/proc/self/exe` available to read its embedded image. It uses no dynamic
+loader or shared libraries. It supports isolates, native code and the
+profiler. It omits the `shen-jit/ffi` feature, so use a dynamic build for
+libraries that call C. Saved executables keep the profile of their builder.
+
 
 ### Updating composed overrides
 
@@ -57,9 +194,14 @@ These can be set on the command line, or in a file `local.mk`, which git ignores
 
 | Variable | Default | What it is |
 | --- | --- | --- |
-| `BOOTSTRAP` | `.deps/shen-jit/shen-jit` | The Shen that makes the generated files |
+| `SHEN0_HOST` | `.deps/shen-jit/shen-jit` | The launcher that compiles the runtime from a checkout or source archive |
+| `BOOTSTRAP` | `$(SHEN0_HOST)` | The Shen that makes the generated files |
+| `COMPOSE_SRC` | `.deps/shen-compose-src` | Composer sources for the independent build |
 | `SHEN_COMPOSE` | `.deps/shen-compose/shen-compose` | Composes port overrides from the kernel sources |
-| `SHEN_SCHEME` | `.deps/shen-scheme/bin/shen-scheme` | Shen/Scheme, for `make bench` and `make bench-independent` |
+| `SHEN_SCHEME` | `.deps/shen-scheme/bin/shen-scheme` | Shen/Scheme for independent recovery, `make bench` and `make bench-independent` |
+| `CHEZ` | `scheme` / `chez` / `chezscheme` | Chez Scheme executable for `make bootstrap-offline` |
+| `SOURCE_CACHE` | `.deps/sources` | Cache of pinned upstream archives for `make deps-source` and `make bootstrap-offline` |
+| `TARGET` | host target | Cross-compilation target for `make bootstrap-scheme`, `make bootstrap-offline` and `make cross-runtime` |
 | `KERNEL_KL` | `.deps/kernel/klambda` | The kernel's KLambda directory. Checkout builds need `sources/` and `extensions/` alongside it. |
 | `KERNEL_DIR` | `.deps/kernel` | The kernel, for `make test-kernel`, `make test-thorn`, `make test-overrides` and `make bench-independent` |
 | `BENCH_DIR` | `.deps/shen-scheme-src` | Shen/Scheme's sources, for `make bench` |
@@ -82,11 +224,12 @@ make test-core test-libs
 
 | Target | What it does |
 | --- | --- |
-| `make test-core` | `test`, `test-jit`, `test-ops`, `test-kl`, `check-lowerer`, `check-generated`, `test-kernel`, `test-stlib`, `test-thorn`, `test-native`, `test-ffi`, `test-overrides`, `test-structs`, `test-isolates`, `test-modules`, `test-type-errors`, `test-closed` and `test-typed` |
-| `make test-libs` | `test-buffer`, `test-bytes`, `test-layout`, `test-hyperloglog`, `test-json`, `test-io`, `test-net-udp`, `test-net-tcp`, `test-net-interface`, `test-net-clients`, `test-net-ipv6`, `test-net-multicast`, `test-fs`, `test-process`, `test-tree-sitter`, `test-http`, `test-datalog`, `test-curl`, `test-namespaces`, `test-parallel`, `test-shen-git`, `test-fault-proxy`, `test-bignum`, `test-smt`, `test-prop`, `test-egraph`, `test-regex` and `test-codec` |
-| `make test` | The runtime's unit tests |
-| `make test-jit`, `make test-ops` | The JIT and the instructions, on small programs |
-| `make test-kl` | The `eval-kl` cases, and the lowerer running inside Shen/JIT against its stage 0 output |
+| `make test-shen0` | Standalone compiler, executable formats, FFI and runtime probes on dynamic Linux or macOS with Python 3 and a C compiler |
+| `make test-core` | `test`, `check-lowerer`, `check-generated`, `test-kernel`, `test-stlib`, `test-thorn`, `test-native`, `test-ffi`, `test-overrides`, `test-structs`, `test-isolates`, `test-modules`, `test-type-errors`, `test-closed` and `test-typed` |
+| `make test-libs` | `test-buffer`, `test-bytes`, `test-layout`, `test-hyperloglog`, `test-json`, `test-io`, `test-net-udp`, `test-net-tcp`, `test-net-interface`, `test-net-clients`, `test-net-ipv6`, `test-net-multicast`, `test-fs`, `test-process`, `test-tree-sitter`, `test-http`, `test-datalog`, `test-curl`, `test-namespaces`, `test-parallel`, `test-shen-git`, `test-fault-proxy`, `test-bignum`, `test-smt`, `test-prop`, `test-egraph`, `test-regex`, `test-codec` and `test-markdown` |
+| `make test` | The launcher JIT, opcode and KLambda checks |
+| `make test-jit`, `make test-ops` | Exercise calls, loops, handlers and opcode cases through the launcher |
+| `make test-kl` | Run the KLambda cases through the launcher. Only the C harness tests saving without a running executable. The CLI tests cover saving from a launcher. |
 | `make test-isolates` | Isolates: what one starts with, spawning, channels, monitors, kill, sharing, what crosses, types and namespace clients, and the same with a collection at every allocation in `make test-isolates-stress` |
 | `make test-type-errors` | [Type error locations](type-errors.md): 50 failures at their places, the message left as it is, and the hook set only while a checked file loads; what the REPL and the launcher print is in `tests/cli.sh` |
 | `make test-modules` | Modules: names, the path, requirements in order and loaded once, type checking per source, features, sources that raise, refused descriptors and typed modules; `-m` and `build` are in `tests/cli.sh`, which `make test-kernel` runs |
@@ -98,6 +241,7 @@ make test-core test-libs
 | `make test-egraph` | `egraph` and `egraph/smt`: congruence closure, saturation, analyses, extraction, SMT rule verification, typed clients and property cross-tests |
 | `make test-regex` | `regex`: RE2-style strings, SRE S-expressions, typed constructors, bounded immutable DFA with SIMD prefiltering, PikeVM fallback/captures, ReDoS timing, isolates and differential property tests |
 | `make test-codec` | `codec`: each kind of field read, refused and written, untyped, typed and under `refine`, the executable's own image header, typed loops that `refine` proves and ones it refuses, and properties over generated records and mangled bytes |
+| `make test-markdown` | `markdown`: experimental Markdown subset rendering, headings, code blocks, tables, links and escaping (`make test-guide-native` compares the native guide renderer against pandoc) |
 | `make test-parallel` | `parallel.map` over isolates: order, balance, errors, what crosses and shared arguments |
 | `make test-kernel` | The kernel's test suite, the extension tests, the contract examples and `tests/cli.sh` |
 | `make test-stlib` | The executable with the standard library |
@@ -128,15 +272,18 @@ make test-core test-libs
 | `make test-fault-proxy` | The `fault-proxy` example's faults, scenarios, logs, control port and stopping, against independent Python clients and upstreams; needs Python 3, and skips on a static build |
 | `make test-process` | Child lifecycle, argv/environment/cwd, bounded communication, pipelines, inheritance, typing, images/GC and streaming memory; needs a C compiler and Python 3 |
 | `make test-tree-sitter` | Tree/query snapshots, independent C/coordinate oracles, types, images/GC and bounded source facts; needs a C compiler, Python 3 and `make deps-tree-sitter` on shared-capable builds |
-| `make test-overrides` | Each kernel function that Shen/JIT replaces beside the kernel's own definition, over generated values, as compiled and through C |
+| `make test-overrides` | Each kernel function that Shen/JIT replaces beside the kernel's own definition, over generated values, as compiled and through primitive helpers |
 | `make check-lowerer` | Checks the stage 0 output against the lowerer's invariants |
 | `make check-generated` | Compares the generated files with `generated.sha256`. `make update-generated` rewrites it after a change to the lowerer, the port or the lowered test programs |
 | `make check-docs` | Checks documentation links, heading anchors, guide page registration and module coverage |
 | `make test-kl-stress`, `make test-kernel-stress` | The same with frequent collections |
 | `make test-lib-stress` | The libraries' saved images reloaded with a collection at every allocation, which their own suites leave out |
-| `make test-san` | `test`, `test-jit`, `test-ops`, `test-kl`, FFI, isolates, typed programs, closed executables, and the libcurl, filesystem, subprocess and Tree-sitter adapters under AddressSanitizer and UBSan |
-| `make test-x86` | `test`, `test-jit`, `test-ops`, `test-kl`, FFI and typed programs, built as x86-64 code (under Rosetta on Apple silicon) |
-| `make test-differential` | Each primitive over generated values, however it is compiled and through C, and properties they must keep. Python 3 runs up to four primitives at once by default. Use `make test-differential DIFFERENTIAL_JOBS=1` for a serial run. `make differential-scheme` lists what differs from Shen/Scheme, to read and not to pass |
+| `make test-legacy-shen0` | Compare Shen/0 layouts, images and launcher behaviour with the C reference in a checkout |
+| `make test-legacy` | C runtime, JIT, stressed opcode and KLambda tests, including self-lowering |
+| `make bench-legacy` | Compare the production launcher to C with the Shen/Scheme benchmark sources in `BENCH_DIR` |
+| `make test-san` | Reference runtime and adapter sanitizer checks in a checkout |
+| `make test-x86` | Reference tests under Rosetta in a checkout |
+| `make test-differential` | Compare compiled primitives and forced helpers, also against C when the reference is present |
 | `make fuzz-native` | Mutated code objects, run if the checker accepts them |
 | `make test-ctrlc-windows` | A real Ctrl-C to the REPL on Windows, through a console |
 | `make test-linux` | Every suite on Linux arm64 and x86-64, in Docker, from a source tarball. Needs pandoc, as `make dist` does |
@@ -144,7 +291,7 @@ make test-core test-libs
 | `make bench` | The kernel's benchmarks and Shen/Scheme's realistic ones, under Shen/JIT and Shen/Scheme, compared. `make bench SEAL=1` runs Shen/JIT sealed |
 | `make bench-numeric` | Numeric programs and a path tracer, in C and in Shen with raw registers, and the same as typed programs, the numeric ones with boxed floats too |
 | `make bench-independent` | Workloads never used for tuning (the kernel's test suite, installing the standard library, a prover), to check that gains are not fitted to the benchmarks |
-| `make clean` | Removes what `make` builds in `build/`, but for the generated files and `shen-jit-stlib` |
+| `make clean` | Removes what `make` builds in `build/`, keeping the generated files |
 | `make guide` | Renders this guide and its documents' pages to `build/guide/`, with [pandoc](https://pandoc.org) |
 | `make dist` | Writes a source tarball, `build/shen-jit-VERSION.tar.gz`, with this guide rendered, once the generated files match |
 
@@ -248,9 +395,10 @@ To run the test suites from a source tarball, point `KERNEL_DIR` at a directory 
 `extensions`, and its `klambda` for `make test-overrides`:
 
 ```sh
+make deps-seed
 make stlib
 make deps-tree-sitter
-make KERNEL_DIR=/path/to/kernel test-core test-libs
+make KERNEL_DIR=/path/to/kernel KERNEL_KL=/path/to/kernel/klambda test-core test-libs
 ```
 
 CI uses two make jobs for each of `test-smt`, `test-tree-sitter` and `test-datalog`.
@@ -264,6 +412,8 @@ the longer suites and lists the time for each suite in the job summary. GC stres
 x86-64 for code changes and on all six platforms nightly, on manual runs and for release tags.
 
 On Windows, `tests/cli.sh` leaves out the tests that
-send a signal, which `make test-ctrlc-windows` covers, or use the profiler. The sanitizers stay on Linux and macOS.
+send a signal, which `make test-ctrlc-windows` covers, or use the profiler. Nightly, manual and
+release runs check the C reference and the curl, filesystem, process and Tree-sitter adapters
+with ASan and UBSan on Linux and macOS. Both checks must pass before CI drafts a release.
 
 [AGENTS.md](https://github.com/tizoc/shen-jit/blob/main/AGENTS.md) has more on working on it.

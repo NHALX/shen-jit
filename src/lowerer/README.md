@@ -71,7 +71,7 @@ KLambda supplies port-specific functions.
 `shen.<s-exprs>` to keep the raw forms. Ordinary `read-file` would expand
 macros, turning `(input+ X Y)` into a `shen.input-h+` call. Besides
 `<file>.sbc` it writes `<file>.forms`, the defuns exactly as read, which the
-self-hosting check in `tests/test_kl.c` lowers inside Shen/JIT and compares
+self-hosting check in `legacy/tests/test_kl.c` (run by `make test-legacy`) lowers inside Shen/JIT and compares
 with the `.sbc` files.
 
 Stage 0 and the checker share the input list and definition index in `host.shen`.

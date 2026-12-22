@@ -10,6 +10,15 @@ cannot. The kernel suite is the kernel's `tests/runme.shen`; the stlib install l
 
 ## Bytecode and lowering rules
 
+- **Rebuild stage 0 under the new host** (2026-12-21, macOS ARM64,
+  against the checked-in generated file hashes). Writing an arity property
+  worked on the pinned host and Shen/Scheme. On a current launcher the
+  separate arity table still held the old value, changing calls in the
+  generated lowerer. Read the effective arity back and use the dedicated
+  setter only when it still differs. Clean builds under the pinned
+  release, Shen/Scheme, the 0.21 launcher and Shen/0 all matched the
+  same manifest.
+
 - **Choose the inline form before closing the builder** (2026-12-17, Apple M3 Max,
   macOS arm64, baseline after the JIT slot fact changes). A successful register
   builder already passed the computation test. Read that decision from the

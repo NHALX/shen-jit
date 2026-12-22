@@ -306,7 +306,7 @@ interim fields, trailers, partial responses, budgets, TLS rejection/trust, concu
 typed clients, saved images, GC inside streaming callbacks and the downloader. A blocked sink holds
 back a 64 MiB source; 8 and 64 MiB streams finish with a 16 MiB Shen heap cap and 4 KiB delivery
 chunks. Static builds run the pure
-validation checks and explicitly skip native transfers. `make test-san` also instruments the adapter
+validation checks and explicitly skip native transfers. In a Git checkout with `legacy/`, `make test-san` also instruments the adapter
 with AddressSanitizer and UBSan on shared-capable builds.
 
 Streaming uploads, the multi interface, transfer cancellation, authentication helpers,

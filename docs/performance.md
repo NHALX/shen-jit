@@ -17,7 +17,8 @@ run time: 0.026811 secs
 ```
 
 Run it several times: the first call of a function compiles it to native code. For where the time goes,
-`SHEN_JIT_PROFILE=1` prints a flat profile at exit, naming both Shen and C functions, and `SHEN_JIT_PERF_MAP=1`
+`SHEN_JIT_PROFILE=1` prints a flat profile at exit, naming Shen functions and external C functions (runtime
+helpers are not named individually), and `SHEN_JIT_PERF_MAP=1`
 lets an external profiler, such as `perf` on Linux, name compiled code. `SHEN_JIT_STATS=1` prints at exit what
 the collector did, with its longest pause, and the live heap by type. `(shen-jit.code F)` shows the bytecode of
 F ([Shen/JIT instructions and frames](bytecode.md)).

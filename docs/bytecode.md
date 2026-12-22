@@ -4,20 +4,19 @@ The lowerer ([src/lowerer/](../src/lowerer/README.md)), written in Shen, turns
 KLambda into the symbolic instructions
 below. They are plain Shen lists, so the same form serves as the stage 0 file
 (printed as text) and as the value `eval-kl` passes to the `shen-jit.install` primitive
-at runtime. C encodes them; the lowerer never deals with numeric opcodes, so no
-encoder needs to be generated for it.
+at runtime. The installer assigns numeric opcodes, so the lowerer can use names throughout.
 
-C encodes each instruction as 32-bit words: the opcode, then its operands
-(`ops.h`). A code object keeps them packed (`bytecode_pack`): each word
+The installer encodes each instruction as 32-bit words, starting with the opcode
+and followed by its operands. A code object keeps them packed. Each word is
 rotated left by one bit, so that the constant-operand flag (bit 31) becomes
 bit 0, then written as a variable-length integer, seven bits per byte. Nearly
 every word takes one byte. The JIT unpacks the words when it compiles a
 function. A closed build also reads them to find dependencies and renumber
 references to function cells and sealed-call slots.
 
-Each row of `SJ_OPCODES` in `src/runtime/ops.h` gives the name, operand
-roles and local control flow. The number of roles gives the fixed operand
-count at C compile time. A frame destination
+The hosted compiler reads the opcode names and operand roles from
+`src/runtime/inventory.shen`. The C reference keeps the same order in
+`legacy/runtime/ops.h`. The number of roles gives the fixed operand count. A frame destination
 comes first and a branch target comes last. The loader checks the operands
 and targets, the JIT uses the same roles and successors to check when a
 slot is dead, and the closed builder relocates the absolute references.
@@ -121,11 +120,11 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(jump-unless-entry S N L)` | Continue at L unless slot S holds a procedure that takes N arguments at once: a closure whose code has `(entry N _)` or whose ordinary arity is N, or a foreign function of arity N. |
 | `(inline F N)` | The next N instructions are a body of F inlined here: no code, but backtraces name F for errors raised in them. Not in stage 0 code. |
 
-The operand of `prim` names an entry in `primitive_table` in `prims.c`.
-The loader checks its arity and encodes its index, the corresponding
-`enum Prim` value in `ops.h`. Opcode names and primitive names have
-separate lookups. The lowerer's own arity table also runs on bootstrap
-hosts and includes only primitives callable by name.
+The operand of `prim` names an entry in the primitive inventory in
+`src/runtime/inventory.shen` (the C reference keeps the same order in
+`legacy/runtime/ops.h`). The loader checks its arity and encodes its index.
+Opcode names and primitive names have separate lookups. The lowerer's own arity
+table also runs on bootstrap hosts and includes only primitives callable by name.
 
 The lowerer uses `prim` for 38 of the 39 KLambda primitives. The `eval-kl` entry
 raises an error if invoked directly. Additional primitives are listed below.
@@ -147,7 +146,7 @@ raises an error if invoked directly. Additional primitives are listed below.
   uses it instead of the kernel's `symbol?`, which also checks the characters
   of the name (it rejects `:=`) and which ports override differently.
   Under another Shen, `src/lowerer/host.shen` defines it.
-- `shen-jit.hash`: arity 2, the C function behind the port's `hash`
+- `shen-jit.hash`: arity 2, the runtime primitive behind the port's `hash`
   override. It is consistent with `=`, so 8 and 8.0 hash alike, and returns
   1 to Bound - 1, as the kernel's portable `hash` does.
 - `shen-jit.symbol-kind`: arity 1, 0 for a value the kernel's `symbol?`
@@ -157,7 +156,7 @@ raises an error if invoked directly. Additional primitives are listed below.
   every element the given value. The port's `shen.dict` uses it.
 - `shen-jit.dict-find` (arity 2), `shen-jit.dict-put` (3),
   `shen-jit.dict-remove` (2) and `shen-jit.dict-entries` (1): the native
-  dictionaries behind the port's dict overrides (`src/runtime/dict.c`).
+  dictionaries behind the port's dict overrides (`src/runtime/primitives/dict.shen0`).
   `dict-find` returns the `(Key . Value)` entry or `[]`, and `dict-entries`
   returns a new list of new entries.
 - `shen-jit.tagged?`: arity 2, true for an absvector with at least one
@@ -181,7 +180,7 @@ raises an error if invoked directly. Additional primitives are listed below.
   raising an error. `(shen-jit.gc-pvars B Result Count)` returns Result. When Result is `false`, it
   subtracts Count from the current offset in B.
 - `shen-jit.foreign`: arity 2, `(shen-jit.foreign Name Desc)` makes Name a C function, as `lib/ffi.shen`
-  describes it (`src/runtime/ffi.c`, and [ffi.md](ffi.md)), and returns Name. Calls go through a stub shared by all of them, so
+  describes it (`src/runtime/ffi/foreign.shen0`, and [ffi.md](ffi.md)), and returns Name. Calls go through a stub shared by all of them, so
   no instruction is new. `shen-jit.pointer?`, `shen-jit.pointer-kind`, `shen-jit.pointer-address`,
   `shen-jit.pointer->string`, `shen-jit.pointer-kill` (arity 1), `shen-jit.bytes->pointer`, `shen-jit.pointer->bytes` (arity 3)
   handle the pointers such functions pass around, and `shen-jit.errno`, `shen-jit.c-errno` (arity 0) what
@@ -303,12 +302,12 @@ A pointer with a length is memory outside the heap ([ffi.md](ffi.md)), and all o
 `bytes?` and `string->bytes` take one in place of a buffer, with the same checks against its
 length. `u8`, `u16`, `u32`, `s32`, `f64`, `bytes-length` and the stores `u8!`, `u16!`, `u32!` and `f64!` compile
 inline for both, and `copy-bytes` checks its operands inline and calls `memmove` itself, without the dispatcher;
-the others call C for both. `f64` allocates where it reads, and its float holds the word as it
-is in memory, so it takes no floating point. `f64!` takes a float inline, and leaves an integer to C. A read-only
+the others call a runtime helper for both. `f64` allocates where it reads, and its float holds the word as it
+is in memory, so it takes no floating point. `f64!` takes a float inline, and leaves an integer to the helper. A read-only
 pointer differs in its header, which a store tests whole, so no other access pays for it. So does a shared buffer
-or vector (`isolate.share`), by a bit of its header's type field: a store tests the whole byte and sends one to C,
+or vector (`isolate.share`), by a bit of its header's type field: a store tests the whole byte and sends one to the helper,
 which refuses it, and a read masks the bit out, as it masks a string's type, with no more instructions. Only
-`absvector?`, which tests one byte it loads, and `=` on two objects, which tests their headers before calling C, take
+`absvector?`, which tests one byte it loads, and `=` on two objects, which tests their headers before calling the helper, take
 one more.
 
 A string is memory too, which they only read: it is laid out as a byte buffer, so a read takes
@@ -322,7 +321,7 @@ Code that loops, calls nothing and has no handlers, and reads or stores through 
 written by hand or not, however many loops it has, for eight parameters at most where integer registers are many, as on arm64, and four
 where they are few, as on x86-64. Code with a `loop` may call too: the lowerer makes it only where each call leads out, to a raise or a
 return, as an error's message is made; and such code may keep memory in a slot that one `move` or `prim` writes before the first
-`loop`, worked out just after that write. They hold until C runs or a function is called, as only C can collect or kill a pointer, and they are worked out again each time. What is not memory gets length 0, so that its first access raises as it would have, and a read-only pointer or a string gets 0 for stores. Memory reached only at word indices, all of bytes or all of elements of one size, keeps limits in place of lengths, the first index without room for the narrowest width it is reached at, so that an access at that width is one comparison, a wider one a second, of its last byte, and what is in registers is used where it is.
+`loop`, worked out just after that write. They hold until a runtime helper runs or a function is called, as only a helper can collect or kill a pointer, and they are worked out again each time. What is not memory gets length 0, so that its first access raises as it would have, and a read-only pointer or a string gets 0 for stores. Memory reached only at word indices, all of bytes or all of elements of one size, keeps limits in place of lengths, the first index without room for the narrowest width it is reached at, so that an access at that width is one comparison, a wider one a second, of its last byte, and what is in registers is used where it is.
 
 | Form | Result |
 | --- | --- |
@@ -355,7 +354,7 @@ one with no fraction.
 | `(shen-jit.popcount X)`, `clz`, `ctz` | The bits set, and the leading and trailing zeros, of the 62 bits; `clz` and `ctz` of 0 are 62. |
 
 The JIT inlines the accesses named above, and `bit-and`, `bit-or`, `bit-xor`, `bit-not`, the
-shifts, `bswap32`, `clz` and `ctz`. The others are calls to C.
+shifts, `bswap32`, `clz` and `ctz`. The others call runtime helpers.
 
 ## Lowering rules
 
@@ -875,9 +874,10 @@ These decide what a loop costs:
 - A tail call's arguments go straight to slots 2.., and one already there costs
   nothing. So a loop is a tail call of the function's own name with its arguments in
   place, as above, which the JIT compiles to a jump.
-- Call-free loops keep their slots in registers when all of them fit (HOMES in `jit.c`:
-  6 on arm64 and 4 on x86-64, or 2 outside Windows in code that also keeps raw integers
-  in registers). One slot too many and none is kept there, so a loop should use few.
+- Call-free loops keep their first slots in registers (`homes` in
+  `src/runtime/jit/scalar.shen0`): up to 6 on arm64 and 4 on x86-64, or 2 there in code
+  that also keeps raw integers in registers. The rest stay in the frame, so a loop should
+  use few. A loop with more raw integers than the spare registers hold keeps none.
 
 ### Structured control
 
@@ -944,8 +944,8 @@ a word's weight: they never change in a loop, so a load of one from the native f
 a store and a load in the way of the next iteration. For the same reason a word that a loop carries from one iteration to the next,
 reading it before it writes it, counts there as used once more in a loop inside it. Code with loops that has more than
 fits also takes the saved registers its slots would have had, 6, 2 and 4, and its slots stay in the frame. The rest are places in the
-native frame. The collector does not look at any of them, and the JIT saves what C does not keep to the native frame around any call to
-C that returns: a collection, a primitive, an interrupt check. Nothing saves them across a call of a function, so **code using them calls nothing and
+native frame. The collector does not look at any of them, and the JIT saves volatile registers to the native frame around any runtime
+helper call that returns: a collection, a primitive, an interrupt check. Nothing saves them across a call of a function, so **code using them calls nothing and
 has no handlers**, though it may tail call. That is what makes raw values safe here, where a raw frame slot could not
 be: the collector reads every slot as a value.
 
@@ -981,11 +981,10 @@ that runs.
 
 16 vector registers each hold 16 bytes, under the same rules as float and word registers.
 Handwritten code using them may tail call but cannot call and return or install handlers.
-The JIT saves them around calls to C, and the collector never sees them. They are the
+The JIT saves them around runtime helper calls, and the collector never sees them. They are the
 machine's float registers, which code using vectors shares between the two: the vectors used most take up to half of
 them, 13 on arm64 and 6 on x86-64, and the rest live in 16 bytes each of the native frame. Each operation means the
-same on both targets: SLJIT emits some of them, and byte equality, maximum, minimum, sum, difference, and-not and
-the shift are encoded for each; x86-64 shifts
+same on both targets. The x86-64 emitter shifts
 16-bit lanes and masks, and before its table lookup adds 112 with saturation to each index, which sets the bit that
 makes it give 0 exactly from 16 up, as arm64's does.
 

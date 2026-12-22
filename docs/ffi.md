@@ -28,7 +28,7 @@ against another (see [C written for Shen](#c-written-for-shen)).
 ```
 
 A library is named once, by a symbol, with the file names to try in order. `[]` means the executable and what it links, which on Windows
-reaches nothing, as the executable is static. The library is opened at the first call of one of its functions. When no
+reaches nothing, as the executable exports no symbols. The library is opened at the first call of one of its functions. When no
 name opens as written, from the current directory or the system's search, each that is not absolute is tried again from
 the executable's directory, so a built program finds a library shipped beside it, or in its `lib/`, wherever it runs. A definition's C name and types are expressions, which lets one definition suit each system:
 `lib/socket.shen` has `(socket.type)`, which is `int64` on Windows and `int32` elsewhere.
@@ -234,26 +234,39 @@ static int walk_callback(void *data, int i)
 
 ## How it works
 
-A foreign function is a `T_FOREIGN` object with a procedure's tag. Its header holds the arity, so the JIT can check the type and argument count in one comparison. The three words after the header are `[entry][desc][address]`. Every foreign function enters through the same SLJIT stub, beside
+A foreign function is a `T_FOREIGN` object with a procedure's tag. Its header holds the arity, so the JIT can check the type and argument count in one comparison. The three words after the header are `[entry][desc][address]`. Every foreign function enters through the same native stub, beside
 the arity and compile stubs. So no instruction is new and there is no code per signature. `desc` is an absvector that `lib/ffi.shen` builds, of the name, the library, its file names, the C name, the result, the flags, the kind of a
 pointer returned, and the argument types.
 
-The stub publishes the window, calls `h_foreign`, jumps to the unwinder on `V_CLEARED`, and returns through slot 0.
+The stub publishes the window and calls `foreign.foreign` in `src/runtime/ffi/foreign.shen0`.
+It jumps to the unwinder on `V_CLEARED` and returns through slot 0 on success.
 
-`h_foreign` (`src/runtime/ffi.c`) reads the procedure and the arguments from the window. It shares the cached address check and first-call lookup with the slow path for calls in float registers. It converts the arguments into words and doubles and calls through a cast:
+`foreign.foreign` reads the procedure and the arguments from the window, sharing the cached address check and
+first-call lookup with the slow path for calls in float registers. On a static Linux build it refuses library
+loading directly. For a plain C function, `convert.call` validates and converts the arguments into a 14-word
+per-VM bank (plus zero-terminated string copies in `#space.convert`) and invokes a single native outgoing ABI
+bridge generated once per VM (`outgoing.call`):
 
-- **POSIX:** integers and doubles take their registers independently, so two casts, for an integer and a double result, fill all of them, and a function reads those it has.
-- **Win64:** the first four arguments each take a register by position, so there are 16 casts, by which of them are doubles, for each kind of result, with later arguments as raw stack words.
-- **Variadic:** a cast for each number of fixed arguments, as functions of their own and not inlined. As cases of one `switch`, Apple clang made one call of the three, with the last's type.
+- **Linux x86-64 and ARM64:** loads up to six integer registers and eight floating-point registers from the bank
+  and calls the target address.
+- **macOS ARM64:** loads the same registers and, for variadic calls, copies the variable arguments past the fixed
+  count onto a 16-byte aligned stack area before calling.
+- **Windows x64:** loads the first four slots into both the integer (`rcx`, `rdx`, `r8`, `r9`) and floating-point
+  (`xmm0`–`xmm3`) registers by position, and pushes any remaining arguments onto the stack.
 
-C for Shen is given the address of `vm->api`, whose first word is the table, and the runtime finds its `VM *` by offset. So the extension links against nothing, on any target. Exporting symbols from the executable would have worked on one of the release configurations: a static glibc executable gives
-`undefined symbol` to a library calling into it, and a stripped macOS executable exports nothing.
+C written for Shen is given the address of the VM's `api` slot (`src/runtime/ffi/api.shen0`), whose first word is
+the function table, and the runtime finds the VM state by a fixed offset. The extension therefore links against
+nothing on any target, without requiring exported symbols from the executable.
 
-`shen_call` wraps `jit_call_nested`, which pushes a handler with no catch address. `h_unwind` pops it and returns NULL, so the adapter returns `V_CLEARED`, and an error never jumps across C frames. The handler is not quiet, so the message is built for C to read.
+`shen_call` enters Shen through `runtime.call` (`src/runtime/core/runtime.shen0`), which pushes a boundary handler
+with no catch address. Unwinding stops at that boundary and returns `V_CLEARED` (`SHEN_ERROR`), so an error never
+jumps across C frames. The handler is not quiet, so the exception message is built for C to read.
 
-A root that outlives a call is four words that never move: its table, its value, a link and the VM that made it. `shen_root_delete` takes no `shen_vm`, so the wrapper finds the table in the root itself. It pushes the root on its VM's lock-free list, which that VM drains at the next
-`shen_root_new`, collection or its end. The link is apart from the value because a collection may be writing the value while another thread deletes it.
-The VM allocates boxes in chunks of 256. A collection visits only boxes handed out at least once. The VM clears deleted boxes before reusing them.
+A root box that outlives a call (`shen_root_new`) is four words in the VM's non-moving `#space.boxes` range: its
+table pointer, its value, an atomic state word (zero while live, or a deleted-list link once freed) and the VM
+pointer (or free-list link). `shen_root_delete` takes no `shen_vm`, finding the table and VM from the box itself
+and atomically pushing the box onto the VM's deleted list, which that VM drains before reusing boxes. During a
+collection, `heap.boxes` traces only live boxes.
 
 Isolates call foreign functions from several threads at once, so those must be safe to call so. Loading a library
 takes a lock around the cache of those loaded.

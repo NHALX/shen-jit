@@ -239,6 +239,6 @@ cleanup failures, preservation of existing files, typed clients, saved metadata/
 moving GC during native operations. Non-UTF-8 filename fixtures run where the filesystem accepts
 them, and symlink fixtures report when the platform cannot create them.
 
-`make test-san` also instruments the adapter with AddressSanitizer and UBSan. CI runs the native
+In a Git checkout with `legacy/`, `make test-san` also instruments the adapter with AddressSanitizer and UBSan. CI runs the native
 suite on shared-capable platforms; fully static builds run the pure path checks and explicitly skip
 the native cases. Python 3 and a C compiler are the only additional test tools.

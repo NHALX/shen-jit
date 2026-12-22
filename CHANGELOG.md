@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Shen/0 now powers the default launcher and releases on all six targets.
+  Rebuild saved images with the new launcher. `make bootstrap-c` keeps the
+  C reference available in a checkout as `build/legacy/c-shen-jit`.
+- Source archives now use `make deps-seed` or an explicit `SHEN0_HOST`.
+  The C runtime, SLJIT and xxHash sources remain in the checkout under `legacy/`.
+- `=` on cyclic or oversized terms now raises the catchable error
+  `=: cyclic or oversized term` instead of terminating the process.
+
+### Added
+
+- A separate offline bootstrap kit builds Shen/JIT from source with Chez
+  Scheme. Both Scheme bootstrap paths can also emit the unsigned runtime
+  and closed runner for another supported target.
+- Build from a checkout without a C compiler using the pinned Shen/JIT
+  release. For independent recovery, `make deps-scheme` followed by
+  `make bootstrap-scheme` builds from Shen/Scheme and the composer sources.
+
+### Fixed
+
+- Saving an executable now reports an allocation failure while preparing
+  the entry point as out of memory and leaves the destination intact.
+
 ## [0.21] - 2026-12-17
 
 ### Added

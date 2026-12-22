@@ -2,6 +2,32 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Shen/0 service and test consolidation (2026-12-22)
+
+The application pilots mixed checks of the compiler with checks of their
+own interpreters and collectors. The focused tests now exercise the
+compiler and production launcher directly. A small collector fixture
+keeps the checks that require access to private heap state.
+
+Related guest services share source files. Ordinary namespace imports
+and exports replaced the temporary section syntax. Permission and worker
+checks see every selected definition. The compiler then uses the call
+graph to omit unused library bodies while preserving declaration order.
+On macOS ARM64, cross-compiling both roles for all six
+targets before and after consolidation gave 12 byte-identical unsigned
+images with the same build ID. A normal build recomputes the ID from
+the changed sources.
+
+## Standalone Shen/0 tests (2026-12-22)
+
+The bootstrap checks exercise a large program but miss small negative cases
+and individual platform services. The Linux CI job runs those from the source
+archive so a dependency on the optional C reference fails there. Tests that
+compare against C run separately in a checkout. The static Linux probes
+check exact service names, word allocation limits, timeout preservation and
+signal queries. The save tests force each entry string allocation to fail
+without starving the error handler.
+
 ## x86-64 and Linux (2026-11-03)
 
 Every suite ran in Docker (arm64 with gcc 15, x86-64 through Rosetta with gcc 14, from the release tarball), then natively on
@@ -542,3 +568,73 @@ GFM reader and try its JSON tree as input to the Shen renderer. That
 would retain a Pandoc dependency, require a tree adapter and still need
 source text for exact search compatibility. This option has not been
 benchmarked. It offers little immediate benefit over the working filter.
+
+## Two independent hosts for the same compiler (2026-12-22)
+
+The previous checkout seed could lower stage 0 but lacked the module loader
+used by the Shen/0 compiler. Shen/JIT 0.21 runs both. For recovery without
+any Shen/JIT executable, Shen/Scheme 0.54 runs the sources of shen-compose
+0.3.0 and the same compiler. Its adapter loads the pinned namespace extension
+under the lowerer's private name and uses Chez bytevectors for output.
+Chez promotes overflowing arithmetic to bignums, so the proof checker needs
+explicit signed fixnum checks. The compiler normalizes polyadic source forms
+itself to avoid differences between host kernels.
+
+On macOS ARM64, Windows x86-64 and both Linux profiles on ARM64 and
+x86-64, three generations from the binary seed and two from Shen/Scheme
+agreed on all 81 files per target. Each generation started from source
+and built its own overrides, stage 0, runtime, image and runner delta.
+The Ubuntu 20.04 x86-64 machine needed a newer glibc loader and libraries
+for the Scheme host. The resulting launchers ran on the system libraries.
+
+## Keeping a C comparison build (2026-12-22)
+
+The C reference, SLJIT, xxHash headers and C harnesses moved together
+under `legacy/`. Its targets write to `build/legacy/`. Only explicit
+comparison and recovery targets read its rules. Source releases include
+the checked stage 0 files and use a pinned compiler host. The public
+adapter root checker starts from the allocating operations in
+`include/shen.h` so it also runs without the C collector.
+
+The baseline was the pre-move checkout tagged locally as
+`legacy-runtime-base`. The release launcher stayed byte-identical
+on Apple silicon, Linux ARM64, Ryzen x86-64 and Windows x86-64, including
+both static Linux builds. The Scheme, previous release and C reference
+builds also agreed. The independent check matched 81 files in each of
+five generations per target.
+
+On macOS the three-way differential test ran 23,062,631 checks.
+Invalid Prolog inputs exposed 563 differences in diagnostic text
+already present in the original executables. The runtimes check counts
+and vector slots in different orders. Keep the exact pairs of messages
+and their counts alongside the reference so an unexpected change fails.
+
+## Recovering the compiler from Scheme sources (2026-12-22)
+
+The published Shen/Scheme sources include readable Scheme translations
+of the kernel. Chez can compile the distribution's runtime and driver
+together. Calling the installed Scheme entry point with the script's
+arguments replaces the C launcher and avoids a dependency on an earlier
+Shen binary. This still trusts the distributed translations and Chez's
+own boot files. The separate kit keeps those inputs distinct from the
+ordinary source archive's precomputed stage 0.
+
+On macOS ARM64 with Chez 10.4.1 the offline build reproduced the pinned
+release host's complete launcher byte for byte. The same test first
+removed and then corrupted a cached archive. Both failed before compiling
+the host. Cross builds stop at unsigned code so the host never needs to
+execute a foreign binary.
+
+## Separating recovery from regular CI (2026-12-22)
+
+The initial kit check built Chez five times on each code push. Regular
+checks use the pinned Shen/Scheme binary. Nightly, manual and release
+runs exercise the kit with prebuilt Chez on all six profiles. Debian's
+ARM64 package requires a newer glibc than the release baseline, so the
+Linux checks unpack the actual release launchers on Debian trixie.
+The packed bytes cover the runtime, image and closed runner delta.
+
+On macOS ARM64 the regular bootstrap comparison still matched 81 files
+in each of five generations. The Homebrew bottle reproduced the launcher
+and its components. Debian's Chez package reproduced the Linux ARM64
+launcher built with the pinned Shen/JIT release.

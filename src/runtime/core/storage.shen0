@@ -1,5 +1,5 @@
 (namespace storage
-  (export address allocate base bound box chunk cleanup pinned constant constant-limit constants contains? destroy ensure
+  (export address allocate base bound box capacity chunk dispose-worker pinned constant constant-limit constants contains? destroy ensure
           failed forget fill fixed?
           free-symbol function gib-words hashes header heap-size holes keyword layout lock mark
           map-heap maximum names names-base objects owner owner-fixed owner-shift pages permanent?
@@ -34,7 +34,7 @@
 \\ Each area has a base, a used length and a writable capacity.
 \\ Only the base of a movable area can change at a growth point.
 (layout state words
-  limit spare-size free-symbol free-constants failed-run published-count
+  limit worker-size free-symbol free-constants failed-run published-count
   hp limit-hp live other next-hp capacity maximum large-words scan-large
   top args nargs exception fail chars messages invalid-index templates trace dead
   fp max-frame stress semispace large-raw fault rejection native-sweep collections
@@ -43,10 +43,10 @@
   raw-fp word-stub stack-max stack-end high compiled native-bytes
   unsupported raised caught retired unindexed sealing file-sweep
   private-count floor trace-base site free-site api free-box deleted-box
-  outgoing errno error-slot dl open find root-floor c-limit interrupted repl-depth listening
+  outgoing errno error-slot error-function dl open find root-floor c-limit interrupted repl-depth listening
   old-handler saved-entry
   stats-clock gc-time longest peak large-at-peak append-stub equal-stub profile threads mutex
-  group actor program spare-words shared-index globals-end heap-map reserved spare-heap
+  group actor program spare-words shared-index globals-end heap-map reserved spare-worker
   check-limit slow-prims perf-map
   win-error win-get win-set win-main chunks next-pinned end-pinned bases)
 
@@ -210,10 +210,16 @@
 (define cleanup {(handle state) --> i32}
   VM -> (drop VM 0))
 
+(define dispose-worker {usize --> i32}
+  0 -> 0
+  P -> (let VM (state.make P)
+         (do (cleanup VM)
+             (unmap VM)
+             (vm.free-pages P (state.worker-size VM)))))
+
 (define destroy {(handle state) --> i32}
   VM ->
-    (do (when (> (state.spare-heap VM) 0)
-          (vm.free-pages (state.spare-heap VM) (heap-size (state.spare-size VM))))
+    (do (dispose-worker (state.spare-worker VM))
         (when (> (state.heap-map VM) 0) (unmap VM))
         (cleanup VM)
         (vm.free-pages (state.base VM) (pages (header 0)))))

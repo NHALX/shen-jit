@@ -1,6 +1,6 @@
 (namespace worker
   (export run-main stubs take words)
-  (import api channels closed data entries fragments heap image io (isolates actor group)
+  (import api channels closed data fragments heap image io (isolates actor group)
           message objects primitives report runtime (storage state space) trace
           (value vm type tag)))
 
@@ -9,7 +9,10 @@
 (define stubs {(handle state) --> (handle state) --> boolean}
   VM B ->
     (let API (api.table.make (state.api B))
-      (do (state.compile-stub-> VM (state.compile-stub B))
+      (do (state.stdin-> VM (state.stdin B))
+          (state.stdout-> VM (state.stdout B))
+          (state.stderr-> VM (state.stderr B))
+          (state.compile-stub-> VM (state.compile-stub B))
           (state.foreign-stub-> VM (state.foreign-stub B))
           (state.outgoing-> VM (state.outgoing B))
           (state.word-stub-> VM (state.word-stub B))
@@ -52,54 +55,88 @@
 (define take {(handle state) --> usize}
   B ->
     (let _ (isolates.lock B)
-         Spare (state.spare-heap B)
-      (do (state.spare-heap-> B 0)
+         Spare (state.spare-worker B)
+      (do (state.spare-worker-> B 0)
           (isolates.unlock B Spare))))
+
+\\ macOS spends more time remapping a short-lived worker's private
+\\ tables than running it. Keep one small set of mappings per builder.
+\\ Borrowed program ranges have no private writable capacity.
+(define small? {(handle state) --> usize --> usize --> boolean}
+  _ #space.count _ -> true
+  VM I Left ->
+    (let N (storage.capacity VM I)
+      (and (<= N Left) (small? VM (wrap+ I 1) (wrap- Left N)))))
 
 (define keep? {(handle state) --> boolean}
   VM ->
     (and (= #outgoing.apple (usize.of 1))
          (= (state.collections VM) 0)
          (= (state.capacity VM) 16384)
+         (= (state.chunks VM) 0)
+         (small? VM 0 131072)
          (let B (state.make (isolates.builder VM))
-              _ (vm.fill (storage.base VM #space.area) 0 16384)
               _ (isolates.lock B)
-              Empty (= (state.spare-heap B) 0)
-           (do (when Empty
-                 (do (state.spare-size-> B (state.reserved VM))
-                     (state.spare-heap-> B (state.heap-map VM))))
+              Empty (= (state.spare-worker B) 0)
+           (do (when Empty (state.spare-worker-> B (state.base VM)))
                (isolates.unlock B 0)
                Empty))))
 
-(define start {(handle actor) --> (handle state) --> i32}
-  P VM ->
+\\ A cached worker has never evacuated. Clear the allocation area
+\\ and private tables before publishing a new actor. Keep only bases
+\\ and capacities. Include the stack beyond its initial active prefix.
+(define clear {(handle state) --> usize --> usize --> i32}
+  _ _ #space.count -> 0
+  VM Zero I ->
+    (let N (storage.capacity VM I)
+      (do (when (and (> N 0) (not (or (= I #space.from) (= I #space.to))))
+            (ffi.call Zero (storage.base VM I) 0 (shl N 3) 0 0 0))
+          (storage.publish VM I 0)
+          (clear VM Zero (wrap+ I 1)))))
+
+(define reset {(handle state) --> i32}
+  VM ->
+    (let End (wrap+ (usize.of #state.bases) (wrap* 3 #space.count))
+      (do (clear VM (io.service (state.make (state.program VM)) #io.stdio.zero) 0)
+          (vm.fill (state.base VM) 0 #state.bases)
+          (storage.fill (state.base VM) End (storage.header 0) 0))))
+
+(define start {(handle actor) --> (handle state) --> usize --> usize --> i32}
+  P VM Heap Bytes ->
     (let B (state.make (actor.builder P))
-         Spare (if (= #outgoing.apple (usize.of 1)) (take B) (usize.of 0))
          Words (heap.minimum #words (state.maximum B))
-         Heap (if (> Spare 0) Spare (vm.reserve-pages (storage.heap-size Words)))
-      (if (= Heap 0) 1
-          (let _ (state.actor-> VM (actor.base P))
-               _ (state.program-> VM (state.base B))
-               _ (state.group-> VM (isolates.group-of B))
-               _ (state.mutex-> VM (state.mutex B))
-               _ (state.threads-> VM (state.threads B))
-               _ (state.profile-> VM (state.profile B))
-               _ (state.stats-clock-> VM (state.stats-clock B))
-               _ (state.stress-> VM (state.stress B))
-               _ (layout VM 0 (wrap+ (state.base VM) (storage.pages (storage.header 0))))
-               _ (storage.layout VM Heap Words)
-               Status (run VM)
-            (do (storage.cleanup VM)
-                (unless (keep? VM) (storage.unmap VM)) Status)))))
+         _ (state.worker-size-> VM Bytes)
+         _ (state.actor-> VM (actor.base P))
+         _ (state.program-> VM (state.base B))
+         _ (state.group-> VM (isolates.group-of B))
+         _ (state.mutex-> VM (state.mutex B))
+         _ (state.threads-> VM (state.threads B))
+         _ (state.profile-> VM (state.profile B))
+         _ (state.stats-clock-> VM (state.stats-clock B))
+         _ (state.stress-> VM (state.stress B))
+         _ (layout VM 0 (wrap+ (state.base VM) (storage.pages (storage.header 0))))
+         _ (storage.layout VM Heap Words)
+         Status (run VM)
+      (do (unless (keep? VM) (storage.dispose-worker (state.base VM))) Status)))
 
 (define open {(handle actor) --> i32}
   P ->
-    (let Header (storage.pages (storage.header 0))
-         Bytes (layout (state.make 0) 0 Header)
-         VM (state.make (vm.reserve-pages Bytes))
-      (if (= (state.base VM) 0) 1
-          (let Status (if (vm.commit-pages (state.base VM) Header) (start P VM) 1)
-            (do (vm.free-pages (state.base VM) Bytes) Status)))))
+    (let B (state.make (actor.builder P))
+         Spare (if (= #outgoing.apple (usize.of 1)) (take B) (usize.of 0))
+      (if (> Spare 0)
+          (let VM (state.make Spare)
+               Heap (state.heap-map VM)
+               Bytes (state.worker-size VM)
+            (do (reset VM) (start P VM Heap Bytes)))
+          (let Header (storage.pages (storage.header 0))
+               Bytes (layout (state.make 0) 0 Header)
+               Base (vm.reserve-pages Bytes)
+            (cases (= Base 0) 1
+                   (not (vm.commit-pages Base Header)) (do (vm.free-pages Base Bytes) 1)
+                   true (let Words (heap.minimum #words (state.maximum B))
+                             Heap (vm.reserve-pages (storage.heap-size Words))
+                          (if (= Heap 0) (do (vm.free-pages Base Bytes) 1)
+                              (start P (state.make Base) Heap Bytes))))))))
 
 (define constants {(handle state) --> usize --> boolean}
   _ 7 -> true
@@ -211,7 +248,7 @@
   VM ->
     (let B (state.make (isolates.builder VM)) P (actor.make (isolates.self VM))
          Limit (state.reserved VM)
-      (if (and (entries.prepare VM) (heap.init VM (heap.minimum 16384 Limit) Limit)
+      (if (and (heap.init VM (heap.minimum 16384 Limit) Limit)
                (runtime.open VM 4096))
           (let Ready (io.open VM)
                _ (when (and Ready (attach VM))

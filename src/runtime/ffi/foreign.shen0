@@ -335,7 +335,21 @@
 (define open {(handle state) --> boolean}
   VM -> (if-static (and (= (state.error-slot-> VM (wrap+ (linux.thread 0) 40)) 0)
                         (storage.ensure VM #space.convert 512))
-                   (open-linked VM)))
+                   (if (isolates.worker? VM)
+                       (open-worker VM (state.make (isolates.builder VM)))
+                       (open-linked VM))))
+
+\\ The loader entry points belong to the process. errno belongs to
+\\ the calling thread, so share its accessor and call it here.
+(define open-worker {(handle state) --> (handle state) --> boolean}
+  VM B ->
+    (do (state.open-> VM (state.open B))
+        (state.find-> VM (state.find B))
+        (state.win-main-> VM (state.win-main B))
+        (state.win-get-> VM (state.win-get B))
+        (state.win-set-> VM (state.win-set B))
+        (state.error-slot-> VM (ffi.call (state.error-function B) 0 0 0 0 0 0))
+        (storage.ensure VM #space.convert 512)))
 
 (define open-linked {(handle state) --> boolean}
   VM ->
@@ -346,7 +360,8 @@
                   (ffi.symbol DL (bytes "dlopenc#0;")))
          Find (if (windows? 0) (ffi.symbol DL (bytes "GetProcAddressc#0;"))
                   (ffi.symbol DL (bytes "dlsymc#0;")))
-      (do (state.dl-> VM DL)
+      (do (state.error-function-> VM Error)
+          (state.dl-> VM DL)
           (state.open-> VM Open)
           (state.find-> VM Find)
           (when (> Lib 0) (ffi.close Lib))
@@ -361,7 +376,7 @@
 \\ The builder owns one handle per list of candidate names. Each row
 \\ is a handle, byte count and zero-padded sequence of C strings.
 (define close {(handle state) --> i32}
-  VM -> (if-static (i32.of 0) (do (release VM 0) (ffi.close (state.dl VM)))))
+  VM -> (if-static (i32.of 0) (do (release VM 0) (if (isolates.worker? VM) 0 (ffi.close (state.dl VM))))))
 
 (define next {usize --> usize --> usize}
   I N -> (wrap+ I 2 (shr (wrap+ N 7) 3)))

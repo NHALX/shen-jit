@@ -312,7 +312,7 @@
          Spare (if (and (= (usize.of #outgoing.apple) 1)
                         (> (isolates.group-of VM) 0) (not (isolates.worker? VM)))
                    (worker.take VM) (usize.of 0))
-         _ (when (> Spare 0) (vm.free-pages Spare (storage.heap-size (state.spare-size VM))))
+         _ (storage.dispose-worker Spare)
          Ok (heap VM Advise)
       (do (heap.evict VM)
           (if-static (trim-blocks 0) (i32.of 0))

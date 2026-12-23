@@ -18,3 +18,23 @@
            (= (worker-call "worker-double" 3) 6))
       (output "worker lookup passed~%")
       (simple-error "worker lookup failed")))
+
+\\ A short-lived worker may reuse the previous worker's mappings.
+\\ Each new VM must start with an unbound private global, even after
+\\ a foreign callback and a stack unwind in its predecessor.
+(define worker-fresh
+  S -> (let Old (trap-error (value worker-private) (/. E fresh))
+            _ (set worker-private 17)
+         (channel.send S [Old (worker-call "worker-double" 11)])))
+
+(define worker-repeat
+  0 -> done
+  N -> (let R (channel.new 1)
+            M (isolate.monitor (isolate.spawn worker-fresh (channel.sender R)))
+            D (channel.receive M)
+         (if (and (= (hd (tl (tl D))) normal)
+                  (= (channel.receive R) [fresh 22]))
+             (do (channel.close R) (worker-repeat (- N 1)))
+             (simple-error "worker state leaked across spawns"))))
+
+(do (worker-repeat 20) (shen-jit.trim-heap) (worker-repeat 3))

@@ -6,6 +6,21 @@ Cheney semispace copying with inline bump allocation and no write barrier; a gue
 maps; an image is the live heap after a collection, with relative pointers. Ratios are new time over old. "Kernel suite"
 is the Shen kernel's own test suite, which mostly loads and typechecks code, and "`tak`" is Prolog `tak`.
 
+## Reusing worker mappings on macOS (2026-12-23)
+
+Sampling short-lived workers on the M3 Max showed repeated dynamic
+loader lookups, page protection changes and unmapping. Workers now
+reuse the builder's resolved functions and obtain their own errno
+slot. On macOS the builder retains one small worker's mappings and
+clears private state before reuse.
+
+With a 256 MiB heap limit, nine batches of 1,200 spawn, monitor and
+receive cycles measured 23.23 µs per cycle, down from 70.13 µs with
+the heap-only cache. The C reference took 24.75 µs. The idle spare
+retains about 1.25 GiB more virtual space. After 40 spawns at default
+limits the launcher's RSS was 6,672 KiB versus 6,384 KiB before.
+Trimming returned it to 5,792 KiB.
+
 ## Transferring large messages on Windows (2026-12-23)
 
 On Windows x86-64 the sender allocates standalone fragments through

@@ -978,12 +978,17 @@ On Windows, `threads.create` (`src/runtime/platform/windows.shen0`) passes an
 8 MiB stack size with `STACK_SIZE_PARAM_IS_A_RESERVATION` to `_beginthreadex`,
 so Windows reserves 8 MiB and commits pages on demand as the stack grows.
 
-On macOS, a program can keep one empty isolate heap reservation. Only a
-worker that never collected and got the full reservation can leave it.
-It clears the entire 128 KiB allocation area first. Neither copying space
-has been used. An atomic exchange gives the reservation to one new worker,
-which still starts with a fresh VM, stack and globals on a new thread.
-Trimming the builder's heap or destroying the program releases any spare.
+Workers copy the builder's immutable I/O and loader entry points. Each thread
+calls the shared errno accessor to obtain its own slot. Input cursors, scratch
+buffers and stack limits are private.
+
+On macOS the builder can retain one worker's mappings. A worker qualifies
+only if it never collected, still has the initial 128 KiB allocation area,
+owns no pinned blocks and has at most 1 MiB of tracked private capacity.
+The isolate lock gives the mappings to at most one new thread. Before use it
+clears the header, private tables, stack, globals and allocation area. It
+retains the mapped bases and capacities. Neither survivor space has been
+used. Trimming the builder's heap or destroying it releases the spare.
 
 **Copying.** Arguments and messages go through one copier. A table maps each object in
 the sender's heap to its copy in a fragment, preserving sharing and cycles. The copier visits

@@ -581,9 +581,12 @@
                    (message.message VM (bytes "isolate.monitor: ") A (bytes " is not an isolate")))
              true (channels.invoke VM Op A B))))
 
+\\ Refuse other values first: starting isolates collects, and Op has no root.
 (define invoke {(handle state) --> usize --> usize}
   VM Op ->
-    (cases (= Op (value.fix #isolate.check-kill))
+    (cases (not (and (value.fix? Op) (<= Op (value.fix #isolate.since))))
+             (message.message VM (bytes "shen-jit.isolate: ") Op (bytes " is not an operation"))
+           (= Op (value.fix #isolate.check-kill))
              (if (pending? VM) (runtime.error VM (bytes "killed")) #vm.false)
            (and (= Op (value.fix #isolate.since)) (= (group-of VM) 0)) 0
            (and (= (group-of VM) 0) (not (start VM))) (objects.oom VM)
@@ -592,12 +595,11 @@
                           (spawn VM (primitives.arg VM 1) (primitives.arg VM 2)))
            (= Op (value.fix #isolate.share)) (share.copy VM (primitives.arg VM 1))
            (= Op (value.fix #isolate.send)) (channels.send VM (primitives.arg VM 1) (primitives.arg VM 2))
-           (and (value.fix? Op) (<= Op (value.fix #isolate.since)))
+           true
              (let Id (shr Op 2) A (primitives.arg VM 1) B (primitives.arg VM 2)
                (if (or (= Id #isolate.since) (= Id #isolate.kill))
                    (do (lock VM) (unlock VM (dispatch VM Id A B)))
-                   (dispatch VM Id A B)))
-           true (message.message VM (bytes "shen-jit.isolate: ") Op (bytes " is not an operation"))))
+                   (dispatch VM Id A B)))))
 
 (define dispose {(handle state) --> usize --> usize}
   _ 0 -> 0

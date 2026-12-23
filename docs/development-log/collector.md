@@ -6,6 +6,24 @@ Cheney semispace copying with inline bump allocation and no write barrier; a gue
 maps; an image is the live heap after a collection, with relative pointers. Ratios are new time over old. "Kernel suite"
 is the Shen kernel's own test suite, which mostly loads and typechecks code, and "`tak`" is Prolog `tak`.
 
+## Finding words held across a collection (2026-12-23)
+
+A probe over the Shen/0 compiler's checked code flagged each local word
+read after a call with a path to `heap.collect`, `runtime.call` or
+`foreign.foreign`. In the Linux ARM64 runtime 292 of 2,005 functions have
+such a path and 116 hold a word across one. About 30 were read. Nearly
+all held sizes, indexes, root slots, C addresses or permanent objects.
+
+One was a bug. `isolates.invoke` kept its operation across the start of
+isolates, which always collects, then showed it in an error. As the first
+use of isolates, `(shen-jit.isolate [alpha beta gamma] 1 2)` reported
+`[#<value> alpha beta gamma]` and crashed when every allocation collects.
+The C reference was right. Other values are now refused before the start.
+
+The probe is not kept. Shen values and sizes are both `usize`, so it
+cannot tell them apart. A separate type for values that expire at such a
+call would, but most signatures would need a decision. Not tried.
+
 ## Reusing worker mappings on macOS (2026-12-23)
 
 Sampling short-lived workers on the M3 Max showed repeated dynamic

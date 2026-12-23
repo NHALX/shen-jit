@@ -21,6 +21,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Added
 
 - Export integer functions from a closed Shen program with `make closed-library`.
+  The program can call C, and a process can load several such libraries.
 - Build native shared libraries from Shen/0 and embed Shen/JIT in a C host
   with `make shared` and `include/shen_embed.h` on dynamic targets.
 - Shen/0 can emit shared libraries for Linux, macOS and Windows directly.

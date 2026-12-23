@@ -316,11 +316,18 @@ caller-owned table cast to `uintptr_t`. Check for `SHEN_OK` before use.
 4. Delete persistent roots, leave, then call `shen_close(&api, rt)`.
    All handles become invalid. Unload only after close and discard the table.
 
-Version 1 supports one open runtime per library. Serialize all use on the
-process main thread. A second open or a close during entry returns
+Version 1 supports one open runtime per library. Any thread can own it, but
+make every call on the thread that opened it, from `shen_open` to `shen_close`.
+Opening records the bounds of that thread's stack, so recursion between C and
+Shen raises `stack overflow` before it reaches the end. It keeps 256 KiB in
+reserve: on a smaller stack every call raises. Allow at least 1 MiB. On a
+fiber the bounds are unknown, so give it as much stack as the process's own
+limit, or 8 MiB on Windows. A second open or a close during entry returns
 `SHEN_BUSY`. The library uses the host's standard streams and leaves its
 signal dispositions in place. Use trusted code and images. File I/O remains
-available, and `SHEN_ALLOW_FOREIGN` in `flags` enables native calls.
+available, and `SHEN_ALLOW_FOREIGN` in `flags` enables native calls. A C
+library named without a directory is looked for where the system looks, then
+beside the Shen/JIT library.
 This API provides no sandbox. Native misuse of `shen.h`, including passing
 `SHEN_ERROR` as a value, remains fatal.
 
@@ -336,15 +343,21 @@ make closed-library LIBRARY=example \
 ```
 
 Ship `build/example.h` and `build/libexample.so` (or `.dylib` or `.dll`).
+The header works from C and C++. Every public name starts with the library's,
+so a process can use several such libraries, each with its own session.
 [The consumer](../tests/shen0/runtime/library.c) only needs these two files.
 `make test-closed-library` runs it. The source runs once at build time.
 Every function named in the export file is a root for the same analysis
 as a closed executable. Dynamic calls must be resolvable at build time.
 
+The program can call C, as a closed executable can. If it needs an adapter
+of its own, ship that beside the library.
+
 Each form names a public suffix, a Shen function, the argument types and
 the result type. For example, `("add" demo.plus (fixnum fixnum) fixnum)`
 declares a two-argument function. Use `()` for zero arguments. Suffixes
-are nonempty and contain only ASCII letters, digits and underscores.
+contain only ASCII letters, digits and underscores, starting with a letter,
+and so does `LIBRARY`. `open` and `close` are taken.
 The initial interface accepts zero to four signed 62-bit integers, passed
 in `int64_t`, and returns one through the final pointer. It checks the
 declared arity at build time and the returned value at run time.
@@ -356,15 +369,15 @@ int main(void)
 {
     void *rt;
     int64_t result;
-    if (shen_library_open(&rt)) return 1;
-    uintptr_t status = shen_export_add(rt, 20, 22, &result);
-    if (shen_library_close(rt)) return 1;
+    if (example_open(&rt)) return 1;
+    uintptr_t status = example_add(rt, 20, 22, &result);
+    if (example_close(rt)) return 1;
     return status || result != 42;
 }
 ```
 
-Use one session per library on the main thread. Globals persist until
-close. The output is written only on success. Status 0 means success,
+Use one session per library, on the thread that opened it, with the stack
+the embedding API needs. Globals persist until close. The output is written only on success. Status 0 means success,
 1 incompatible configuration, 2 busy, 3 insufficient memory, 4 invalid
 image or missing function, 5 invalid input, 6 a Shen exception and 7 a
 result outside the declared type. No Shen value, borrowed pointer or

@@ -274,8 +274,39 @@
   _ _ _ _ -> 0)
 
 (namespace threads
-  (export call condition create destroy dispose open raw service wait)
-  (import heap io isolates paths stats (storage state pthread)))
+  (export call condition create destroy dispose library-path open raw service stack-low wait)
+  (import heap io isolates paths stats (storage state pthread space)))
+
+\\ The low end of the calling thread's stack, or zero if unknown or if
+\\ the caller runs on another one.
+(define stack-low {usize --> usize}
+  _ ->
+    (let H (ffi.open (bytes "kernel32.dllc#0;"))
+         Get (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "GetCurrentThreadStackLimitsc#0;")))
+         B (stack-bytes 16)
+         P (vm.range.address (vm.input-range (read-only B) 0 16))
+         _ (if (= Get 0) (do (vm.store P 0 0) (vm.store P 1 0))
+               (do (ffi.call Get P (heap.after P 1) 0 0 0 0) (i32.of 0)))
+         _ (ffi.close H)
+         Here (vm.stack-position 0)
+      (if (and (< (vm.load P 0) Here) (< Here (vm.load P 1))) (vm.load P 0) 0)))
+
+\\ Name the file that holds Address, for a library in a host process.
+\\ Flags 6 look the module up by address without retaining it. The
+\\ UTF-16 name follows the three path buffers.
+(define library-path {(handle state) --> usize --> usize}
+  VM Address ->
+    (let H (ffi.open (bytes "kernel32.dllc#0;"))
+         Find (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "GetModuleHandleExWc#0;")))
+         Name (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "GetModuleFileNameWc#0;")))
+         Ready (and (and (> Find 0) (> Name 0)) (storage.ensure VM #space.paths 2561))
+         P (storage.address VM #space.paths 1)
+         Wide (storage.address VM #space.paths 1537)
+         Found (if Ready (bit-and (ffi.call Find 6 Address P 0 0 0) 4294967295) (usize.of 0))
+         N (if (= Found 0) (usize.of 0)
+               (bit-and (ffi.call Name (vm.load P 0) Wide 4096 0 0 0) 4294967295))
+         _ (ffi.close H)
+      (if (and (> N 0) (< N 4096)) (win.narrow Wide P 4096) 0)))
 
 \\ The existing thread service table is shared by all workers.
 \\ The two 64-byte mutex slots hold CRITICAL_SECTIONs. Only the

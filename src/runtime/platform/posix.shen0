@@ -439,8 +439,65 @@
             (if First (finish VM P) 0)))))
 
 (namespace threads
-  (export call condition create destroy dispose open raw service wait)
-  (import heap io isolates paths stats (storage state pthread)))
+  (export call condition create destroy dispose library-path open raw service stack-low wait)
+  (import foreign heap io isolates paths stats (storage state pthread)))
+
+\\ The low end of the calling thread's stack, or zero if unknown or if
+\\ the caller runs on another one, such as a fiber's. Linux fills a
+\\ pthread_attr_t of at most 64 bytes. Older glibc keeps
+\\ pthread_getattr_np in libpthread.
+(define stack-low {usize --> usize}
+  _ ->
+    (let H (if-static (usize.of 0)
+             (if (= (usize.of #outgoing.apple) 1) (io.libc 0)
+                 (ffi.open (bytes "libpthread.so.0c#0;"))))
+      (if (= H 0) 0
+          (let Low (if (= (usize.of #outgoing.apple) 1) (stack-darwin H) (stack-linux H))
+            (do (ffi.close H) Low)))))
+
+(define around {usize --> usize --> usize}
+  Low Size -> (if (< (wrap- (vm.stack-position 0) Low) Size) Low 0))
+
+(define stack-darwin {usize --> usize}
+  H ->
+    (let Self (ffi.symbol H (bytes "pthread_selfc#0;"))
+         Top (ffi.symbol H (bytes "pthread_get_stackaddr_npc#0;"))
+         Size (ffi.symbol H (bytes "pthread_get_stacksize_npc#0;"))
+      (if (or (= Self 0) (or (= Top 0) (= Size 0))) 0
+          (let Thread (ffi.call Self 0 0 0 0 0 0)
+               N (ffi.call Size Thread 0 0 0 0 0)
+            (around (wrap- (ffi.call Top Thread 0 0 0 0 0) N) N)))))
+
+\\ C leaves the upper half of an int result undefined.
+(define nonzero? {usize --> boolean}
+  Result -> (> (bit-and Result 4294967295) 0))
+
+(define stack-linux {usize --> usize}
+  H ->
+    (let B (stack-bytes 80)
+         Attr (vm.range.address (vm.input-range (read-only B) 0 80))
+         Out (heap.after Attr 8)
+         Self (ffi.symbol H (bytes "pthread_selfc#0;"))
+         Get (ffi.symbol H (bytes "pthread_getattr_npc#0;"))
+         Stack (ffi.symbol H (bytes "pthread_attr_getstackc#0;"))
+         Drop (ffi.symbol H (bytes "pthread_attr_destroyc#0;"))
+      (if (or (or (= Self 0) (= Get 0)) (or (= Stack 0) (= Drop 0))) 0
+          (if (nonzero? (ffi.call Get (ffi.call Self 0 0 0 0 0 0) Attr 0 0 0 0)) 0
+              (let Low (if (nonzero? (ffi.call Stack Attr Out (heap.after Out 1) 0 0 0)) (usize.of 0)
+                           (around (vm.load Out 0) (vm.load Out 1)))
+                (do (ffi.call Drop Attr 0 0 0 0 0) Low))))))
+
+\\ Name the file that holds Address, for a library in a host process.
+\\ dladdr returns a borrowed name in the first of four words.
+(define library-path {(handle state) --> usize --> usize}
+  _ Address ->
+    (let H (if-static (usize.of 0) (foreign.dl 0))
+         Find (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "dladdrc#0;")))
+         B (stack-bytes 32)
+         Info (vm.range.address (vm.input-range (read-only B) 0 32))
+         Path (if (= Find 0) (usize.of 0)
+                  (if (nonzero? (ffi.call Find Address Info 0 0 0 0)) (vm.load Info 0) (usize.of 0)))
+      (do (if (= H 0) (i32.of 0) (ffi.close H)) Path)))
 
 \\ A group owns one service table, the public and recursive mutexes
 \\ and the scratch used under the public lock during pthread_create.

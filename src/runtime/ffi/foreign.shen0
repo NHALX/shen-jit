@@ -134,7 +134,7 @@
           (runtime.error VM (bytes "out of memory")))))
 
 (namespace paths
-  (export beside env lib modules self split)
+  (export beside env home lib modules self split)
   (import api entries outgoing io objects (storage state space) (value vm)))
 
 \\ Three page-sized buffers hold the executable name, its canonical
@@ -204,14 +204,18 @@
       (and (or (= Start N) (push (state.make VM) (wrap+ Base 8 Start) (wrap- N Start)))
            (or (= Start 0) (split VM Base (wrap- Start 1))))))
 
+\\ Remember the directory of Path. beside looks for files there.
+(define home {(handle state) --> usize --> boolean}
+  VM Path ->
+    (let Dir (storage.address VM #space.paths 513)
+         Real (lib VM (bytes "realpathc#0;"))
+      (and (> Path 0) (> Real 0) (= (ffi.call Real Path Dir 0 0 0 0) Dir)
+           (= (storage.publish VM #space.paths (start (wrap- Dir 8) (api.get-length VM Dir) 47)) 0))))
+
 (define modules {(handle state) --> boolean}
   VM ->
-    (let Self (self VM)
-         Dir (storage.address VM #space.paths 513)
-         Real (lib VM (bytes "realpathc#0;"))
-         R (storage.base VM #space.roots)
-      (and (> Self 0) (> Real 0) (= (ffi.call Real Self Dir 0 0 0 0) Dir)
-           (= (storage.publish VM #space.paths (start (wrap- Dir 8) (api.get-length VM Dir) 47)) 0)
+    (let R (storage.base VM #space.roots)
+      (and (home VM (self VM))
            (installed VM (bytes "../libc#0;"))
            (installed VM (bytes "libc#0;"))
            (let Env (env VM (bytes "SHEN_JIT_PATHc#0;"))

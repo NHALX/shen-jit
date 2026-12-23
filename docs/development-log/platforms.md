@@ -671,3 +671,24 @@ general embedding table is exported. The macOS ARM64 four-function
 example measured 262,880 unsigned bytes against 1,655,136 for the full
 embedding library. The example exercised 40 independent sessions and
 100,000 calls. It checks arguments and results at the host boundary.
+
+## Stack bounds and names for embedded libraries (2026-12-23)
+
+An embedded session estimated its stack as the launcher does: the stack
+limit of the process, below the point where the host opened it. Recursion
+between C and Shen then ran off the end of a 1 MiB thread, or of the main
+stack when the host had used 6 of its 8 MiB, and killed the process on
+macOS and Linux ARM64. Opening now asks the system for the thread's bounds
+(`pthread_getattr_np`, `pthread_get_stackaddr_np` or
+`GetCurrentThreadStackLimits`). Measuring on each entry was not needed,
+since one thread owns a session. A host that opens on a fiber, whose stack
+the thread's bounds do not cover on either side, keeps the estimate.
+
+Closed libraries refused every C call, while the same program saved as an
+executable could make it. They now allow what the program declares. Both
+kinds of library look for adapters beside their own file, found from the
+address of one of their functions, as the launcher looks beside itself.
+
+Fixed entry names kept two closed libraries out of one process, as the
+second reached the first one's session. The library's name now prefixes
+every entry point, and the header compiles as C++.

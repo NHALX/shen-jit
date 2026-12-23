@@ -3,7 +3,7 @@
 (namespace embed
   (export get-api open close enter leave status)
   (import api entries foreign heap image io isolates launch objects paths primitives
-          runtime settings (storage state space) (value vm tag)))
+          runtime settings (storage state space) threads (value vm tag)))
 
 (c-export "shen_get_api" get-api)
 
@@ -51,6 +51,15 @@
                          (= (objects.set VM Key (vm.load R 0)) (vm.load R 0))))))
            (= (storage.publish VM #space.roots 0) 0))))
 
+\\ The host chose this thread's stack, and may have used part of it.
+\\ Replace the launcher's estimate with the real bounds. Keep the
+\\ estimate if they are unknown or the host runs on a fiber.
+(define stack-limit {(handle state) --> i32}
+  VM ->
+    (let Low (threads.stack-low 0)
+      (if (= Low 0) 0
+          (state.c-limit-> VM (wrap+ Low #io.stack-margin)))))
+
 (define initialize {(handle state) --> (handle config) --> usize}
   VM C ->
     (do (state.maximum-> VM (state.reserved VM))
@@ -58,7 +67,9 @@
         (cases (not (and (storage.ensure VM #space.paths 1537) (settings.heap VM))) #status.memory
                (not (= (vm.with-input (snapshot C) (restore VM)) 0)) #status.image-error
                true
-                 (do (state.raw-fp-> VM (storage.base VM #space.stack))
+                 (do (stack-limit VM)
+                     (paths.home VM (threads.library-path VM (ffi.callback (fn open))))
+                     (state.raw-fp-> VM (storage.base VM #space.stack))
                      (state.exception-> VM #vm.nil)
                      (state.fail-> VM (objects.lookup VM (bytes "shen.fail!")))
                      (state.trace-> VM #vm.nil)

@@ -1,6 +1,6 @@
 (namespace io
   (export close huge-pages copy exit invoke link one open path scratch scratch-index service slurp stdio
-          stream-kind-mask stream-output suffix worker-stack)
+          stream-kind-mask stack-margin stream-output suffix worker-stack)
   (import api binary entries foreign heap image interrupt (inventory prim) isolates message
           numbers objects paths pointer primitives runtime stats (storage state space)
           (value vm type stream)))

@@ -14,6 +14,14 @@
                (and (>= N 48) (<= N 57)) (= N 95))
            (name? Rest))))
 
+\\ Letters first, so that prefixed names stay clear of those C and
+\\ C++ reserve.
+(define identifier?
+  S -> (let Cs (explode S) N (string->n (hd Cs))
+         (and (name? Cs) (not (= N 95)) (or (< N 48) (> N 57))))
+    where (and (string? S) (not (= S "")))
+  _ -> false)
+
 (define valid-args?
   [] -> true
   [fixnum | More] -> (valid-args? More)
@@ -30,7 +38,7 @@
       (if (and (<= N 4) (= (arity F) N))
           [Name F N]
           (error "~A: expected zero to four fixnums matching the arity of ~A" File F)))
-    where (and (string? Name) (not (= Name "")) (name? (explode Name))
+    where (and (identifier? Name) (not (element? Name ["open" "close"]))
                (symbol? F) (valid-args? Args))
   File X -> (error "~A: invalid library export ~S" File X))
 
@@ -41,13 +49,13 @@
         (unique Rest [Name | Seen])))
 
 (define write-entry
-  H S [Name F N] ->
+  H S Library [Name F N] ->
     (let Args (arguments N ["A" "B" "C" "D"])
          Values (append Args (arguments (- 4 N) ["0" "0" "0" "0"]))
-         _ (pr (make-string "uintptr_t shen_export_~A(void *" Name) H)
+         _ (pr (make-string "uintptr_t ~A_~A(void *" Library Name) H)
          _ (map (/. A (pr ", int64_t" H)) Args)
          _ (pr ", int64_t *);c#10;" H)
-         _ (pr (make-string "(c-export c#34;shen_export_~Ac#34; export-~A)~%(define export-~A {usize" Name Name Name) S)
+         _ (pr (make-string "(c-export c#34;~A_~Ac#34; export-~A)~%(define export-~A {usize" Library Name Name Name) S)
          _ (map (/. A (pr " --> usize" S)) Args)
          _ (pr " --> usize --> usize}c#10;  Base " S)
          _ (map (/. A (pr (cn A " ") S)) Args)
@@ -56,22 +64,26 @@
       (pr "))c#10;" S)))
 
 (define produce
-  [Source Manifest Output Header Wrappers] ->
-    (let _ (load Source)
+  [Library Source Manifest Output Header Wrappers] ->
+    (let _ (if (identifier? Library) true (error "invalid library name ~A" Library))
+         _ (load Source)
          Rows (map (check Manifest) (read-from-string-unprocessed (read-file-as-string Manifest)))
          _ (if (= Rows []) (error "~A: no exports" Manifest) true)
          _ (unique Rows [])
          H (open Header out)
          S (open Wrappers out)
-         _ (pr "#include <stdint.h>c#10;" H)
-         _ (pr "uintptr_t shen_library_open(void **);c#10;" H)
-         _ (pr "uintptr_t shen_library_close(void *);c#10;" H)
-         _ (pr "(namespace interface (import (library invoke)))c#10;" S)
-         _ (map (write-entry H S) Rows)
+         _ (pr (make-string "#ifndef SHEN_LIBRARY_~A_H~%#define SHEN_LIBRARY_~A_H~%" Library Library) H)
+         _ (pr "#include <stdint.h>c#10;#ifdef __cplusplusc#10;extern c#34;Cc#34; {c#10;#endifc#10;" H)
+         _ (pr (make-string "uintptr_t ~A_open(void **);~%uintptr_t ~A_close(void *);~%" Library Library) H)
+         _ (pr "(namespace interface (import (library close-library invoke open-library)))c#10;" S)
+         _ (pr (make-string "(c-export c#34;~A_openc#34; open-library)~%(c-export c#34;~A_closec#34; close-library)~%"
+                            Library Library) S)
+         _ (map (write-entry H S Library) Rows)
+         _ (pr "#ifdef __cplusplusc#10;}c#10;#endifc#10;#endifc#10;" H)
          _ (close H)
          _ (close S)
          _ (shen-jit.element-initialise)
       (shen-jit.save-closed Output entry [(map (/. R (nth 2 R)) Rows) []]))
-  _ -> (error "usage: save-library.shen SOURCE EXPORTS OUTPUT HEADER WRAPPERS"))
+  _ -> (error "usage: save-library.shen LIBRARY SOURCE EXPORTS OUTPUT HEADER WRAPPERS"))
 
 (produce (tl (value *argv*))))

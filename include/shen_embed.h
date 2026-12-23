@@ -8,7 +8,8 @@ extern "C" {
 #endif
 
 /* Version 1 has one live instance per loaded library. Serialize all
-   access on its owner thread, including open and close. */
+   access on its owner thread, the one that opened it, including close.
+   Open measures that thread's stack: allow at least 1 MiB. */
 #define SHEN_EMBED_VERSION 1
 typedef struct shen_runtime shen_runtime;
 typedef struct {

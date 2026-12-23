@@ -1,5 +1,6 @@
 #include "shen_embed.h"
 #include <assert.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,9 +12,55 @@
 
 static void handler(int sig) { (void)sig; }
 
+static shen_embed_api api;
+
+/* Recursion through C must raise before it reaches the end of this
+   thread's stack, however much the host used before opening. */
+static void nested(void)
+{
+    shen_runtime *rt;
+    shen_config cfg = {sizeof cfg, NULL, 0, 1048576, "lib", SHEN_ALLOW_FOREIGN};
+    assert(shen_open(&api, &cfg, &rt) == SHEN_OK);
+    shen_vm *vm = shen_enter(&api, rt);
+    assert(vm && shen_eval(&api, vm, "(module.load \"lib/ffi.shenmod\")") != SHEN_ERROR);
+    assert(shen_load(&api, vm, "tests/shen0/runtime/embed-nested.shen") != SHEN_ERROR);
+    for (int i = 0; i < 2; i++) {
+        assert(shen_eval(&api, vm, "(embedded.down 100)") == shen_make_fixnum(100));
+        assert(shen_eval(&api, vm, "(embedded.down 100000000)") == SHEN_ERROR);
+        size_t n;
+        const char *p = shen_string_bytes(vm, shen_exception_message(vm), &n);
+        assert(n == 14 && !memcmp(p, "stack overflow", n));
+    }
+    shen_leave(&api, vm);
+    assert(shen_close(&api, rt) == SHEN_OK);
+}
+
+static void use_stack(size_t bytes)
+{
+    volatile char page[4096];
+    page[0] = 1;
+    if (bytes < sizeof page) nested();
+    else use_stack(bytes - sizeof page);
+    page[1] = page[0];
+}
+
+static void *thread(void *used)
+{
+    use_stack((size_t)used);
+    return NULL;
+}
+
+static void nested_on_thread(size_t stack, size_t used)
+{
+    pthread_t id;
+    pthread_attr_t attr;
+    assert(!pthread_attr_init(&attr) && !pthread_attr_setstacksize(&attr, stack));
+    assert(!pthread_create(&id, &attr, thread, (void *)used));
+    assert(!pthread_join(id, NULL) && !pthread_attr_destroy(&attr));
+}
+
 int main(int argc, char **argv)
 {
-    shen_embed_api api;
     shen_runtime *rt, *other;
     shen_config cfg = {sizeof cfg, "bad", 3, 0, NULL, 0};
     assert(argc == 3);
@@ -48,6 +95,12 @@ int main(int argc, char **argv)
     assert(shen_close(&api, rt) == SHEN_OK);
 #ifdef __linux__
     assert(!setrlimit(RLIMIT_AS, &saved));
+#endif
+    nested();
+    nested_on_thread(1 << 20, 0);
+    nested_on_thread(8 << 20, 6 << 20);
+#ifndef _WIN32
+    use_stack(6 << 20);
 #endif
     cfg.max_heap_words = 1;
     assert(shen_open(&api, &cfg, &rt) != SHEN_OK && !rt);

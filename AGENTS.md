@@ -95,7 +95,8 @@ Run what the change can break. CI selects checks as described below.
 | `legacy/runtime/` | `make test-legacy test-legacy-shen0 test-san` |
 | C in `legacy/runtime` that allocates, or holds a heap value or a new symbol across a call, or C over `include/shen.h` that holds a `shen_value` across one | Use `make check-legacy-roots` for the C reference and `make check-roots` for adapters (seconds; needs `make deps-tree-sitter` once; `test-tree-sitter` runs it too): a new flag is a value read after a call that may collect without a root; root it, or list it with its reason in `tools/check-roots-known.txt` or its `legacy/tools/` counterpart |
 | `src/runtime/program/closed.shen0`, `closed-flow.shen0`, the instructions or a primitive that takes a name | `make test-closed` |
-| The C API (`include/shen.h`, `src/runtime/ffi/`), images or isolates, which libraries and their adapters use too | `make test-core test-libs` |
+| The C API (`include/shen.h`, `src/runtime/ffi/`), images or isolates, which libraries and their adapters use too | `make test-core test-libs test-embed test-closed-library` |
+| Embedding (`include/shen_embed.h`, `src/runtime/embed.shen0`, `src/runtime/library.shen0`), the shared-library writers or `tools/shen0/save-library.shen` | `make test-embed test-closed-library` (needs C and C++ compilers) |
 | `lib/native.shen` | `make test-native test-datalog test-bytes test-hyperloglog test-prop`, whose oracles run `bytes`' native routines |
 | `lib/numbers.shen`, which `buffer`, `memory` and `socket` require | `make test-typed test-libs` |
 | `lib/floats.shen`, `lib/word.shen`, `lib/words.shen` | `make test-typed`, and `make test-prop` for `word` |

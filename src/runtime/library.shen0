@@ -1,18 +1,18 @@
 \\ A closed library has no interpreter or source entry. Its public
 \\ wrappers accept signed integers, never borrowed Shen heap values.
 (namespace library
-  (export invoke)
+  (export close-library invoke open-library)
   (import (embed status) foreign objects primitives (storage state) (value tag)))
 
-(c-export "shen_library_open" open-library)
-(c-export "shen_library_close" close-library)
-
+\\ save-library.shen writes the exported entry points, named after the
+\\ library. The program's authors chose its C calls, so allow them.
 (define open-library {usize --> usize}
   Out ->
     (let B (stack-bytes 48)
          P (vm.range.address (vm.input-range (read-only B) 0 48))
       (do (vm.store P 0 48)
           (storage.fill P 1 6 0)
+          (vm.store P 5 1)
           (embed.open P Out))))
 
 (define close-library {usize --> usize}

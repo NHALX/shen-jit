@@ -436,6 +436,9 @@ install: $(BUILD)/shen-jit
 
 # The library is opt-in. It carries its matching image, just like the launcher.
 .PHONY: shared install-shared test-embed
+# Without a library path in the environment, only the runtime's own
+# search can find an adapter beside the library.
+BUILD_RPATH := $(if $(EXE),,-Wl,-rpath,$(abspath $(BUILD)))
 LIBEXT := $(if $(EXE),dll,$(if $(filter macos-arm64,$(SHEN0_TARGET)),dylib,so))
 EMBED := $(BUILD)/libshen-jit.$(LIBEXT)
 ifdef STATIC
@@ -459,12 +462,11 @@ install-shared: shared
 	install -m 755 $(EMBED) $(DESTDIR)$(PREFIX)/lib/
 	install -m 644 include/shen.h include/shen_embed.h $(DESTDIR)$(PREFIX)/include/
 
-test-embed: shared
+test-embed: shared $(FFI_TEST_LIB)
 	unset SHEN_JIT_IMAGE && $(BUILD)/shen-jit --seal --save $(BUILD)/embed/foreign.img eval \
 	  -e '(optimise +)' -m tests/typed/foreign.shenmod -e '(tc +)' -l tests/typed/saved-foreign.shen >/dev/null
-	$(CC) -O2 -Iinclude tests/shen0/runtime/embed.c $(EMBED) -o $(BUILD)/embed-test$(EXE)
-	LD_LIBRARY_PATH="$(abspath $(BUILD))" DYLD_LIBRARY_PATH="$(abspath $(BUILD))" \
-	  $(BUILD)/embed-test$(EXE) $(BUILD)/embed/foreign.img tests/shen0/runtime/embed.shen
+	$(CC) -O2 -pthread -Iinclude tests/shen0/runtime/embed.c $(EMBED) $(BUILD_RPATH) -o $(BUILD)/embed-test$(EXE)
+	$(BUILD)/embed-test$(EXE) $(BUILD)/embed/foreign.img tests/shen0/runtime/embed.shen
 endif
 
 # The terminal save and the library writer run in separate processes.
@@ -481,9 +483,9 @@ test-closed-library:
 else
 closed-library: $(BUILD)/shen-jit
 	@test -n "$(SOURCE)" && test -n "$(EXPORTS)" || { echo "set SOURCE and EXPORTS" >&2; exit 1; }
-	@case "$(LIBRARY)" in ''|*[!a-zA-Z0-9_]*) echo "invalid LIBRARY name" >&2; exit 1;; esac
+	@case "$(LIBRARY)" in ''|[0-9_]*|*[!a-zA-Z0-9_]*) echo "invalid LIBRARY name" >&2; exit 1;; esac
 	mkdir -p $(CLOSED_DIR)
-	unset SHEN_JIT_IMAGE && $< script tools/shen0/save-library.shen "$(SOURCE)" "$(EXPORTS)" \
+	unset SHEN_JIT_IMAGE && $< script tools/shen0/save-library.shen $(LIBRARY) "$(SOURCE)" "$(EXPORTS)" \
 	  $(CLOSED_DIR)/program $(CLOSED_DIR)/exports.h $(CLOSED_DIR)/wrappers.shen0
 	unset SHEN_JIT_IMAGE && SHEN_JIT_PATH=lib $(HOST_ENV) $< script tools/shen0/runtime.shen \
 	  --unsafe --smt --closed-library $(SHEN0_TARGET) $(BUILD)/shen0-image.id \
@@ -494,10 +496,15 @@ endif
 	mv $(CLOSED_DIR)/$(CLOSED_LIB) $(BUILD)/
 	mv $(CLOSED_DIR)/exports.h $(BUILD)/$(LIBRARY).h
 
-test-closed-library: $(BUILD)/shen-jit
-	$(MAKE) closed-library SOURCE=tests/shen0/runtime/library.shen EXPORTS=tests/shen0/runtime/library.exports LIBRARY=example
-	$(CC) -O2 -I$(BUILD) tests/shen0/runtime/library.c $(BUILD)/libexample.$(LIBEXT) -o $(BUILD)/library-test$(EXE)
-	LD_LIBRARY_PATH="$(abspath $(BUILD))" DYLD_LIBRARY_PATH="$(abspath $(BUILD))" $(BUILD)/library-test$(EXE)
+CLOSED_TEST_LIBS = $(BUILD)/libexample.$(LIBEXT) $(BUILD)/libsecond.$(LIBEXT) $(BUILD_RPATH)
+test-closed-library: $(BUILD)/shen-jit $(FFI_TEST_LIB)
+	for name in example second; do \
+	  $(MAKE) closed-library SOURCE=tests/shen0/runtime/library.shen EXPORTS=tests/shen0/runtime/library.exports LIBRARY=$$name || exit 1; \
+	done
+	$(CC) -O2 -I$(BUILD) tests/shen0/runtime/library.c $(CLOSED_TEST_LIBS) -o $(BUILD)/library-test$(EXE)
+	$(BUILD)/library-test$(EXE)
+	$(CXX) -O2 -I$(BUILD) -x c++ tests/shen0/runtime/library.c -x none $(CLOSED_TEST_LIBS) -o $(BUILD)/library-test-cxx$(EXE)
+	$(BUILD)/library-test-cxx$(EXE)
 	python3 -B tests/shen0/runtime/library.py $(BUILD)/shen-jit$(EXE)
 endif
 

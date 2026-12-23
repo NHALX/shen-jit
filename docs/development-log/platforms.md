@@ -737,3 +737,28 @@ The C build matters as much: with gcc 9 the ratio before this change was
 faults once per alias, about 30,000 extra faults here. Filling them took
 Datalog to 0.979 of C, but startup from 4.8 to 6.4 ms on the Ryzen, and
 from 4.6 to 7.7 ms with twice the memory on Linux ARM64.
+
+## Stage 1 against C (2026-12-23)
+
+In CI, compiling the x86-64 runtime took Shen/0 1.107 times as long as C,
+over the limit of 1.10. The same work took 1.023 times on a quiet Ryzen 5
+5600X (Ubuntu 24.04 container, gcc 13) and 1.049 on an M3 Max. Collections,
+code objects and huge pages match C's. On the Ryzen, sampled time in
+compiled code was 865 ms against 887, and in the runtime's own functions
+327 against 248.
+
+- **Nested equality.** `data.more` made four calls to save one pair of
+  tails, 1.2 million times. It now stores them directly while there is
+  room, as `install.emit` does its words. This saves 1.2% of all
+  instructions on Linux ARM64.
+- **Code placement.** Every slab of compiled code started at the same
+  offset in its page, and strides from 512 bytes were multiples of 128, so
+  blocks shared few sets of the instruction cache. Slabs now start at
+  different lines and those strides have an odd number of lines. In
+  Cachegrind, with 32 KB and eight ways, misses fell from 44.3 to 40.5
+  million, against 34.7 for C. Where the rest fall is not known. With two
+  mappings for each slab, as on Linux, slabs start at 32 of the 64 lines.
+  Using all 64 was no better: 41.4 million against 41.2 in a later run.
+
+Neither shows in wall time on Linux ARM64 on the M3 Max, whose instruction
+cache is larger: 1.046 after, 1.043 before. The Ryzen was too busy to time.

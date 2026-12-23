@@ -228,27 +228,35 @@
           (when (> Next 0) (code-slab.link-> (code-slab.make Next) (code-slab.base S)))
           (vm.store Bin 0 (code-slab.base S)))))
 
+\\ Blocks at equal offsets in their pages compete for the same few sets
+\\ of an instruction cache. Start each slab at another of the 64 lines.
+(define color {usize --> usize}
+  Base -> (shl (bit-and (wrap* (shr Base 18) 13) 63) 6))
+
 (define new {(handle cursor) --> usize --> usize --> usize}
   H Bin Stride ->
-    (let Size (if (<= (wrap+ Stride 96) #minimum) (usize.of #minimum)
+    (let Room (<= (wrap+ Stride 96 4096) #minimum)
+         Size (if Room (usize.of #minimum)
                   (shl (shr (wrap+ Stride 96 65535) 16) 16))
          S (code-slab.make (pages.open-slab H Size))
       (if (= (code-slab.base S) 0) 0
           (do (code-slab.bin-> S Bin)
               (code-slab.size-> S Size)
               (code-slab.stride-> S Stride)
-              (code-slab.cursor-> S (wrap+ (code-slab.base S) 96))
+              (code-slab.cursor-> S (wrap+ (code-slab.base S) 96
+                                           (if Room (color (code-slab.base S)) 0)))
               (link S)
               (code-slab.base S)))))
 
-\\ Four sizes per doubling above 128 bytes.
+\\ Four sizes per doubling above 128 bytes. From 512 bytes, one more
+\\ line makes their number odd, so a slab's blocks start in every set.
 (define find {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
   H Bin Need Size Step ->
     (if (> Need Size)
         (find H (wrap+ Bin 8) Need (wrap+ Size Step)
               (if (= (wrap+ Size Step) (shl Step 3)) (shl Step 1) Step))
         (let S (vm.load Bin 0)
-          (if (> S 0) S (new H Bin Size)))))
+          (if (> S 0) S (new H Bin (if (< Size 512) Size (bit-or Size 64)))))))
 
 (define take {(handle code-slab) --> usize}
   S ->

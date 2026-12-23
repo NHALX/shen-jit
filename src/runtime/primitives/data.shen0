@@ -62,6 +62,16 @@
           (push (storage.base VM #space.equals) A B N I)
           #too-large)))
 
+\\ Save the tails of two pairs. There is nearly always room already.
+(define defer {(handle state) --> usize --> usize --> usize --> usize}
+  VM P Q I ->
+    (if (> (wrap+ I 2) (storage.capacity VM #space.equals))
+        (pending VM (wrap+ P 8) (wrap+ Q 8) 1 I)
+        (let S (heap.after (storage.base VM #space.equals) I)
+          (do (vm.store S 0 (vm.load P 1))
+              (vm.store S 1 (vm.load Q 1))
+              (wrap+ I 2)))))
+
 (define vector-equal {(handle state) --> usize --> usize --> usize --> usize --> usize}
   VM P Q N I ->
     (let J (wrap- N (remaining P Q N))
@@ -84,6 +94,7 @@
                            (= (vm.load P #pointer.kind) (vm.load Q #pointer.kind))
                            (= (vm.load P #pointer.address) (vm.load Q #pointer.address))) I
                       true #different))
+           (or (= (value.tag A) #tag.pair) (= (value.tag B) #tag.pair)) #different
            (and (related? A B) (numbers.equal? A B)) I
            true #different))
 
@@ -98,7 +109,7 @@
                  (= X Y) (more VM (vm.load P 1) (vm.load Q 1) I (wrap- Left 1))
                  (not (related? X Y)) #vm.false
                  (= (vm.load P 1) (vm.load Q 1)) (more VM X Y I (wrap- Left 1))
-                 true (let Next (pending VM (wrap+ P 8) (wrap+ Q 8) 1 I)
+                 true (let Next (defer VM P Q I)
                         (if (= Next #too-large) #vm.cleared
                             (more VM X Y Next (wrap- Left 1))))))
         (let Next (if (= A B) I (compare VM A B I))

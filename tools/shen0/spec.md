@@ -417,10 +417,15 @@ A shift or rotation count is i32 and gives no evidence about the
 value width. Unqualified rotations default to `word.t` in the absence
 of a stronger type.
 
-- Types determine width and signedness in `(wrap+ X 1)`, `(< I (length B))`
-  and `(bit-xor (at B I) 32)`. Wrapping addition, subtraction and
-  multiplication reduce modulo the width. The polyadic forms include
-  `wrap+`, `wrap*`, `bit-and`, `bit-or` and `bit-xor`.
+- Types determine width and signedness in `(+ X 1)`, `(wrap+ X 1)`,
+  `(< I (length B))` and `(bit-xor (at B I) 32)`. On `i8`..`u64` and
+  `usize`, `+`, `-` and `*` trap on overflow (the compiler elides the
+  trap when flow facts, operand bounds or `--smt` prove the result fits
+  in the type). Wrapping addition, subtraction and multiplication
+  (`wrap+`, `wrap-`, `wrap*`, and `+`/`-`/`*` on `word.t`) reduce modulo
+  the width. The polyadic forms include `+` and `*` (which group from the
+  left, so each step checks overflow in source order), and `wrap+`,
+  `wrap*`, `bit-and`, `bit-or` and `bit-xor`.
 - Reinterpretation (`u32.bits-i32`), widening (`u64.from-u32`) and
   truncation (`u8.truncate-u32`) are distinct explicit conversions.
   No automatic mixed-width promotion.

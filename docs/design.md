@@ -999,7 +999,10 @@ fragment without collecting again. It frees the fragment afterward. Both copy a 
 A collection follows pairs inside the old space. A receive follows pairs outside program space.
 A byte buffer or string whose object size reaches 256 KiB has its own block in the fragment. It
 is not copied in: the block becomes one of the receiver's large objects as it is, so a big
-message costs one copy, in the sender, and the receiver's collections never copy it. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
+message costs one copy, in the sender, and the receiver's collections never copy it.
+On Windows the sender allocates this block with the same `VirtualAlloc` path
+as a large heap object. Failed delivery and eventual collection both use
+`VirtualFree`. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
 `channel.give`, which hands its channel to the child.
 
 **Channels.** A table outside every heap, under the isolates' lock, holds each channel's

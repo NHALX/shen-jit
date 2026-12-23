@@ -6,6 +6,17 @@ Cheney semispace copying with inline bump allocation and no write barrier; a gue
 maps; an image is the live heap after a collection, with relative pointers. Ratios are new time over old. "Kernel suite"
 is the Shen kernel's own test suite, which mostly loads and typechecks code, and "`tak`" is Prolog `tak`.
 
+## Transferring large messages on Windows (2026-12-23)
+
+On Windows x86-64 the sender allocates standalone fragments through
+the heap's VirtualAlloc path. It copies the payload once. The receiver
+adopts the block, and both failed delivery and collection release it
+through VirtualFree.
+
+Across seven runs of 1,024 half-MiB messages, replacing malloc reduced
+the median from 194 to 117 ms with one worker and from 93 to 74 ms with
+four. The C reference took 170 and 89 ms respectively.
+
 ## Sizing VM reservations and growing tables (2026-12-23)
 
 The launcher and embedded libraries size the collector's three regions

@@ -59,8 +59,8 @@ on Linux builds a standalone executable that uses the kernel directly. It needs
 `/proc/self/exe` and cannot load shared libraries.
 
 The JIT generates and executes native code at runtime: macOS uses `MAP_JIT` with per-thread write protection,
-Linux maps separate writable and executable views of a `memfd` (briefly adding write permission on x86-64 when
-rewriting code), and Windows maps separate writable and executable views of a `PAGE_EXECUTE_READWRITE` section.
+Linux maps separate writable and executable views of a `memfd` (briefly adding write permission when rewriting
+code on x86-64 under Rosetta), and Windows maps separate writable and executable views of a `PAGE_EXECUTE_READWRITE` section.
 A system that forbids runtime code generation or those memory permissions will not run it.
 
 For a checkout, [`make deps`](building.md) fetches the Shen kernel, an earlier release of

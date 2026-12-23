@@ -713,3 +713,27 @@ foreign-call bridge on first use. A faster loop for the bytecode check
 saved 0.25 ms. Merging the small tables into one mapping and caching
 `getenv` were not built, as 20 mapping cycles take 0.05 ms in C and 26
 symbol lookups 0.02 ms. About 1 ms over C is left, unexplained.
+
+## Retranslating code only under Rosetta (2026-12-23)
+
+Rosetta can keep running its translation of code that was changed through
+the writable alias. The Linux x86-64 runtime worked around that by giving
+the executable alias write access and taking it away again on each change,
+on every processor. The Datalog tests made 36,209 `mprotect` calls this
+way, against 120 for C. In CI that benchmark took 1.058 times as long as C,
+over its limit of 1.05.
+
+The runtime now runs a two-instruction function at startup, changes it
+through the alias and runs it again. Only a stale answer turns the
+workaround on. On the Ryzen 5 5600X (Ubuntu 20.04 VM, C built with gcc 13,
+eight rotations) Datalog went from 1.010 to 0.992 of C with 517 calls,
+and startup did not change. Without the workaround the tests failed in all
+of six runs under Rosetta. With the check they passed in all six.
+
+The C build matters as much: with gcc 9 the ratio before this change was
+0.985, with gcc 13 1.013.
+
+**Rejected: filling code mappings with `MAP_POPULATE`.** Each page of code
+faults once per alias, about 30,000 extra faults here. Filling them took
+Datalog to 0.979 of C, but startup from 4.8 to 6.4 ms on the Ryzen, and
+from 4.6 to 7.7 ms with twice the memory on Linux ARM64.

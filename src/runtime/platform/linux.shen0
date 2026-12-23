@@ -27,11 +27,31 @@
 \\ A memfd has two MAP_SHARED aliases. The executable mapping
 \\ never loses execute permission, including during reclamation.
 (define open {(handle cursor) --> boolean}
-  H -> (and (= (cursor.flush-> H (linux.cache-policy (cursor.base H))) 0)
-            (io.link (cursor.base H) #cursor.create (bytes "memfd_createc#0;"))
+  H -> (and (io.link (cursor.base H) #cursor.create (bytes "memfd_createc#0;"))
             (io.link (cursor.base H) #cursor.truncate (bytes "ftruncatec#0;"))
             (io.link (cursor.base H) #cursor.close (bytes "closec#0;"))
-            (io.link (cursor.base H) #cursor.protect (bytes "mprotectc#0;"))))
+            (io.link (cursor.base H) #cursor.protect (bytes "mprotectc#0;"))
+            (= (cursor.flush-> H (if (= (usize.of #outgoing.sysv) 1) (stale H)
+                                     (linux.cache-policy (cursor.base H)))) 0)))
+
+\\ An x86-64 processor sees code changed through the other alias. Rosetta
+\\ can keep running its old translation. Change a function that has run
+\\ and see which one answers, so that only Rosetta pays for retranslate.
+(define stale {(handle cursor) --> usize}
+  H ->
+    (let S (open-slab H 4096)
+      (if (= S 0) 1
+          (let D (slab.code-slab.delta (slab.code-slab.make S))
+               P (wrap+ S 64)
+               Old (answer P D 1)
+               New (answer P D 2)
+            (do (drop H S D 4096)
+                (if (and (= Old 1) (= New 2)) 0 1))))))
+
+\\ mov eax, N and ret
+(define answer {usize --> usize --> usize --> usize}
+  P D N -> (do (vm.store P 0 (bit-or 184 (shl N 8) (shl 195 40)))
+               (ffi.call (wrap+ P D) 0 0 0 0 0 0)))
 
 (define write {(handle cursor) --> usize --> i32}
   H On -> 0)
@@ -39,12 +59,12 @@
 (define sync {(handle cursor) --> usize --> usize --> usize --> boolean --> i32}
   H RW RX N Ran ->
     (do (linux.sync-with (cursor.flush H) RW RX N)
-        (when (and Ran (= (usize.of #outgoing.sysv) 1)) (retranslate H RX N))))
+        (when (and Ran (= (usize.of #outgoing.sysv) 1) (= (cursor.flush H) 1)) (retranslate H RX N))))
 
-\\ Coherent caches cover a processor, but not Rosetta. It keeps its
-\\ translation of code changed through the other alias until protection
-\\ on the executable one gains write access. Never drop execute access,
-\\ since other isolates can be running in the same pages.
+\\ Rosetta keeps its translation of code changed through the other
+\\ alias until protection on the executable one gains write access.
+\\ Never drop execute access, since other isolates can be running in
+\\ the same pages.
 (define retranslate {(handle cursor) --> usize --> usize --> i32}
   H RX N ->
     (let P (shl (shr RX 12) 12)

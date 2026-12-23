@@ -110,9 +110,8 @@ def compile_guest(output, source_text, checked):
     with TemporaryDirectory() as directory:
         src = Path(directory) / "runtime.shen"
         src.write_text(source_text)
-        compiler = "macos.shen" if MAC else "compile.shen"
-        flags = (["--smt"] if MAC else ["--smt", "--prune"]) if checked else []
-        subprocess.run(["build/shen-jit", "script", "tools/shen0/" + compiler, "--unsafe",
-                        *flags, *([] if MAC else [TARGET]), src, output], check=True, timeout=90,
+        flags = ["--smt"] if checked else []
+        subprocess.run(["build/shen-jit", "script", "tools/shen0/compile.shen", "--unsafe",
+                        *flags, TARGET, src, output], check=True, timeout=90,
                        env=dict(os.environ, SHEN_JIT_MAX_HEAP="1G"))
     executable(output)

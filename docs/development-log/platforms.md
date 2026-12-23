@@ -2,6 +2,22 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Shen/0 drops unused functions by default (2026-12-23)
+
+`compile.shen` kept unused application functions unless given `--prune`.
+The runtime build always passed it, and shared libraries always dropped
+them. Every definition is checked before any is dropped, so keeping them
+bought no safety. Dropping is now the default and `--keep-unused` replaces
+`--prune`. `compile.shen` also takes `macos-arm64`, and `--report` works
+there. All targets share the selection and the report.
+
+With one build ID, the runtime and closed runner for four targets and the
+static Linux ARM64 runtime came out byte for byte as before. Compiling
+each test program again with `--keep-unused --report` listed those that
+define functions they never reach, whose code the new default would no
+longer generate. Two tests relied on it: one now calls its helper and the
+other asks for `--keep-unused`.
+
 ## Native Shen/0 shared libraries (2026-12-22)
 
 The compiler uses the C callback convention for exported functions and

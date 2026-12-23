@@ -94,7 +94,7 @@ POOLS = """
 def run():
     system = NATIVE.split("-")[0]
     mac = system == "macos"
-    args = ("macos.shen", "--smt") if mac else ("compile.shen", "--smt", "--prune", NATIVE)
+    args = ("compile.shen", "--smt", NATIVE)
     sig = "{i32 --> i32} _" if mac else "{i32 --> usize --> i32} _ _"
     main = f"(define main {sig} -> (check 8193))"
     with TemporaryDirectory() as tmp:

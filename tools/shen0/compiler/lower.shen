@@ -15,7 +15,7 @@
               i32 i64 install into-capacity linux local machine main mixed none
               put-byte save-word seq shadow size sys sys.boot
               sys.restorer sys.sample sys.worker usize widen])
-  (export emit-exports emit-program emit-selected function-address location lower-functions patch-targets prepare-image
+  (export emit-exports emit-program function-address location lower-functions patch-targets prepare-image
           target-hole)
 
 \\ Programs and functions
@@ -39,9 +39,6 @@
       [Name At]))
 
 (define emit-program
-  C Program -> (emit-selected C Program []))
-
-(define emit-selected
   C [return i32 N] _ -> (do (emit C [status N]) (emit C exit) [])
   C [Kind Ds [File Mem Slots]] Protected ->
     (let _ (prepare-image C [File Mem Slots] Ds)

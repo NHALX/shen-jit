@@ -3,12 +3,12 @@
   (externals [handle base wrap+ vm.load vm.store jump-table dispatch sub ref bound arena arena-record arena-words arena-space sys.room sys.take stack-record read-field write-field field-index
               address array array-view at at-i32 at-usize binary bor branch bxor byte-array bytes construct
               convert eq err fetch ffi ffi.callback first fl* fl+ fl- fl/ fl< fl> float fn-i32 functions halves i32 i64
-              inc indirect install into invert known le literal local lt main ok pair pre.bind
+              inc indirect install into invert known le linux literal local lt main ok pair pre.bind
               pre.failure pre.get pre.invoke pre.ok? pre.put pre.sequence-into pre.success
               read-le16 read-le32 read-le64 load-le quot read-only readable rem result.t rotl rotr scratch second seq
               sequence shl shr size skip sle slice slt span stack-bytes stack-i32 store sys sys.boot sys.interrupt
               sys.restorer sys.sample sys.worker tag tagged u32 u8 usize usize.inc variant wide word word.t write write-bytes])
-  (export library-program check-library edges prepare-plain public-form source-name
+  (export select-program check-library edges prepare-plain public-form source-name
           expand-space body-events entry-keys call-info)
 
 \\ Independently check representations before any native lowering.
@@ -622,18 +622,25 @@
     (let Calls (tl (assoc F Graph))
       (reachable-bodies (append Calls More) Graph [F | Seen])))
 
-\\ Without --prune every application definition stays available, even
-\\ unused callers. Follow their edges plus native and callback roots
-\\ only after checking all bodies and the worker isolation rules.
-(define library-program
-  [Checked _ []] _ -> Checked
-  [Checked _ _] true -> Checked
-  [[Kind Ds Layout] _ Library] false ->
-    (let Trusted (mapcan (function trusted) Library)
-         User (mapcan (/. D (if (element? (source-name (hd D)) Trusted) [] [(hd D)])) Ds)
-         Calls (call-info Ds (nth 3 Layout))
-         Keep (reachable-bodies (append (hd Calls) User) (nth 2 Calls) [])
-      [Kind (mapcan (/. D (if (element? (hd D) Keep) [D] [])) Ds) Layout]))
+\\ Select bodies only after checking them all, worker isolation included.
+\\ Keep what the entry point, native entries and callbacks reach, or with
+\\ --keep-unused every application definition and what it reaches. Return
+\\ the program with the roots and call graph it had before selection.
+(define select-program
+  [[Kind Ds Layout] _ Library] KeepUnused ->
+    (let Calls (call-info Ds (nth 3 Layout))
+         Unused (if KeepUnused (application Ds (mapcan (function trusted) Library)) [])
+         Keep (reachable-bodies (append (hd Calls) Unused) (nth 2 Calls) [])
+      [[Kind (live-rows Ds Keep) Layout] (hd Calls) (live-rows (nth 2 Calls) Keep)])
+    where (element? Kind [functions linux])
+  [Constant _ _] _ -> [Constant [main] [[main]]])
+
+(define application
+  Ds Trusted -> (mapcan (/. D (if (element? (source-name (hd D)) Trusted) [] [(hd D)])) Ds))
+
+\\ A definition and its outgoing edges have the same key.
+(define live-rows
+  Rows Live -> (mapcan (/. Row (if (element? (hd Row) Live) [Row] [])) Rows))
 
 \\ Both targets accept a plain program with no injected services.
 (define prepare-plain

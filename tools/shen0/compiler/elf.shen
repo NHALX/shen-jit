@@ -205,19 +205,31 @@
 
 (shen.x.namespace shen0
   (use shen0.lower => lower)
-  (export build-forms reachable-program)
+  (export build-forms option? report-image)
 
-\\ Authorize the whole program before selecting bodies. Reporting alone
+\\ Authorize the whole program before selecting bodies. Reporting
 \\ describes the same image as compilation without the flag.
 (define build-forms
   Forms Options Machine Align Emit ->
     (let Code (smt (code Emit) (element? "--smt" Options))
          Prepared (prepare Forms Machine (element? "--unsafe" Options))
-         Report (element? "--report" Options)
-         Prune (element? "--prune" Options)
-         Checked (library-program Prepared Prune)
-      (if (or Report Prune)
-          (do (load-module "report.shenmod")
-              (finish Machine Align Code Checked Report Prune))
-          (do (lower.emit-program Code Checked)
-              (elf Machine Align Code))))))
+         Selected (select-program Prepared (element? "--keep-unused" Options))
+         Starts (lower.emit-program Code (hd Selected) (nth 2 Selected))
+         Image (elf Machine Align Code)
+         Header (cases (= Machine 34404) 4096
+                       (cons? (code.imports Code)) 544
+                       (= (nth 3 (code.layout Code)) []) 176
+                       true 288)
+         _ (report-image Options Header Code (tl Selected) Starts Image)
+      Image))
+
+(define report-image
+  Options Header Code Calls Starts Image ->
+    (if (element? "--report" Options)
+        (do (load-module "report.shenmod") (report Header Code Calls Starts Image))
+        skip))
+
+\\ The drivers take each flag at most once, before positional arguments.
+(define option?
+  Flag Options -> (and (element? Flag ["--smt" "--program" "--unsafe" "--report" "--keep-unused"])
+                       (not (element? Flag Options)))))

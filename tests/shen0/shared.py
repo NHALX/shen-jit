@@ -61,7 +61,7 @@ def check(root):
         host(NEW, 'shared.shen', '--unsafe', target, src, lib)
         image = lib.read_bytes()
         src.write_text(src.read_text() + '(define dead {usize --> usize} N -> (wrap+ N 2))')
-        host(NEW, 'shared.shen', '--unsafe', '--prune', target, src, lib)
+        host(NEW, 'shared.shen', '--unsafe', target, src, lib)
         assert lib.read_bytes() == image
         if target == NATIVE:
             native(root, lib, system)
@@ -81,7 +81,7 @@ def check(root):
         (export + valid + '(define dead {usize --> usize} X -> (sys.word X))', b'reserved'),
     ]:
         src.write_text(text)
-        host(NEW, 'shared.shen', '--prune', 'linux-arm64', src, root / 'bad', reject=error)
+        host(NEW, 'shared.shen', 'linux-arm64', src, root / 'bad', reject=error)
 
 
 if __name__ == '__main__':

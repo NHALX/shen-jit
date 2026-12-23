@@ -111,9 +111,6 @@ def collector(root):
         run(["make", "-s", "build/legacy/" + c.name])
     if static:
         SELF["elf"](c)
-    mac = fixture.MAC
-    flags = [] if mac else ["--prune", fixture.TARGET]
-    compiler = "macos.shen" if mac else "compile.shen"
     programs = {}
     src = root / "collector.shen0"
     # collector.c opens build/shen-jit.img, even in a replacement tree
@@ -124,7 +121,7 @@ def collector(root):
     for n in (0, 500):
         src.write_text(source.replace("#collections", str(n)))
         target = root / (f"gc-{n}" + (".exe" if fixture.WIN else ""))
-        run([*HOSTS[0], "script", "tools/shen0/" + compiler, "--unsafe", *flags, src, target])
+        run([*HOSTS[0], "script", "tools/shen0/compile.shen", "--unsafe", fixture.TARGET, src, target])
         if static:
             SELF["elf"](target)
         fixture.executable(target)

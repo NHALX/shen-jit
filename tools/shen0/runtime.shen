@@ -74,7 +74,7 @@
     (if (and Static (not (element? Target ["linux-arm64" "linux-x86-64"])))
         (error "static runtime requires Linux")
         (core.write-image Out (build Target (assemble Role Static Target IdFile)
-                                     ["--unsafe" "--smt" "--prune"]))))
+                                     ["--unsafe" "--smt"]))))
 
 \\ save-closed appends an image with its byte count in the last 16 bytes.
 (define snapshot
@@ -92,7 +92,7 @@
 (define library
   Target Forms Snapshot Out ->
     (let _ (core.load-module "shared.shenmod")
-         Flags ["--unsafe" "--smt" "--prune" [payload Snapshot]]
+         Flags ["--unsafe" "--smt" [payload Snapshot]]
          Name (core.basename (reverse (explode Out)) "")
       (core.write-image Out (core.shared-build Target Forms Flags Name))))
 

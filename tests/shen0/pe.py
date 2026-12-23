@@ -79,7 +79,7 @@ def build(tmp, exe):
     src = tmp / "argv.shen0"
     src.write_text(PROGRAM)
     cmd = [os.getenv("SHEN_JIT", "build/shen-jit"), "script", "tools/shen0/compile.shen",
-           "--prune", "windows-x86-64", src, exe]
+           "windows-x86-64", src, exe]
     subprocess.run(cmd, check=True, timeout=30)
     expected = exe.read_bytes()
     check(expected)

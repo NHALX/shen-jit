@@ -10,7 +10,7 @@ def run():
         root = Path(tmp)
         source, output = root / "macro.shen0", root / "macro"
         defs = root / "helpers.shen"
-        args = ("compile.shen", "--unsafe", "--prune", "linux-arm64", source, output)
+        args = ("compile.shen", "--unsafe", "linux-arm64", source, output)
         defs.write_text("""(shen.x.namespace demo
   (externals [forms minimum constant layout box words slot wrap+ #minimum generate recur fail answer declarations])
   (export expand)

@@ -139,9 +139,9 @@
 
 (define shared-command
   [Flag | More] Flags -> (shared-command More [Flag | Flags])
-    where (and (element? Flag ["--smt" "--program" "--unsafe" "--prune"]) (not (element? Flag Flags)))
+    where (and (element? Flag ["--smt" "--program" "--unsafe"]) (not (element? Flag Flags)))
   [Target Path Dest] Flags ->
     (let Forms (read-input Path (element? "--program" Flags))
          Name (basename (reverse (explode Dest)) "")
       (write-image Dest (shared-build Target Forms Flags Name)))
-  _ _ -> (error "usage: shared.shen [--smt] [--program] [--unsafe] [--prune] TARGET SOURCE OUTPUT")))
+  _ _ -> (error "usage: shared.shen [--smt] [--program] [--unsafe] TARGET SOURCE OUTPUT")))

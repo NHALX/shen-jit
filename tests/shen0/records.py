@@ -148,7 +148,7 @@ def run():
                       C (arena-record A cell 111)
                       _ (arena.put A H 0 41)
                    (if (= (cell.data C) 0) (wrap+ (arena.get A H 0) 1) 0))""", 88)
-        flags = ("--report", "--prune") if system == "linux" else ()
+        flags = ("--report",)
         arena("(let C (arena-record A cell 42) 0)", 40, flags=flags)
         report = host(NEW, "analyze.shen", NATIVE, source)
         for name in (b"sys.room", b"sys.take"):

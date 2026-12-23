@@ -63,20 +63,19 @@
 
 \\ dyld supplies argc in w0 and an ordinary return address in x30.
 \\ Enter the checked body directly. The internal convention saves both
-\\ in a 16-byte stack slot and returns an i32 in w0.
+\\ in a 16-byte stack slot and returns an i32 in w0. Return the entry
+\\ offset and where each body starts.
 (define program
-  C [return i32 N] ->
+  C [return i32 N] _ ->
     (do (core.emit C [status N])
         (core.next C (machine.arm-ret (core.code.buffer C) (core.position C)))
-        0)
-  C [functions Ds Layout] ->
+        [0 []])
+  C [functions Ds Layout] Roots ->
     (let _ (lower.prepare-image C Layout Ds)
          HasArgs (emit-entry C (nth 3 Layout))
-         Starts (lower.lower-functions C Ds [])
+         Starts (lower.lower-functions C Ds Roots)
          _ (lower.patch-targets C (core.code.targets C) Starts)
-      (if HasArgs
-          0
-          (lower.function-address main Starts))))
+      [(if HasArgs 0 (lower.function-address main Starts)) Starts]))
 
 (define names
   [] -> ""
@@ -112,18 +111,18 @@
 (define build-forms
   Forms Options ->
     (let Code (core.smt (core.code (function emit)) (element? "--smt" Options))
-         Prune (element? "--prune" Options)
-         Checked (core.library-program (prepare Forms (element? "--unsafe" Options)) Prune)
-         Selected (if Prune
-                      (do (core.load-module "report.shenmod") (core.reachable-program Checked))
-                      Checked)
-         Main (program Code Selected)
-      (make-image Code Main (core.code.imports Code))))
+         Prepared (prepare Forms (element? "--unsafe" Options))
+         Selected (core.select-program Prepared (element? "--keep-unused" Options))
+         Entry (program Code (hd Selected) (nth 2 Selected))
+         Imports (core.code.imports Code)
+         Image (make-image Code (hd Entry) Imports)
+         Header (machine.macho.entry (nth 2 (core.code.layout Code)) (length Imports))
+         _ (core.report-image Options Header Code (tl Selected) (nth 2 Entry) Image)
+      Image))
 
 (define command
   [Option | Rest] Options ->
     (command Rest [Option | Options])
-    where (and (element? Option ["--smt" "--program" "--unsafe"])
-               (not (element? Option Options)))
+    where (core.option? Option Options)
   [Source Dest] Options -> (core.write-image Dest (build Source Options))
-  _ _ -> (error "usage: shen-jit script tools/shen0/macos.shen [--smt] [--program] [--unsafe] SOURCE OUTPUT")))
+  _ _ -> (error "usage: shen-jit script tools/shen0/macos.shen [--smt] [--program] [--unsafe] [--report] [--keep-unused] SOURCE OUTPUT")))

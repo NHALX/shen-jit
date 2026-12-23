@@ -68,7 +68,7 @@ CHECK = """
 def run():
     system = NATIVE.split("-")[0]
     mac = system == "macos"
-    args = ("macos.shen", "--smt") if mac else ("compile.shen", "--smt", "--prune", NATIVE)
+    args = ("compile.shen", "--smt", NATIVE)
     signature = "{i32 --> i32} N" if mac else "{i32 --> usize --> i32} N _"
     main = f"(define main {signature} -> (arena.with (usize.of 192) (fn probe)))"
     with TemporaryDirectory() as tmp:

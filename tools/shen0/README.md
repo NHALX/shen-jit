@@ -22,8 +22,8 @@ build/shen-jit script tools/shen0/compile.shen linux-arm64 tools/shen0/examples/
 build/shen-jit script tools/shen0/analyze.shen linux-arm64 tools/shen0/examples/choose.shen0
 ```
 
-The other Linux target is `linux-x86-64`. On macOS ARM64 use
-`tools/shen0/macos.shen SOURCE OUTPUT` after `script`.
+The other targets are `linux-x86-64`, `macos-arm64` and `windows-x86-64`.
+`tools/shen0/macos.shen` takes the same flags and leaves out the target.
 
 The compiler does not make its output executable. Run `chmod +x` on it
 and, on macOS, sign it with `codesign --sign - FILE`. The start of
@@ -125,7 +125,7 @@ through the existing service interface. Private `sys.*` names remain
 reserved. Sharing a file grants no extra permissions.
 
 The compiler checks every selected definition before dropping unused
-library functions. Pass `--prune` to drop unused application functions too.
+functions. Pass `--keep-unused` to keep those of the application.
 
 Eight files also run on the host, including [branch.shen0](lib/branch.shen0).
 Shen/JIT loads their definitions in `shen0.machine`. For a service

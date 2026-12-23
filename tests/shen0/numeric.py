@@ -28,7 +28,7 @@ CHECK = """
 def run():
     system = NATIVE.split("-")[0]
     mac = system == "macos"
-    driver = ("macos.shen",) if mac else ("compile.shen", "--prune", NATIVE)
+    driver = ("compile.shen", NATIVE)
     sig = "{i32 --> i32} _" if mac else "{i32 --> usize --> i32} _ _"
     with TemporaryDirectory() as tmp:
         root = Path(tmp)

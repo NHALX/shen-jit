@@ -29,11 +29,9 @@ EXAMPLES = NEW / "examples"
 
 
 def application(root, target, source, *flags):
-    driver = (("macos.shen", "--program", *flags) if target == "macos-arm64" else
-              ("compile.shen", "--program", *flags, target))
     image = root / "application"
     image.write_bytes(b"")
-    output = host(NEW, *driver, source, image)
+    output = host(NEW, "compile.shen", "--program", *flags, target, source, image)
     assert (b"budget " in output) == ("--report" in flags)
     assert image.stat().st_size > 0
     return image.read_bytes()
@@ -56,8 +54,7 @@ def examples(root, target):
     image = application(root, target, source, "--smt")
     facts = host(NEW, "analyze.shen", "--program", target, source)
     assert b"[sys.next-chunk sys.reader send]" in facts and b" indirect]" not in facts
-    if platform == "linux":
-        image = application(root, target, source, "--report", "--prune")
+    image = application(root, target, source, "--report")
     if target == NATIVE:
         exe = launch(root, "copy", image)
         src, dst = root / "input file", root / "output file"
@@ -150,11 +147,7 @@ def independent(root):
         source = EXAMPLES / "copy" / f"copy-{system}.program"
         image = root / "standalone-image"
         image.write_bytes(b"")
-        if system == "linux":
-            host(NEW, "compile.shen", "--program", "--smt", "--prune",
-                 target, source, image, cwd=work)
-        else:
-            host(NEW, "macos.shen", "--program", "--smt", source, image, cwd=work)
+        host(NEW, "compile.shen", "--program", "--smt", target, source, image, cwd=work)
         assert image.stat().st_size > 0
         facts = host(NEW, "analyze.shen", "--program", target, source, cwd=work)
         assert b"root main" in facts and b"tools/shen0/lib/" in facts
@@ -168,7 +161,7 @@ def independent(root):
 """)
     source = work / "private.shen0"
     source.write_text("(linux buffer) (define main {i32 --> usize --> i32} N _ -> N)")
-    host(NEW, "compile.shen", "--prune", "linux-arm64", source, image,
+    host(NEW, "compile.shen", "linux-arm64", source, image,
          cwd=work, reject=b"private to sys.arena")
 
 
@@ -178,7 +171,7 @@ def library_pruning(root):
         system = target.split("-")[0]
         mac = system == "macos"
         sig = "{i32 --> i32} _" if mac else "{i32 --> usize --> i32} _ _"
-        args = ("macos.shen",) if mac else ("compile.shen", target)
+        args = ("compile.shen", target)
         main = f"(define main {sig} -> 0)"
         src.write_text(f"({system} arena)\n" + main)
         host(NEW, *args, src, dest)
@@ -187,17 +180,31 @@ def library_pruning(root):
         host(NEW, *args, src, dest)
         assert dest.read_bytes() == expected, target
 
-    # Default pruning keeps unused application bodies and their dependencies.
+    # Unused application bodies stay only on request, with what they need.
+    for target in (*TARGETS, "windows-x86-64"):
+        system = target.split("-")[0]
+        sig = "{i32 --> i32} _" if system == "macos" else "{i32 --> usize --> i32} _ _"
+        src.write_text(f"({system} arena)\n"
+                       "(define unused {(arena u8) --> usize} A -> (arena.used A))\n"
+                       f"(define main {sig} -> 0)")
+        for keep in [(), ("--keep-unused",)]:
+            report = host(NEW, "compile.shen", "--report", *keep, target, src, dest)
+            image = dest.read_bytes()
+            assert report.startswith(b"file %d " % len(image)), report
+            assert b" root main\n" in report, report
+            assert (b" unreachable unused\n" in report) == bool(keep), report
+            assert (b"arena.used" in report) == bool(keep), report
+            assert b"arena.alloc" not in report, report
+            host(NEW, "compile.shen", *keep, target, src, dest)
+            assert dest.read_bytes() == image, target
+            if system == "macos":
+                host(NEW, "macos.shen", *keep, src, dest)
+                assert dest.read_bytes() == image
     src.write_text("(linux arena)\n"
                    "(define unused {(arena u8) --> usize} A -> (arena.used A))\n"
                    "(define main {i32 --> usize --> i32} _ _ -> 0)")
-    for flags in [(), ("--prune",)]:
-        report = host(NEW, "compile.shen", "--report", *flags, "linux-arm64", src, dest)
-        assert (b"unused" in report) == (not flags), report
-        assert (b"arena.used" in report) == (not flags), report
-        assert b"arena.alloc" not in report, report
     src.write_text(src.read_text().replace("arena.used", "sys.arena.count-slots"))
-    host(NEW, "compile.shen", "--prune", "linux-arm64", src, dest,
+    host(NEW, "compile.shen", "linux-arm64", src, dest,
          reject=b"reserved Linux service name")
 
 
@@ -231,7 +238,7 @@ def permissions(root, target):
     if not mac:
         src.write_text("(linux vm-memory workers)\n"
                        "(define worker {i32 --> i32} _ -> (vm.store 0 0 0))\n" + main)
-        host(NEW, driver, "--unsafe", "--prune", *args, src, dest,
+        host(NEW, driver, "--unsafe", *args, src, dest,
              reject=b"worker reaches forbidden effect")
 
 
@@ -249,7 +256,7 @@ def errors(root, target):
     if target.startswith("linux"):
         flow.workers(root, target)
         flow.graph(root, target)
-        image = build(root, target, Path("tests/shen0/handoff.shen0"), "--unsafe", "--prune")
+        image = build(root, target, Path("tests/shen0/handoff.shen0"), "--unsafe")
         if target == NATIVE:
             run(launch(root, "handoff", image), 42)
         src.write_text("(linux io)\n(define main {i32 --> i32} N -> 0)")
@@ -260,11 +267,11 @@ def errors(root, target):
             build(root, target, src, "--unsafe", reject=f"{missing} must be requested explicitly".encode())
         src.write_text("""(linux signals raw-linux)
 (define main {i32 --> usize --> i32} N P -> (if (> (linux.envp 0) 8) 42 1))""")
-        image = build(root, target, src, "--unsafe", "--prune")
+        image = build(root, target, src, "--unsafe")
         if target == NATIVE:
             run(launch(root, "initial-stack", image), 42)
         src.write_text("(linux process)\n(define main {i32 --> usize --> i32} N P -> 0)")
-        build(root, target, src, "--prune", reject=b"requires --unsafe")
+        build(root, target, src, reject=b"requires --unsafe")
         build(root, target, src, "--unsafe")
         build(root, target, src, "--smt", "--smt", reject=b"usage:")
     else:

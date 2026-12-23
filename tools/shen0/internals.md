@@ -34,8 +34,8 @@ The [specification](spec.md) defines the guest language.
    Replay sends physical operations to [ARM64](compiler/arm64.shen) or
    [x86-64](compiler/x86-64.shen). After patching calls, the driver
    builds [ELF](compiler/elf.shen) or [Mach-O](compiler/macos.shen).
-   [Checking](compiler/check.shen) also computes library reachability.
-   [Reporting and application pruning](compiler/report.shen) load on request.
+   [Checking](compiler/check.shen) also drops unreachable functions.
+   [Reporting](compiler/report.shen) loads on request.
 
 The checker uses two records in [borrow.shen](compiler/borrow.shen).
 A `program` shares declarations and the specialization registry across
@@ -124,7 +124,7 @@ src=tools/shen0/examples/choose.shen0
 case "$(uname -s)-$(uname -m)" in
   Linux-aarch64) build/shen-jit script tools/shen0/compile.shen linux-arm64 "$src" "$dir/choose" ;;
   Linux-x86_64) build/shen-jit script tools/shen0/compile.shen linux-x86-64 "$src" "$dir/choose" ;;
-  Darwin-arm64) build/shen-jit script tools/shen0/macos.shen "$src" "$dir/choose"
+  Darwin-arm64) build/shen-jit script tools/shen0/compile.shen macos-arm64 "$src" "$dir/choose"
                 codesign --sign - "$dir/choose" ;;
 esac
 chmod +x "$dir/choose"
@@ -477,10 +477,11 @@ not certify purity or the absence of traps. Give new effects or embedded
 identities an explicit case. Test a nested use and an unreachable use.
 
 [Workers](compiler/linux.shen) follow exact direct calls and reject
-forbidden effects before pruning. [Reporting](compiler/report.shen)
-keeps all potential pointer targets, even installations in dead bodies.
-It reuses the original graph to identify callers, filtering dead rows
-when pruning. The inliner counts call sites again after selection and map
+forbidden effects before pruning. `select-program` in
+[check.shen](compiler/check.shen) keeps all potential pointer targets,
+even installations in dead bodies. It returns the call graph of the
+functions it kept, which [reporting](compiler/report.shen) uses to
+identify callers. The inliner counts call sites again after selection and map
 rewriting, since either can remove a call.
 [Analysis](compiler/analysis.shen) also links indirect calls to possible
 targets by slot and propagates effects. Their common entry list includes

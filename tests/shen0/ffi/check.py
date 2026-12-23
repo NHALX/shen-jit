@@ -44,7 +44,7 @@ def check(root, target):
             '(define main {i32 --> usize --> i32} N _ -> BODY)')
     source = root/'main.shen'
     args = [] if mac else [target]
-    flags = ['--unsafe'] if mac else ['--unsafe', '--prune']
+    flags = ['--unsafe']
     probe = (HERE/'probe.shen0').read_text()
     program = header + probe + main.replace('BODY', '(arena.with (type 4096 usize) (fn test-foreign))')
     source.write_text(program)

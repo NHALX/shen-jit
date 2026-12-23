@@ -114,7 +114,7 @@ def invalid(src, dest):
     src.write_text("""(linux workers vm-memory)
 (define-table worker {i32 --> i32} 0 -> 1 _ -> (vm.store 0 0 0))
 (define main {i32 --> usize --> i32} _ _ -> 0)""")
-    host(NEW, "compile.shen", "--unsafe", "--prune", "linux-arm64", src, dest,
+    host(NEW, "compile.shen", "--unsafe", "linux-arm64", src, dest,
          reject=b"worker reaches forbidden effect")
     for clauses, reason in [
         ("_ -> 0", b"at least one key"),
@@ -170,7 +170,7 @@ def check():
             mac = target == "macos-arm64"
             driver = "macos.shen" if mac else "compile.shen"
             args = [] if mac else [target]
-            for flags in ([], ["--smt"] if mac else ["--smt", "--prune"]):
+            for flags in ([], ["--smt"]):
                 for suite, count in ((text, 15), (inline, 23)):
                     src.write_text(suite)
                     host(NEW, driver, *flags, *args, src, dest)

@@ -23,7 +23,7 @@ def run():
 (define right.run {i32 --> i32} 0 -> (wrap+ 1 (left.run 1)) N -> (right.private N))
 (define main {i32 --> i32} N -> (left.run N))"""
         for target in TARGETS:
-            args = ("macos.shen",) if target == "macos-arm64" else ("compile.shen", "--prune", target)
+            args = ("compile.shen", target)
             src.write_text(flat)
             host(NEW, *args, src, image)
             expected = image.read_bytes()
@@ -115,7 +115,7 @@ def run():
              (= (type #graph.edge.next i32) 2)
              (= (type #graph.edge.words i32) 3))
         (type 42) 0)))"""
-        flags = ("compile.shen", "--unsafe", "--prune", "linux-arm64", src, image)
+        flags = ("compile.shen", "--unsafe", "--keep-unused", "linux-arm64", src, image)
         src.write_text(layout)
         host(NEW, *flags)
         expected = image.read_bytes()

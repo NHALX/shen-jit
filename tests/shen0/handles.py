@@ -59,7 +59,7 @@ RAW = """
                 (= 6 (usize.of 6)) (= 48 (usize.of 48))
                 (= 1 (usize.of 1))
                 (region.grow R 2))
-           (use-cursor (vm.base R)) 2))
+           (use-cursor (as-cursor (vm.base R))) 2))
 """
 
 

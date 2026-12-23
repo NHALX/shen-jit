@@ -34,11 +34,9 @@ def host(directory, script, *args, reject=None, cwd=None):
 
 def build(root, target, source, *flags, reject=None):
     mac = target == "macos-arm64"
-    script = "macos.shen" if mac else "compile.shen"
-    args = flags if mac else (*flags, target)
     dest = root / "output"
     dest.write_bytes(b"previous")
-    report = host(NEW, script, *args, source, dest, reject=reject)
+    report = host(NEW, "compile.shen", *flags, target, source, dest, reject=reject)
     image = dest.read_bytes()
     if reject:
         assert image == b"previous"

@@ -61,7 +61,7 @@ search for files. Exports do not create external entry points.
 
 ### Shared libraries
 
-Run `tools/shen0/shared.shen [--smt] [--program] [--unsafe] [--prune] TARGET SOURCE OUTPUT`
+Run `tools/shen0/shared.shen [--smt] [--program] [--unsafe] TARGET SOURCE OUTPUT`
 through the host's script command. The output basename supplies the
 ELF SONAME, Mach-O install name under `@rpath`, or PE DLL name.
 The driver emits the library directly. A platform compiler or linker
@@ -74,8 +74,8 @@ one to six `usize` arguments and return `usize`. These correspond to
 `uintptr_t` in the platform C ABI. No closure, borrowed view or managed
 value crosses the boundary. An export alone grants no unsafe permissions.
 
-All exports are roots. The library driver always prunes unreachable
-functions after checking the whole program, so `--prune` is optional.
+All exports are roots. The library driver drops unreachable functions
+after checking the whole program.
 The loader initializes data. There is no process startup, `main`, argument
 service or initializer for static function slots. Callers synchronize
 mutable state and must stop all calls and retire callbacks before unload.
@@ -867,8 +867,8 @@ From the repository root, run each driver with `build/shen-jit script`
 as in the [quick start](README.md). The driver interfaces are
 
 ```text
-tools/shen0/compile.shen [--smt] [--program] [--unsafe] [--report] [--prune] TARGET SOURCE OUTPUT
-tools/shen0/macos.shen [--smt] [--program] [--unsafe] SOURCE OUTPUT
+tools/shen0/compile.shen [--smt] [--program] [--unsafe] [--report] [--keep-unused] TARGET SOURCE OUTPUT
+tools/shen0/macos.shen [--smt] [--program] [--unsafe] [--report] [--keep-unused] SOURCE OUTPUT
 tools/shen0/analyze.shen [--program] [--unsafe] TARGET SOURCE
 ```
 
@@ -890,13 +890,13 @@ NUL-terminated UTF-8 for `io.with-arg`. They remain live throughout
 target uses the system DLLs and Universal CRT. Requesting a Linux
 service header on Windows is an error.
 
-Linux targets are `linux-arm64` and `linux-x86-64`. Analysis accepts
-these, `windows-x86-64` and `macos-arm64`. Put each flag at most once
-before positional arguments. The compiler always omits library functions
-unreachable from the entry points and application definitions. By default
-it retains even unused application definitions and their dependencies.
-`--prune` limits the roots to entry points and potential indirect targets.
-On Linux and Windows, `--report` describes the emitted image without
+The other targets are `linux-arm64`, `linux-x86-64` and `macos-arm64`.
+`macos.shen` is `compile.shen` with the last of them. Analysis accepts
+the same four. Put each flag at most once before positional arguments.
+The compiler checks every definition, then drops the functions that
+entry points and potential indirect targets do not reach.
+`--keep-unused` retains unused application definitions and their
+dependencies too. `--report` describes the emitted image without
 changing which bodies the compiler selects. When inlining removes a
 standalone body, each original call site contributes one `inlined F into G`
 row naming its immediate caller. Two calls from G give two rows. The

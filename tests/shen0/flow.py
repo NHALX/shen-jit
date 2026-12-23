@@ -40,7 +40,7 @@ def workers(root, target):
 
     def check(flags, reason=None):
         image.write_bytes(b"old")
-        host(NEW, "compile.shen", "--prune", *flags, target, source, image, reject=reason)
+        host(NEW, "compile.shen", *flags, target, source, image, reject=reason)
         facts = host(NEW, "analyze.shen", *flags, target, source, reject=reason)
         if reason:
             assert image.read_bytes() == b"old"
@@ -87,11 +87,11 @@ def graph(root, target):
   N -> (if (> (test N) 0) (pre.invoke slot target (arg N)) 0))""")
     facts = host(NEW, "analyze.shen", target, source)
     assert b"effect [5 write]" in facts and b"edge [5 1]" in facts, facts
-    report = host(NEW, "compile.shen", "--report", target, source, root / "image")
+    report = host(NEW, "compile.shen", "--report", "--keep-unused", target, source, root / "image")
     for row in (b"root initial", b"root replacement", b"unreachable unused",
                 b"reachable test", b"reachable arg"):
         assert row in facts and row in report, (row, facts, report)
-    pruned = host(NEW, "compile.shen", "--report", "--prune", target, source, root / "image")
+    pruned = host(NEW, "compile.shen", "--report", target, source, root / "image")
     assert b"unused" not in pruned and b"root replacement" in pruned
     source.write_text("""(define start {usize --> usize} I -> I)
 (define word {(slice u8) --> usize} B -> (read-le16 B (start 0)))
@@ -152,7 +152,7 @@ def graph(root, target):
 (define unused {i32 --> i32} N -> (pre.bind slot target target))
 (define main {i32 --> i32} N -> (target N))
 """)
-    report = host(NEW, "compile.shen", "--report", "--prune", target, source, image)
+    report = host(NEW, "compile.shen", "--report", target, source, image)
     assert b"root target" in report and b"unused" not in report
 
     # Pruning removes one caller, leaving a single site. The old graph
@@ -162,7 +162,7 @@ def graph(root, target):
 (define unused {i32 --> i32} N -> (choose N))
 (define main {i32 --> i32} N -> (choose N))
 """)
-    full = host(NEW, "compile.shen", "--report", target, source, image)
+    full = host(NEW, "compile.shen", "--report", "--keep-unused", target, source, image)
     assert b"reachable choose" in full and b"inlined choose" not in full
-    pruned = host(NEW, "compile.shen", "--report", "--prune", target, source, image)
+    pruned = host(NEW, "compile.shen", "--report", target, source, image)
     assert b"inlined choose into main" in pruned and b"unused" not in pruned

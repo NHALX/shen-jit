@@ -1,0 +1,27 @@
+\\ Print how many lines standard input has, as wc -l does.
+(defstruct total (lines : usize))
+(mutable total)
+
+(define newlines {(slice u8) --> usize --> usize --> usize}
+  Bytes I N -> N where (>= I (length Bytes))
+  Bytes I N -> (newlines Bytes (usize.inc I) (wrap+ N 1)) where (= (at Bytes I) 10)
+  Bytes I N -> (newlines Bytes (usize.inc I) N))
+
+\\ io.chunks lends each chunk to add. Returning 1 asks for the next.
+(define add {(ref total) --> (slice u8) --> i32}
+  Total Chunk ->
+    (do (total.lines-> Total (newlines Chunk 0 (total.lines Total)))
+        1))
+
+(define print {usize --> i32}
+  N -> (let _ (if (> N 9) (print (quot N 10)) 0)
+            Digit (stack-bytes 1 [(u8.truncate-usize (wrap+ 48 (rem N 10)))])
+         (io.write 1 (read-only Digit))))
+
+(define lines.run {i32 --> i32}
+  Input ->
+    (let Total (stack-record total)
+         Status (io.chunks Input (add Total))
+      (if (= Status 0)
+          (do (print (total.lines Total)) (io.write 1 (bytes "c#10;")))
+          Status)))

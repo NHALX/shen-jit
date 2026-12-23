@@ -6,7 +6,7 @@ From a checkout, `make deps` fetches the pinned kernel, Shen/JIT bootstrap and [
 checked by hash. The kernel archive includes precompiled KLambda, sources and tests. CI downloads the same release
 for each platform.
 
-The pinned Shen/JIT release runs the lowerer and the Shen/0 compiler.
+The pinned Shen/JIT release runs the lowerer and the [Shen/0](shen0.md) compiler.
 The default composer is a binary from the matching shen-compose release.
 On Windows use UCRT64 with `unzip`. If you already have compatible executables,
 set `SHEN0_HOST` and `SHEN_COMPOSE` to their absolute paths.

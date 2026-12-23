@@ -14,15 +14,16 @@ the generated code.
 
 ## Compile a program
 
-Build Shen/JIT with `make`. The [choose](examples/choose.shen0) example
-returns 42 with no extra arguments and 7 with one or more. From the repository root, run
+Build Shen/JIT with `make`. The [lines](examples/lines/lines.shen0) example
+counts the lines of standard input. From the repository root, run
 
 ```sh
-build/shen-jit script tools/shen0/compile.shen linux-arm64 tools/shen0/examples/choose.shen0 /tmp/choose
-build/shen-jit script tools/shen0/analyze.shen linux-arm64 tools/shen0/examples/choose.shen0
+build/shen-jit script tools/shen0/compile.shen --program linux-arm64 tools/shen0/examples/lines/lines-linux.program /tmp/lines
+build/shen-jit script tools/shen0/analyze.shen --program linux-arm64 tools/shen0/examples/lines/lines-linux.program
 ```
 
-The other targets are `linux-x86-64`, `macos-arm64` and `windows-x86-64`.
+Each platform has its own manifest beside it. The other targets are
+`linux-x86-64`, `macos-arm64` and `windows-x86-64`.
 `tools/shen0/macos.shen` takes the same flags and leaves out the target.
 
 The compiler does not make its output executable. Run `chmod +x` on it
@@ -30,10 +31,10 @@ and, on macOS, sign it with `codesign --sign - FILE`. The start of
 [compiler internals](internals.md) has a script that does this for the
 current host. The test suite does it for its own programs.
 
-For Windows x64, cross-compile the same source from the repository root.
+For Windows x64, cross-compile the same program from the repository root.
 
 ```sh
-build/shen-jit script tools/shen0/compile.shen windows-x86-64 tools/shen0/examples/choose.shen0 choose.exe
+build/shen-jit script tools/shen0/compile.shen --program windows-x86-64 tools/shen0/examples/lines/lines-windows.program lines.exe
 python3 -B tests/shen0/pe.py --emit argv.exe
 ```
 

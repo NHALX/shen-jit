@@ -3,6 +3,7 @@ from pathlib import Path
 import resource
 import shutil
 import signal
+import subprocess
 from tempfile import TemporaryDirectory
 
 import borrowing
@@ -68,6 +69,31 @@ def examples(root, target):
         partial = root / "partial"
         run(exe, 111, root, partial)
         assert partial.read_bytes() == b""
+
+
+def lines(root):
+    folder = EXAMPLES / "lines"
+    # The guide shows this program and the error its first guard prevents.
+    code = (folder / "lines.shen0").read_text()
+    assert code in Path("docs/shen0.md").read_text()
+    for target in (*TARGETS, "windows-x86-64"):
+        source = folder / f"lines-{target.split('-')[0]}.program"
+        image = application(root, target, source)
+        assert application(root, target, source, "--smt")
+        if target == NATIVE:
+            exe = launch(root, "lines", image)
+            # The second newline of the long line starts the next chunk.
+            for text in (b"", b"no newline", b"one\n", b"a\n\nb\nc", b"x" * 65535 + b"\n\n",
+                         b"\n" * 200000):
+                result = subprocess.run([exe], input=text, capture_output=True, timeout=10)
+                assert (result.returncode, result.stderr) == (0, b""), result
+                assert result.stdout == b"%d\n" % text.count(b"\n"), result
+    for path in folder.iterdir():
+        (root / path.name).write_bytes(path.read_bytes())
+    assert code.count("(>= I (length Bytes))") == 1
+    (root / "lines.shen0").write_text(code.replace("(>= I", "(> I"))
+    host(NEW, "compile.shen", "--program", "linux-arm64", root / "lines-linux.program", root / "bad",
+         reject=b"unproved byte access [at Bytes I], need (usize.< index (length view))")
 
 
 def rotations(root, target):
@@ -303,6 +329,7 @@ if __name__ == "__main__":
         private_forms(Path(tmp))
         independent(Path(tmp))
         library_pruning(Path(tmp))
+        lines(Path(tmp))
         for target in TARGETS:
             shared_sources(Path(tmp), target)
             flow.loops(Path(tmp), target)

@@ -1,6 +1,6 @@
 # How Shen/JIT works
 
-The Shen lowerer translates KLambda to register bytecode. The Shen/0 runtime
+The Shen lowerer translates KLambda to register bytecode. The [Shen/0](shen0.md) runtime
 in `src/runtime/` starts from a heap image, compiles whole functions on demand
 and manages memory with a copying collector. Its native emitters live in
 `src/runtime/jit/arm64.shen0` and `src/runtime/jit/x86-64.shen0`.

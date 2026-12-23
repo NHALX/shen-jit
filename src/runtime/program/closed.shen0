@@ -1,0 +1,871 @@
+(namespace closed
+  (export area build byte-data call check constants current-code declared error function global
+          index keep map moved node path refuse sealed? show state current-state substitute symbol target
+          write)
+  (import data decode flow heap image install (inventory op) objects primitives promote report
+          save (storage space) (value vm type code sym clo)))
+
+\\ Closed images use the same terminal collection and writer as open
+\\ ones. Index each original word by its reservation. A marked object's
+\\ entry first names its queue record, then its image offset. No allocation
+\\ on the guest heap or guest execution after the collection.
+(layout state words
+  vm replaces keeps dispatch current changed prints tags spawns ending guards properties accessors
+  table collect inline objects heap names all codes visited count)
+(layout node words value parent outer escapes summary made tag owner subject body words)
+
+(define current-state {(handle storage.state) --> usize}
+  VM -> (storage.base VM #space.closed))
+
+(define map {usize --> usize --> usize}
+  S Area -> (vm.load S (wrap+ #state.count Area)))
+
+(define range {(handle state) --> usize --> usize --> usize}
+  S Area Offset ->
+    (let VM (storage.state.make (state.vm S))
+      (do (vm.store (state.base S) (wrap+ #state.count Area) (heap.after (state.base S) Offset))
+          (wrap+ Offset (storage.used VM Area)))))
+
+(define prepare {(handle storage.state) --> boolean}
+  VM ->
+    (let N (wrap+ (usize.of #state.count) #space.count)
+         End (wrap+ N (storage.used VM #space.cells) (storage.used VM #space.consts)
+                    (storage.used VM #space.globals) (storage.used VM #space.symbols)
+                    (storage.used VM #space.objects) (storage.used VM (storage.state.live VM)))
+      (and (storage.ensure VM #space.closed End)
+           (let S (state.make (current-state VM))
+                _ (storage.fill (state.base S) 0 End 0)
+                _ (state.vm-> S (storage.state.base VM))
+                _ (state.tags-> S #vm.nil)
+                A (range S #space.cells N)
+                B (range S #space.consts A)
+                C (range S #space.globals B)
+                D (range S #space.symbols C)
+                E (range S #space.objects D)
+             (and (= End (range S (storage.state.live VM) E))
+                  (= (storage.publish VM #space.closed End) 0))))))
+
+(define area {(handle storage.state) --> usize --> usize}
+  VM X ->
+    (cases (= (value.tag X) #value.tag.symbol) #space.symbols
+           (storage.contains? VM #space.objects (value.ptr X)) #space.objects
+           true (storage.state.live VM)))
+
+(define index {(handle state) --> usize --> usize}
+  S X ->
+    (let VM (storage.state.make (state.vm S))
+         Area (area VM X)
+      (if (and (= Area (storage.state.live VM)) (heap.contains? VM (value.ptr X)))
+          (wrap- (value.ptr X) 8)
+          (wrap+ (map (state.base S) Area) (wrap- (value.ptr X) (storage.base VM Area))))))
+
+(define replace {usize --> usize --> usize}
+  Rows X ->
+    (if (= (value.tag Rows) #value.tag.pair)
+        (let Row (install.nth Rows 0)
+          (if (= (install.nth Row 0) X) (vm.load (value.ptr Row) 1)
+              (replace (vm.load (value.ptr Rows) 1) X)))
+        X))
+
+(define substitute {(handle state) --> usize --> usize}
+  S X -> (if (= (value.tag X) #value.tag.proc) (replace (state.replaces S) X) X))
+
+(define moved {(handle state) --> usize --> usize}
+  S X -> (vm.load (index S (substitute S X)) 0))
+
+(define keep {(handle state) --> usize --> boolean}
+  S Value ->
+    (let X (substitute S Value)
+      (or (not (value.pointer? X))
+          (let Index (index S X)
+            (or (> (vm.load Index 0) 0)
+                (let VM (storage.state.make (state.vm S))
+                     I (storage.used VM #space.nodes)
+                     P (node.make (storage.pinned VM #node.words))
+                  (and (> (node.base P) 0)
+                       (storage.ensure VM #space.nodes (wrap+ I 1))
+                       (do (vm.store (storage.base VM #space.nodes) I (node.base P))
+                           (state.changed-> S 1)
+                           (vm.store Index 0 (node.base P))
+                           (node.subject-> P #vm.cleared)
+                           (node.value-> P X)
+                           (node.parent-> P (state.current S))
+                           (storage.publish VM #space.nodes (wrap+ I 1))
+                           true))))))))
+
+(define slot {(handle state) --> usize --> usize --> boolean}
+  S Area I ->
+    (let VM (storage.state.make (state.vm S))
+         Map (map (state.base S) Area)
+      (and (< I (storage.used VM Area))
+           (or (> (vm.load Map I) 0)
+               (do (vm.store Map I (if (= (state.current S) 0) 1 (state.current S)))
+                   (let X (vm.load (storage.base VM Area) I)
+                     (if (= Area #space.globals) (flow.escape S X) (keep S X))))))))
+
+(define symbol {(handle state) --> usize --> usize}
+  S Cell -> (bit-or (storage.symbol-at (storage.state.make (state.vm S)) Cell) #value.tag.symbol))
+
+(define bind {(handle state) --> usize --> boolean --> boolean}
+  S Cell Arity ->
+    (let VM (storage.state.make (state.vm S))
+         K (shl Cell 1)
+      (and (> Cell 0) (< K (storage.used VM #space.cells))
+           (keep S (symbol S Cell))
+           (slot S #space.cells (wrap+ K 1))
+           (or Arity (slot S #space.cells K)))))
+
+(define function {(handle state) --> usize --> boolean --> boolean}
+  S X Arity ->
+    (and (= (value.tag X) #value.tag.symbol)
+         (bind S (bit-and (sym.cell (sym.make (value.ptr X))) #storage.sym-cell-mask) Arity)
+         (or Arity (flow.escape S (primitives.function (storage.state.make (state.vm S)) X)))))
+
+(define global {(handle state) --> usize --> boolean}
+  S X -> (and (= (value.tag X) #value.tag.symbol) (keep S X)
+              (slot S #space.globals (objects.global-index X))))
+
+(define root {(handle state) --> (slice u8) --> boolean}
+  S Name -> (let X (objects.lookup (storage.state.make (state.vm S)) Name)
+              (or (= X #vm.cleared) (global S X))))
+
+(define error {(slice u8) --> i32}
+  B -> (io.write (i32.of 2) B))
+
+(define byte-data {(span u8) --> i32}
+  B -> (error (read-only B)))
+
+(define show {usize --> i32}
+  X -> (if (= (value.tag X) #value.tag.symbol)
+           (let Text (sym.name (sym.make (value.ptr X)))
+             (vm.with-bytes (vm.range.make (wrap+ (value.ptr Text) 8) (data.size Text)) (fn byte-data)))
+           0))
+
+(define path {usize --> usize --> i32}
+  0 _ -> 0
+  _ 0 -> 0
+  Node N ->
+    (let X (node.value (node.make Node))
+      (do (path (node.parent (node.make Node)) (wrap- N 1))
+          (if (and (primitives.is? X #type.code)
+                   (= (value.tag (code.name (code.make (value.ptr X)))) #value.tag.symbol))
+              (do (show (code.name (code.make (value.ptr X))))
+                  (error (bytes " -> "))) 0))))
+
+(define refuse {(handle state) --> (slice u8) --> usize --> boolean}
+  S Why Name ->
+    (do (error (bytes "shen-jit: closed build: "))
+        (path (state.current S) 32)
+        (flow.inline-path S)
+        (error (bytes "requires "))
+        (error Why)
+        (show Name)
+        (error (bytes "c#10;"))
+        false))
+
+(define check {(handle state) --> usize --> boolean}
+  S Name ->
+    (cases (or (objects.name? Name (bytes "eval")) (objects.name? Name (bytes "eval-kl"))
+               (objects.name? Name (bytes "shen-jit.eval-kl")))
+             (refuse S (bytes "") Name)
+           (objects.name? Name (bytes "shen-jit.unprepared"))
+             (refuse S (bytes "what was not prepared before it was saved") #vm.nil)
+           true true))
+
+(define option {(handle storage.state) --> usize --> boolean --> boolean}
+  VM X Rows ->
+    (or (= (value.tag (primitives.function VM X)) #value.tag.proc)
+        (do (error (if Rows (bytes "shen-jit: closed build: --dispatch ")
+                       (bytes "shen-jit: closed build: --keep ")))
+            (show X)
+            (error (bytes ": there is no such functionc#10;"))
+            false)))
+
+(define options {usize --> usize --> boolean --> boolean}
+  _ #vm.nil _ -> true
+  S Names Rows ->
+    (let Item (install.nth Names 0)
+         X (if Rows (install.nth Item 0) Item)
+         Y (if Rows (install.nth Item 1) X)
+         VM (storage.state.make (state.vm (state.make S)))
+      (and (option VM X Rows) (or (not Rows) (option VM Y true))
+           (or Rows (function (state.make S) X false))
+           (options S (vm.load (value.ptr Names) 1) Rows))))
+
+(define start {(handle state) --> usize --> boolean}
+  S Options ->
+    (let VM (storage.state.make (state.vm S))
+         Kernel (objects.global VM (bytes "shen-jit.*closed*"))
+         Entry (objects.global VM (bytes "shen-jit.*entry*"))
+      (and (= (value.tag Kernel) #value.tag.pair)
+           (= (install.get-length Options 0) 2)
+           (do (state.accessors-> S (vm.load (value.ptr Kernel) 0))
+               (state.table-> S (objects.global VM (bytes "*property-vector*")))
+               (state.keeps-> S (install.nth Options 0))
+               (state.dispatch-> S (install.nth Options 1))
+               (state.replaces-> S (vm.load (value.ptr Kernel) 1))
+               (save.global VM (bytes "shen-jit.*isolate*") #vm.true)
+               (root S (bytes "shen-jit.*entry*")))
+           (root S (bytes "*home-directory*")) (root S (bytes "*hush*"))
+           (root S (bytes "*argv*")) (root S (bytes "*stinput*"))
+           (root S (bytes "*stoutput*")) (root S (bytes "*sterror*"))
+           (function S Entry false)
+           (options (state.base S) (state.keeps S) false)
+           (options (state.base S) (state.dispatch S) true))))
+
+\\ A call names a function cell or a sealed constant slot. An unbound
+\\ sealed slot holds the name whose binding the first call resolves.
+(define sealed? {usize --> boolean}
+  Op -> (or (= Op #op.call-sealed) (= Op #op.tail-call-sealed)))
+
+(define target {usize --> usize}
+  Op ->
+    (cases (or (= Op #op.call) (= Op #op.call-sealed)) 3
+           (or (= Op #op.tail-call) (= Op #op.tail-call-sealed)
+               (and (>= Op #op.float-call1) (<= Op #op.float-call3))) 2
+           (= Op #op.inline) 1
+           true 0))
+
+(define call {(handle state) --> usize --> usize --> boolean}
+  S Op I ->
+    (cases (sealed? Op)
+             (and (slot S #space.consts I)
+                  (let X (vm.load (storage.constant (storage.state.make (state.vm S)) I) 0)
+                    (or (= (value.tag X) #value.tag.proc)
+                        (and (= (value.tag X) #value.tag.symbol) (bind S (install.cell X) false)))))
+           (= Op #op.inline)
+             (let X (symbol S I) (and (check S X) (keep S X)))
+           true (bind S I false)))
+
+(define constants {usize --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  S I N -> (and (slot (state.make S) #space.consts I)
+                (constants S (wrap+ I 1) (wrap- N 1))))
+
+(define current-code {(handle state) --> usize}
+  S -> (value.ptr (node.value (node.make (state.current S)))))
+
+(define declared {usize --> usize --> usize --> boolean --> boolean --> boolean}
+  _ #vm.nil _ _ Found -> Found
+  S Rows Caller Arity Found ->
+    (let Row (install.nth Rows 0)
+         Hit (= (install.nth Row 0) Caller)
+      (and (or (not Hit) (function (state.make S) (install.nth Row 1) Arity))
+           (declared S (vm.load (value.ptr Rows) 1) Caller Arity (or Hit Found)))))
+
+(define fields {usize --> usize --> usize --> usize --> boolean}
+  _ _ _ 0 -> true
+  S P I N -> (and (flow.escape (state.make S) (vm.load P I))
+                  (fields S P (wrap+ I 1) (wrap- N 1))))
+
+(define visit {(handle state) --> usize --> boolean}
+  S I ->
+    (let VM (storage.state.make (state.vm S))
+      (or (= I (storage.used VM #space.nodes))
+          (let Node (node.make (vm.load (storage.base VM #space.nodes) I))
+               _ (state.current-> S (node.base Node))
+               X (node.value Node)
+               P (code.make (value.ptr X))
+               H (vm.load (code.base P) 0)
+            (and (cases (primitives.is? X #type.code) (flow.code S P)
+                        (and (= X (state.table S)) (= (state.collect S) 0))
+                          (flow.reject-table S)
+                        (and (primitives.is? X #type.vector) (> (value.count H) 0))
+                          (and (tag S (vm.load (code.base P) 1))
+                               (fields (state.base S) (code.base P) 1 (value.count H)))
+                        (and (= (value.tag X) #value.tag.proc) (= (value.type H) #type.foreign))
+                          (and (foreign S X) (keep S (vm.load (code.base P) #value.foreign.desc)))
+                        (and (= (value.tag X) #value.tag.proc) (= (value.type H) #type.closure))
+                          (and (keep S (vm.load (code.base P) #clo.code))
+                               (flow.captures S (vm.load (code.base P) #clo.code) 0
+                                              (heap.after (code.base P) #clo.caps) 0 (value.size H))
+                               (fields (state.base S) (code.base P) #clo.caps (value.size H)))
+                        (primitives.is? X #type.pointer)
+                          (keep S (vm.load (code.base P) #value.pointer.kind))
+                        true (fields (state.base S) (code.base P) (value.first H) (value.count H)))
+                 (visit S (wrap+ I 1)))))))
+
+
+\\ Number surviving cells and constants in old order. This preserves
+\\ contiguous code ranges and ensures every repacked index only shrinks.
+(define copy-slot {(handle state) --> usize --> usize --> usize --> i32}
+  S Area I K ->
+    (let Base (storage.base (storage.state.make (state.vm S)) Area)
+      (vm.store Base K (if (= (vm.load (map (state.base S) Area) I) 0) #vm.cleared (vm.load Base I)))))
+
+(define cells {(handle state) --> usize --> usize --> usize --> i32}
+  S End End K ->
+    (let VM (storage.state.make (state.vm S))
+      (do (storage.fill (storage.state.base VM) (storage.keyword 0) (storage.header 0) 0)
+          (storage.publish VM #space.cells (shl K 1))
+          (storage.publish VM #space.symbols (wrap* (wrap- K 1) #sym.words))
+          (storage.state.free-symbol-> VM 0)))
+  S I End K ->
+    (let VM (storage.state.make (state.vm S))
+         P (sym.make (storage.symbol-at VM I))
+         Q (sym.make (storage.symbol-at VM K))
+         Mark (index S (bit-or (sym.base P) #value.tag.symbol))
+         Old (shl I 1)
+         New (shl K 1)
+      (if (= (vm.load Mark 0) 0)
+          (do (vm.store (map (state.base S) #space.cells) Old 0)
+              (cells S (wrap+ I 1) End K))
+          (do (copy-slot S #space.cells Old New)
+              (copy-slot S #space.cells (wrap+ Old 1) (wrap+ New 1))
+              (vm.store (map (state.base S) #space.cells) Old K)
+              (vm.store Mark 0 (bit-or (shl (usize.of 2) 61)
+                                       (wrap- (bit-or (sym.base Q) #value.tag.symbol)
+                                              (storage.base VM #space.symbols))))
+              (vm.store (sym.base Q) 0 (vm.load (sym.base P) 0))
+              (sym.name-> Q (sym.name P))
+              (sym.hash-> Q (sym.hash P))
+              (sym.cell-> Q (bit-or K (bit-xor I (sym.cell P))))
+              (cells S (wrap+ I 1) End (wrap+ K 1))))))
+
+\\ Unreachable sealed calls all refer to one empty slot. Reserve
+\\ it at the first omission to avoid increasing any encoded index.
+(define consts {(handle state) --> usize --> usize --> usize --> usize --> i32}
+  S End End K _ -> (storage.publish (storage.state.make (state.vm S)) #space.consts K)
+  S I End K Empty ->
+    (let Map (map (state.base S) #space.consts)
+         Skip (= (vm.load Map I) 0)
+      (if (and Skip (< Empty #storage.failed))
+          (do (vm.store Map I Empty)
+              (consts S (wrap+ I 1) End K Empty))
+          (do (copy-slot S #space.consts I K)
+              (vm.store Map I K)
+              (consts S (wrap+ I 1) End (wrap+ K 1) (if Skip K Empty))))))
+
+(define globals {(handle state) --> usize --> usize --> i32}
+  _ End End -> 0
+  S I End ->
+    (do (copy-slot S #space.globals I I)
+        (globals S (wrap+ I 1) End)))
+
+(define relocate {usize --> usize --> usize --> i32}
+  _ End End -> 0
+  S P End ->
+    (let Op (vm.load P 0)
+         I (target Op)
+      (do (unless (= I 0)
+            (let X (vm.load P I)
+              (vm.store P I (if (sealed? Op) (vm.load (map S #space.consts) X)
+                                (vm.load (map S #space.cells) (shl X 1))))))
+          (relocate S (decode.next P) End))))
+
+(define pack {(handle state) --> (handle node) --> boolean}
+  S Node ->
+    (let P (code.make (value.ptr (node.value Node)))
+         X (code.bytecode P)
+         Bytes (value.ptr X)
+         Mark (index S X)
+         Body (flow.body.make (node.body Node))
+         Start (heap.after (flow.body.base Body) #flow.body.words)
+         Base (if (= (promote.slots P) 0) 0 (vm.load (map (state.base S) #space.consts) (code.cbase P)))
+      (do (code.cbase-> P Base)
+          (or (= (vm.load Mark 0) 1)
+              (let Old (vm.load Bytes 0)
+                   N (value.size Old)
+                   End (flow.body.end Body)
+                   _ (relocate (state.base S) Start End)
+                   Size (install.pack Start End)
+                (and (<= Size N)
+                     (do (vm.store Mark 0 1)
+                         (vm.store Bytes 0 (bit-or (value.header #type.bytes Size)
+                                                   (bit-and Old #value.vm-shared)))
+                         (storage.fill Bytes 1 (value.words Old) 0)
+                         (vm.copy (heap.after Bytes 1) Start (shr (wrap+ Size 7) 3))
+                         true)))))))
+
+(define rewrite {(handle state) --> usize --> usize --> boolean}
+  _ End End -> true
+  S Node End ->
+    (let X (node.value (node.make (vm.load Node 0)))
+      (and (or (not (image.code? X)) (pack S (node.make (vm.load Node 0))))
+           (rewrite S (wrap+ Node 8) End))))
+
+(define place {(handle state) --> usize --> usize --> i32}
+  _ End End -> 0
+  S Node End ->
+    (let VM (storage.state.make (state.vm S))
+         X (node.value (node.make (vm.load Node 0)))
+         Program (= (area VM X) #space.objects)
+         Field (if Program (usize.of #state.objects) #state.heap)
+         Offset (vm.load (state.base S) Field)
+         Tag (if Program (bit-or (value.tag X) (shl (usize.of 1) 61)) (value.tag X))
+      (do (unless (= (value.tag X) #value.tag.symbol)
+            (do (vm.store (index S X) 0 (bit-or Tag (shl Offset 3)))
+                (vm.store (state.base S) Field (wrap+ Offset (value.words (vm.load (value.ptr X) 0))))))
+          (place S (wrap+ Node 8) End))))
+
+(define compact {(handle state) --> boolean}
+  S ->
+    (let VM (storage.state.make (state.vm S))
+         Start (storage.base VM #space.nodes)
+         End (storage.address VM #space.nodes (storage.used VM #space.nodes))
+      (do (cells S 1 (wrap+ 1 (shr (storage.used VM #space.symbols) 2)) 1)
+          (consts S 0 (storage.used VM #space.consts) 0 #storage.failed)
+          (globals S 0 (storage.used VM #space.globals))
+          (and (rewrite S Start End)
+               (= (place S Start End) 0)))))
+
+(define objects {(ref writer) --> usize --> usize --> boolean --> i32}
+  _ End End _ -> 0
+  W Node End Program ->
+    (let X (node.value (node.make (vm.load Node 0)))
+         P (value.ptr X)
+      (do (when (and (not (= (value.tag X) #value.tag.symbol))
+                     (= Program (= (area (storage.state.make (writer.vm W)) X) #space.objects)))
+            (save.objects W P (heap.after P (value.words (vm.load P 0)))))
+          (objects W (wrap+ Node 8) End Program))))
+
+(define write {(ref writer) --> i32}
+  W ->
+    (let VM (storage.state.make (writer.vm W))
+         Start (storage.base VM #space.nodes)
+         End (storage.address VM #space.nodes (storage.used VM #space.nodes))
+      (do (objects W Start End true)
+          (objects W Start End false))))
+
+(define build {(handle storage.state) --> boolean}
+  VM ->
+    (and (prepare VM)
+         (let S (state.make (current-state VM))
+           (and (start S (vm.load (storage.base VM #space.roots) 0))
+                (settle S 0)
+                (report.prepare S)
+                (compact S)))))
+
+(namespace closed
+  (export properties tag)
+  (import bindings data dict flow foreign heap (inventory prim) objects (storage space) (value vm)))
+
+\\ User-defined vector printers are selected by the first element and
+\\ declared arity. Keep those functions only when printing is reachable.
+(define tag {(handle state) --> usize --> boolean}
+  S X ->
+    (or (not (= (value.tag X) #value.tag.symbol))
+        (and (keep S X)
+             (let Node (node.make (flow.node S X))
+               (or (> (node.tag Node) 0)
+                   (do (state.changed-> S 1)
+                       (node.tag-> Node (state.tags S))
+                       (state.tags-> S (node.base Node))
+                       true))))))
+
+(define printers {(handle state) --> usize --> boolean}
+  _ #vm.nil -> true
+  S Node ->
+    (let VM (storage.state.make (state.vm S))
+         X (node.value (node.make Node))
+      (and (or (= (bindings.binding VM #prim.printer X #vm.nil) #vm.nil)
+               (do (state.current-> S Node) (function S X false)))
+           (printers S (node.tag (node.make Node))))))
+
+\\ The property table may only pass to the kernel accessors. Record
+\\ the requested attributes before exploring their values.
+(define member? {usize --> usize --> boolean}
+  List X ->
+    (and (= (value.tag List) #value.tag.pair)
+         (or (= X (vm.load (value.ptr List) 0)) (member? (vm.load (value.ptr List) 1) X))))
+
+(define wants? {usize --> usize --> usize --> usize --> boolean}
+  _ 0 _ _ -> false
+  Base I Key Attr ->
+    (let Subject (vm.load Base (wrap- I 2))
+         Name (vm.load Base (wrap- I 1))
+      (or (and (= Subject Key) (or (= Name Attr) (= Attr #vm.nil)))
+          (and (= Subject #vm.cleared) (= Name Attr))
+          (wants? Base (wrap- I 2) Key Attr))))
+
+(define request {(handle state) --> usize --> usize --> boolean}
+  S X Y ->
+    (let VM (storage.state.make (state.vm S))
+         I (storage.used VM #space.props)
+         P (storage.base VM #space.props)
+         Key (if (= (value.tag X) #value.tag.symbol) X #vm.cleared)
+      (and (or (= (value.tag Y) #value.tag.symbol)
+               (refuse S (bytes "a computed property of *property-vector*") #vm.nil))
+           (or (wants? P I Key Y)
+               (and (storage.ensure VM #space.props (wrap+ I 2))
+                    (do (vm.store (storage.base VM #space.props) I Key)
+                        (vm.store (storage.base VM #space.props) (wrap+ I 1) Y)
+                        (storage.publish VM #space.props (wrap+ I 2))
+                        (state.changed-> S 1)
+                        true))))))
+
+(define properties {(handle state) --> usize --> usize --> usize --> boolean}
+  S F Args N ->
+    (if (and (>= N 3) (= (vm.load Args (wrap- N 1)) #vm.forward)
+             (member? (state.accessors S) F))
+        (and (flow.safe-range (state.base S) Args (wrap- N 1))
+             (request S (vm.load Args 0) (vm.load Args 1)))
+        (flow.safe-range (state.base S) Args N)))
+
+(define wanted? {(handle state) --> usize --> usize --> boolean}
+  S Key Attr ->
+    (let VM (storage.state.make (state.vm S))
+      (and (not (objects.name? Attr (bytes "shen.lambda-form")))
+           (wants? (storage.base VM #space.props) (storage.used VM #space.props) Key Attr))))
+
+(define attributes {usize --> usize --> usize --> boolean --> boolean}
+  _ _ #vm.nil _ -> true
+  S Key Link Trim ->
+    (let List (vm.load Link 0)
+      (or (= List #vm.nil)
+          (and (= (value.tag List) #value.tag.pair)
+               (let Item (vm.load (value.ptr List) 0)
+                    Next (wrap+ (value.ptr List) 8)
+                    Keep (and (= (value.tag Item) #value.tag.pair)
+                              (wanted? (state.make S) Key (vm.load (value.ptr Item) 0)))
+                 (and (or (not Keep) (and (flow.escape (state.make S) Key) (flow.escape (state.make S) Item)
+                                          (= (node.subject-> (node.make (flow.node (state.make S) Item))
+                                                             Key) 0)))
+                      (if (and Trim (not Keep))
+                          (do (vm.store Link 0 (vm.load Next 0)) (attributes S Key Link Trim))
+                          (attributes S Key Next Trim))))))))
+
+(define bucket {(handle state) --> usize --> boolean --> boolean}
+  S Link Trim ->
+    (let List (vm.load Link 0)
+      (or (= List #vm.nil)
+          (and (dict.cell? List)
+               (let Row (vm.load (value.ptr List) 0)
+                    Key (vm.load (value.ptr Row) 0)
+                    Next (wrap+ (value.ptr List) 8)
+                    Values (wrap+ (value.ptr Row) 8)
+                 (and (attributes (state.base S) Key Values Trim)
+                      (if (and Trim (= (vm.load Values 0) #vm.nil) (not (wanted? S Key #vm.nil)))
+                          (let D (dict.table.make (value.ptr (state.table S)))
+                            (do (dict.table.count-> D (wrap- (dict.table.count D) 4))
+                                (vm.store Link 0 (vm.load Next 0))
+                                (bucket S Link Trim)))
+                          (bucket S Next Trim))))))))
+
+(define buckets {usize --> usize --> usize --> boolean --> boolean}
+  _ _ 0 _ -> true
+  S B I Trim ->
+    (and (bucket (state.make S) (heap.after (value.ptr B) I) Trim)
+         (buckets S B (wrap- I 1) Trim)))
+
+\\ Folding high buckets onto the low mask is equivalent to rehashing
+\\ every key. The terminal writer follows the shortened vector header.
+(define fold {usize --> usize --> usize --> i32}
+  _ _ #vm.nil -> 0
+  P Slot List ->
+    (let Next (vm.load (value.ptr List) 1)
+      (do (vm.store (value.ptr List) 1 (vm.load P Slot))
+          (vm.store P Slot List)
+          (fold P Slot Next))))
+
+(define shrink {usize --> usize --> usize --> i32}
+  P Size I ->
+    (if (<= I Size) (vm.store P 0 (value.header #value.type.vector I))
+        (do (fold P (wrap+ 1 (bit-and (wrap- I 1) (wrap- Size 1))) (vm.load P I))
+            (shrink P Size (wrap- I 1)))))
+
+(define capacity {usize --> usize --> usize}
+  N Size -> (if (>= Size N) Size (capacity N (shl Size 1))))
+
+(define table {(handle state) --> boolean --> boolean}
+  S Trim ->
+    (or (= (state.properties S) 0)
+        (let B (dict.buckets-of (state.table S))
+          (and (> B 0)
+               (do (state.current-> S (state.properties S))
+                   (and (buckets (state.base S) B (data.size B) Trim)
+                        (or (not Trim)
+                            (let Count (shr (data.get (state.table S) #dict.table.count) 2)
+                              (= (shrink (value.ptr B) (capacity Count 8) (data.size B)) 0)))))))))
+
+\\ A computed isolate operation may spawn. Follow worker hooks only
+\\ when their globals can be written by retained code.
+(define workers {(handle state) --> boolean}
+  S ->
+    (let VM (storage.state.make (state.vm S))
+         Node (state.spawns S)
+      (or (= Node 0)
+          (and (= (state.current-> S Node) 0)
+               (function S (objects.lookup VM (bytes "shen-jit.start-isolate")) false)
+               (root S (bytes "*language*")) (root S (bytes "*implementation*"))
+               (root S (bytes "*release*")) (root S (bytes "*port*"))
+               (root S (bytes "*porters*")) (root S (bytes "*os*"))
+               (root S (bytes "*version*"))
+               (or (= (state.ending S) 0)
+                   (function S (objects.lookup VM (bytes "shen-jit.isolate-ending")) false))
+               (or (= (state.guards S) 0)
+                   (function S (objects.lookup VM (bytes "shen-jit.run-at-end")) false))))))
+
+(define settle {(handle state) --> usize --> boolean}
+  S Start ->
+    (let VM (storage.state.make (state.vm S))
+      (do (state.changed-> S 0)
+          (and (flow.repeat S (state.codes S))
+               (visit S Start)
+               (= (state.visited-> S (storage.used VM #space.nodes)) 0)
+               (workers S)
+               (or (= (state.prints S) 0)
+                   (printers S (state.tags S)))
+               (table S false)
+               (cases (> (state.changed S) 0) (settle S (state.visited S))
+                      (= (state.properties S) 0) true
+                      true (let Tail (storage.used VM #space.nodes)
+                             (and (table S true)
+                                  (do (state.collect-> S 1)
+                                      (root S (bytes "*property-vector*")))
+                                  (visit S Tail))))))))
+
+
+(define foreign {(handle state) --> usize --> boolean}
+  S F ->
+    (let D (foreign.desc.make (foreign.descriptor F))
+         Name (foreign.name F)
+      (or (not (= (foreign.desc.result D) (shl #foreign.ctype.limit 2)))
+          (= (foreign.desc.flags D) (value.fix 1)) (member? (state.keeps S) Name)
+          (refuse S (bytes "a C procedure, which may look names up (--keep it, and those): ") Name))))
+
+(namespace report
+  (export number prepare show write)
+  (import api (closed state node) data flow heap image io objects paths primitives
+          (storage space) trace (value vm tag)))
+
+\\ Save names and paths before compacting cells. Charge each object
+\\ once, to the first slot, property or code that reached it. Heap and
+\\ program sizes are known after bytecode relocation. The remainder is
+\\ the image headers, trailer and sparse root encoding.
+(layout row words size kind name parent extra)
+(enum kind function arity constant global property code data)
+
+(define number {(handle storage.state) --> usize --> i32}
+  VM N ->
+    (let P (storage.base VM #space.paths)
+         Size (trace.decimal P 0 N)
+      (vm.with-bytes (vm.range.make (wrap+ P 8) Size) (fn closed.byte-data))))
+
+(define kind {usize --> i32}
+  #kind.function -> (closed.error (bytes "  function  "))
+  #kind.arity -> (closed.error (bytes "  arity     "))
+  #kind.constant -> (closed.error (bytes "  constant  #"))
+  #kind.global -> (closed.error (bytes "  global    "))
+  #kind.property -> (closed.error (bytes "  property  "))
+  #kind.code -> (closed.error (bytes "  code      "))
+  _ -> (closed.error (bytes "  data      ")))
+
+(define text {usize --> usize}
+  X -> (if (= (value.tag X) #tag.symbol) (value.sym.name (value.sym.make (value.ptr X))) #vm.nil))
+
+(define show {usize --> i32}
+  X -> (if (primitives.is? X #value.type.string)
+           (vm.with-bytes (vm.range.make (wrap+ (value.ptr X) 8) (data.size X)) (fn closed.byte-data))
+           (closed.error (bytes "?"))))
+
+(define path {usize --> usize --> usize --> i32}
+  0 _ _ -> 0
+  _ _ 0 -> 0
+  Address Last N ->
+    (let P (row.make Address)
+         Kind (row.kind P)
+         Name (row.name P)
+      (if (= Kind #kind.property) 0
+          (do (when (and (not (= Last Name)) (or (= Kind #kind.code) (= Kind #kind.global)))
+                (do (closed.error (bytes " <- ")) (show Name)))
+              (path (row.parent P) Name (wrap- N 1))))))
+
+(define print {(handle storage.state) --> (handle row) --> i32}
+  VM P ->
+    (let K (row.kind P)
+         Name (row.name P)
+         Subject (row.extra P)
+      (do (number VM (row.size P))
+          (kind K)
+          (if (= K #kind.constant) (number VM Name) (show Name))
+          (if (= K #kind.property)
+              (if (= Subject #vm.nil) 0
+                  (do (closed.error (bytes " (")) (show Subject) (closed.error (bytes ")"))))
+              (path (row.parent P) Name 32))
+          (closed.error (bytes "c#10;")))))
+
+(define render-row {(handle storage.state) --> usize --> usize --> usize --> usize --> (handle row)}
+  VM Kind Name Extra Size ->
+    (let I (storage.used VM #space.report)
+         P (row.make (storage.address VM #space.report I))
+      (do (storage.publish VM #space.report (wrap+ I (words-of row)))
+          (row.kind-> P Kind)
+          (row.name-> P Name)
+          (row.extra-> P Extra)
+          (row.size-> P Size)
+          (row.parent-> P 0)
+          P)))
+
+(define slots {usize --> usize --> usize --> usize --> i32}
+  _ _ End End -> 0
+  S Area I End ->
+    (let VM (storage.state.make (state.vm (state.make S)))
+         Map (closed.map S Area)
+         Parent (vm.load Map I)
+      (do (unless (= Parent 0)
+            (let X (vm.load (storage.base VM Area) I)
+                 Kind (cases (= Area #space.consts) (usize.of #kind.constant)
+                             (= Area #space.globals) #kind.global
+                             true (bit-and I 1))
+                 Name (cases (= Area #space.consts) I
+                             (= Area #space.globals) (vm.load (state.names (state.make S)) I)
+                             true (text (closed.symbol (state.make S) (shr I 1))))
+                 Size (cases (= X #vm.cleared) (usize.of 0)
+                             (or (value.pointer? X) (< X #image.escape)) 4
+                             true 12)
+                 Row (render-row VM Kind Name #vm.nil Size)
+                 Y (closed.substitute (state.make S) X)
+              (do (row.parent-> Row (if (= Parent 1) 0 Parent))
+                  (if (value.pointer? Y)
+                      (let Node (node.make (flow.node (state.make S) Y))
+                        (if (= (node.owner Node) 0) (node.owner-> Node (row.base Row)) 0)) 0))))
+          (slots S Area (wrap+ I 1) End))))
+
+(define names {usize --> usize --> usize --> i32}
+  _ End End -> 0
+  Base Node End ->
+    (let X (node.value (node.make (vm.load Node 0)))
+      (do (when (= (value.tag X) #tag.symbol) (vm.store Base (objects.global-index X) (text X)))
+          (names Base (wrap+ Node 8) End))))
+
+(define owner {(handle node) --> usize}
+  Node -> (if (= (node.base Node) 0) 0 (node.owner Node)))
+
+(define nodes {(handle storage.state) --> usize --> usize --> i32}
+  _ End End -> 0
+  VM Node End ->
+    (let X (node.value (node.make (vm.load Node 0)))
+         Subject (node.subject (node.make (vm.load Node 0)))
+         Parent (owner (node.make (node.parent (node.make (vm.load Node 0)))))
+         Assigned (owner (node.make (vm.load Node 0)))
+         Owner (cases (not (= Subject #vm.cleared))
+                        (render-row VM #kind.property (text (vm.load (value.ptr X) 0)) (text Subject) 0)
+                      (image.code? X)
+                        (render-row VM #kind.code
+                                    (text (value.code.name (value.code.make (value.ptr X)))) #vm.nil 0)
+                      (> Assigned 0) (row.make Assigned)
+                      (> Parent 0) (row.make Parent)
+                      true (render-row VM #kind.data (text X) #vm.nil 0))
+      (do (node.owner-> (node.make (vm.load Node 0)) (row.base Owner))
+          (when (image.code? X) (row.parent-> Owner Parent))
+          (nodes VM (wrap+ Node 8) End))))
+
+(define parents {usize --> usize --> i32}
+  End End -> 0
+  P End ->
+    (let Row (row.make P)
+      (do (row.parent-> Row (owner (node.make (row.parent Row))))
+          (parents (wrap+ P (size-of row)) End))))
+
+(define all? {(handle storage.state) --> usize --> boolean}
+  VM Env ->
+    (let P (storage.base VM #space.paths)
+      (and (= (api.get-length VM Env) 3)
+           (= (io.copy VM (wrap+ P 8) Env 3) (wrap+ P 8))
+           (objects.matches? P (bytes "all") 0))))
+
+(define prepare {(handle state) --> boolean}
+  S ->
+    (let VM (storage.state.make (state.vm S))
+         Env (if (storage.ensure VM #space.paths 8) (paths.env VM (bytes "SHEN_JIT_CLOSED_REPORTc#0;")) 0)
+         G (storage.used VM #space.globals)
+         C (storage.used VM #space.cells)
+         K (storage.used VM #space.consts)
+         N (storage.used VM #space.nodes)
+         Start (storage.base VM #space.nodes)
+         End (storage.address VM #space.nodes N)
+         Size (wrap* (wrap+ (usize.of (words-of row)) 1) (wrap+ G C K N))
+         Ready (or (= Env 0) (storage.ensure VM #space.report (wrap+ Size G)))
+         Names (storage.address VM #space.report Size)
+      (or (= Env 0)
+          (and Ready
+               (do (state.names-> S Names)
+                   (state.all-> S (if (all? VM Env) 1 0))
+                   (storage.fill Names 0 G #vm.nil)
+                   (names Names Start End)
+                   (slots (state.base S) #space.cells 0 C)
+                   (slots (state.base S) #space.consts 0 K)
+                   (slots (state.base S) #space.globals 0 G)
+                   (let Last (storage.address VM #space.report (storage.used VM #space.report))
+                     (do (nodes VM Start End)
+                         (parents (storage.base VM #space.report) Last)
+                         true)))))))
+
+\\ After the fixpoint the final visit adds the retained property
+\\ table links. Keys and attributes already have their own rows.
+(define charge {usize --> usize --> usize --> usize --> usize --> usize}
+  _ End End _ Table -> Table
+  VM Node End Tail Table ->
+    (let Row (row.make (owner (node.make (vm.load Node 0))))
+         X (node.value (node.make (vm.load Node 0)))
+         Bytes (if (= (value.tag X) #tag.symbol) (usize.of 20)
+                   (shl (value.words (vm.load (value.ptr X) 0)) 3))
+         Next (wrap+ Node 8)
+      (if (and (>= Node Tail) (= (closed.area (storage.state.make VM) X)
+                                 (storage.state.live (storage.state.make VM))))
+          (charge VM Next End Tail (wrap+ Table Bytes))
+          (do (row.size-> Row (wrap+ Bytes (row.size Row)))
+              (charge VM Next End Tail Table)))))
+
+(define total {usize --> usize --> usize --> usize}
+  P End Total ->
+    (if (< P End)
+        (total (wrap+ P (size-of row)) End (wrap+ Total (row.size (row.make P))))
+        Total))
+
+\\ Sort pointers, keeping the rows still because paths refer to them.
+(define sift {usize --> usize --> usize --> (handle row) --> i32}
+  Heap N I Row ->
+    (let Left (wrap+ (shl I 1) 1)
+         Right (wrap+ Left 1)
+      (if (>= Left N) (vm.store Heap I (row.base Row))
+          (let Larger (and (< Right N) (> (row.size (row.make (vm.load Heap Right)))
+                                          (row.size (row.make (vm.load Heap Left)))))
+               Index (if Larger Right Left)
+               Child (row.make (vm.load Heap Index))
+            (if (>= (row.size Row) (row.size Child))
+                (vm.store Heap I (row.base Row))
+                (do (vm.store Heap I (row.base Child))
+                    (sift Heap N Index Row)))))))
+
+(define order {usize --> usize --> usize --> usize --> i32}
+  _ _ _ 0 -> 0
+  Base Heap N I ->
+    (let K (wrap- I 1)
+      (do (sift Heap N K (row.make (wrap+ Base (wrap* K (size-of row)))))
+          (order Base Heap N K))))
+
+(define rows {usize --> usize --> usize --> usize --> usize --> i32}
+  _ _ 0 _ _ -> 0
+  VM _ N Total 0 ->
+    (do (number (storage.state.make VM) Total) (closed.error (bytes "  remaining "))
+        (number (storage.state.make VM) N) (closed.error (bytes " entriesc#10;")))
+  VM Heap N Total Left ->
+    (let Row (row.make (vm.load Heap 0))
+         K (wrap- N 1)
+      (do (print (storage.state.make VM) Row)
+          (sift Heap K 0 (row.make (vm.load Heap K)))
+          (rows VM Heap K (wrap- Total (row.size Row)) (wrap- Left 1)))))
+
+(define write {(handle storage.state) --> usize --> i32}
+  VM Size ->
+    (let Start (storage.base VM #space.report)
+         End (storage.address VM #space.report (storage.used VM #space.report))
+      (if (= Start End) 0
+          (let Table (charge (storage.state.base VM) (storage.base VM #space.nodes)
+                             (storage.address VM #space.nodes (storage.used VM #space.nodes))
+                             (storage.address VM #space.nodes
+                                              (state.visited (state.make (closed.current-state VM)))) 0)
+            (do (closed.error (bytes "closed image: "))
+                (number VM Size)
+                (closed.error (bytes " bytesc#10;"))
+                (let Total (total Start End 0)
+                     N (quot (storage.used VM #space.report) (words-of row))
+                  (do (order Start End N N)
+                      (number VM (wrap- (wrap- Size Total) Table))
+                      (closed.error (bytes "  headers and slot rangesc#10;"))
+                      (number VM Table)
+                      (closed.error (bytes "  property tablec#10;"))
+                      (rows (storage.state.base VM) End N Total
+                            (if (> (state.all (state.make (closed.current-state VM))) 0) N 20)))))))))

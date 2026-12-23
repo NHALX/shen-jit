@@ -1,0 +1,385 @@
+\\ The retire callback records which dead native bodies were released.
+(define test.retire {usize --> usize --> usize}
+  Body VM -> (do (vm.store VM #storage.state.fault (wrap+ Body (vm.load VM #storage.state.fault)))
+                 (usize.of 0)))
+
+(define test.pair {usize --> usize --> usize}
+  VM Value ->
+    (let A (heap.alloc (storage.state.make VM) 2)
+         Pair (bit-or A #value.tag.pair)
+      (do (vm.store A 0 Value)
+          (vm.store A 1 Pair)
+          Pair)))
+
+(define test.cycle? {usize --> usize --> boolean}
+  Pair Value ->
+    (and (= (value.tag Pair) #value.tag.pair)
+         (= (vm.load (value.ptr Pair) 0) Value)
+         (= (vm.load (value.ptr Pair) 1) Pair)))
+
+(define test.code {usize --> usize --> usize}
+  VM I ->
+    (let A (heap.alloc (storage.state.make VM) #value.code.words)
+      (do (storage.fill A 0 #value.code.words 0)
+          (vm.store A 0 (value.header #value.type.code 0))
+          (vm.store A #value.code.frame 3)
+          (vm.store A #value.code.cbase I)
+          (vm.store A #value.code.nconst 1)
+          (heap.track (storage.state.make VM) (value.code.make A) #storage.owner.owned)
+          (bit-or A #value.tag.object))))
+
+(define test.frames {usize --> usize --> boolean}
+  VM Args ->
+    (let Stack (storage.base (storage.state.make VM) #storage.space.stack)
+         Globals (storage.base (storage.state.make VM) #storage.space.globals)
+         Roots (storage.base (storage.state.make VM) #storage.space.roots)
+         Pair (test.pair VM #value.vm.true)
+         A (heap.alloc (storage.state.make VM) 4)
+         Code (test.code VM 1)
+         Dead (test.code VM 2)
+      (and (do (vm.store A 0 (value.header #value.type.closure 1))
+               (vm.store A #value.proc.entry 777)
+               (vm.store A #value.clo.code Code)
+               (vm.store A #value.clo.caps (test.pair VM #value.vm.false))
+               (vm.store Stack 0 (bit-or A #value.tag.proc))
+               (vm.store Stack 1 Dead)
+               (vm.store VM #storage.state.top 1)
+               (vm.store VM #storage.state.high (heap.after Stack 4))
+               (vm.store Globals 1 Pair)
+               (vm.store Roots 0 Pair)
+               (vm.store Roots 1 Pair)
+               (vm.store Args 0 Pair)
+               (vm.store Args 1 Dead)
+               (vm.store VM #storage.state.args Args)
+               (vm.store VM #storage.state.nargs 1)
+               (vm.store VM #storage.state.exception Pair)
+               (vm.store VM #storage.state.dead Pair)
+               (vm.store (storage.constant (storage.state.make VM) 0) 0 Pair)
+               (vm.store (storage.constant (storage.state.make VM) 1) 0 (test.pair VM #value.vm.nil))
+               (vm.store (storage.constant (storage.state.make VM) 2) 0 Dead)
+               (vm.store (storage.constant (storage.state.make VM) 3) 0 #value.vm.false)
+               (vm.store VM #storage.state.native-sweep (ffi.callback (fn test.retire)))
+               (heap.native (storage.state.make VM) Dead 7))
+           (heap.native (storage.state.make VM) Code 11)
+           (heap.collect (storage.state.make VM) 0)
+           (let Proc (value.ptr (vm.load Stack 0))
+                Moved (vm.load VM #storage.state.exception)
+                Native (storage.base (storage.state.make VM) #storage.space.natives)
+             (and (= false (= Pair Moved))
+                  (test.cycle? Moved #value.vm.true)
+                  (= Moved (vm.load Globals 1))
+                  (= Moved (vm.load Roots 0))
+                  (= Moved (vm.load Roots 1))
+                  (= Moved (vm.load Args 0))
+                  (= Moved (vm.load VM #storage.state.dead))
+                  (= Moved (vm.load (storage.constant (storage.state.make VM) 0) 0))
+                  (= (vm.load Stack 1) #value.vm.cleared)
+                  (= (vm.load VM #storage.state.high) (heap.after Stack 3))
+                  (= (vm.load Proc #value.proc.entry) 777)
+                  (test.cycle? (vm.load Proc #value.clo.caps) #value.vm.false)
+                  (= (vm.load VM #storage.state.fault) 7)
+                  (= (storage.used (storage.state.make VM) #storage.space.natives) 2)
+                  (= (vm.load Native 0) (vm.load Proc #value.clo.code))
+                  (= (vm.load Native 1) 11)
+                  (= (storage.owner (storage.state.make VM) 1) #storage.owner.owned)
+                  (test.cycle? (vm.load (storage.constant (storage.state.make VM) 1) 0) #value.vm.nil)
+                  (= (storage.owner (storage.state.make VM) 2) #storage.owner.free)
+                  (= (storage.constants (storage.state.make VM) 1) 2)
+                  (= (storage.owner (storage.state.make VM) 2) #storage.owner.root)
+                  (do (vm.store VM #storage.state.top 0)
+                      (heap.collect (storage.state.make VM) 0))
+                  (= (vm.load VM #storage.state.fault) 18)
+                  (= (storage.used (storage.state.make VM) #storage.space.natives) 0)
+                  (= (storage.owner (storage.state.make VM) 1) #storage.owner.free))))))
+
+\\ Evacuate a survivor and a new allocation together. The deliberately
+\\ impossible request reports failure only after both roots moved.
+(define test.oom {usize --> boolean}
+  VM ->
+    (let Old (vm.load VM #storage.state.exception)
+         Pair (test.pair VM #value.vm.false)
+         _ (vm.store VM #storage.state.fail Pair)
+         _ (vm.store (value.ptr Pair) 0 Old)
+         _ (vm.store (value.ptr Old) 0 Pair)
+         Failed (heap.alloc (storage.state.make VM) (vm.load VM #storage.state.maximum))
+         New (vm.load VM #storage.state.exception)
+         Fresh (vm.load VM #storage.state.fail)
+      (and (= Failed 0)
+           (= false (= Old New))
+           (= false (= Pair Fresh))
+           (= (vm.load (value.ptr New) 0) Fresh)
+           (= (vm.load (value.ptr Fresh) 0) New)
+           (> (heap.alloc (storage.state.make VM) 2) 0))))
+
+(define test.large {usize --> boolean}
+  VM ->
+    (let V (heap.object (storage.state.make VM) #heap.large)
+         Tag (bit-or V #value.tag.object)
+      (and (> V 0)
+           (do (vm.store V 0 (value.header #value.type.vector (wrap- #heap.large 1)))
+               (storage.fill V 1 #heap.large #value.vm.cleared)
+               (vm.store VM #storage.state.chars Tag)
+               (vm.store V 1 Tag)
+               (vm.store V 2 (test.pair VM Tag))
+               (heap.collect (storage.state.make VM) 0))
+           (= (vm.load VM #storage.state.chars) Tag)
+           (= (vm.load V 1) Tag)
+           (test.cycle? (vm.load V 2) Tag)
+           (= (vm.load VM #storage.state.large-words) #heap.large)
+           (do (vm.store VM #storage.state.chars #value.vm.nil)
+               (heap.collect (storage.state.make VM) 0))
+           (= (vm.load VM #storage.state.large-words) 0)
+           (= (heap.object (storage.state.make VM) #heap.large) V)
+           (do (vm.store V 0 (value.header #value.type.bytes (shl (wrap- #heap.large 1) 3)))
+               (vm.store VM #storage.state.chars Tag)
+               (heap.collect (storage.state.make VM) 0))
+           (= (vm.load VM #storage.state.large-raw) #heap.large)
+           (let TooMany (wrap- (heap.usable (storage.state.make VM)) #heap.large)
+             (and (= (heap.alloc (storage.state.make VM) TooMany) 0)
+                  (= (heap.object (storage.state.make VM) TooMany) 0)
+                  (= (vm.load VM #storage.state.large-words) #heap.large))))))
+
+\\ Only exact-size spares can be reused.
+(define test.padding {usize --> boolean}
+  VM ->
+    (let _ (vm.store VM #storage.state.chars #value.vm.nil)
+         _ (heap.collect (storage.state.make VM) 0)
+         A (heap.object (storage.state.make VM) (wrap+ #heap.large 1))
+         _ (vm.store A 0 (value.header #value.type.bytes (shl #heap.large 3)))
+         _ (vm.store VM #storage.state.chars (bit-or A #value.tag.object))
+         B (heap.object (storage.state.make VM) #heap.large)
+         H (value.header #value.type.bytes (shl (wrap- #heap.large 1) 3))
+      (do (vm.store B 0 H)
+          (vm.store VM #storage.state.chars (bit-or B #value.tag.object))
+          (and (heap.collect (storage.state.make VM) 0)
+               (let C (heap.object (storage.state.make VM) #heap.large)
+                 (and (> C 0) (= false (= C A))
+                      (do (vm.store C 0 H)
+                          (vm.store VM #storage.state.messages (bit-or C #value.tag.object))
+                          (heap.collect (storage.state.make VM) 0))
+                      (= false (heap.contains? (storage.state.make VM) A))
+                      (heap.contains? (storage.state.make VM) C)))
+               (= (vm.load VM #storage.state.large-words) (shl #heap.large 1))
+               (= (vm.load B 0) H)))))
+
+(define test.guard {usize --> boolean}
+  VM ->
+    (let Value (test.pair VM #value.vm.none)
+         A (heap.alloc (storage.state.make VM) #value.pointer.words)
+         Pointer (bit-or A #value.tag.object)
+      (do (storage.fill A 0 #value.pointer.words 0)
+          (vm.store A 0 (value.header #value.type.pointer 0))
+          (vm.store A #value.pointer.owner Value)
+          (vm.store VM #storage.state.dead #value.vm.nil)
+          (vm.store VM #storage.state.messages Pointer)
+          (and (heap.guard (storage.state.make VM) Pointer Value)
+               (heap.collect (storage.state.make VM) 0)
+               (= (storage.used (storage.state.make VM) #storage.space.guards) 2)
+               (= (vm.load VM #storage.state.dead) #value.vm.nil)
+               (= (vm.load VM #storage.state.messages) (vm.load (storage.base (storage.state.make VM) #storage.space.guards) 0))
+               (do (vm.store VM #storage.state.messages #value.vm.nil)
+                   (heap.collect (storage.state.make VM) 0))
+               (= (storage.used (storage.state.make VM) #storage.space.guards) 0)
+               (let Pair (value.ptr (vm.load VM #storage.state.dead))
+                 (and (= (vm.load Pair 1) #value.vm.nil)
+                      (test.cycle? (vm.load Pair 0) #value.vm.none)))))))
+
+(define test.symbol {usize --> usize --> usize}
+  VM Letter ->
+    (let A (storage.symbol (storage.state.make VM))
+         Name (heap.alloc (storage.state.make VM) 2)
+      (do (vm.store Name 0 (value.header #value.type.string 1))
+          (vm.store Name 1 Letter)
+          (vm.store A 0 (value.header #value.type.symbol 0))
+          (vm.store A #value.sym.name (bit-or Name #value.tag.object))
+          (vm.store A #value.sym.hash Letter)
+          A)))
+
+(define test.symbols {usize --> boolean}
+  VM ->
+    (let Live (test.symbol VM 65)
+         Dead (test.symbol VM 66)
+         Called (test.symbol VM 67)
+         Last (test.symbol VM 68)
+         Name (vm.load Live #value.sym.name)
+      (do (vm.store VM #storage.state.trace (bit-or Live #value.tag.symbol))
+          (vm.store Called #value.sym.cell (bit-or (vm.load Called #value.sym.cell) (shl 1 #heap.called)))
+          (and (symbols.rebuild (storage.state.make VM))
+               (heap.collect (storage.state.make VM) 0)
+               (= (vm.load VM #storage.state.trace) (bit-or Live #value.tag.symbol))
+               (= false (= Name (vm.load Live #value.sym.name)))
+               (= (vm.load (value.ptr (vm.load Live #value.sym.name)) 1) 65)
+               (= (vm.load (value.ptr (vm.load Called #value.sym.name)) 1) 67)
+               (= (vm.load (storage.base (storage.state.make VM) #storage.space.private) 65) (bit-or Live #value.tag.symbol))
+               (= (vm.load (storage.base (storage.state.make VM) #storage.space.private) 66) 0)
+               (= (vm.load (storage.base (storage.state.make VM) #storage.space.private) 67) (bit-or Called #value.tag.symbol))
+               (= (vm.load Dead 0) 0)
+               (= (storage.address (storage.state.make VM) #storage.space.symbols (storage.used (storage.state.make VM) #storage.space.symbols)) Last)
+               (= (storage.symbol (storage.state.make VM)) Dead)
+               (do (vm.store VM #storage.state.trace #value.vm.nil)
+                   (heap.collect (storage.state.make VM) 0))
+               (= (vm.load Live 0) 0)
+               (= (vm.load Dead 0) 0)))))
+
+
+\\ Both probe chains wrap around the end of the table. Reverse the
+\\ published chain so a rebuild in slot order would be observable.
+(define test.wrapped {usize --> boolean}
+  VM ->
+    (let P (storage.symbol (storage.state.make VM))
+         Q (storage.symbol (storage.state.make VM))
+         X (test.symbol VM 68)
+         Y (test.symbol VM 69)
+         Z (test.symbol VM 70)
+         Flag (shl (usize.of 1) #storage.sym-published)
+      (do (vm.store P 0 (value.header #value.type.symbol 0))
+          (vm.store Q 0 (value.header #value.type.symbol 0))
+          (vm.store P #value.sym.cell (bit-or Flag (vm.load P #value.sym.cell)))
+          (vm.store Q #value.sym.cell (bit-or Flag (vm.load Q #value.sym.cell)))
+          (vm.store P #value.sym.hash 1023)
+          (vm.store Q #value.sym.hash 1023)
+          (vm.store X #value.sym.hash 1023)
+          (vm.store Y #value.sym.hash 1023)
+          (vm.store Z #value.sym.hash 1023)
+          (vm.store VM #storage.state.trace (bit-or Y #value.tag.symbol))
+          (vm.store Z #value.sym.cell (bit-or (vm.load Z #value.sym.cell) (shl 1 #heap.called)))
+          (let Ready (symbols.rebuild (storage.state.make VM))
+               Own (storage.base (storage.state.make VM) #storage.space.private)
+               Pub (storage.base (storage.state.make VM) #storage.space.published)
+            (and Ready
+                 (= (vm.load Own 1023) (bit-or X #value.tag.symbol))
+                 (= (vm.load Own 0) (bit-or Y #value.tag.symbol))
+                 (do (vm.store Pub 0 (bit-or P #value.tag.symbol))
+                     (vm.store Pub 1023 (bit-or Q #value.tag.symbol))
+                     (heap.collect (storage.state.make VM) 0))
+                 (= (vm.load Own 1023) (bit-or Y #value.tag.symbol))
+                 (= (vm.load Own 0) (bit-or Z #value.tag.symbol))
+                 (= (vm.load Own 1) 0)
+                 (= (vm.load X 0) 0)
+                 (= (vm.load (value.ptr (vm.load Y #value.sym.name)) 1) 69)
+                 (let New (test.symbol VM 71)
+                   (and (= New X)
+                        (heap.collect (storage.state.make VM) 0)
+                        (= (vm.load New 0) 0)))
+                 (= (vm.load Pub 0) (bit-or P #value.tag.symbol))
+                 (= (vm.load Pub 1023) (bit-or Q #value.tag.symbol)))))))
+
+\\ A movable head must not split the copied spine. The tail closes
+\\ the cycle, and both cells share the same head after forwarding.
+(define test.spine {usize --> boolean}
+  VM ->
+    (let Head (test.pair VM #value.vm.true)
+         X (test.pair VM Head)
+         Y (test.pair VM Head)
+      (and (do (vm.store (value.ptr X) 1 Y)
+               (vm.store (value.ptr Y) 1 X)
+               (vm.store VM #storage.state.trace X)
+               (heap.collect (storage.state.make VM) 0))
+           (let Pair (vm.load VM #storage.state.trace)
+                A (value.ptr Pair)
+                B (value.ptr (vm.load A 1))
+             (and (= B (heap.after A 2))
+                  (= Pair (vm.load B 1))
+                  (= (vm.load A 0) (vm.load B 0))
+                  (test.cycle? (vm.load A 0) #value.vm.true))))))
+
+(define test.stress {usize --> usize --> boolean}
+  _ 0 -> true
+  VM N ->
+    (let P (heap.alloc (storage.state.make VM) 2)
+      (and (> P 0)
+           (do (vm.store P 0 (shl N 2))
+               (vm.store P 1 (vm.load VM #storage.state.trace))
+               (vm.store VM #storage.state.trace (bit-or P #value.tag.pair))
+               (test.stress VM (wrap- N 1))))))
+
+(define test.list {usize --> usize --> usize --> boolean}
+  #value.vm.nil I I -> true
+  X I End -> (and (= (value.tag X) #value.tag.pair)
+              (= (vm.load (value.ptr X) 0) (shl I 2))
+              (test.list (vm.load (value.ptr X) 1) (wrap+ I 1) End)))
+
+\\ A five-word stress window fits two pairs. The third must collect.
+(define test.window {usize --> boolean}
+  VM ->
+    (let Count (vm.load VM #storage.state.collections)
+      (do (vm.store VM #storage.state.stress 5)
+          (heap.first-window (storage.state.make VM) 32)
+          (vm.store VM #storage.state.trace #value.vm.nil)
+          (and (= (vm.load VM #storage.state.limit-hp) (vm.load VM #storage.state.hp))
+               (test.stress VM 3)
+               (= (vm.load VM #storage.state.collections) (wrap+ Count 2))
+               (test.list (vm.load VM #storage.state.trace) 1 4)))))
+
+(define test.poison {usize --> boolean}
+  VM ->
+    (let _ (vm.store VM #storage.state.stress 1)
+         P (test.pair VM #value.vm.true)
+         _ (vm.store VM #storage.state.trace P)
+         _ (heap.collect (storage.state.make VM) 0)
+         Q (vm.load VM #storage.state.trace)
+         Dead (usize.of-halves 3735936685 3735936685)
+      (and (= (vm.load (value.ptr P) 0) Dead)
+           (= (vm.load VM #storage.state.hp) (wrap+ (value.ptr P) 16))
+           (= (heap.alloc (storage.state.make VM) 131072) 0)
+           (= (vm.load (value.ptr Q) 1) Dead)
+           (let Before (vm.load VM #storage.state.collections)
+             (and (> (heap.alloc (storage.state.make VM) 2) 0)
+                  (= (vm.load VM #storage.state.collections) (wrap+ Before 1)))))))
+
+(define test.run {usize --> (arena u8) --> i32}
+  VM Arena ->
+    (let Args (arena-words Arena 2 114)
+      (cases (= false (heap.init (storage.state.make VM) 128 131072)) 1
+             (= false (storage.roots (storage.state.make VM) #storage.space.stack 4)) 2
+             (= false (storage.roots (storage.state.make VM) #storage.space.globals 2)) 3
+             (= false (storage.roots (storage.state.make VM) #storage.space.roots 2)) 4
+             (> (storage.constants (storage.state.make VM) 4) 0) 5
+             (= false (test.frames VM (ffi.address (read-only Args)))) 6
+             (= false (test.oom VM)) 7
+             (= false (test.large VM)) 8
+             (= false (test.padding VM)) 12
+             (= false (test.guard VM)) 10
+             (= false (test.symbols VM)) 11
+             (= false (and (heap.collect (storage.state.make VM) 12) (test.wrapped VM))) 13
+             (= false (and (heap.collect (storage.state.make VM) 6) (test.spine VM))) 14
+             (= false (test.window VM)) 15
+             (= false (test.poison VM)) 16
+             true
+               (let Count (vm.load VM #storage.state.collections)
+                 (do (vm.store VM #storage.state.stress 1)
+                     (heap.first-window (storage.state.make VM) 0)
+                     (vm.store VM #storage.state.trace #value.vm.nil)
+                     (if (and (test.stress VM 64)
+                              (= (vm.load VM #storage.state.collections) (wrap+ Count 64))
+                              (test.list (vm.load VM #storage.state.trace) 1 65)
+                              (do (vm.store VM #storage.state.stress 0)
+                                  (vm.store VM #storage.state.trace #value.vm.nil)
+                                  (test.stress VM 30000))
+                              (heap.collect (storage.state.make VM) 0)
+                              (test.list (vm.load VM #storage.state.trace) 1 30001))
+                         0 9))))))
+
+(define test.ranges {(handle storage.state) --> boolean}
+  VM ->
+    (let Base (storage.base VM #storage.space.cells)
+      (and (= (storage.base VM #storage.space.boxes) 0)
+           (storage.ensure VM #storage.space.arguments 256)
+           (not (storage.ensure VM #storage.space.arguments 257))
+           (storage.ensure VM #storage.space.cells 1)
+           (storage.ensure VM #storage.space.boxes 1)
+           (let First (storage.base VM #storage.space.boxes)
+             (and (= (vm.store First 0 42) 0)
+                  (storage.ensure VM #storage.space.boxes 196608)
+                  (not (= First (storage.base VM #storage.space.boxes)))))
+           (= (vm.load (storage.base VM #storage.space.boxes) 0) 42)
+           (not (storage.ensure VM #storage.space.boxes 196609))
+           (= (vm.load (storage.base VM #storage.space.boxes) 0) 42)
+           (not (storage.resize VM #storage.space.cells 1))
+           (storage.ensure VM #storage.space.cells 196608)
+           (= Base (storage.base VM #storage.space.cells)))))
+
+(define launch.storage-run {(handle storage.state) --> i32}
+  VM -> (if (test.ranges VM)
+            (arena.with (usize.of 4096) (test.run (storage.state.base VM)))
+            17))

@@ -1,0 +1,437 @@
+(namespace data
+  (export buffer? compare-values different equal get invoke length? number? related? shared?
+          size word-equal?)
+  (import binary dict heap (inventory prim) message numbers objects primitives runtime
+          (storage state space) (value vm type tag pointer)))
+
+\\ A primitive may only retain addresses until its next allocation.
+\\ Read the staged arguments again afterwards, even when growing a table.
+(define get {usize --> usize --> usize}
+  X I -> (vm.load (value.ptr X) I))
+
+(define size {usize --> usize}
+  X -> (value.size (get X 0)))
+
+(define shared? {usize --> boolean}
+  X -> (> (bit-and (get X 0) #value.vm-shared) 0))
+
+(define number? {usize --> boolean}
+  X -> (or (value.fix? X) (primitives.is? X #type.float)))
+
+(define buffer? {usize --> boolean}
+  X -> (or (primitives.is? X #type.string) (primitives.is? X #type.bytes)))
+
+\\ Only objects and pairs can equal another word. Both tags are odd.
+\\ A procedure can pass this filter too, but will fail data.compare.
+(define related? {usize --> usize --> boolean}
+  A B -> (> (bit-and (bit-or A B) 1) 0))
+
+\\ Payload words are one-based. Strings include their zero padding.
+(define word-equal? {usize --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  X Y N -> (and (= (vm.load X N) (vm.load Y N))
+                (word-equal? X Y (wrap- N 1))))
+
+\\ Save pending structural comparisons in reverse order. No allocation
+\\ can occur between comparisons except on error, which ends the walk.
+(define push {usize --> usize --> usize --> usize --> usize --> usize}
+  _ _ _ 0 I -> I
+  Q A B N I ->
+    (let K (wrap- N 1)
+         X (vm.load A K)
+         Y (vm.load B K)
+      (if (= X Y) (push Q A B K I)
+          (do (vm.store Q I X)
+              (vm.store Q (wrap+ I 1) Y)
+              (push Q A B K (wrap+ I 2))))))
+
+(constant different 268435457)
+(constant too-large 268435458)
+
+\\ A flat vector needs no scratch. Stop at the first differing word.
+(define remaining {usize --> usize --> usize --> usize}
+  _ _ 0 -> 0
+  P Q N -> (if (= (vm.load P 0) (vm.load Q 0))
+               (remaining (wrap+ P 8) (wrap+ Q 8) (wrap- N 1))
+               N))
+
+(define pending {(handle state) --> usize --> usize --> usize --> usize --> usize}
+  VM A B N I ->
+    (let End (wrap+ I (shl N 1))
+      (if (and (<= End (shl 1 28)) (storage.ensure VM #space.equals End))
+          (push (storage.base VM #space.equals) A B N I)
+          #too-large)))
+
+\\ Save the tails of two pairs. There is nearly always room already.
+(define defer {(handle state) --> usize --> usize --> usize --> usize}
+  VM P Q I ->
+    (if (> (wrap+ I 2) (storage.capacity VM #space.equals))
+        (pending VM (wrap+ P 8) (wrap+ Q 8) 1 I)
+        (let S (heap.after (storage.base VM #space.equals) I)
+          (do (vm.store S 0 (vm.load P 1))
+              (vm.store S 1 (vm.load Q 1))
+              (wrap+ I 2)))))
+
+(define vector-equal {(handle state) --> usize --> usize --> usize --> usize --> usize}
+  VM P Q N I ->
+    (let J (wrap- N (remaining P Q N))
+      (cases (= J N) I
+             (related? (vm.load P J) (vm.load Q J))
+               (pending VM (heap.after P J) (heap.after Q J) (wrap- N J) I)
+             true #different)))
+
+(define compare {(handle state) --> usize --> usize --> usize --> usize}
+  VM A B I ->
+    (cases (and (= (value.tag A) #tag.object) (= (value.tag B) #tag.object))
+             (let P (wrap- A #tag.object) Q (wrap- B #tag.object) H (vm.load P 0) Other (vm.load Q 0)
+                  T (value.type H)
+               (cases (not (= (bit-or H #value.vm-shared) (bit-or Other #value.vm-shared))) #different
+                      (= T #type.vector) (vector-equal VM (wrap+ P 8) (wrap+ Q 8) (value.size H) I)
+                      (or (= T #type.string) (= T #type.bytes))
+                        (if (word-equal? P Q (shr (wrap+ (value.size H) 7) 3)) I #different)
+                      (and (= T #type.float) (numbers.equal? A B)) I
+                      (and (= T #type.pointer) (= H Other)
+                           (= (vm.load P #pointer.kind) (vm.load Q #pointer.kind))
+                           (= (vm.load P #pointer.address) (vm.load Q #pointer.address))) I
+                      true #different))
+           (or (= (value.tag A) #tag.pair) (= (value.tag B) #tag.pair)) #different
+           (and (related? A B) (numbers.equal? A B)) I
+           true #different))
+
+\\ Equal heads can advance together without pushing a tail comparison.
+\\ Keep charging the usual comparison budget on cyclic lists.
+(define more {(handle state) --> usize --> usize --> usize --> usize --> usize}
+  VM A B I Left ->
+    (if (and (not (= A B)) (= (value.tag A) #tag.pair) (= (value.tag B) #tag.pair))
+        (let P (wrap- A #tag.pair) Q (wrap- B #tag.pair)
+             X (vm.load P 0) Y (vm.load Q 0)
+          (cases (= Left 0) #vm.cleared
+                 (= X Y) (more VM (vm.load P 1) (vm.load Q 1) I (wrap- Left 1))
+                 (not (related? X Y)) #vm.false
+                 (= (vm.load P 1) (vm.load Q 1)) (more VM X Y I (wrap- Left 1))
+                 true (let Next (defer VM P Q I)
+                        (if (= Next #too-large) #vm.cleared
+                            (more VM X Y Next (wrap- Left 1))))))
+        (let Next (if (= A B) I (compare VM A B I))
+          (cases (= Next 0) #vm.true
+                 (= Next #different) #vm.false
+                 (or (= Next #too-large) (= Left 0))
+                   #vm.cleared
+                 true (let Q (storage.base VM #space.equals) J (wrap- Next 2)
+                        (more VM (vm.load Q J) (vm.load Q (wrap+ J 1)) J (wrap- Left 1)))))))
+
+(define equal {(handle state) --> usize --> usize --> usize}
+  VM A B ->
+    (let Result (more VM A B 0 (shl 1 31))
+      (if (= Result #vm.cleared)
+          (runtime.error VM (bytes "=: cyclic or oversized term"))
+          Result)))
+
+\\ No guest allocation or collection here. Let the published primitive
+\\ path report an exhausted comparison budget or workspace.
+\\ The fourth callback argument starts at zero. Charge the flat prefix
+\\ against the same comparison budget when transferring to data.more.
+(define compare-values {usize --> usize --> usize --> usize --> usize}
+  A B VM Seen ->
+    (cases (= A B) #vm.true
+           (and (= (value.tag A) #tag.pair) (= (value.tag B) #tag.pair))
+             (let X (vm.load (wrap- A #tag.pair) 0) Y (vm.load (wrap- B #tag.pair) 0)
+               (cases (= Seen (shl 1 31)) #vm.cleared
+                      (= X Y) (compare-values (vm.load (wrap- A #tag.pair) 1)
+                                              (vm.load (wrap- B #tag.pair) 1) VM (wrap+ Seen 1))
+                      (= (bit-and (bit-or X Y) 1) 0) #vm.false
+                      true (more (state.make VM) A B 0 (wrap- (shl 1 31) Seen))))
+           (and (= (value.tag A) #tag.object) (= (value.tag B) #tag.object))
+             (let P (wrap- A #tag.object) Q (wrap- B #tag.object) H (vm.load P 0)
+               (cases (and (= (value.type H) #type.string) (= H (vm.load Q 0)))
+                        (if (word-equal? P Q (shr (wrap+ (value.size H) 7) 3)) #vm.true #vm.false)
+                      (and (= (value.type H) #type.vector) (= H (vm.load Q 0)))
+                        (let N (value.size H) I (wrap- N (remaining (wrap+ P 8) (wrap+ Q 8) N))
+                          (cases (= I N) #vm.true
+                                 (not (related? (vm.load P (wrap+ I 1)) (vm.load Q (wrap+ I 1)))) #vm.false
+                                 true (more (state.make VM) A B 0 (wrap- (shl 1 31) Seen))))
+                      true (more (state.make VM) A B 0 (wrap- (shl 1 31) Seen))))
+           (related? A B) (more (state.make VM) A B 0 (wrap- (shl 1 31) Seen))
+           true #vm.false))
+
+(define list-size {usize --> usize --> usize}
+  #vm.nil N -> N
+  X N -> (if (= (value.tag X) #tag.pair)
+             (list-size (vm.load (wrap- X #tag.pair) 1) (wrap+ N 1)) 0))
+
+\\ Copy directly into unused space, publishing only a complete proper list.
+\\ On a short heap (including stress), count and reserve the block first.
+(define spine {usize --> usize --> usize --> usize}
+  P #vm.nil _ -> P
+  P X End ->
+    (if (and (= (value.tag X) #tag.pair) (>= (wrap- End P) 16))
+        (let Pair (wrap- X #tag.pair)
+             Next (wrap+ P 16)
+          (do (vm.store P 0 (vm.load Pair 0))
+              (vm.store P 1 (bit-or Next #tag.pair))
+              (spine Next (vm.load Pair 1) End)))
+        0))
+
+(define append-slow {(handle state) --> usize --> usize}
+  VM A ->
+    (let N (list-size A 1)
+      (if (= N 0) (runtime.error VM (bytes "attempt to append a non-list"))
+          (let P (heap.alloc VM (shl (wrap- N 1) 1))
+            (if (= P 0) (runtime.error VM (bytes "out of memory"))
+                (let End (spine P (primitives.arg VM 0) (state.hp VM))
+                  (do (vm.store (wrap- End 8) 0 (primitives.arg VM 1))
+                      (bit-or P #tag.pair))))))))
+
+(define append {(handle state) --> usize --> usize --> usize}
+  _ #vm.nil B -> B
+  VM A B ->
+    (let P (state.hp VM)
+         End (spine P A (state.limit-hp VM))
+      (if (= End 0) (append-slow VM A)
+          (do (vm.store (wrap- End 8) 0 B)
+              (state.hp-> VM End)
+              (bit-or P #tag.pair)))))
+
+(define length? {usize --> boolean}
+  X -> (and (value.fix? X) (< (shr X 2) (shl 1 48))))
+
+(define vector {(handle state) --> usize --> usize --> usize}
+  VM Id N ->
+    (if (length? N)
+        (let X (objects.fresh VM #type.vector (shr N 2))
+          (if (= X #vm.cleared) X
+              (do (storage.fill (value.ptr X) 1 (wrap+ (shr N 2) 1)
+                                (if (= Id #prim.absvector) (state.fail VM) (primitives.arg VM 1)))
+                  X)))
+        (message.message VM (if (= Id #prim.absvector) (bytes "absvector: ")
+                                (bytes "shen-jit.filled-vector: "))
+                         N (bytes " is not a valid length"))))
+
+(define triple {(handle state) --> usize}
+  VM -> (let X (objects.fresh VM #type.vector 3)
+          (if (= X #vm.cleared) X
+              (do (vm.store (value.ptr X) 1 (primitives.arg VM 0))
+                  (vm.store (value.ptr X) 2 (primitives.arg VM 1))
+                  (vm.store (value.ptr X) 3 (primitives.arg VM 2))
+                  X))))
+
+(define address {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (let I (wrap+ 1 (shr B 2))
+         Prefix (if (= Id #prim.set-address) (bytes "address->: ") (bytes "<-address: "))
+      (cases (not (primitives.is? A #type.vector))
+               (message.message VM Prefix A (bytes " is not an absvector"))
+             (or (not (value.fix? B)) (> I (size A)))
+               (if (= Id #prim.get-address)
+                   (message.raise VM #state.invalid-index (bytes "<-address: ~S is not a valid index") 1)
+                   (message.message VM Prefix B (bytes " is not a valid index")))
+             (= Id #prim.set-address)
+               (if (shared? A) (message.message VM Prefix A (bytes " is shared, and cannot change"))
+                   (do (vm.store (value.ptr A) I (primitives.arg VM 2)) A))
+             (and (= Id #prim.struct-ref)
+                  (let N (primitives.arg VM 2)
+                    (or (not (value.fix? N)) (> (value.fixval N) (i64.bits-usize (size A))))))
+               (message.message VM (bytes "struct: ") A (bytes " is shorter than its struct"))
+             true (get A I))))
+
+(define vector? {usize --> boolean}
+  A ->
+    (and (primitives.is? A #type.vector) (> (size A) 0)
+         (let N (get A 1)
+           (and (number? N)
+                (let Bits (usize.bits-float (numbers.value N))
+                  (or (= Bits (shl (usize.of 1) 63)) (<= Bits (shl (usize.of 2047) 52))))))))
+
+(define invoke {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (cases (= Id #prim.str) (binary.str VM A)
+           (= Id #prim.stringp) (primitives.bool (primitives.is? A #type.string))
+           (<= Id #prim.string-n) (binary.string VM Id A B)
+           (or (= Id #prim.absvector) (= Id #prim.filled-vector)) (vector VM Id A)
+           (= Id #prim.absvectorp) (primitives.bool (primitives.is? A #type.vector))
+           (= Id #prim.hash) (dict.hash VM A B)
+           (= Id #prim.xxh64) (binary.xxh64 VM A B)
+           (= Id #prim.taggedp)
+             (primitives.bool (and (primitives.is? A #type.vector) (> (size A) 0) (= (get A 1) B)))
+           (= Id #prim.vectorp) (primitives.bool (vector? A))
+           (= Id #prim.absvector3) (triple VM)
+           (= Id #prim.append) (append VM A B)
+           (and (>= Id #prim.bytes) (<= Id #prim.copy-bytes)) (binary.byte-data VM Id A B)
+           true (address VM Id A B)))
+
+(namespace message
+  (export copy exception message raise string template text)
+  (import binary data heap objects primitives runtime (storage state space)
+          (value vm type exc)))
+
+\\ Match prims.c's bounded rendering of the offending value. Each
+\\ descent emits at least one delimiter before recursing, so 61 roots
+\\ cover even a cycle. Numeric and atom formatting may collect.
+(constant show-limit 60)
+
+(define text {(span u8) --> usize --> (slice u8) --> usize --> usize}
+  B P S I ->
+    (cases (>= I (length S)) P
+           (>= P (length B)) (wrap+ P 1)
+           true (do (put-byte B P (at S I))
+                    (text B (wrap+ P 1) S (wrap+ I 1)))))
+
+(define string {(span u8) --> usize --> usize --> usize --> usize}
+  B P S I ->
+    (cases (= S #vm.cleared) P
+           (>= I (data.size S)) P
+           (>= P (length B)) (wrap+ P 1)
+           true (do (put-byte B P (u8.truncate-usize (objects.byte S I)))
+                    (string B (wrap+ P 1) S (wrap+ I 1)))))
+
+(define list {(handle state) --> (span u8) --> usize --> usize --> usize --> usize}
+  VM B P Root X ->
+    (do (vm.store Root 0 X)
+        (let End (value VM B P (heap.after Root 1) (data.get X 0))
+             Tail (data.get (vm.load Root 0) 1)
+          (cases (> End #show-limit) End
+                 (= Tail #vm.nil) End
+                 (= (value.tag Tail) #value.tag.pair)
+                   (list VM B (text B End (bytes " ") 0) Root Tail)
+                 true (value VM B (text B End (bytes " | ") 0) Root Tail)))))
+
+(define fields {(handle state) --> (span u8) --> usize --> usize --> usize --> usize --> boolean --> usize}
+  VM B P Root I End Vector ->
+    (if (or (>= I End) (> P #show-limit)) P
+        (let X (data.get (vm.load Root 0) I)
+             Next (if (and Vector (= X (state.fail VM)))
+                      (text B P (bytes "...") 0)
+                      (value VM B P (heap.after Root 1) X))
+             J (wrap+ I 1)
+          (fields VM B (if (< J End) (text B Next (bytes " ") 0) Next)
+                  Root J End Vector))))
+
+(define vector {(handle state) --> (span u8) --> usize --> usize --> usize --> usize}
+  VM B P Root X ->
+    (let N (data.size X)
+         H (if (> N 0) (data.get X 1) #vm.nil)
+         Tuple (and (= N 3) (objects.name? H (bytes "shen.tuple")))
+         Vector (and (value.fix? H) (< (shr H 2) N))
+         Start (cases Tuple (text B P (bytes "(@p ") 0)
+                      Vector (text B P (bytes "<") 0)
+                      true (text B P (bytes "<<") 0))
+         _ (vm.store Root 0 X)
+         End (fields VM B Start Root (if (or Vector Tuple) 2 1)
+                     (if Vector (wrap+ 2 (shr H 2)) (wrap+ N 1)) Vector)
+      (cases Tuple (text B End (bytes ")") 0)
+             Vector (text B End (bytes ">") 0)
+             true (text B End (bytes ">>") 0))))
+
+(define value {(handle state) --> (span u8) --> usize --> usize --> usize --> usize}
+  VM B P Root X ->
+    (cases (> P #show-limit) P
+           (= X #vm.nil) (text B P (bytes "[]") 0)
+           (= (value.tag X) #value.tag.pair)
+             (let End (list VM B (text B P (bytes "[") 0) Root X)
+               (text B End (bytes "]") 0))
+           (primitives.is? X #type.vector) (vector VM B P Root X)
+           (primitives.is? X #type.string)
+             (let End (string B (text B P (bytes "c#34;") 0) X 0)
+               (text B End (bytes "c#34;") 0))
+           true (string B P (binary.str VM X) 0)))
+
+(define copy {usize --> usize --> (slice u8) --> usize --> usize --> usize}
+  S P B I N ->
+    (if (or (>= I N) (>= I (length B))) P
+        (do (objects.put S P (usize.from-u8 (at B I)))
+            (copy S (wrap+ P 1) B (wrap+ I 1) N))))
+
+\\ Each template has a traced VM slot. Its argument stays in the
+\\ published primitive window until the exception can take ownership.
+(define raise {(handle state) --> usize --> (slice u8) --> usize --> usize}
+  VM Cache Template Arg ->
+    (if (runtime.quiet? VM) (runtime.raise VM #vm.nil)
+        (let Old (vm.load (state.base VM) Cache)
+             Text (if (= Old #vm.cleared) (objects.string (state.base VM) Template) Old)
+          (if (= Text #vm.cleared) Text
+              (do (vm.store (state.base VM) Cache Text)
+                  (runtime.raise-root VM Text (wrap+ (state.args VM) (shl Arg 3))))))))
+
+\\ Cache immutable templates per VM. Lengths select a slot and the bytes
+\\ confirm a hit, so no address borrowed from a slice escapes the call.
+(define matches? {usize --> usize --> (slice u8) --> usize --> boolean}
+  S Start B I -> (or (>= I (length B))
+                     (and (= (objects.byte S (wrap+ Start I)) (usize.from-u8 (at B I)))
+                          (matches? S Start B (wrap+ I 1)))))
+
+(define template {(handle state) --> (slice u8) --> (slice u8) --> boolean --> usize}
+  VM Prefix Suffix Value ->
+    (let Old (state.templates VM)
+         Table (if (= Old #vm.nil) (objects.new VM #type.vector 64) Old)
+      (if (= Table #vm.cleared) Table
+          (let _ (state.templates-> VM Table)
+               A (length Prefix)
+               Start (if Value (wrap+ A 2) A)
+               Size (wrap+ Start (length Suffix))
+               Slot (wrap+ 1 (bit-and (wrap+ Size (shl A 3)) 63))
+               Text (vm.load (value.ptr Table) Slot)
+            (if (and (primitives.is? Text #type.string) (= (data.size Text) Size)
+                     (objects.matches? Text Prefix 0)
+                     (or (not Value) (and (= (objects.byte Text A) 126)
+                                          (= (objects.byte Text (wrap+ A 1)) 83)))
+                     (matches? Text Start Suffix 0))
+                Text
+                (let S (objects.new VM #type.string Size)
+                  (do (unless (= S #vm.cleared)
+                        (do (copy S 0 Prefix 0 A)
+                            (if Value (copy S A (bytes "~S") 0 2) A)
+                            (copy S Start Suffix 0 (length Suffix))
+                            (vm.store (value.ptr (state.templates VM)) Slot S)))
+                      S)))))))
+
+(define message {(handle state) --> (slice u8) --> usize --> (slice u8) --> usize}
+  VM Prefix X Suffix ->
+    (let I (storage.used VM #space.roots)
+         Root (storage.address VM #space.roots I)
+      (if (or (runtime.quiet? VM) (not (storage.roots VM #space.roots (wrap+ I 1))))
+          (runtime.raise VM #vm.nil)
+          (let _ (vm.store Root 0 X)
+               Text (template VM Prefix Suffix true)
+               Result (if (= Text #vm.cleared) Text (runtime.raise-root VM Text Root))
+            (do (storage.publish VM #space.roots I) Result)))))
+
+(define placeholder {usize --> usize --> usize --> usize}
+  S I N ->
+    (cases (>= (wrap+ I 1) N) N
+           (and (= (objects.byte S I) 126) (= (objects.byte S (wrap+ I 1)) 83)) I
+           true (placeholder S (wrap+ I 1) N)))
+
+\\ The saved exception layout uses ~S for the bounded display. A
+\\ shared exception cannot cache a movable string in permanent space.
+(define exception {(handle state) --> usize --> usize}
+  VM X ->
+    (let P (value.ptr X)
+         Value (vm.load P #exc.value)
+      (if (= Value #vm.cleared) (vm.load P #exc.message)
+          (let I (storage.used VM #space.roots)
+               Root (storage.address VM #space.roots I)
+            (if (storage.roots VM #space.roots (wrap+ I #show-limit 2))
+                (let _ (vm.store Root 0 X)
+                     B (stack-bytes 60)
+                     End (value VM B 0 (heap.after Root 1) Value)
+                     Text (vm.load (value.ptr (vm.load Root 0)) #exc.message)
+                     N (heap.minimum (data.size Text) 180)
+                     At (placeholder Text 0 N)
+                     K (if (> End #show-limit) 63 End)
+                     Size (if (= At N) (wrap+ N K 1) (wrap- (wrap+ N K) 2))
+                     R (objects.new VM #type.string Size)
+                     A (value.ptr (vm.load Root 0))
+                     S (vm.load A #exc.message)
+                     _ (storage.publish VM #space.roots I)
+                  (if (= R #vm.cleared) R
+                      (let _ (binary.transfer VM R 0 S 0 At)
+                           _ (when (= At N) (objects.put R At 32))
+                           Start (if (= At N) (wrap+ At 1) At)
+                           Last (copy R Start (read-only B) 0 End)
+                        (do (if (> End #show-limit) (copy R Last (bytes "...") 0 3) (usize.of 0))
+                            (unless (= At N)
+                              (binary.transfer VM R (wrap+ At K) S (wrap+ At 2) (wrap- N (wrap+ At 2))))
+                            (unless (storage.permanent? VM A)
+                              (do (vm.store A #exc.message R) (vm.store A #exc.value #vm.cleared)))
+                            R))))
+                (objects.oom VM))))))

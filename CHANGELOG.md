@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- The launcher and embedded runtime reserve less virtual address space.
+  Heap limits now size the collector’s reservation. Auxiliary tables grow
+  on demand in both the main VM and worker isolates.
+- Shen/0 now powers the default launcher and releases on all six targets.
+  Rebuild saved images with the new launcher. `make bootstrap-c` keeps the
+  C reference available in a checkout as `build/legacy/c-shen-jit`.
+- Source archives now use `make deps-seed` or an explicit `SHEN0_HOST`.
+  The C runtime, SLJIT and xxHash sources remain in the checkout under `legacy/`.
+- `=` on cyclic or oversized terms now raises the catchable error
+  `=: cyclic or oversized term` instead of terminating the process.
+
+### Added
+
+- Export integer functions from a closed Shen program with `make closed-library`.
+  The program can call C, and a process can load several such libraries.
+- Build native shared libraries from Shen/0 and embed Shen/JIT in a C host
+  with `make shared` and `include/shen_embed.h` on dynamic targets.
+- Shen/0 can emit shared libraries for Linux, macOS and Windows directly.
+  Declare C entry points with `c-export` and use `tools/shen0/shared.shen`.
+- A separate offline bootstrap kit builds Shen/JIT from source with Chez
+  Scheme. Both Scheme bootstrap paths can also emit the unsigned runtime
+  and closed runner for another supported target.
+- Build from a checkout without a C compiler using the pinned Shen/JIT
+  release. For independent recovery, `make deps-scheme` followed by
+  `make bootstrap-scheme` builds from Shen/Scheme and the composer sources.
+
+### Fixed
+
+- Saving an executable now reports an allocation failure while preparing
+  the entry point as out of memory and leaves the destination intact.
+
 ## [0.21] - 2026-12-17
 
 ### Added

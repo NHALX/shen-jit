@@ -6,8 +6,8 @@
 # Shen/JIT
 
 A native implementation of [Shen](https://shenlanguage.org): every function compiles to machine code, through a
-register bytecode and a baseline JIT built on [SLJIT](https://github.com/zherczeg/sljit), with no host language
-underneath. The lowerer is written in Shen and compiles itself.
+register bytecode and a whole-function JIT. The lowerer is written in Shen. The runtime, including
+its ARM64 and x86-64 code generators, is written in [Shen/0](src/runtime/README.md).
 
 It passes the kernel's test suite, the extension tests and the contract examples, on macOS on arm64, on Linux on
 x86-64 and arm64, and on Windows on x86-64.
@@ -33,6 +33,6 @@ release changed.
 ## License
 
 Shen/JIT is under the BSD 3-clause license: see [LICENSE](LICENSE). The port and some tests hold definitions from the
-Shen kernel, whose licence is in [LICENSE-shen-kernel.txt](LICENSE-shen-kernel.txt), and so does the executable, with
-SLJIT and xxHash, each in `vendor/` with its license and an `UPSTREAM.md` naming the imported revision.
+Shen kernel, whose licence is in [LICENSE-shen-kernel.txt](LICENSE-shen-kernel.txt), and so does the executable.
+The optional C reference and its vendored SLJIT and xxHash live in `legacy/` in the Git checkout.
 The optional [Shen grammar for Tree-sitter](vendor/tree-sitter-shen/UPSTREAM.md) is MIT-licensed.

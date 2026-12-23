@@ -1,0 +1,624 @@
+(namespace isolates
+  (export actor lookup-actor after allocate builder free group group-of hit identify intern
+          invoke isolate lock lookup
+          now pending? publish-word raise-stop readers remember resource running? self set
+          shutdown signal stopped tag unlock valid? wait worker?)
+  (import channels data fragments heap interrupt io message objects primitives promote runtime
+          share stats (storage state space pthread) symbols threads (value vm type sym) worker
+          xxhash))
+
+\\ The builder owns program space and all native bodies. Workers borrow
+\\ these reservations only until their private VM has been destroyed.
+(enum isolate
+  spawn channel sender send receive receive-any close give monitor kill self wait-any check-kill
+  share since)
+(layout group words
+  builder first seed spawned running active joining reader channels capacity count free-channel
+  isolate receiver sender given end down normal killed ended constants)
+(layout actor words
+  next builder vm index generation ready entry argument serial link reading killed pending ended
+  reason thread words)
+(constant group-inputs 16)
+
+(define group-of {(handle state) --> usize}
+  VM -> (state.group VM))
+(define self {(handle state) --> usize}
+  VM -> (state.actor VM))
+(define builder {(handle state) --> usize}
+  VM -> (if (worker? VM) (state.program VM) (state.base VM)))
+(define worker? {(handle state) --> boolean}
+  VM -> (> (state.program VM) 0))
+(define tag {(handle state) --> usize --> usize}
+  VM K -> (vm.load (group-of VM) K))
+\\ Match the release stores used by the production JIT. A reader can
+\\ still see the old compile stub, which rechecks under the mutex.
+(define publish-word {(handle state) --> usize --> usize --> usize --> i32}
+  VM Base I X ->
+    (if (= (group-of VM) 0) (vm.store Base I X)
+        (vm.publish (heap.after Base I) X)))
+
+(define allocate {(handle state) --> usize --> usize}
+  VM N -> (threads.call VM #pthread.allocate N 8))
+(define free {(handle state) --> usize --> usize}
+  VM P -> (do (threads.call VM #pthread.free P 0) (usize.of 0)))
+\\ Condition waits use absolute CLOCK_REALTIME deadlines in nanoseconds.
+(define now {(handle state) --> usize}
+  VM -> (let P (io.scratch VM)
+             _ (ffi.call (io.service VM #io.stdio.realtime) 0 P 0 0 0 0)
+          (wrap+ (wrap* (vm.load P 0) 1000000000) (vm.load P 1))))
+
+(define after {(handle state) --> usize --> usize}
+  VM Millis -> (wrap+ (now VM) (wrap* Millis 1000000)))
+
+\\ Only the builder must wake periodically to observe SIGINT. Worker
+\\ cancellation signals its own condition under the table lock.
+(define wait {(handle state) --> usize --> usize}
+  VM Deadline ->
+    (let Until (if (worker? VM) Deadline
+                   (let Slice (after VM 50)
+                     (if (or (= Deadline 0) (< Slice Deadline)) Slice Deadline)))
+      (threads.wait VM (actor.ready (actor.make (self VM))) Until)))
+
+(define signal {(handle state) --> (handle actor) --> usize}
+  VM P -> (threads.call VM #pthread.wake (actor.ready P) 0))
+
+(define readers {(handle state) --> usize --> usize}
+  _ 0 -> 0
+  VM P -> (do (when (> (actor.reading (actor.make P)) 0) (signal VM (actor.make P)))
+              (readers VM (actor.next (actor.make P)))))
+
+(define lock {(handle state) --> usize}
+  VM -> (storage.lock VM #pthread.lock 0))
+(define unlock {(handle state) --> usize --> usize}
+  VM X -> (do (storage.lock VM #pthread.unlock 0) X))
+
+(define running? {(handle state) --> boolean}
+  VM -> (and (> (group-of VM) 0)
+             (do (lock VM) (> (unlock VM (tag VM #group.running)) 0))))
+
+(define valid? {usize --> usize --> boolean}
+  X Tag -> (and (primitives.is? X #type.vector) (= (data.size X) 3)
+                (= (data.get X 1) Tag) (value.fix? (data.get X 2))
+                (>= (value.fixval (data.get X 2)) 0) (value.fix? (data.get X 3))))
+
+(define identify {usize --> usize --> usize --> usize --> usize}
+  X Tag I Gen ->
+    (do (vm.store (value.ptr X) 1 Tag)
+        (vm.store (value.ptr X) 2 (shl I 2))
+        (vm.store (value.ptr X) 3 (shl Gen 2))
+        X))
+
+(define resource {(handle state) --> usize --> usize --> usize --> usize}
+  VM Tag I Gen ->
+    (let X (objects.new VM #type.vector 3)
+      (if (= X #vm.cleared) X (identify X Tag I Gen))))
+
+(define find {usize --> usize --> usize --> usize}
+  0 _ _ -> 0
+  P I G -> (if (and (= (actor.index (actor.make P)) I) (= (actor.generation (actor.make P)) G))
+               P (find (actor.next (actor.make P)) I G)))
+
+(define lookup-actor {(handle state) --> usize --> usize --> usize}
+  VM I G -> (find (tag VM #group.first) I (bit-and G 4294967295)))
+
+(define cancel {(handle state) --> (handle actor) --> usize}
+  VM P -> (if (and (> (actor.base P) 0) (> (actor.index P) 0) (= (actor.ended P) 0))
+              (do (actor.killed-> P 1) (actor.pending-> P 1) (signal VM P) (usize.of 1))
+              0))
+
+(define since {usize --> usize --> usize --> usize}
+  _ 0 _ -> 0
+  VM P Mark -> (do (when (and (not (= P (self (state.make VM)))) (> (actor.serial (actor.make P)) Mark))
+                     (cancel (state.make VM) (actor.make P)))
+                   (since VM (actor.next (actor.make P)) Mark)))
+
+(define take-kill {(handle state) --> usize}
+  VM -> (let P (actor.make (self VM)) Kill (actor.pending P)
+          (do (actor.pending-> P 0) Kill)))
+
+(define pending? {(handle state) --> boolean}
+  VM -> (and (> (group-of VM) 0)
+             (do (lock VM) (> (unlock VM (take-kill VM)) 0))))
+
+\\ Detect a stop while holding the table lock. Error construction
+\\ may collect, so it belongs outside the critical section.
+(define stopped {(handle state) --> usize}
+  VM -> (cases (> (take-kill VM) 0) 1 (interrupt.take? VM) 2 true 0))
+
+(define raise-stop {(handle state) --> usize --> usize}
+  VM 1 -> (runtime.error VM (bytes "killed"))
+  VM _ -> (runtime.error VM (bytes "interrupted")))
+
+\\ Once workers can see a name its cell is never recycled. Move the name
+\\ first and publish the bit only when the permanent copy is complete.
+(define publish {(handle state) --> (handle sym) --> boolean}
+  VM P ->
+    (let X (sym.name P)
+         A (value.ptr X)
+         N (value.words (vm.load A 0))
+         Dest (if (storage.permanent? VM A) A (storage.objects VM N))
+      (and (> Dest 0)
+           (do (unless (= A Dest) (vm.copy Dest A N))
+               (promote.publish P Dest)
+               true))))
+
+(define publish-all {(handle state) --> usize --> boolean}
+  VM I ->
+    (if (= I (storage.used VM #space.symbols))
+        true
+        (let P (sym.make (storage.address VM #space.symbols I))
+          (and (or (= (vm.load (sym.base P) 0) 0) (= (symbols.table P) #space.published)
+                   (publish VM P))
+               (publish-all VM (wrap+ I #sym.words))))))
+
+(define name {(handle state) --> (slice u8) --> usize}
+  VM Name ->
+    (let X (objects.lookup VM Name)
+         S (if (= X #vm.cleared) (objects.intern VM (objects.string (state.base VM) Name)) X)
+         N (storage.used VM #space.roots)
+      (do (vm.store (storage.base VM #space.roots) N S)
+          (storage.publish VM #space.roots (wrap+ N 1))
+          S)))
+
+(define constant {(handle state) --> usize --> usize --> (slice u8) --> boolean}
+  VM G I B ->
+    (let Name (name VM B)
+         X (objects.global VM B)
+         J (wrap+ #group.constants (shl I 1))
+         Value (if (primitives.is? X #type.string)
+                   (let P (value.ptr X) N (value.words (vm.load P 0)) A (storage.objects VM N)
+                     (if (= A 0) #vm.cleared (do (vm.copy A P N) (bit-or A #value.tag.object))))
+                   X)
+      (and (= (value.tag Name) #value.tag.symbol)
+           (or (= X #vm.cleared) (not (= Value #vm.cleared)))
+           (do (vm.store G J Name)
+               (vm.store G (wrap+ J 1)
+                 (if (and (value.pointer? Value) (not (storage.permanent? VM (value.ptr Value))))
+                     #vm.cleared Value))
+               true))))
+
+\\ The raw group is not scanned. Keep its seven constant names and nine
+\\ tags alive until publication, even if every string allocation collects.
+(define names {(handle state) --> (handle group) --> boolean}
+  VM G ->
+    (let N (storage.used VM #space.roots)
+         Ready (and (storage.ensure VM #space.roots (wrap+ N #group-inputs))
+                    (prepare VM G))
+      (do (storage.publish VM #space.roots N) Ready)))
+
+(define prepare {(handle state) --> (handle group) --> boolean}
+  VM G ->
+    (and (constant VM (group.base G) 0 (bytes "*language*"))
+         (constant VM (group.base G) 1 (bytes "*implementation*"))
+         (constant VM (group.base G) 2 (bytes "*release*"))
+         (constant VM (group.base G) 3 (bytes "*port*"))
+         (constant VM (group.base G) 4 (bytes "*porters*"))
+         (constant VM (group.base G) 5 (bytes "*os*"))
+         (constant VM (group.base G) 6 (bytes "*version*"))
+         (do (group.isolate-> G (name VM (bytes "shen-jit.print-isolate")))
+             (group.receiver-> G (name VM (bytes "shen-jit.print-receiver")))
+             (group.sender-> G (name VM (bytes "shen-jit.print-sender")))
+             (group.given-> G (name VM (bytes "shen-jit.print-given")))
+             (group.end-> G (name VM (bytes "shen-jit.end-of-stream")))
+             (group.down-> G (name VM (bytes "down")))
+             (group.normal-> G (name VM (bytes "normal")))
+             (group.killed-> G (name VM (bytes "killed")))
+             (group.ended-> G (name VM (bytes "ended")))
+             (tags? (group.base G) #group.isolate))
+         (storage.ensure VM #space.published
+                         (symbols.capacity (shr (storage.used VM #space.symbols) 2) 1024))
+         \\ Reindex even a partially successful promotion on OOM.
+         (let Done (publish-all VM 0)
+           (and (symbols.rebuild VM) Done (index VM)))))
+
+(define tags? {usize --> usize --> boolean}
+  _ #group.constants -> true
+  G I -> (and (= (value.tag (vm.load G I)) #value.tag.symbol) (tags? G (wrap+ I 1))))
+
+(define record {(handle state) --> usize}
+  VM -> (let P (actor.make (allocate VM #actor.words))
+          (if (= (actor.base P) 0) 0
+              (let Ready (threads.condition VM)
+                (if (= Ready 0) (do (free VM (actor.base P)) 0)
+                    (do (actor.ready-> P Ready) (actor.base P)))))))
+
+(define release {(handle state) --> usize --> usize}
+  _ 0 -> 0
+  VM P -> (do (threads.dispose VM (actor.ready (actor.make P)))
+              (free VM P)))
+
+(define start {(handle state) --> boolean}
+  VM ->
+    (and (heap.collect VM 0) (threads.open VM)
+         (let G (group.make (allocate VM (wrap+ #group.constants 14)))
+              P (actor.make (record VM))
+           (if (and (> (group.base G) 0) (> (actor.base P) 0) (names VM G))
+               (let Seed (bit-and (bit-xor (group.base G) (now VM)) 4294967295)
+                 (do (state.globals-end-> VM (storage.used VM #space.globals))
+                     (group.builder-> G (state.base VM))
+                     (group.seed-> G Seed)
+                     (group.first-> G (actor.base P))
+                     (actor.builder-> P (state.base VM))
+                     (actor.vm-> P (state.base VM))
+                     (actor.generation-> P Seed)
+                     (state.actor-> VM (actor.base P))
+                     (state.group-> VM (group.base G))
+                     true))
+               (do (release VM (actor.base P)) (free VM (group.base G))
+                   (threads.destroy VM) false)))))
+
+\\ Keep each power-of-two table at its capacity's word offset. Readers
+\\ acquire one capacity and probe that immutable generation plus any
+\\ slots appended before the next resize. A slot is a 32-bit cell ID.
+(define cell {usize --> usize}
+  X -> (bit-and (sym.cell (sym.make (value.ptr X))) #storage.sym-cell-mask))
+
+(define index-copy {usize --> usize --> usize --> i32}
+  _ _ 0 -> 0
+  From To N ->
+    (let I (wrap- N 1)
+         X (vm.load From I)
+      (do (vm.store To I (if (= X 0) 0 (cell X)))
+          (index-copy From To I))))
+
+\\ Publish one immutable directory entry per doubling. Readers that
+\\ already acquired the previous generation can finish on its old table.
+(define generation {(handle state) --> usize}
+  B -> (storage.address B #space.shared-index
+                        (usize.from-u32 (u32.bits-i32 (vm.acquire (state.shared-index-address B))))))
+
+(define prepare-index {(handle state) --> usize --> boolean}
+  B N ->
+    (let I (storage.used B #space.shared-index)
+      (and (storage.ensure B #space.shared-index (wrap+ I 2))
+           (let P (storage.address B #space.shared-index I)
+             (or (= (vm.load P 0) N)
+                 (let Table (storage.chunk B N)
+                   (and (> Table 0) (do (vm.store P 0 N) (vm.store P 1 Table) true))))))))
+
+(define index {(handle state) --> boolean}
+  B ->
+    (let N (storage.used B #space.published)
+         I (storage.used B #space.shared-index)
+      (and (prepare-index B N)
+           (do (index-copy (storage.base B #space.published)
+                           (vm.load (storage.base B #space.shared-index) (wrap+ I 1)) N)
+               (storage.publish B #space.shared-index (wrap+ I 2))
+               (vm.release (state.shared-index-address B) (i32.truncate-usize I))
+               true))))
+
+(define slot {usize --> usize --> usize --> usize}
+  Base Mask Hash ->
+    (let I (bit-and Hash Mask)
+      (if (= (vm.load Base I) 0) I (slot Base Mask (wrap+ I 1)))))
+
+(define insert {(handle state) --> usize --> usize --> usize --> i32}
+  B Cap Hash X ->
+    (let Base (storage.base B #space.published)
+         I (slot Base (wrap- Cap 1) Hash)
+      (do (vm.store Base I X)
+          (vm.release (heap.after (vm.load (generation B) 1) I)
+                      (i32.truncate-usize (cell X))))))
+
+(define probe {(handle state) --> usize --> usize --> (slice u8) --> usize --> usize}
+  B Base Mask Text Hash ->
+    (let P (heap.after Base (bit-and Hash Mask))
+         Cell (usize.from-u32 (u32.bits-i32 (vm.acquire P)))
+      (if (= Cell 0) #vm.cleared
+          (let X (bit-or (storage.symbol-at B Cell) #value.tag.symbol)
+            (if (objects.name? X Text) X (probe B Base Mask Text (wrap+ Hash 1)))))))
+
+(define lookup {(handle state) --> (slice u8) --> usize}
+  B Text ->
+    (let G (generation B)
+      (probe B (vm.load G 1) (wrap- (vm.load G 0) 1) Text (xxhash.hash3 Text))))
+
+\\ Compare complete payload words on the intern path. The last word
+\\ of every runtime string has zero padding. Ignore the shared bit.
+(define find-name {(handle state) --> usize --> usize --> usize --> usize --> usize --> usize}
+  B Table Mask Name N Hash ->
+    (let Cell (usize.from-u32 (u32.bits-i32 (vm.acquire (heap.after Table (bit-and Hash Mask)))))
+      (if (= Cell 0) #vm.cleared
+          (let P (sym.make (storage.symbol-at B Cell))
+               Candidate (value.ptr (sym.name P))
+            (if (and (= N (value.size (vm.load Candidate 0)))
+                     (data.word-equal? Name Candidate (shr (wrap+ N 7) 3)))
+                (bit-or (sym.base P) #value.tag.symbol)
+                (find-name B Table Mask Name N (wrap+ Hash 1)))))))
+
+\\ Cache only published symbols. A VM never retains the input string.
+\\ A collision is harmless because the full name must agree.
+\\ Keep searches bounded even with many names that share both ends.
+(constant probes 4)
+
+(define name-slot {usize --> usize --> usize}
+  P N ->
+    (let First (vm.load P 1)
+         Last (vm.load P (shr (wrap+ N 7) 3))
+         Key (bit-xor (wrap* First 2654435761) (wrap+ Last N))
+         Hash (wrap* Key (usize.of-halves (hex "9E3779B9") (hex "7F4A7C15")))
+      (bit-and (shr (bit-xor Hash (shr Hash 32)) 16) (wrap- #storage.names 1))))
+
+(define cached {usize --> usize --> usize --> usize --> usize --> usize}
+  Table P N I Left ->
+    (let X (vm.load Table I)
+      (if (= X 0) 0
+          (let Q (value.ptr (sym.name (sym.make (value.ptr X))))
+            (cases (and (= N (value.size (vm.load Q 0)))
+                        (cases (<= N 8) (= (vm.load P 1) (vm.load Q 1))
+                               (<= N 16) (and (= (vm.load P 1) (vm.load Q 1))
+                                              (= (vm.load P 2) (vm.load Q 2)))
+                               true (data.word-equal? P Q (shr (wrap+ N 7) 3)))) X
+                   (= Left 0) 0
+                   true (cached Table P N (bit-and (wrap+ I 1) (wrap- #storage.names 1))
+                                (wrap- Left 1)))))))
+
+(define hit {usize --> usize --> usize}
+  Table Name ->
+    (if (primitives.is? Name #type.string)
+        (let P (value.ptr Name)
+             N (value.size (vm.load P 0))
+          (if (= N 0) 0 (cached Table P N (name-slot P N) (wrap- #probes 1))))
+        0))
+
+\\ Reuse the first slot on overflow. Only the owning VM writes this table.
+(define place {usize --> usize --> usize --> usize --> usize --> i32}
+  Table X First I Left ->
+    (let Old (vm.load Table I)
+      (cases (= Old X) 0
+             (= Old 0) (vm.store Table I X)
+             (= Left 1) (vm.store Table First X)
+             true (place Table X First (bit-and (wrap+ I 1) (wrap- #storage.names 1))
+                         (wrap- Left 1)))))
+
+(define intern {(handle state) --> usize --> usize}
+  VM Name ->
+    (let B (state.make (builder VM))
+         G (generation B)
+         P (value.ptr Name)
+         N (value.size (vm.load P 0))
+         Hash (if (and (> N 0) (<= N 8)) (xxhash.one-word N (vm.load P 1))
+                  (objects.hash-bytes (state.base VM) (wrap+ P 8) N))
+         Hit (find-name B (vm.load G 1) (wrap- (vm.load G 0) 1) P N Hash)
+      (if (= Hit #vm.cleared) (miss VM Name) Hit)))
+
+(define remember {(handle state) --> usize --> usize}
+  VM Name ->
+    (let P (value.ptr Name)
+         N (value.size (vm.load P 0))
+         X (intern VM Name)
+      (do (when (and (> N 0) (= (value.tag X) #value.tag.symbol))
+            (let Table (heap.after (state.base VM) (storage.names-base 0))
+                 I (name-slot P N)
+              (place Table X I I #probes)))
+          X)))
+
+(define miss {(handle state) --> usize --> usize}
+  VM Name ->
+    (let _ (storage.program-lock VM)
+         B (state.make (builder VM))
+         N (data.size Name)
+         Hash (objects.hash-bytes (state.base VM) (wrap+ (value.ptr Name) 8) N)
+         Old (objects.find B #space.published Hash Name)
+         Count (wrap+ (state.published-count B) 1)
+         Cap (storage.used B #space.published)
+         Grow (> Count (shr Cap 1))
+         P (if (or (> Old 0) (and Grow (not (and (storage.ensure B #space.published (shl Cap 1))
+                                                 (prepare-index B (shl Cap 1))))))
+               0 (storage.symbol B))
+         X (bit-or P #value.tag.symbol)
+         Value (cases (> Old 0) Old
+                      (= P 0) #vm.cleared
+                      true
+                        (do (vm.store P 0 (value.header #type.symbol 0))
+                            (sym.name-> (sym.make P) Name)
+                            (sym.hash-> (sym.make P) Hash)
+                            (sym.cell-> (sym.make P) (bit-or (sym.cell (sym.make P))
+                                                             (shl (objects.kind Name N) 56)))
+                            (if (publish B (sym.make P))
+                                (do (if Grow (do (symbols.rebuild B) (index B) (i32.of 0))
+                                        (insert B Cap Hash X))
+                                    (state.published-count-> B Count)
+                                    (state.unindexed-> B 0)
+                                    X)
+                                (do (storage.free-symbol B (sym.make P)) #vm.cleared))))
+      (do (storage.unlock VM 0)
+          (if (= Value #vm.cleared) (objects.oom VM) Value))))
+
+\\ Commit each private global array before publishing its common index.
+\\ Slot counts fit in 24 bits. Publish a worker's initialized suffix
+\\ with release ordering so its GC can acquire the count without a lock.
+(define globals {(handle state) --> usize --> boolean}
+  VM End ->
+    (let N (storage.used VM #space.globals)
+      (or (<= End N)
+          (and (storage.ensure VM #space.globals End)
+               (do (storage.fill (storage.base VM #space.globals) N End #vm.cleared)
+                   (vm.release (heap.after (state.base VM) (wrap+ #state.bases #space.count #space.globals))
+                               (i32.truncate-usize End))
+                   true)))))
+
+(define commit {usize --> usize --> boolean}
+  0 _ -> true
+  P End ->
+    (let VM (state.make (actor.vm (actor.make P)))
+      (and (or (= (state.base VM) 0) (= (state.base VM) #vm.none) (globals VM End))
+           (commit (actor.next (actor.make P)) End))))
+
+\\ Number under the program lock. Workers join under the table lock
+\\ with the previous complete batch. Only a boundary takes both.
+(constant globals-step 256)
+(define batch {(handle state) --> usize --> boolean}
+  B Index ->
+    (or (< Index (state.globals-end B))
+        (let End (bit-and (wrap+ Index #globals-step) (wrap- (usize.of 0) #globals-step))
+             _ (lock B)
+             Ok (and (storage.ensure B #space.globals End)
+                     (commit (actor.next (actor.make (tag B #group.first))) End))
+          (do (when Ok (do (storage.fill (storage.base B #space.globals) Index End #vm.cleared)
+                           (state.globals-end-> B End)))
+              (unlock B 0)
+              Ok))))
+
+(define number {(handle state) --> usize --> usize}
+  VM X ->
+    (let _ (storage.program-lock VM)
+         B (state.make (builder VM))
+         I (objects.global-index X)
+         K (storage.used B #space.globals)
+         Index (cases (> I 0) I
+                      (and (< K (storage.maximum #space.globals)) (batch B K))
+                        (do (storage.publish B #space.globals (wrap+ K 1))
+                            (publish-word VM (value.ptr X) #sym.cell
+                              (bit-or (sym.cell (sym.make (value.ptr X))) (shl K #heap.cell-bits))) K)
+                      true 0)
+      (storage.unlock VM Index)))
+
+(define set {(handle state) --> usize --> usize --> usize}
+  VM X Y ->
+    (let I (objects.global-index X)
+         K (if (= I 0) (number VM X) I)
+      (if (= K 0) (objects.oom VM)
+          (do (vm.store (storage.base VM #space.globals) K Y) Y))))
+
+\\ The worker has released the group lock, but may still be returning
+\\ through its callback. Join before recycling a record or unloading code.
+(define reap {(handle state) --> (handle actor) --> usize}
+  VM P -> (let Thread (actor.thread P)
+            (if (= Thread 0) 0 (threads.call VM #pthread.join Thread 0))))
+
+(define new-actor {(handle state) --> (handle actor) --> usize}
+  VM P ->
+    (let Next (actor.make (actor.next P))
+      (cases (and (> (actor.ended P) 0) (= (actor.vm P) 0))
+               (let Old (actor.reason P)
+                    Gen (wrap+ (actor.generation P) 1)
+                 (do (actor.vm-> P #vm.none)
+                     (unlock VM 0)
+                     (reap VM P)
+                     (lock VM)
+                     (actor.vm-> P 0)
+                     (when (primitives.is? Old #type.string) (free VM (value.ptr Old)))
+                     (storage.fill (actor.base P) #actor.entry #actor.words 0)
+                     (actor.generation-> P (bit-and Gen 4294967295))
+                     (actor.base P)))
+             (> (actor.base Next) 0) (new-actor VM Next)
+             true (let A (actor.make (record VM))
+                    (do (when (> (actor.base A) 0)
+                          (do (actor.builder-> A (builder VM))
+                              (actor.index-> A (wrap+ (actor.index P) 1))
+                              (actor.generation-> A (tag VM #group.seed))
+                              (actor.next-> P (actor.base A))))
+                        (actor.base A))))))
+
+(define unary? {(handle state) --> usize --> boolean}
+  VM F ->
+    (and (= (value.tag F) #value.tag.proc) (storage.permanent? VM (value.ptr F))
+         (let H (vm.load (value.ptr F) 0)
+           (if (= (value.type H) #type.closure)
+               (= (bit-and (value.code.arity (value.code.make (value.ptr (vm.load (value.ptr F)
+                                                                                  #value.clo.code))))
+                           4294967295) 1)
+               (= H (value.header #type.foreign 1))))))
+
+(define spawn {(handle state) --> usize --> usize --> usize}
+  VM Name X ->
+    (let Entry (primitives.function VM Name)
+      (if (unary? VM Entry)
+          (let F (fragments.message.make (fragments.out VM X true))
+               H (if (= (fragments.message.base F) 0) #vm.cleared (objects.new VM #type.vector 3))
+            (cases (= (fragments.message.base F) 0) H
+                   (= H #vm.cleared) (do (fragments.free VM (fragments.message.base F)) H)
+                   true (do (lock VM) (begin VM Entry F H))))
+          (message.message VM (bytes "isolate.spawn: ") Name
+                           (bytes " is not a function of one argument that the builder defined")))))
+
+\\ Reserve the handle before locking. The worker cannot attach until
+\\ we have committed all the receiver transfers and released the lock.
+(define begin {(handle state) --> usize --> (handle fragments.message) --> usize --> usize}
+  VM Entry F H ->
+    (let G (group-of VM)
+         Valid (fragments.give? VM F)
+         P (if Valid (new-actor VM (actor.make (group.first (group.make G)))) 0)
+      (if (= P 0)
+          (do (unlock VM 0) (fragments.free VM (fragments.message.base F))
+              (if Valid (objects.oom VM)
+                  (runtime.error VM (bytes "channel.give: only a channel's receiver can give it, while it is open"))))
+          (let _ (actor.reason-> (actor.make P) (tag VM #group.ended))
+               _ (actor.entry-> (actor.make P) Entry)
+               _ (actor.argument-> (actor.make P) (fragments.message.base F))
+               _ (runtime.bump (state.make G) #group.spawned)
+               _ (actor.serial-> (actor.make P) (group.spawned (group.make G)))
+               Thread (threads.create VM (ffi.callback (fn worker.run-main)) P)
+               _ (actor.thread-> (actor.make P) Thread)
+            (if (> Thread 0)
+                (do (fragments.move VM F P)
+                    (runtime.bump (state.make G) #group.running)
+                    (runtime.bump (state.make G) #group.active)
+                    (unlock VM (identify H (group.isolate (group.make G))
+                                         (actor.index (actor.make P)) (actor.generation (actor.make P)))))
+                (do (actor.ended-> (actor.make P) 1)
+                    (actor.argument-> (actor.make P) 0)
+                    (unlock VM 0)
+                    (fragments.free VM (fragments.message.base F))
+                    (runtime.error VM (bytes "isolate.spawn: cannot start a thread"))))))))
+
+(define dispatch {(handle state) --> usize --> usize --> usize --> usize}
+  VM Op A B ->
+    (let P (actor.make (self VM))
+      (cases (= Op #isolate.self)
+               (resource VM (tag VM #group.isolate) (actor.index P) (actor.generation P))
+             (= Op #isolate.since)
+               (do (when (value.fix? A) (since (state.base VM) (tag VM #group.first) (shr A 2)))
+                   (shl (tag VM #group.spawned) 2))
+             (= Op #isolate.kill)
+               (do (when (valid? A (tag VM #group.isolate))
+                     (cancel VM (actor.make (lookup-actor VM (channels.index A) (channels.generation A)))))
+                   A)
+             (= Op #isolate.monitor)
+               (if (valid? A (tag VM #group.isolate))
+                   (channels.monitor VM (channels.index A) (channels.generation A))
+                   (message.message VM (bytes "isolate.monitor: ") A (bytes " is not an isolate")))
+             true (channels.invoke VM Op A B))))
+
+(define invoke {(handle state) --> usize --> usize}
+  VM Op ->
+    (cases (= Op (value.fix #isolate.check-kill))
+             (if (pending? VM) (runtime.error VM (bytes "killed")) #vm.false)
+           (and (= Op (value.fix #isolate.since)) (= (group-of VM) 0)) 0
+           (and (= (group-of VM) 0) (not (start VM))) (objects.oom VM)
+           (= Op (value.fix #isolate.spawn))
+             (if-embedded (runtime.error VM (bytes "cannot spawn from an embedded runtime"))
+                          (spawn VM (primitives.arg VM 1) (primitives.arg VM 2)))
+           (= Op (value.fix #isolate.share)) (share.copy VM (primitives.arg VM 1))
+           (= Op (value.fix #isolate.send)) (channels.send VM (primitives.arg VM 1) (primitives.arg VM 2))
+           (and (value.fix? Op) (<= Op (value.fix #isolate.since)))
+             (let Id (shr Op 2) A (primitives.arg VM 1) B (primitives.arg VM 2)
+               (if (or (= Id #isolate.since) (= Id #isolate.kill))
+                   (do (lock VM) (unlock VM (dispatch VM Id A B)))
+                   (dispatch VM Id A B)))
+           true (message.message VM (bytes "shen-jit.isolate: ") Op (bytes " is not an operation"))))
+
+(define dispose {(handle state) --> usize --> usize}
+  _ 0 -> 0
+  VM P ->
+    (let Next (actor.next (actor.make P)) Reason (actor.reason (actor.make P))
+      (do (reap VM (actor.make P))
+          (when (primitives.is? Reason #type.string) (free VM (value.ptr Reason)))
+          (release VM P) (dispose VM Next))))
+
+(define join {(handle state) --> usize}
+  VM -> (if (= (tag VM #group.active) 0) (unlock VM 0)
+            (do (wait VM 0) (join VM))))
+
+(define shutdown {(handle state) --> i32 --> i32}
+  VM Status ->
+    (let G (group.make (group-of VM))
+      (cases (= (group.base G) 0) Status
+             (running? VM)
+               (do (io.exit VM (usize.from-u32 (u32.bits-i32 Status))) Status)
+             true (do (lock VM) (group.joining-> G 1)
+                      (join VM) (stats.roots VM)
+                      (channels.destroy VM) (dispose VM (group.first G))
+                      (free VM (group.base G)) (threads.destroy VM)
+                      (state.group-> VM 0) (state.actor-> VM 0) Status))))

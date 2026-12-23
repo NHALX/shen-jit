@@ -1,0 +1,11 @@
+\\ The argument count includes the program name.
+(define choose {i32 --> i32}
+  Count ->
+    (if (> Count 1)
+        7
+        42))
+
+(define main {i32 --> i32}
+  Argc ->
+    (let Count Argc
+      (choose Count)))

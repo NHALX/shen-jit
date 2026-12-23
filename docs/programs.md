@@ -7,7 +7,7 @@ can include the standard library.
 ## The standard library
 
 `shen-jit` leaves the kernel's standard library out. `shen-jit-stlib` has it already loaded: maths, rationals,
-complex numbers, numerals, lists, strings, vector macros, pretty printing, files and tuples. It is about 2 MB, and
+complex numbers, numerals, lists, strings, vector macros, pretty printing, files and tuples. It is about 2.5 MB, and
 starts in about the same time.
 
 ```sh
@@ -38,8 +38,7 @@ See [Optional source maps](cli.md#optional-source-maps) to keep definition locat
 ## Saving a program
 
 A program can write its own binary, with nothing but the `shen-jit` it runs on. The result is about 1.7 MB, and
-more with the libraries it loads; on Linux, more again unless the one running comes from `make release`, as gcc's
-debug information comes along.
+more with the libraries it loads.
 
 ```shen
 (define main -> (output "hello ~A~%" (hd (tl (value *argv*)))))
@@ -60,7 +59,7 @@ shen-jit eval -q -l hello.shen
   loaded later type checks against them. The stack and open files do not, and `*home-directory*` starts empty.
 - **It runs only on the kind of system it was made on.** It holds bytecode, compiled to native code on first call
   as always.
-- **On macOS** it keeps the linker's ad-hoc signature, which runs. `codesign --verify` rejects it, as it does
+- **On macOS** it keeps the runtime's ad-hoc signature, which runs. `codesign --verify` rejects it, as it does
   `shen-jit`, for the image appended to the runtime, which matters only for notarized distribution.
 
 To save the heap as an image instead, without an executable:

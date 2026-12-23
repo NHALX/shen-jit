@@ -46,14 +46,14 @@ reopens the file. Choose a function by `NAME` and, if there are several definiti
 name in the file, its starting byte in decimal. An ambiguous or missing selector leaves the
 previous output intact.
 
-For the `src/runtime` export, run these from the extraction directory. The first report
-includes `keep` among the functions `add_tag` reaches. The second includes `add_tag` among
-the functions that depend on `keep`. If the path in your export differs, copy it from the
-`file` record for `closed.c`.
+For the `tests/bench` export, run these from the extraction directory. The first report
+includes `next_word` among the functions `next_float` reaches. The second includes `next_float` among
+the functions that depend on `next_word`. If the path in your export differs, copy it from the
+`file` record for `trace.c`.
 
 ```sh
-./source-deps facts.ndjson reach.ndjson --reach "$PWD/src/runtime/closed.c" add_tag
-./source-deps facts.ndjson impact.ndjson --impact "$PWD/src/runtime/closed.c" keep
+./source-deps facts.ndjson reach.ndjson --reach "$PWD/tests/bench/trace.c" next_float
+./source-deps facts.ndjson impact.ndjson --impact "$PWD/tests/bench/trace.c" next_word
 ```
 
 Matching is a **syntactic policy**, recorded in each report:

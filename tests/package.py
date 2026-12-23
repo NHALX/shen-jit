@@ -46,9 +46,9 @@ def run(root, name, *args):
 
 
 def check_runners(root, build):
-    full = binary(build, "runtime-stripped").read_bytes()
-    runner = binary(build, "runner-stripped").read_bytes()
-    delta = (build / "runner.delta").read_bytes()
+    full = binary(build, "shen0-runtime").read_bytes()
+    runner = binary(build, "shen0-runner").read_bytes()
+    delta = (build / "shen0-release" / "runner.delta").read_bytes()
     if not binary(root, "depends").read_bytes().startswith(full + b"SJHI"):
         raise SystemExit("ordinary program did not get just the full runtime")
     run(root, "shen-jit-stlib", "build", "example-apps/depends/depends.shenmod", "--closed")
@@ -91,6 +91,10 @@ def check_runners(root, build):
 with tempfile.TemporaryDirectory() as directory:
     shutil.unpack_archive(sys.argv[1], directory)
     root, = (p for p in Path(directory).resolve().iterdir() if p.is_dir())
+    if (root / "legacy").exists() or (root / "LICENSE-sljit.txt").exists():
+        raise SystemExit("legacy runtime in production package")
+    if not (root / "LICENSE-xxhash.txt").is_file():
+        raise SystemExit("missing xxHash attribution")
     check_links(root)
     for exe in ("shen-jit", "shen-jit-stlib"):
         if run(root, exe, "eval", "-e", "(+ 20 22)").strip() != "42":

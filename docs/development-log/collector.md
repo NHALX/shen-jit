@@ -6,6 +6,61 @@ Cheney semispace copying with inline bump allocation and no write barrier; a gue
 maps; an image is the live heap after a collection, with relative pointers. Ratios are new time over old. "Kernel suite"
 is the Shen kernel's own test suite, which mostly loads and typechecks code, and "`tak`" is Prolog `tak`.
 
+## Reusing worker mappings on macOS (2026-12-23)
+
+Sampling short-lived workers on the M3 Max showed repeated dynamic
+loader lookups, page protection changes and unmapping. Workers now
+reuse the builder's resolved functions and obtain their own errno
+slot. On macOS the builder retains one small worker's mappings and
+clears private state before reuse.
+
+With a 256 MiB heap limit, nine batches of 1,200 spawn, monitor and
+receive cycles measured 23.23 µs per cycle, down from 70.13 µs with
+the heap-only cache. The C reference took 24.75 µs. The idle spare
+retains about 1.25 GiB more virtual space. After 40 spawns at default
+limits the launcher's RSS was 6,672 KiB versus 6,384 KiB before.
+Trimming returned it to 5,792 KiB.
+
+## Transferring large messages on Windows (2026-12-23)
+
+On Windows x86-64 the sender allocates standalone fragments through
+the heap's VirtualAlloc path. It copies the payload once. The receiver
+adopts the block, and both failed delivery and collection release it
+through VirtualFree.
+
+Across seven runs of 1,024 half-MiB messages, replacing malloc reduced
+the median from 194 to 117 ms with one worker and from 93 to 74 ms with
+four. The C reference took 170 and 89 ms respectively.
+
+## Sizing VM reservations and growing tables (2026-12-23)
+
+The launcher and embedded libraries size the collector's three regions
+after reading the heap limit. If the full program tables do not fit,
+the builder retries with smaller tables and checks that there is room
+for the heap and deferred allocations before accepting a reservation.
+
+Generated code can retain constant slot addresses while the ownership
+table grows independently. Foreign root boxes live in nonmoving blocks
+behind a growable directory. Each VM reserves 128 MiB for temporary roots
+so nested callbacks can retain pointers. Workers borrow the program ranges
+and allocate private scratch tables on demand.
+
+On Linux ARM64 in Docker on the M3 Max, the launcher waiting for input
+used 234.46 GiB of virtual space (8.8 MiB resident), down from 516.33 GiB
+at 270af476. The C launcher used 234.19 GiB (6.2 MiB resident). One
+blocked worker added 25.39 GiB, down from 153.26 GiB, against 25.26 GiB
+for C. With a 256 MiB heap limit the launcher used 43.21 GiB and a worker
+added 2.14 GiB. The embedded host returned to 64 mappings after 51 open
+and close cycles. On macOS the launcher's virtual size fell from 907.4
+to 625.5 GiB including system mappings.
+
+Linux showed 56 writable mappings for the launcher versus 22–23 for C.
+Of these, 28 were shared 256 KiB writable aliases for JIT slabs. The
+emitter's 128 MiB workspace holds instructions and relocations growing
+from opposite ends. A 16 MiB test build saved 112 MiB of writable address
+space but left the workspace's resident size unchanged at about 4 MiB.
+Keep the full capacity and separate writable and executable aliases.
+
 ## Design choices (2026-11-01)
 
 - **Semispace copying.** The earlier prototype's generational collector had a `heap.c` of about 2,900 lines, with

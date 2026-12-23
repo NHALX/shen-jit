@@ -1,0 +1,425 @@
+(namespace primitives
+  (export arg bool fix-result function inlined? is? numeric primitive supports?)
+  (import api bindings data dict foreign heap install interrupt (inventory prim) io isolates
+          jit message numbers objects paths pointer runtime save scalar (storage state space)
+          trace track (value vm type tag) words worker))
+
+\\ Shared primitive stub. Values staged in VM.args are live for just
+\\ this callback. Reload them after any operation that may collect.
+(define arg {(handle state) --> usize --> usize}
+  VM I -> (vm.load (state.args VM) I))
+
+(define bool {boolean --> usize}
+  X -> (if X #vm.true #vm.false))
+
+(define is? {usize --> usize --> boolean}
+  X T -> (and (= (value.tag X) #tag.object) (= (value.type (vm.load (value.ptr X) 0)) T)))
+
+(define function {(handle state) --> usize --> usize}
+  VM X ->
+    (if (= (value.tag X) #tag.symbol)
+        (vm.load (storage.function VM (bit-and (value.sym.cell (value.sym.make (value.ptr X)))
+                                               #storage.sym-cell-mask)) 0)
+        #vm.cleared))
+
+(define resolve {(handle state) --> usize --> usize}
+  VM Slot ->
+    (let X (vm.load Slot 0)
+         F (if (= (value.tag X) #tag.symbol) (function VM X) X)
+      (if (= (value.tag F) #tag.proc)
+          (do (vm.store Slot 0 F) F)
+          (message.message VM (bytes "undefined function ") X (bytes "")))))
+
+\\ The compiled continuation writes the return label and jumps to
+\\ this window. No callback stays on the native stack for the call.
+(define copy-list {usize --> usize --> usize --> i32}
+  _ #vm.nil _ -> 0
+  Frame X I -> (do (vm.store Frame I (vm.load (value.ptr X) 0))
+                   (copy-list Frame (vm.load (value.ptr X) 1) (wrap+ I 1))))
+
+(define apply-list {(handle state) --> usize --> usize --> usize --> usize --> usize --> usize}
+  VM Frame F Args X N ->
+    (cases (= X #vm.nil)
+             (let End (heap.after Frame (wrap+ N 2))
+               (if (not (runtime.reserve-stack VM (heap.after End #jit.leaf)))
+                   (runtime.error VM (bytes "stack overflow"))
+                   (do (copy-list Frame Args 2)
+                       (vm.store Frame 1 F)
+                       (state.count-> VM N)
+                       F)))
+           (not (= (value.tag X) #tag.pair)) (message.message VM (bytes "shen-jit.apply: ") Args (bytes " is not a list"))
+           (= N #runtime.rt-arguments) (runtime.error VM (bytes "shen-jit.apply: more than 256 arguments"))
+           true (apply-list VM Frame F Args (vm.load (value.ptr X) 1) (wrap+ N 1))))
+
+(define apply {(handle state) --> usize --> usize --> usize}
+  VM X Args ->
+    (let F (if (= (value.tag X) #tag.symbol) (function VM X) X)
+         Frame (storage.address VM #space.stack (state.top VM))
+      (if (= (value.tag F) #tag.proc) (apply-list VM Frame F Args Args 0)
+          (if (= (value.tag X) #tag.symbol) (message.message VM (bytes "undefined function ") X (bytes ""))
+              (message.message VM (bytes "") X (bytes " is not a function"))))))
+
+(define cons {(handle state) --> usize}
+  VM -> (let A (heap.alloc VM 2)
+          (if (= A 0) (objects.oom VM)
+              (do (vm.store A 0 (arg VM 0))
+                  (vm.store A 1 (arg VM 1))
+                  (bit-or A #tag.pair)))))
+
+(define fix-result {(handle state) --> i64 --> usize}
+  VM X -> (if (= (value.fixval (value.fix X)) X) (value.fix X)
+              (runtime.error VM (bytes "integer overflow"))))
+
+(define product {(handle state) --> i64 --> i64 --> usize}
+  VM X Y ->
+    (let Z (wrap* X Y)
+      (if (or (= X 0) (= X -1) (= (i64.checked-quot Z X) Y))
+          (fix-result VM Z)
+          (runtime.error VM (bytes "integer overflow")))))
+
+(define numeric {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (if (and (value.fix? A) (value.fix? B))
+        (let X (value.fixval A) Y (value.fixval B)
+          (jump-table Id
+            #prim.add -> (fix-result VM (wrap+ X Y))
+            #prim.sub -> (fix-result VM (wrap- X Y))
+            #prim.mul -> (product VM X Y)
+            _ -> (runtime.error VM (bytes "unsupported numeric operation"))))
+        (runtime.error VM (bytes "expected fixnums"))))
+
+(define supports? {usize --> boolean}
+  Id -> (and (< Id #prim.count) (not (= Id #prim.eval-kl))))
+
+(define inlined? {(handle state) --> usize --> usize --> boolean}
+  VM Name Body ->
+    (let F (function VM Name)
+      (and (= (value.tag F) #tag.proc)
+           (= (value.type (vm.load (value.ptr F) 0)) #type.closure)
+           (= (value.code.inline (value.code.make (value.ptr (vm.load (value.ptr F) #value.clo.code))))
+              Body))))
+
+\\ The builder cannot be killed. Single-threaded socket waits poll
+\\ this operation even before a worker exists.
+(define invoke {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (jump-table Id
+      Op -> (numbers.invoke VM Op A B)
+        where (or (in-range Op #prim.add #prim.ge)
+                  (in-range Op #prim.bit-and #prim.decimal)
+                  (in-range Op #prim.float #prim.remainder)
+                  (one-of Op #prim.integerp #prim.truncate))
+      #prim.eq -> (data.equal VM A B)
+      #prim.numberp -> (bool (or (value.fix? A) (is? A #type.float)))
+      #prim.cons -> (cons VM)
+      Op -> (if (= (value.tag A) #tag.pair)
+                (vm.load (value.ptr A) (wrap- Op #prim.hd))
+                (if (= Op #prim.hd)
+                    (message.message VM (bytes "hd: ") A (bytes " is not a pair"))
+                    (message.message VM (bytes "tl: ") A (bytes " is not a pair"))))
+        where (one-of Op #prim.hd #prim.tl)
+      #prim.consp -> (bool (= (value.tag A) #tag.pair))
+      Op -> (data.invoke VM Op A B)
+        where (or (in-range Op #prim.cn #prim.string-n)
+                  (in-range Op #prim.absvector #prim.set-address)
+                  (in-range Op #prim.bytes #prim.copy-bytes)
+                  (one-of Op #prim.hash #prim.filled-vector #prim.taggedp #prim.vectorp
+                          #prim.absvector3 #prim.append #prim.struct-ref #prim.xxh64 #prim.field))
+      #prim.intern -> (objects.intern VM A)
+      Op -> (bindings.global-op VM Op A B) where (one-of Op #prim.set #prim.value)
+      #prim.simple-error ->
+        (if (is? A #type.string) (runtime.raise VM A)
+            (message.message VM (bytes "simple-error: ") A (bytes " is not a string")))
+      #prim.error-to-string ->
+        (if (is? A #type.exception) (message.exception VM A)
+            (message.message VM (bytes "error-to-string: ") A (bytes " is not an exception")))
+      Op -> (io.invoke VM Op A B)
+        where (or (in-range Op #prim.get-time #prim.write-string)
+                  (one-of Op #prim.exit #prim.read-file #prim.write-bytes))
+      #prim.install -> (if-builder (install.install VM A) (runtime.error VM (bytes "unknown primitive")))
+      #prim.fixnump -> (bool (value.fix? A))
+      #prim.symbolp -> (bool (= (value.tag A) #tag.symbol))
+      Op -> (bindings.binding VM Op A B)
+        where (one-of Op #prim.symbol-kind #prim.sealedp #prim.sealing #prim.inline-body
+                      #prim.arityp #prim.arity #prim.set-arity #prim.printer)
+      Op -> (dict.invoke VM Op A B) where (in-range Op #prim.dict-find #prim.dict-entries)
+      #prim.quietp -> (bool (runtime.quiet? VM))
+      Op -> (trace.invoke VM Op A B)
+        where (or (in-range Op #prim.mark-toplevel #prim.backtrace)
+                  (in-range Op #prim.track #prim.trace-restore))
+      #prim.inlinedp -> (bool (inlined? VM A B))
+      Op -> (if-embedded (runtime.error VM (bytes "cannot save an embedded runtime"))
+                       (if-builder (save.executable VM A B (= Op #prim.save-closed))
+                          (runtime.error VM (bytes "save-executable: only the builder can save"))))
+        where (one-of Op #prim.save-executable #prim.save-closed)
+      Op -> (bindings.variables VM Op A B)
+        where (or (in-range Op #prim.pvar #prim.deref)
+                  (one-of Op #prim.newpv #prim.gc #prim.reserve-pvars #prim.gc-pvars))
+      #prim.samep -> (bool (= A B))
+      #prim.foreign ->
+        (if-embedded (if (= (pre.get session ffi) 1) (foreign.definition VM A B)
+                         (runtime.error VM (bytes "foreign calls disabled")))
+                     (foreign.definition VM A B))
+      Op -> (pointer.invoke VM Op A B)
+        where (or (in-range Op #prim.pointerp #prim.pointer-bytes)
+                  (in-range Op #prim.pointer-kill #prim.pointer-read-only))
+      #prim.errno -> (shl (if (= (usize.of #outgoing.windows) 1) (state.win-error VM) (state.errno VM)) 2)
+      #prim.c-errno -> (shl (state.errno VM) 2)
+      #prim.collect -> (if (heap.collect VM 0) #vm.true (runtime.raise VM #vm.nil))
+      #prim.trim-heap -> (bool (run VM))
+      #prim.function ->
+        (let F (function VM A)
+          (cases (= (value.tag F) #tag.proc) F
+                 (= (value.tag A) #tag.symbol)
+                   (message.message VM (bytes "undefined function ") A (bytes ""))
+                 true (message.message VM (bytes "") A (bytes " is not a symbol"))))
+      #prim.apply -> (apply VM A B)
+      #prim.isolate -> (isolates.invoke VM A)
+      #prim.word-op -> (words.invoke VM A B (arg VM 2))
+      #prim.raise-cond -> (runtime.error VM (bytes "cond: no clause applies"))
+      _ -> (runtime.error VM (bytes "unknown primitive"))))
+
+(define helper {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (jump-table Id
+      #runtime.helper.equality-limit -> (runtime.error VM (bytes "=: cyclic or oversized term"))
+      #runtime.helper.push -> (runtime.push VM A B)
+      #runtime.helper.boolean -> (message.message VM (bytes "") A (bytes " is not a boolean"))
+      #runtime.helper.bad-call -> (if (and (= A #vm.cleared) (> B 0))
+                                      (message.message VM (bytes "undefined function ")
+                                                       (bit-or (storage.symbol-at VM B)
+                                                               #tag.symbol) (bytes ""))
+                                      (message.message VM (bytes "") A (bytes " is not a function")))
+      #runtime.helper.resolve -> (resolve VM A)
+      #runtime.helper.stack ->
+        (cases (interrupt.take? VM) (runtime.error VM (bytes "interrupted"))
+               (runtime.reserve-stack VM (heap.after (state.raw-fp VM) A)) #vm.nil
+               true (runtime.error VM (bytes "stack overflow")))
+      #runtime.helper.interrupt ->
+        (if (interrupt.take? VM) (runtime.error VM (bytes "interrupted")) #vm.nil)
+      #runtime.helper.inline-guard -> (bool (and (inlined? VM A B)
+                                                 (= (track.find VM (function VM A) 0) 0)))
+      _ -> (scalar.helper VM Id A B)))
+
+(define primitive {usize --> usize --> usize}
+  Address Request ->
+    (let VM (state.make Address)
+         Id (bit-and Request #runtime.request-mask)
+         Frame (shr Request #runtime.request-shift)
+         Stack (= Id #runtime.helper.stack)
+         _ (runtime.note VM (if Stack 2 Frame))
+         A (if Stack Frame (arg VM 0))
+         B (arg VM 1)
+      (if (>= Id #runtime.helper.push) (helper VM Id A B)
+          (let _ (state.nargs-> VM (bit-and (shr Request #runtime.request-bits) #runtime.request-mask))
+               Result (invoke VM Id A B)
+            (do (state.nargs-> VM 0) Result)))))
+
+\\ An explicit trim is a guest primitive boundary. No loader or graph
+\\ plan is active. Service tables are separate from temporary buffers.
+(define tail {(handle state) --> usize --> usize --> usize --> boolean}
+  VM Advise Area Keep ->
+    (let Committed (vm.load (state.base VM) (wrap+ #state.bases #space.count #space.count Area))
+         End (storage.pages Committed)
+         Start (storage.pages Keep)
+         Advice (if (= (usize.of #outgoing.apple) 1) (usize.of 5) (usize.of 4))
+      (or (>= Start End)
+          (and (> Advise 0)
+               (= (ffi.call Advise (wrap+ (storage.base VM Area) Start)
+                            (wrap- End Start) Advice 0 0 0) 0)
+               (if (= (usize.of #outgoing.windows) 1) (storage.forget VM Area Keep) true)))))
+
+(define scratch {(handle state) --> boolean}
+  VM ->
+    (and (storage.resize VM #space.private (storage.used VM #space.private))
+         (storage.resize VM #space.buffer 18)
+         (storage.resize VM #space.borrowed 0)
+         (storage.resize VM #space.equals 0)
+         \\ Keep the DLL name and its UTF-16 copy together across trim.
+         (storage.resize VM #space.convert 1536)
+         (storage.resize VM #space.share 0)
+         (storage.resize VM #space.mapping 0)))
+
+(define capacity {usize --> usize --> usize}
+  Words Minimum ->
+    (let Half (shr Words 1)
+      (if (and (>= Half 65536) (>= Half Minimum))
+          (capacity Half Minimum) Words)))
+
+(define stack {(handle state) --> usize --> boolean}
+  VM Advise ->
+    (let Mark (shr (wrap- (state.high VM) (storage.base VM #space.stack)) 3)
+         Words (capacity (storage.used VM #space.stack) (wrap+ Mark #runtime.rt-stack-margin))
+      (and (tail VM Advise #space.stack Words)
+           (do (storage.publish VM #space.stack Words)
+               (state.stack-end-> VM (storage.address VM #space.stack Words))
+               true))))
+
+\\ Collect directly into the new mapping. Until evacuation succeeds
+\\ only the empty destination changes. Preserve the allocation limit
+\\ relative to the new area, including any growth during collection.
+(define swap {(handle state) --> boolean}
+  VM ->
+    (let Words (state.reserved VM)
+         Size (storage.heap-size Words)
+         Fresh (vm.map-pages Size)
+         Old (state.heap-map VM)
+         To (state.other VM)
+         Slot (wrap+ #state.bases To)
+         Original (vm.load (state.base VM) Slot)
+         Dest (if (= To #space.from) Fresh (wrap+ Fresh (wrap- Original Old)))
+      (cases (= Fresh 0) (do (heap.collect VM 0) false)
+             true (do (vm.store (state.base VM) Slot Dest)
+                      (if (heap.collect VM 0)
+                          (let Window (wrap- (state.limit-hp VM) (state.hp VM))
+                               _ (storage.layout VM Fresh Words)
+                               Base (storage.base VM #space.area)
+                            (do (state.hp-> VM Base)
+                                (state.limit-hp-> VM (wrap+ Base Window))
+                                (= (vm.free-pages Old Size) 0)))
+                          (do (vm.store (state.base VM) Slot Original)
+                              (vm.free-pages Fresh Size)
+                              false))))))
+
+\\ Lower allocation and evacuation limits before releasing any pages.
+\\ A partial decommit can then leave extra commitment but no stale limit.
+(define decommit {(handle state) --> usize --> boolean}
+  VM Advise ->
+    (let Live (storage.used VM (state.live VM))
+         Keep (if (< Live 131072) (usize.of 131072) (shr (storage.pages Live) 3))
+         Limit (wrap+ (state.hp VM) (shl (wrap- Keep Live) 3))
+      (or (>= Keep (state.capacity VM))
+          (do (state.capacity-> VM Keep)
+              (when (> (state.limit-hp VM) Limit) (state.limit-hp-> VM Limit))
+              (and (tail VM Advise #space.area Keep)
+                   (tail VM Advise #space.from Keep)
+                   (tail VM Advise #space.to Keep))))))
+
+(define heap {(handle state) --> usize --> boolean}
+  VM Advise ->
+    (cases (> (state.stress VM) 0) (heap.collect VM 0)
+           (= (usize.of #outgoing.apple) 1) (swap VM)
+           (= (usize.of #outgoing.windows) 1) (and (heap.collect VM 0) (decommit VM Advise))
+           true (and (heap.collect VM 0)
+                     (tail VM Advise #space.area 0)
+                     (tail VM Advise (state.other VM) 0)
+                     (let Live (state.live VM)
+                       (tail VM Advise Live (storage.used VM Live))))))
+
+(define run {(handle state) --> boolean}
+  VM ->
+    (let Advise (paths.lib VM (bytes "madvisec#0;"))
+         Spare (if (and (= (usize.of #outgoing.apple) 1)
+                        (> (isolates.group-of VM) 0) (not (isolates.worker? VM)))
+                   (worker.take VM) (usize.of 0))
+         _ (storage.dispose-worker Spare)
+         Ok (heap VM Advise)
+      (do (heap.evict VM)
+          (if-static (trim-blocks 0) (i32.of 0))
+          (and Ok (stack VM Advise)
+               (scratch VM)))))
+
+(namespace bindings
+  (export arity-cell binding global-op variables)
+  (import heap install (inventory prim) isolates message objects primitives runtime
+          (storage state) (value vm type tag code sym)))
+
+(define arity-cell {(handle state) --> usize --> usize}
+  VM X -> (if (= (value.tag X) #tag.symbol)
+              (wrap+ (storage.function VM (bit-and (sym.cell (sym.make (value.ptr X)))
+                                                   #storage.sym-cell-mask)) 8)
+              0))
+
+(define binding {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (let P (arity-cell VM A)
+         Arity (if (= P 0) #vm.cleared (vm.load P 0))
+         F (primitives.function VM A)
+         Proc (= (value.tag F) #tag.proc)
+         Code (if (and Proc (= (value.type (vm.load (value.ptr F) 0)) #type.closure))
+                  (value.ptr (vm.load (value.ptr F) #value.clo.code)) (usize.of 0))
+      (cases (and (= Id #prim.set-arity) (isolates.worker? VM))
+               (runtime.error VM (bytes "only the builder can define functions"))
+             (and (= Id #prim.set-arity) (isolates.running? VM))
+               (runtime.error VM (bytes "the program cannot change while other isolates run"))
+             (= Id #prim.arity) (if (= Arity #vm.cleared) (value.fix -1) Arity)
+             (= Id #prim.set-arity)
+               (if (and (> P 0) (value.fix? B) (>= (value.fixval B) -1) (<= (value.fixval B) 255))
+                   (do (vm.store P 0 (if (= (value.fixval B) -1) #vm.cleared B)) B)
+                   (runtime.error VM (bytes "invalid arity")))
+             (= Id #prim.printer) (if (and Proc (= Arity (value.fix 1))) F #vm.nil)
+             (= Id #prim.arityp)
+               (primitives.bool (and (> Code 0) (value.fix? B)
+                                     (= (bit-and (code.arity (code.make Code)) 4294967295) (shr B 2))))
+             (= Id #prim.inline-body) (if (> Code 0) (code.inline (code.make Code)) #vm.nil)
+             (= Id #prim.sealedp)
+               (primitives.bool (and (> P 0) (or (install.sealed? A)
+                                                 (and (= (state.sealing VM) 1) (not Proc)))))
+             (= Id #prim.sealing)
+               (cases (> P 0) (do (install.unseal VM A) A)
+                      (or (= A #vm.true) (= A #vm.false))
+                        (do (state.sealing-> VM (if (= A #vm.true) 1 0)) A)
+                      true (message.message VM (bytes "") A (bytes " is not a boolean")))
+             true (if (= P 0) 0 (shl (bit-and (shr (sym.cell (sym.make (value.ptr A))) 56) 3) 2)))))
+
+(define global-op {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (cases (not (= (value.tag A) #tag.symbol))
+             (message.message VM (if (= Id #prim.set) (bytes "set: ") (bytes "value: "))
+                              A (bytes " is not a symbol"))
+           (= Id #prim.set) (objects.set VM A B)
+           true (let X (vm.load (storage.base VM #storage.space.globals) (objects.global-index A))
+                  (if (= X #vm.cleared)
+                      (message.raise VM #state.messages (bytes "~S has no value") 0)
+                      X))))
+
+(define pvar? {usize --> boolean}
+  X -> (= (bit-and X 255) #value.vm-pvar-tag))
+
+(define deref {(handle state) --> usize --> usize --> usize --> usize}
+  VM X Vector Unbound ->
+    (if (pvar? X)
+        (let I (shr X 8)
+          (if (and (primitives.is? Vector #type.vector) (< I (value.size (vm.load (value.ptr Vector) 0))))
+              (let Y (vm.load (value.ptr Vector) (wrap+ I 1))
+                (if (= Y Unbound) X (deref VM Y Vector Unbound)))
+              (message.message VM (bytes "shen-jit.deref: ") X (bytes " has no binding here"))))
+        X))
+
+(define variables {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (let GC (or (= Id #prim.gc) (= Id #prim.gc-pvars))
+         Count (if (or (= Id #prim.gc) (= Id #prim.newpv)) (value.fix 1) (primitives.arg VM 2))
+      (cases (= Id #prim.pvarp) (primitives.bool (pvar? A))
+             (= Id #prim.pvar) (if (and (value.fix? A) (< A (shl (usize.of 1) 58)))
+                                   (bit-or (shl A 6) #value.vm-pvar-tag)
+                                   (message.message VM (bytes "shen-jit.pvar: ") A
+                                                    (bytes " is not a valid offset")))
+             (= Id #prim.pvar-offset) (if (pvar? A) (shl (shr A 8) 2)
+                                          (message.message VM (bytes "shen-jit.pvar-offset: ") A
+                                                           (bytes " is not a Prolog variable")))
+             (= Id #prim.deref) (deref VM A B (primitives.arg VM 2))
+             (and GC (not (= B #vm.false))) B
+             (and (primitives.is? A #type.vector) (>= (value.size (vm.load (value.ptr A) 0)) 2)
+                  (= (bit-and (vm.load (value.ptr A) 0) #value.vm-shared) 0)
+                  (value.fix? (vm.load (value.ptr A) 2)) (value.fix? Count) (> (value.fixval Count) 0))
+               (let P (value.ptr A)
+                    First (vm.load P 2)
+                    I (shr First 2)
+                    N (value.size (vm.load P 0))
+                    End (wrap+ I (shr Count 2))
+                    Stop (heap.minimum End N)
+                 (cases GC (do (vm.store P 2 (wrap- First Count)) #vm.false)
+                        (>= I N) (message.message VM (bytes "shen-jit.newpv: no room for a variable at ")
+                                                  (vm.load P 2) (bytes ""))
+                        true (do (storage.fill P (wrap+ I 1) (wrap+ Stop 1) B)
+                                 (vm.store P 2 (shl Stop 2))
+                                 (cases (< Stop End)
+                                          (message.message VM (bytes "shen-jit.newpv: no room for a variable at ")
+                                                           (vm.load P 2) (bytes ""))
+                                        (= Id #prim.newpv) (bit-or (shl I 8) #value.vm-pvar-tag)
+                                        true First))))
+             true (if GC
+                      (message.message VM (bytes "shen-jit.gc: ") A (bytes " is not a vector of bindings"))
+                      (message.message VM (bytes "shen-jit.newpv: ") A
+                                       (bytes " is not a vector of bindings"))))))

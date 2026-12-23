@@ -1,0 +1,427 @@
+(namespace encoder
+  (export align op patch redirect)
+  (import (decode build) (emit machine) (machine cursor) scalar))
+
+\\ AAPCS64. The guest owns x0..15, x19..28 and v0..29. Reserve
+\\ x16 and x17 for expansion and v30 and v31 for spilled FP inputs.
+(define put {(handle cursor) --> usize --> usize}
+  H Word ->
+    (let At (cursor.next H)
+      (if (<= (wrap+ At 4) (cursor.top H))
+          (do (vm.store32 At Word) (cursor.next-> H (wrap+ At 4)) (usize.of 1))
+          (machine.fail H))))
+
+(define two {(handle cursor) --> usize --> usize --> usize --> usize}
+  H Op R S -> (put H (wrap+ Op R (shl S 5))))
+
+(define three {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Op R S T -> (put H (wrap+ Op R (shl S 5) (shl T 16))))
+
+(define mov {(handle cursor) --> usize --> usize --> usize}
+  _ R R -> 1
+  H R S -> (three H (hex "AA000000") R 31 S))
+
+\\ Reserve once for up to four wide moves. Skip sign-extension
+\\ halfwords and emit MOVK only after the initial MOVZ or MOVN.
+(define parts {usize --> usize --> usize --> usize --> usize --> usize}
+  At _ _ 4 _ -> At
+  At X Fill Shift Op ->
+    (let Part (bit-and X 65535)
+         More (shr X 16)
+         Keep (>= Op (hex "F2800000"))
+      (cases (and (= Part Fill) (or Keep (< Shift 3)))
+               (parts At More Fill (wrap+ Shift 1) Op)
+             true (let Bits (if Keep Part (bit-xor Part Fill))
+                       _ (vm.store32 At (wrap+ Op (shl Shift 21) (shl Bits 5)))
+                       Next (wrap+ At 4)
+                    (if (or (= Shift 3) (and (= More 0) (= Fill 0))) Next
+                        (parts Next More Fill (wrap+ Shift 1)
+                               (wrap+ (hex "F2800000") (bit-and Op 31))))))))
+
+(define imm {(handle cursor) --> usize --> usize --> usize}
+  H R X ->
+    (if (< X 65536) (two H (hex "D2800000") R X)
+        (let At (cursor.next H)
+          (if (> (wrap+ At 16) (cursor.top H)) (machine.fail H)
+              (let End (if (= (shr X 48) 65535)
+                           (parts At X 65535 0 (wrap+ R (hex "92800000")))
+                           (parts At X 0 0 (wrap+ R (hex "D2800000"))))
+                (do (cursor.next-> H End) (usize.of 1)))))))
+
+\\ ADD or SUB, optional S bit. Signed immediates outside the two
+\\ 12-bit ranges become a register operand.
+(define offset {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Flags R S X ->
+    (let Negative (> (shr X 63) 0)
+         N (if Negative (wrap- (usize.of 0) X) X)
+         Op (bit-xor (wrap+ (usize.of (hex "91000000")) Flags)
+                     (if Negative (hex "40000000") 0))
+      (cases (< N 4096) (two H (wrap+ Op (shl N 10)) R S)
+             (and (= (bit-and N 4095) 0) (< N 16777216))
+               (two H (wrap+ Op (hex "400000") (shr N 2)) R S)
+             true (do (imm H 16 X)
+                      (three H (wrap+ (usize.of (hex "8B000000")) Flags) R S 16)))))
+
+\\ Scaled unsigned or unscaled signed displacement. x17 can hold a
+\\ store immediate, while x16 supplies a full-width displacement.
+(define mem {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> usize}
+  H Op Width R S X ->
+    (let K (i32.truncate-usize Width)
+         Units (usize.bits-word.t (word.shr (word.bits-usize X) K))
+      (cases (and (< Units 4096) (= (usize.bits-word.t (word.shl (word.bits-usize Units) K)) X))
+               (two H (wrap+ Op (shl Units 10)) R S)
+             (< (wrap+ X 256) 512)
+               (two H (wrap+ (wrap- Op (hex "1000000")) (shl (bit-and X 511) 12)) R S)
+             true (do (imm H 16 X)
+                      (two H (wrap- Op (hex "CF9800")) R S)))))
+
+\\ Most word references are scaled frame and object offsets.
+(define word {(handle cursor) --> usize --> usize --> usize --> usize --> usize}
+  H Op R S X ->
+    (if (and (< X 32768) (= (bit-and X 7) 0))
+        (put H (wrap+ Op R (shl S 5) (shl X 7)))
+        (mem H Op 3 R S X)))
+
+(define frame {usize --> usize --> usize --> usize --> usize --> usize}
+  _ _ _ I I -> 1
+  H Op Start I End ->
+    (let R (wrap+ Start I)
+      (do (put (cursor.make H) (wrap+ Op 992 R (shl (wrap+ R 1) 10)))
+          (frame H Op Start (wrap+ I 2) End))))
+
+(define enter {(handle cursor) --> usize --> usize}
+  H N ->
+    (do (put H (hex "A9BF7BFD"))
+        (put H (hex "910003FD"))
+        (frame (cursor.base H) (hex "A9BF0000") 19 0 10)
+        (frame (cursor.base H) (hex "6DBF0000") 8 0 8)
+        (offset H (hex "40000000") 31 31 #scalar.locals)
+        (if (= N 4) (do (mov H 20 1) (mov H 21 2) (mov H 22 3)) (usize.of 1))
+        (mov H 19 0)))
+
+(define exit {usize --> usize --> usize --> usize --> usize}
+  _ _ 0 _ -> 1
+  H Op N Start ->
+    (let I (wrap- N 2) R (wrap+ I Start)
+      (do (put (cursor.make H) (wrap+ Op 992 R (shl (wrap+ R 1) 10)))
+          (exit H Op I Start))))
+
+(define return {(handle cursor) --> usize --> usize}
+  H R ->
+    (do (mov H 0 R)
+        (offset H 0 31 31 #scalar.locals)
+        (exit (cursor.base H) (hex "6CC10000") 8 8)
+        (exit (cursor.base H) (hex "A8C10000") 10 19)
+        (put H (hex "A8C17BFD"))
+        (put H (hex "D65F03C0"))))
+
+(define call {(handle cursor) --> usize --> usize}
+  H Address -> (do (imm H 16 Address) (put H (hex "D63F0200"))))
+
+(define bridge {(handle cursor) --> usize --> boolean --> usize}
+  H Fn Arg ->
+    (do (put H (hex "A9BF7BFD"))
+        (put H (hex "910003FD"))
+        (if Arg (put H (hex "9E660001")) (usize.of 1))
+        (call H Fn)
+        (if Arg (usize.of 1) (put H (hex "9E670000")))
+        (put H (hex "A8C17BFD"))
+        (put H (hex "D65F03C0"))))
+
+(constant nop (hex "D503201F"))
+
+(define align {(handle cursor) --> usize --> usize}
+  H N -> (if (= 0 (bit-and (machine.pos H) (wrap- N 1))) 1
+             (if (= (put H #nop) 0) 0 (align H N))))
+
+\\ Kind carries the opcode and register bits of the pending instruction.
+(define fix {(handle cursor) --> usize --> usize}
+  H Kind ->
+    (cases (or (= (cursor.wide H) 0) (= Kind (hex "14000000")))
+             \\ mc.fix checked the gap. Relocation fills the entire word.
+             (let F (machine.fix H Kind)
+               (do (when (> F 0) (cursor.next-> H (wrap+ (cursor.next H) 4))) F))
+           \\ ADR Rd,#0 followed by a signed 32-bit byte offset in w16.
+           (< Kind (hex "14000000"))
+             (let F (machine.fix H (bit-and Kind 31))
+               (do (put H Kind) (put H 0) (put H 0) (put H 0) F))
+           \\ Invert B.cond or CBZ/CBNZ to skip an unconditional B.
+           true (let Invert (if (< Kind (hex "80000000")) (usize.of 1) (hex "1000000"))
+                  (do (put H (wrap+ (bit-xor Kind Invert) 64))
+                      (fix H (hex "14000000"))))))
+
+(define branch {(handle cursor) --> usize}
+  H -> (fix H (hex "14000000")))
+
+(define cond {(handle cursor) --> usize --> usize}
+  H K -> (fix H (wrap+ (usize.of (hex "54000000")) K)))
+
+(define branch-word {usize --> usize}
+  D -> (bit-or (usize.of (hex "14000000")) (usize.bits-i64 (arm-imm26 (i64.bits-usize D)))))
+
+(define patch {usize --> usize --> usize --> usize --> boolean}
+  At PC Target Kind ->
+    (let D (wrap- Target PC)
+         Jump (= Kind (hex "14000000"))
+         Field (usize.bits-i64 (arm-imm19 (i64.bits-usize D)))
+      (and (= (bit-and D 3) 0)
+           (< (wrap+ D 134217728) 268435456)
+           (cases Jump (= 0 (vm.store32 At (branch-word D)))
+                  (< Kind 32)
+                    (do (vm.store32 (wrap+ At 4) (wrap+ (hex "52800010") (shl (bit-and D 65535) 5)))
+                        (vm.store32 (wrap+ At 8)
+                                    (wrap+ (hex "72A00010") (shl (bit-and (shr D 16) 65535) 5)))
+                        (= 0 (vm.store32 (wrap+ At 12) (wrap+ (hex "8B30C000") Kind (shl Kind 5)))))
+                  true (and (< (wrap+ D 1048576) 2097152)
+                            (= 0 (vm.store32 At (wrap+ Kind Field))))))))
+
+(define redirect {usize --> usize --> usize --> usize --> usize --> boolean}
+  At PC Target Undo Loop ->
+    (let D (wrap- Target PC)
+         Branch (branch-word D)
+         Was (if (= Undo Loop) (usize.of #nop) Branch)
+         Now (if (= Undo Loop) Branch (usize.of #nop))
+      (and (= (bit-and D 3) 0) (< (wrap+ D 134217728) 268435456)
+           (= (vm.load32 At) Was)
+           (= (vm.store32 At Now) 0))))
+
+\\ Low-bit tagged FP operands use d0..2 for temporaries, d3..29
+\\ for homes. Even operands name frame slots by byte displacement.
+(define fp {usize --> usize --> usize}
+  X Tmp -> (if (= (bit-and X 1) 0) Tmp
+               (wrap+ (shr X 3) (if (= (bit-and X 2) 0) 3 0))))
+
+(define input {(handle cursor) --> usize --> usize --> usize}
+  H X Tmp ->
+    (if (= (bit-and X 1) 0)
+        (do (mem H (hex "FD400000") 3 Tmp 31 X) Tmp)
+        (fp X Tmp)))
+
+(define output {(handle cursor) --> usize --> usize --> usize}
+  H X R ->
+    (if (= (bit-and X 1) 0)
+        (mem H (hex "FD000000") 3 R 31 X)
+        (let Dest (fp X 30)
+          (if (= Dest R) 1 (two H (hex "1E604000") Dest R)))))
+
+(define float {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  H Op A B D RA RB ->
+    (let R (fp A 30)
+      (jump-table Op
+        #machine.f-integer -> (do (two H (hex "9E620000") R RB) (output H A R))
+        #machine.integer-f -> (two H (hex "9E780000") RA (input H B 30))
+        #machine.f-arg -> (two H (hex "1E604000") A (input H B 30))
+        #machine.f-call -> (two H (hex "D63F0000") 0 RB)
+        #machine.f-result -> (output H A 0)
+        #machine.f-read -> (two H (hex "9E660000") RA (fp B 30))
+        #machine.f-write -> (two H (hex "9E670000") R RB)
+        #machine.f-move -> (output H A (input H B 30))
+        K -> (let Code (cases (= K #machine.f-abs) (usize.of (hex "1E60C000"))
+                              (= K #machine.f-neg) (usize.of (hex "1E614000"))
+                              true (usize.of (hex "1E61C000")))
+               (do (two H Code R (input H B 30)) (output H A R)))
+          where (in-range K #machine.f-neg #machine.f-sqrt)
+        K -> (let Code (cases (= K #machine.f-add) (usize.of (hex "1E602800"))
+                              (= K #machine.f-sub) (usize.of (hex "1E603800"))
+                              (= K #machine.f-mul) (usize.of (hex "1E600800"))
+                              true (usize.of (hex "1E601800")))
+               (do (three H Code R (input H B 30) (input H D 31))
+                   (output H A R)))
+          where (in-range K #machine.f-add #machine.f-div)
+        K -> (do (three H (hex "1E602000") 0 (input H A 30) (input H B 31))
+                 (cond H (cases (= K #machine.f-not-lt) 5
+                                (= K #machine.f-not-gt) 13
+                                (= K #machine.f-not-le) 8
+                                (= K #machine.f-not-ge) 11
+                                true 1)))
+          where (in-range K #machine.f-not-lt #machine.f-not-eq)
+        _ -> (machine.fail H))))
+
+\\ Extract sign bits then pack groups of two, four and eight with
+\\ USRA. Move the high half's mask beside the low byte for UMOV.
+(define signs {(handle cursor) --> usize --> usize --> usize}
+  H R S ->
+    (do (two H (hex "6F090400") 30 S)
+        (put H (hex "6F1917DE"))
+        (put H (hex "6F3217DE"))
+        (put H (hex "6F6417DE"))
+        (put H (hex "6E0347DE"))
+        (put H (wrap+ (usize.of (hex "0E023FC0")) R))))
+
+(define vector {(handle cursor) --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  H Op A B D RA RB ->
+    (jump-table Op
+      #machine.v-read -> (mem H (hex "3DC00000") 4 A 31 B)
+      #machine.v-write -> (mem H (hex "3D800000") 4 A 31 B)
+      #machine.v-load -> (mem H (hex "3DC00000") 4 A RB D)
+      #machine.v-store -> (mem H (hex "3D800000") 4 A RB D)
+      #machine.v-splat -> (two H (hex "4E010C00") A RB)
+      #machine.v-move -> (three H (hex "4EA01C00") A B B)
+      #machine.v-eq -> (three H (hex "6E208C00") A B D)
+      #machine.v-and -> (three H (hex "4E201C00") A B D)
+      #machine.v-or -> (three H (hex "4EA01C00") A B D)
+      #machine.v-xor -> (three H (hex "6E201C00") A B D)
+      #machine.v-mask -> (signs H RA B)
+      #machine.v-shr -> (three H (hex "6F000400") A B (wrap- 16 D))
+      #machine.v-lookup -> (three H (hex "4E000000") A B D)
+      #machine.v-max -> (three H (hex "6E206400") A B D)
+      #machine.v-min -> (three H (hex "6E206C00") A B D)
+      #machine.v-add -> (three H (hex "4E208400") A B D)
+      #machine.v-sub -> (three H (hex "6E208400") A B D)
+      #machine.v-andnot -> (three H (hex "4E601C00") A B D)
+      _ -> (machine.fail H)))
+
+\\ A contiguous mask uses the 64-bit logical-immediate encoding.
+\\ Fall back to a materialized mask for noncontiguous patterns.
+(define ones {usize --> usize --> usize}
+  0 N -> N
+  X N -> (ones (shr X 1) (wrap+ N 1)))
+
+(define mask {(handle cursor) --> usize --> usize --> usize --> usize}
+  H R S X ->
+    (let Test (= R 31)
+         Base (if Test (usize.of (hex "F2400000")) (hex "92400000"))
+      (cases (= X 7) (two H (wrap+ Base 2048) R S)
+             (= X 3) (two H (wrap+ Base 1024) R S)
+             (= X 1) (two H Base R S)
+             (= X 127) (two H (wrap+ Base 6144) R S)
+             (= X 255) (two H (wrap+ Base 7168) R S)
+             (and (> X 0) (> (wrap+ X 1) 0) (= (bit-and X (wrap+ X 1)) 0))
+               (two H (wrap+ Base (shl (ones (shr X 1) 0) 10)) R S)
+             true (do (imm H 16 X)
+                      (three H (if Test (hex "EA000000") (hex "8A000000")) R S 16)))))
+
+(define cmp {(handle cursor) --> usize --> usize --> usize}
+  H R S -> (three H (hex "EB000000") 31 R S))
+
+(define compare {(handle cursor) --> usize --> usize --> usize --> usize}
+  H R X K ->
+    (do (offset H (hex "60000000") 31 R X) (cond H K)))
+
+(define test {(handle cursor) --> usize --> usize --> usize --> usize}
+  H R X K ->
+    (if (= X 0)
+        (fix H (wrap+ (usize.of (hex "B4000000")) (shl K 24) R))
+        (compare H R X K)))
+
+(define set {(handle cursor) --> usize --> usize --> usize}
+  H R K ->
+    (put H (wrap+ (usize.of (hex "9A9F07E0")) (shl (bit-xor K 1) 12) R)))
+
+(define relation {usize --> usize}
+  Op -> (cases (or (= Op #machine.set-lt) (= Op #machine.set-lt-imm)) 11
+               (or (= Op #machine.set-gt) (= Op #machine.set-gt-imm)) 12
+               (or (= Op #machine.set-le) (= Op #machine.set-le-imm)) 13
+               true 10))
+
+(define product {(handle cursor) --> usize --> usize --> usize --> usize}
+  H R S T ->
+    (do (three H (hex "9B407C00") 17 S T)
+        (three H (hex "9B007C00") R S T)
+        (three H (hex "EB80FC00") 31 17 R)
+        (cond H 1)))
+
+(define address {(handle cursor) --> usize --> usize}
+  H R -> (fix H (wrap+ (usize.of (hex "10000000")) R)))
+
+(define op {(handle build) --> usize --> usize --> usize --> usize --> usize}
+  E Op A B D ->
+    \\ Only register operands consume these indices. A displacement
+    \\ or immediate can be arbitrarily large.
+    (let H (cursor.make (build.compiler E))
+         R (bit-and A 31)
+         S (bit-and B 31)
+         T (bit-and D 31)
+      (jump-table Op
+        #machine.enter -> (enter H 1)
+        #machine.enter4 -> (enter H 4)
+        #machine.raw -> (machine.put H A B)
+        #machine.mov -> (mov H R S)
+        #machine.imm -> (imm H R B)
+        #machine.load -> (word H (hex "F9400000") R S D)
+        #machine.store -> (word H (hex "F9000000") T R B)
+        #machine.add -> (three H (hex "8B000000") R S T)
+        #machine.offset -> (offset H 0 R S D)
+        #machine.and -> (mask H R S D)
+        #machine.shr -> (three H (hex "D340FC00") R S D)
+        #machine.jump -> (two H (hex "D61F0000") 0 R)
+        #machine.goto -> (do (imm H 16 A) (put H (hex "D61F0200")))
+        #machine.address -> (address H R)
+        #machine.branch -> (branch H)
+        #machine.eq -> (do (cmp H R S) (cond H 0))
+        #machine.ne -> (do (cmp H R S) (cond H 1))
+        #machine.gt -> (do (cmp H R S) (cond H 8))
+        #machine.ge -> (do (cmp H R S) (cond H 2))
+        #machine.slt -> (do (cmp H R S) (cond H 11))
+        #machine.sge -> (do (cmp H R S) (cond H 10))
+        K -> (call H A) where (one-of K #machine.call1 #machine.call2 #machine.call3 #machine.call4)
+        #machine.return -> (return H R)
+        #machine.or -> (three H (hex "AA000000") R S T)
+        #machine.shl -> (three H (wrap+ (usize.of (hex "D3400000")) (shl (wrap- 63 D) 10))
+                               R S (bit-and (wrap- 64 D) 63))
+        #machine.lshr -> (three H (hex "9AC02400") R S T)
+        #machine.ashr -> (three H (hex "9340FC00") R S D)
+        #machine.add-overflow -> (do (three H (hex "AB000000") R S T) (cond H 6))
+        #machine.sub-overflow -> (do (three H (hex "EB000000") R S T) (cond H 6))
+        #machine.mul-overflow -> (product H R S T)
+        #machine.pad -> (put H #nop)
+        #machine.local-read -> (word H (hex "F9400000") R 31 B)
+        #machine.local-write -> (word H (hex "F9000000") S 31 A)
+        #machine.sub -> (three H (hex "CB000000") R S T)
+        #machine.mul -> (three H (hex "9B007C00") R S T)
+        #machine.band -> (three H (hex "8A000000") R S T)
+        #machine.xor -> (three H (hex "CA000000") R S T)
+        #machine.m-shl -> (three H (hex "9AC02000") R S T)
+        #machine.m-sar -> (three H (hex "9AC02800") R S T)
+        #machine.rotl -> (do (three H (hex "CB000000") 16 31 T)
+                             (three H (hex "9AC02C00") R S 16))
+        #machine.rotr -> (three H (hex "9AC02C00") R S T)
+        #machine.clz -> (two H (hex "DAC01000") R S)
+        #machine.ctz -> (do (two H (hex "DAC00000") R S) (two H (hex "DAC01000") R R))
+        #machine.rev32 -> (two H (hex "5AC00800") R S)
+        K -> (float H K A B D R S)
+          where (in-range K #machine.f-integer #machine.f-call)
+        #machine.float-arg -> (bridge H A true)
+        #machine.float-result -> (bridge H A false)
+        #machine.load-float -> (mem H (hex "FD400000") 3 A S D)
+        #machine.float-bits -> (two H (hex "9E660000") S A)
+        #machine.fast-call -> (two H (hex "D63F0000") 0 R)
+        K -> (float H K A B D R S)
+          where (in-range K #machine.f-read #machine.f-result)
+        #machine.load-byte -> (mem H (hex "39400000") 0 R S D)
+        #machine.load16 -> (mem H (hex "79400000") 1 R S D)
+        #machine.load32 -> (mem H (hex "B9400000") 2 R S D)
+        #machine.load-s32 -> (mem H (hex "B9800000") 2 R S D)
+        #machine.store8 -> (mem H (hex "39000000") 0 T R B)
+        #machine.store16 -> (mem H (hex "79000000") 1 T R B)
+        #machine.store32 -> (mem H (hex "B9000000") 2 T R B)
+        #machine.bits-set -> (do (mask H 31 R B) (cond H 1))
+        #machine.bits-clear -> (do (mask H 31 R B) (cond H 0))
+        #machine.absolute -> (do (imm H 16 (bit-and B (wrap- (usize.of 0) 32768)))
+                                 (word H (hex "F9400000") R 16 (bit-and B 32767)))
+        #machine.jump-memory -> (do (word H (hex "F9400000") 17 R B) (put H (hex "D61F0220")))
+        #machine.store-label -> (let Label (address H 17) (do (word H (hex "F9000000") 17 R B) Label))
+        #machine.eq-imm -> (test H R B 0)
+        #machine.ne-imm -> (test H R B 1)
+        #machine.gt-imm -> (compare H R B 8)
+        #machine.set-eq-imm -> (do (offset H (hex "60000000") 31 S D) (set H R 0))
+        #machine.set-eq -> (do (cmp H S T) (set H R 0))
+        #machine.store-pair -> (two H (wrap+ (usize.of (hex "A9000000")) (shl T 10)) S R)
+        #machine.add-imm-overflow -> (do (offset H (hex "20000000") R S D) (cond H 6))
+        #machine.sub-imm-overflow -> (do (offset H (hex "60000000") R S D) (cond H 6))
+        #machine.gt-memory -> (do (word H (hex "F9400000") 17 S D) (cmp H R 17) (cond H 8))
+        #machine.store-imm -> (if (= D 0) (word H (hex "F9000000") 31 R B)
+                                  (do (imm H 17 D) (word H (hex "F9000000") 17 R B)))
+        K -> (do (offset H (hex "60000000") 31 S D) (set H R (relation K)))
+          where (in-range K #machine.set-lt-imm #machine.set-ge-imm)
+        K -> (vector H K A B D R S) where (in-range K #machine.v-read #machine.v-andnot)
+        #machine.div-mod -> (do (put H (hex "9AC10810")) (put H (hex "9B018201"))
+                                (mov H 0 16))
+        #machine.mul-imm-overflow -> (do (imm H 16 D) (product H R S 16))
+        K -> (do (cmp H S T) (set H R (relation K)))
+          where (in-range K #machine.set-lt #machine.set-ge)
+        #machine.sge-imm -> (compare H R B 10)
+        #machine.sle-imm -> (compare H R B 13)
+        #machine.sgt-imm -> (compare H R B 12)
+        #machine.slt-imm -> (compare H R B 11)
+        _ -> (machine.fail H))))

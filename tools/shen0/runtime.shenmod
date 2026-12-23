@@ -1,0 +1,4 @@
+(shen.module
+  (version 1)
+  (name shen0-runtime)
+  (sources tc- "compiler/runtime-input.shen"))

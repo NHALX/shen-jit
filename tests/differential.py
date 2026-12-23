@@ -1,8 +1,9 @@
-"""Compare each primitive in two separate processes, compiled and through C."""
+"""Compare each primitive in two separate processes, compiled and through helpers, optionally against the reference."""
 import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import zip_longest
 from pathlib import Path
@@ -12,27 +13,50 @@ SOURCE = Path(__file__).with_suffix(".shen").as_posix()
 ADDRESS = re.compile(rb"0x[0-9a-f]+")
 
 
-def differences(jit, slow):
+def reference_errors(primitive):
+    # The frozen C runtime validates invalid Prolog inputs in a different order.
+    # Keep both messages and their multiplicities observable in the comparison.
+    expected = Counter()
+    for line in Path("legacy/tests/diagnostics.tsv").read_bytes().splitlines():
+        name, dynamic, static, current, old = line.split(b"\t")
+        if name == primitive.encode():
+            expected[current, old] = int(static if os.environ.get("STATIC") else dynamic)
+    return expected
+
+
+def differences(jit, slow, reference=None):
+    expected = reference_errors(reference) if reference else Counter()
     # The logs contain arbitrary bytes and process-specific addresses.
     with jit.open("rb") as left, slow.open("rb") as right:
         for n, (a, b) in enumerate(zip_longest(left, right, fillvalue=b""), 1):
             if a != b and ADDRESS.sub(b"0x", a) != ADDRESS.sub(b"0x", b):
-                yield f"line {n}: compiled {a!r}, C {b!r}"
+                case, sep, message = a.rstrip(b"\r\n").partition(b" ! ")
+                other, marker, old = b.rstrip(b"\r\n").partition(b" ! ")
+                if sep and marker and case == other and expected[message, old]:
+                    expected[message, old] -= 1
+                    continue
+                yield f"line {n}: compiled {a!r}, comparison {b!r}"
+    for pair, count in expected.items():
+        if count:
+            yield f"missing {count} known diagnostic differences for {pair!r}"
 
 
 def check(shen, directory, primitive):
     base = directory / primitive.encode().hex()
     errors = []
     counts = []
-    for mode, suffix, log in (("compiled", ".jit", ".out"), ("C", ".c", ".cout")):
+    modes = [("compiled", shen, ".jit", ".out"), ("helpers", shen, ".c", ".cout")]
+    if os.environ.get("SHEN_REFERENCE"):
+        modes.append(("legacy", os.environ["SHEN_REFERENCE"], ".legacy", ".legacy.out"))
+    for mode, binary, suffix, log in modes:
         path = base.with_suffix(suffix)
         path.unlink(missing_ok=True)  # Never compare stale output after a crash.
         env = os.environ.copy()
-        if mode == "C":
+        if mode == "helpers":
             env["SHEN_JIT_SLOW_PRIMS"] = "1"
         log_path = base.with_suffix(log)
         with log_path.open("wb") as out:
-            rc = subprocess.call([shen, "script", SOURCE, path, primitive], env=env,
+            rc = subprocess.call([binary, "script", SOURCE, path, primitive], env=env,
                                  stdout=out, stderr=subprocess.STDOUT)
         output = log_path.read_bytes()
         summary = re.search(rb"(?m)^(\d+) checks, (\d+) failed\r?$", output)
@@ -46,12 +70,14 @@ def check(shen, directory, primitive):
             errors.extend(output.decode(errors="replace").splitlines()[:6])
 
     if not errors:
-        if counts[0] != counts[1]:
+        if len(set(counts)) != 1:
             errors.append(f"check counts differ: {counts}")
-        for difference in differences(base.with_suffix(".jit"), base.with_suffix(".c")):
-            errors.append(difference)
-            if len(errors) >= 3:
-                break
+        for mode, _, suffix, _ in modes[1:]:
+            reference = primitive if mode == "legacy" else None
+            for difference in differences(base.with_suffix(".jit"), base.with_suffix(suffix), reference):
+                errors.append(f"{mode}: {difference}")
+                if len(errors) >= 3:
+                    break
     return counts[0], errors
 
 

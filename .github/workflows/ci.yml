@@ -1,5 +1,5 @@
 # Pushes test every branch. Forks need a pull_request run in this repository.
-# Tags, nightly builds and manual runs exercise GC stress on every platform.
+# Tags, nightly builds and manual runs exercise offline recovery and GC stress on every platform.
 name: CI
 
 on:
@@ -50,7 +50,7 @@ jobs:
           kernel=$(sh tools/ci-deps.sh kernel "$RUNNER_TEMP/kernel")
           compose=$(sh tools/ci-deps.sh shen-compose "$RUNNER_TEMP/shen-compose")
           host=$(sh tools/ci-deps.sh shen-jit "$RUNNER_TEMP/host")
-          make BOOTSTRAP="$host" SHEN_COMPOSE="$compose" KERNEL_KL="$kernel/klambda" PANDOC="$pandoc" check-docs check-lowerer dist
+          make SHEN0_HOST="$host" SHEN_COMPOSE="$compose" KERNEL_KL="$kernel/klambda" PANDOC="$pandoc" check-docs check-lowerer dist
       - name: Check offline guide layout
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
@@ -60,7 +60,19 @@ jobs:
         if: steps.select.outputs.mode != 'docs'
         with:
           name: tarball
-          path: build/shen-jit-*.tar.gz
+          path: |
+            build/shen-jit-*.tar.gz
+            !build/*-bootstrap.tar.gz
+          if-no-files-found: error
+
+      - name: Pack independent recovery sources
+        if: steps.select.outputs.mode == 'full'
+        run: make bootstrap-kit
+      - uses: actions/upload-artifact@v7
+        if: steps.select.outputs.mode == 'full'
+        with:
+          name: bootstrap-kit
+          path: build/shen-jit-*-bootstrap.tar.gz
           if-no-files-found: error
 
   # The Markdown library, and the guide it renders as a closed program, against Pandoc's. Every
@@ -80,7 +92,7 @@ jobs:
           compose=$(sh tools/ci-deps.sh shen-compose "$RUNNER_TEMP/shen-compose")
           kernel=$(sh tools/ci-deps.sh kernel "$RUNNER_TEMP/kernel")
           host=$(sh tools/ci-deps.sh shen-jit "$RUNNER_TEMP/host")
-          make -j2 BOOTSTRAP="$host" SHEN_COMPOSE="$compose" KERNEL_KL="$kernel/klambda" PANDOC="$pandoc" test-guide-native
+          make -j2 SHEN0_HOST="$host" SHEN_COMPOSE="$compose" KERNEL_KL="$kernel/klambda" PANDOC="$pandoc" test-guide-native
 
   # Shen/Scheme is the way in if no release of Shen/JIT runs: it must keep making the same files.
   shen-scheme-host:
@@ -99,6 +111,59 @@ jobs:
           kernel=$(sh tools/ci-deps.sh kernel "$RUNNER_TEMP/kernel")
           host=$(sh tools/ci-deps.sh shen-scheme "$RUNNER_TEMP/host")
           make BOOTSTRAP="$host" SHEN_COMPOSE="$compose" KERNEL_KL="$kernel/klambda" check-lowerer check-generated
+          seed=$(sh tools/ci-deps.sh shen-jit "$RUNNER_TEMP/seed")
+          sources=$(sh tools/ci-deps.sh shen-compose-src "$RUNNER_TEMP/compose-src")
+          make SHEN0_HOST="$seed" SHEN_SCHEME="$host" SHEN_COMPOSE="$compose" \
+            COMPOSE_SRC="$sources" KERNEL_KL="$kernel/klambda" check-bootstrap-independent
+
+  shen0:
+    needs: tarball
+    if: needs.tarball.outputs.mode != 'docs'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tarball
+      - name: Check the compiler and standalone runtime fixtures
+        run: |
+          tar -xzf shen-jit-*.tar.gz --strip-components=1
+          make deps-seed
+          make -j2 test-shen0
+
+  # Adapter sanitizers run here on nightly, manual and release builds.
+  legacy:
+    needs: tarball
+    if: needs.tarball.outputs.mode == 'full'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Prepare Linux sanitizers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev
+          sudo sysctl -q vm.mmap_rnd_bits=28
+      - run: make deps deps-tree-sitter
+      - name: Sanitize the C reference and shipped adapters
+        run: |
+          make CC="cc -fsanitize=address,undefined" build/ffi_test.so
+          make -j2 test-san
+          rm build/ffi_test.so
+      - name: Check the frozen C reference
+        if: runner.os == 'Linux'
+        run: |
+          make -j2 all test-legacy
+          make check-legacy-roots test-differential
+          make test-legacy-shen0
+      - name: Measure against the reference
+        if: runner.os == 'Linux' && github.ref_type != 'tag'
+        run: |
+          sh tools/ci-deps.sh shen-scheme-src .deps/shen-scheme-src
+          make bench-legacy
 
   build:
     needs: tarball
@@ -127,7 +192,9 @@ jobs:
       run:
         shell: ${{ matrix.shell }}
     env:
-      # Whatever tries to run a Shen to build this one fails: a tarball must not need one.
+      # The archive supplies stage 0. Fetch the pinned seed and keep
+      # the same profile when later steps invoke make again.
+      STATIC: ${{ matrix.static && '1' || '' }}
       MAKEFLAGS: BOOTSTRAP=false
     steps:
       - if: runner.os == 'Windows'
@@ -135,14 +202,13 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: make diffutils zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-pkgconf
+          install: make diffutils zip unzip curl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-pkgconf
       # Debian keeps bullseye in its archive now. A newer release would raise the glibc that the
       # executables need: from 2.34, dlopen and pthreads moved into libc under new versions.
       - if: matrix.container
         run: |
           sed -i 's|deb\.debian\.org|archive.debian.org|' /etc/apt/sources.list
-          apt-get update && apt-get install -y gcc make curl ca-certificates libsqlite3-0 libcurl4-openssl-dev pkg-config python3 openssl git zlib1g-dev
-      # test-san builds a shared-capable executable, including on the static release job.
+          apt-get update && apt-get install -y gcc g++ make curl ca-certificates libsqlite3-0 libcurl4-openssl-dev pkg-config python3 openssl git zlib1g-dev
       - if: runner.os == 'Linux' && !matrix.container && matrix.heavy
         run: |
           sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev pkg-config python3 openssl
@@ -153,11 +219,18 @@ jobs:
         run: |
           tar -xzf shen-jit-*.tar.gz --strip-components=1
           rm shen-jit-*.tar.gz
+          test ! -e legacy
+          make deps-seed
       - name: Release build
-        # Both targets can write build/shen-jit. Finish stripping it before stlib.
-        run: |
-          make -j4 ${{ matrix.static && 'STATIC=1' || '' }} release
-          make ${{ matrix.static && 'STATIC=1' || '' }} stlib
+        run: make -j4 release stlib
+      - uses: actions/download-artifact@v8
+        if: needs.tarball.outputs.mode == 'full' && runner.os != 'Linux'
+        with:
+          name: bootstrap-kit
+          path: .bootstrap
+      - name: Reproduce the release offline from Scheme sources
+        if: needs.tarball.outputs.mode == 'full' && runner.os != 'Linux'
+        run: sh tools/ci-recover.sh .bootstrap/*-bootstrap.tar.gz
       - name: Package and test the archive
         run: |
           archive=$(sh tools/package.sh ${{ matrix.platform }})
@@ -170,6 +243,10 @@ jobs:
         run: |
           kernel=$(sh tools/ci-deps.sh kernel "$PWD/.kernel")
           echo "KERNEL_DIR=$kernel" >> "$GITHUB_ENV"
+      - name: Reproduce the launcher and closed runner
+        run: |
+          make CC=false KERNEL_KL="$KERNEL_DIR/klambda" check-bootstrap
+          python3 -B tests/shen0/runtime/release.py
       - name: Optional Tree-sitter test dependencies
         if: '!matrix.static || matrix.heavy'
         run: make deps-tree-sitter
@@ -180,7 +257,7 @@ jobs:
             echo '| Suite | Seconds |'
             echo '| --- | ---: |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for suite in check-generated test test-jit test-ops test-kl test-kernel test-stlib test-thorn test-native test-buffer test-bytes test-layout test-hyperloglog test-json test-io test-net-udp test-net-tcp test-net-interface test-net-clients test-net-ipv6 test-net-multicast test-fs test-process test-isolates test-parallel test-bignum test-smt test-prop test-egraph test-regex test-codec test-markdown test-tree-sitter test-http test-datalog test-ffi test-curl test-shen-git test-fault-proxy test-namespaces test-modules test-closed test-typed test-structs test-overrides; do
+          for suite in check-generated test test-kernel test-stlib test-thorn test-native test-buffer test-bytes test-layout test-hyperloglog test-json test-io test-net-udp test-net-tcp test-net-interface test-net-clients test-net-ipv6 test-net-multicast test-fs test-process test-isolates test-parallel test-bignum test-smt test-prop test-egraph test-regex test-codec test-markdown test-tree-sitter test-http test-datalog test-ffi test-embed test-closed-library test-curl test-shen-git test-fault-proxy test-namespaces test-modules test-closed test-typed test-structs test-overrides; do
             echo "::group::$suite"
             start=$SECONDS
             status=0
@@ -203,12 +280,6 @@ jobs:
       - name: GC stress
         if: matrix.platform == 'linux-x86_64' || needs.tarball.outputs.mode == 'full'
         run: make -j2 "KERNEL_DIR=$KERNEL_DIR" test-kernel-stress test-kl-stress test-lib-stress
-      # Ubuntu's address space layout has more random bits than AddressSanitizer accepts.
-      - name: Sanitizers
-        if: matrix.heavy
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo sysctl -q vm.mmap_rnd_bits=28; fi
-          make -j4 test-san
       - name: Mutated code objects
         if: matrix.platform == 'linux-x86_64-static'
         run: make fuzz-native
@@ -219,6 +290,37 @@ jobs:
             build/shen-jit-*-${{ matrix.platform }}.tar.gz
             build/shen-jit-*-${{ matrix.platform }}.zip
           if-no-files-found: error
+
+  # Keep the release glibc baseline. Debian's prebuilt ARM64 Chez needs
+  # a newer libc, so compare with the actual packed Linux launchers here.
+  linux-recovery:
+    needs: [tarball, build]
+    if: needs.tarball.outputs.mode == 'full'
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, os: ubuntu-24.04}
+          - {arch: arm64, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    container: debian:trixie-slim
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: bootstrap-kit
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: linux-${{ matrix.arch }}*
+          merge-multiple: true
+      - name: Reproduce both Linux releases with packaged Chez
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends chezscheme make
+          export CHEZ=/usr/bin/chezscheme
+          for suffix in '' -static; do
+            mkdir -p "check$suffix/kit" "check$suffix/build"
+            tar -xzf *-bootstrap.tar.gz -C "check$suffix/kit" --strip-components=1
+            tar -xzf *-linux-${{ matrix.arch }}$suffix.tar.gz -C "check$suffix/build" --strip-components=1
+            (cd "check$suffix" && STATIC=${suffix:+1} sh kit/tests/shen0/runtime/offline.sh kit --packed)
+          done
 
   linux-networking:
     needs: tarball
@@ -233,6 +335,8 @@ jobs:
       - name: Build from release sources
         run: |
           tar -xzf shen-jit-*.tar.gz --strip-components=1
+          test ! -e legacy
+          make deps-seed
           make -j2 all
       - name: Exercise Linux TUN and TAP in a private network namespace
         run: |
@@ -242,7 +346,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build, linux-networking, shen-scheme-host, guide-native]
+    needs: [build, shen0, legacy, linux-recovery, linux-networking, shen-scheme-host, guide-native]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -261,6 +365,7 @@ jobs:
         run: |
           # The tag must name the version the executables report.
           test -f "dist/shen-jit-${TAG#v}.tar.gz"
+          test -f "dist/shen-jit-${TAG#v}-bootstrap.tar.gz"
           sh tools/release-notes.sh "${TAG#v}" > "$RUNNER_TEMP/release-notes.md"
           cd dist
           sha256sum -- * > SHA256SUMS

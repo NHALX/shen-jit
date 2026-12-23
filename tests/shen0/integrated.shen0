@@ -1,0 +1,110 @@
+(linux signals callbacks workers pool files jit decimal hashes)
+
+(pre.record current (ticket i32 0))
+
+(define result-code {(result.t (i32 * i32)) --> i32}
+  (:err _) -> -1
+  (:ok X) -> X)
+
+(define worker {i32 --> i32}
+  X -> (result-code (linux.dispatch (pre.get current ticket) X)))
+
+\\ During dispatch neither recursive entry nor teardown is legal.
+(define increment {i32 --> i32}
+  X -> (let T (pre.get current ticket)
+         (if (= (linux.unregister T) -1)
+             (if (= (result-code (linux.dispatch T 0)) -1) (i32.wrap+ X 1) -100)
+             -101)))
+
+(define twice {i32 --> i32}
+  X -> (i32.wrap* X 2))
+
+(define reuse-slot {i32 --> i32 --> i32}
+  Old 0 -> (result-code (linux.dispatch Old 100))
+  Old N ->
+    (let T (linux.register Old (fn twice))
+      (if (> T Old)
+          (if (= (linux.unregister Old) -1)
+              (if (= (result-code (linux.dispatch Old 2)) -1)
+                  (if (= (result-code (linux.dispatch T 21)) 42)
+                      (if (= (linux.unregister T) 0)
+                          (reuse-slot T (i32.wrap- N 1))
+                          81)
+                      82)
+                  83)
+              84)
+          85)))
+
+(define exercise-slot {usize --> i32}
+  Page ->
+    (let T (linux.register (i32.of 0) (fn increment))
+         _ (pre.put current ticket T)
+      (if (= (linux.register T (fn twice)) 0)
+          (if (= (linux.workers Page 42) 42)
+              (if (= (linux.unregister T) 0)
+                  (if (= (worker 9) -1) (reuse-slot T 10000) 86)
+                  87)
+              88)
+          89)))
+
+(define answer {(span u8) --> usize}
+  B -> (linux.return-u8 B 42))
+
+(define storage {(pool u8) --> i32}
+  P -> (let T (linux.calloc P 1 8 8)
+         (if (= (linux.block-put P T 7 42) 0)
+             (do (linux.release P T) (linux.block-get P T 7))
+             90)))
+
+(define check-number {(result.t (i32 * u64)) --> i32}
+  (:err _) -> 91
+  (:ok V) -> (let B (stack-bytes 32)
+               (if (= (linux.format V B) 4)
+                   (let Text (read-only B)
+                     (if (= (linux.xxh3 Text) (linux.xxh64 Text))
+                         92
+                         (linux.write-all 1 Text)))
+                   93)))
+
+(define sample {i32 --> i32}
+  0 -> 102
+  N -> (if (> (linux.signals 27) 2)
+           (if (> (linux.sample-offset 0) 0) 0 103)
+           (sample (i32.wrap- N 1))))
+
+(define profile-workers {usize --> i32}
+  Page -> (if (= (linux.listen 27) 0)
+              (if (= (linux.profile 1000) 0)
+                  (let Status (exercise-slot Page)
+                       Checked (sample 100000000)
+                    (if (= (linux.ignore 27) 0) (if (= Status -1) Checked 104) 105))
+                  106)
+              107))
+
+(define exercise {usize --> i32}
+  Page -> (if (= (profile-workers Page) 0)
+              (if (= (linux.with-pool Page (fn storage)) -1)
+                  (if (= (linux.jit Page (fn answer)) 42)
+                      (check-number (linux.decimal (bytes "4.2") 1))
+                      94)
+                  95)
+              96))
+
+(define wait-byte {(span u8) --> i32}
+  B -> (if (= (linux.read (bytes "/proc/self/fd/0c#0;") B) 1) 0 -1))
+
+(define finish {(span u8) --> i32}
+  B -> (if (= (linux.ignore 2) 0)
+           (do (write-bytes 1 "done")
+               (if (= (wait-byte B) 0) (i32.wrap+ (linux.signals 2) 41) 97))
+           98))
+
+(define main {i32 --> usize --> i32}
+  _ Page ->
+    (let B (stack-bytes 1)
+      (if (= (linux.listen 2) 0)
+          (do (write-bytes 1 "ready")
+              (if (= (wait-byte B) 0)
+                  (if (= (exercise Page) 0) (finish B) 99)
+                  100))
+          101)))

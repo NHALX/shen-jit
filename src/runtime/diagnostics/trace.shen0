@@ -1,0 +1,570 @@
+(namespace sites
+  (export bucket enter expire get guard open publish ready record release self site start strip
+          test)
+  (import (decode build) emit heap (inventory op) patch (storage state space) trace))
+
+\\ One list per native allocation. A return site holds its label,
+\\ caller window and innermost inline span. A span holds a symbol
+\\ cell, its parent and the first bytecode address outside the span.
+\\ A guard holds a function cell address and two patch addresses.
+\\ No record retains a moving value. The head owns the whole list.
+(layout site words next link key window chain end allocation)
+(constant buckets 8192)
+\\ End is zero for return addresses, a bytecode pointer for inline
+\\ spans, and a small nonzero discriminator for owners and guards.
+(constant owner 1)
+(constant guard 2)
+(constant test 3)
+(constant self 4)
+
+(define open {(handle state) --> boolean}
+  VM -> (and (storage.ensure VM #space.sites #buckets)
+             (do (storage.publish VM #space.sites #buckets)
+                 (state.free-site-> VM 0)
+                 (storage.fill (storage.base VM #space.sites) 0 #buckets 0)
+                 true)))
+
+\\ Existing sites contain direct links. Add a block without moving
+\\ those links and reuse retired records before taking a fresh one.
+(define new {(handle state) --> usize}
+  VM ->
+    (let P (state.free-site VM)
+      (if (= P 0) (storage.pinned VM (words-of site))
+          (do (state.free-site-> VM (site.next (site.make P))) P))))
+
+(define record {(handle build) --> usize --> usize --> usize --> usize}
+  E Key Window End ->
+    (let P (site.make (new (state.make (build.vm E))))
+      (if (= (site.base P) 0)
+          (do (build.site-error-> E 1) (usize.of 0))
+          (do (site.next-> P (build.sites E))
+              (site.key-> P Key)
+              (site.window-> P Window)
+              (site.chain-> P (build.chain E))
+              (site.end-> P End)
+              (build.sites-> E (site.base P))
+              (site.base P)))))
+
+(define start {(handle build) --> i32}
+  E -> (do (build.sites-> E 0)
+           (build.chain-> E 0)
+           (build.site-error-> E 0)))
+
+\\ Compact the instruction stream before indexing it. Each removed
+\\ three-word marker pays for its own [start, end, cell] record. While
+\\ compacting, the as-yet unused fixup range holds original PC offsets.
+(define copy {usize --> usize --> usize --> usize}
+  P P Out -> Out
+  P End Out -> (do (vm.store Out 0 (vm.load P 0))
+                   (copy (wrap+ P 8) End (wrap+ Out 8))))
+
+(define pack {usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  P P Out Marks Map I -> (do (vm.store Map I Out) I)
+  P End Out Marks Map I ->
+    (let Next (decode.next P)
+         _ (vm.store Map I Out)
+      (if (= (vm.load P 0) #op.inline)
+          (do (vm.store Marks 0 Out)
+              (vm.store Marks 1 (wrap+ I 1 (vm.load P 2)))
+              (vm.store Marks 2 (vm.load P 1))
+              (pack Next End Out (wrap+ Marks 24) Map (wrap+ I 1)))
+          (pack Next End (copy P Next Out) Marks Map (wrap+ I 1)))))
+
+(define ends {usize --> usize --> usize --> usize --> i32}
+  P P _ _ -> 0
+  P End Map N -> (do (vm.store P 1 (vm.load Map (heap.minimum N (vm.load P 1))))
+                     (ends (wrap+ P 24) End Map N)))
+
+(define strip {(handle build) --> usize --> usize --> i32}
+  E P End ->
+    (let Map (build.fixes E)
+         Marks (heap.after Map (wrap+ (shr (wrap- End P) 3) 1))
+         Count (pack P End P Marks Map 0)
+         Stop (vm.load Map Count)
+      (do (ends Marks (wrap+ Marks (wrap- End Stop)) Map Count)
+          (vm.copy Stop Marks (shr (wrap- End Stop) 3))
+          (build.marks-> E Stop)
+          (build.end-> E Stop))))
+
+(define enter {(handle build) --> usize --> i32}
+  E P ->
+    (let Mark (build.marks E)
+      (if (and (< Mark (build.labels E)) (<= (vm.load Mark 0) P))
+          (do (build.marks-> E (wrap+ Mark 24))
+              (when (< P (vm.load Mark 1))
+                (build.chain-> E (record E 0 (vm.load Mark 2) (vm.load Mark 1))))
+              (enter E P)) 0)))
+
+(define expire {(handle build) --> usize --> i32}
+  E P ->
+    (let Chain (site.make (build.chain E))
+      (if (and (> (site.base Chain) 0) (>= P (site.end Chain)))
+          (do (build.chain-> E (site.chain Chain))
+              (expire E P))
+          0)))
+
+\\ Index returns, guard cells and slab bases. The owner key cannot coincide
+\\ with a return address inside the slab.
+(define bucket {(handle state) --> usize --> usize}
+  VM Key -> (storage.address VM #space.sites
+                             (bit-and (bit-xor (shr Key 2) (shr Key 12)) (wrap- #buckets 1))))
+
+(define find {(handle site) --> usize --> usize}
+  P Key -> (if (or (= (site.base P) 0) (= (site.key P) Key)) (site.base P)
+               (find (site.make (site.link P)) Key)))
+
+(define get {(handle state) --> usize --> usize}
+  VM Key -> (if (= Key 0) 0 (find (site.make (vm.load (bucket VM Key) 0)) Key)))
+
+(define resolve {(handle build) --> (handle site) --> boolean}
+  E P ->
+    (or (= (site.base P) 0)
+        (and (cases (= (site.end P) #owner) true
+                    (= (site.key P) 0) true
+                    (> (site.end P) 0) (patch.resolve E (site.base P))
+                    true (let Address (emit.resolve E (site.key P))
+                           (do (site.key-> P Address) (> Address 0))))
+             (resolve E (site.make (site.next P))))))
+
+(define ready {(handle build) --> usize --> boolean}
+  E Base -> (and (= (build.site-error E) 0)
+                 (or (= (build.sites E) 0)
+                     (and (> (record E Base 0 #owner) 0)
+                          (resolve E (site.make (build.sites E)))))))
+
+(define publish {(handle state) --> usize --> i32}
+  VM P ->
+    (if (= P 0) 0
+        (let S (site.make P)
+             Key (site.key S)
+          \\ Once published, a span needs its original file instead of its end PC.
+          (do (if (= Key 0)
+                  (let Proc (vm.load (storage.function VM (site.window S)) 0)
+                    (site.end-> S (trace.get VM Proc)))
+                  (let Bucket (bucket VM Key)
+                    (do (site.link-> S (vm.load Bucket 0))
+                        (vm.store Bucket 0 P))))
+              (publish VM (site.next S))))))
+
+(define unlink {usize --> usize --> i32}
+  Link P -> (let Node (vm.load Link 0)
+              (if (= Node P) (vm.store Link 0 (site.link (site.make P)))
+                  (unlink (wrap+ Node (offset-of site link)) P))))
+
+(define release {(handle state) --> usize --> boolean --> i32}
+  VM P Published ->
+    (if (= P 0) 0
+        (let S (site.make P)
+             Next (site.next S)
+             Key (site.key S)
+          (do (when (and Published (> Key 0)) (unlink (bucket VM Key) P))
+              (site.next-> S (state.free-site VM))
+              (state.free-site-> VM P)
+              (release VM Next Published)))))
+
+(namespace trace
+  (export capture decimal frames get invoke literal origin-buckets record text through)
+  (import foreign heap interrupt (inventory prim) io isolates message objects primitives
+          runtime (sites site) (storage state space) track (value vm type tag)))
+
+\\ The active helper continuation and each saved return address
+\\ identify a native site. Tail jumps preserve the saved address.
+(constant frames 256)
+(constant lines 24)
+
+\\ A source path belongs to the permanent code object, shared with
+\\ tracked bodies and distinct on redefinition. Its copy lives outside
+\\ the saved graph. The first words hold the captured frame paths.
+(constant origin-buckets 1024)
+
+(define bucket {(handle state) --> usize --> usize}
+  VM Code -> (storage.address VM #space.origins
+               (wrap+ #frames (bit-and (shr Code 3) (wrap- #origin-buckets 1)))))
+
+(define find {usize --> usize --> usize}
+  P Code -> (cases (= P 0) 0
+                   (= (vm.load P 1) Code) (heap.after P 2)
+                   true (find (vm.load P 0) Code)))
+
+(define get {(handle state) --> usize --> usize}
+  VM Proc ->
+    (if (and (> (storage.used VM #space.origins) 0)
+             (= (value.tag Proc) #tag.proc)
+             (= (value.type (vm.load (value.ptr Proc) 0)) #type.closure))
+        (let Code (track.code Proc)
+          (find (vm.load (bucket VM Code) 0) Code))
+        0))
+
+(define valid? {usize --> usize --> boolean}
+  _ 0 -> true
+  File N -> (let I (wrap- N 1)
+                 C (objects.byte File I)
+              (and (>= C 32) (not (= C 127)) (valid? File I))))
+
+(define record {(handle state) --> usize --> usize --> i32}
+  VM Name Proc ->
+    (let I (storage.used VM #space.origins)
+         Pair (if (= I 0) #vm.nil (objects.global VM (bytes "shen-jit.module.*origin*")))
+      (if (and (= (value.tag Pair) #tag.pair) (= (vm.load (value.ptr Pair) 0) Name)
+               (primitives.is? (vm.load (value.ptr Pair) 1) #type.string))
+          (let File (vm.load (value.ptr Pair) 1)
+               N (value.size (vm.load (value.ptr File) 0))
+               Words (value.extent #type.string N)
+               P (if (and (> N 0) (<= N 512) (valid? File N))
+                     (storage.pinned VM (wrap+ 2 Words)) (usize.of 0))
+            (if (= P 0) 0
+                (let Code (track.code Proc)
+                     Bucket (bucket VM Code)
+                  (do (vm.store P 0 (vm.load Bucket 0))
+                      (vm.store P 1 Code)
+                      (vm.copy (heap.after P 2) (value.ptr File) Words)
+                      (vm.store Bucket 0 P)))))
+          0)))
+
+(define name {(handle state) --> usize --> usize}
+  VM FP ->
+    (let F (vm.load (storage.address VM #space.stack FP) 1)
+      (if (= (value.tag F) #tag.proc)
+          (let T (value.type (vm.load (value.ptr F) 0))
+            (cases (= T #type.closure) (value.code.name (value.code.make (track.code F)))
+                   (= T #type.foreign) (foreign.name F)
+                   true #vm.cleared))
+          #vm.cleared)))
+
+\\ First count with P = 0. Repeat after the single allocation so that
+\\ every moving value comes from a live frame. Captures keep a total
+\\ count even when the saved prefix reaches the display limit.
+(define item {(handle state) --> usize --> usize --> usize --> usize --> boolean --> i32}
+  VM P I Name File Capture ->
+    (cases (or (= P 0) (>= I #frames)) 0
+           Capture (do (unless (= (storage.used VM #space.origins) 0)
+                         (vm.store (storage.base VM #space.origins) I File))
+                       (vm.store P I Name))
+           true (let Pair (heap.after P (shl I 1))
+                  (do (vm.store Pair 0 Name)
+                      (vm.store Pair 1 (bit-or (heap.after Pair 2) #tag.pair))))))
+
+(define chain {(handle state) --> (handle site) --> usize --> usize --> boolean --> usize}
+  VM Chain P I Capture ->
+    (if (= (site.base Chain) 0) I
+        (let Cell (site.window Chain)
+             Name (bit-or (storage.symbol-at VM Cell) #tag.symbol)
+          (do (item VM P I Name (site.end Chain) Capture)
+              (chain VM (site.make (site.chain Chain)) P (wrap+ I 1) Capture)))))
+
+(define walk {(handle state) --> usize --> usize --> usize --> usize --> boolean --> usize}
+  VM FP Site P N Capture ->
+    (let Name (if (< FP (state.floor VM)) #vm.cleared (name VM FP))
+      (if (= Name #vm.cleared) (if Capture 0 N)
+          (let Proc (vm.load (storage.address VM #space.stack FP) 1)
+               Hide (and (> N 0) (track.wrapper? VM Proc))
+               Chain (if (or Hide (= Site 0)) (usize.of 0) (site.chain (site.make Site)))
+               I (chain VM (site.make Chain) P N Capture)
+            (if (or (objects.name? Name (bytes "eval-kl"))
+                    (objects.name? Name (bytes "shen-jit.eval-kl"))) I
+                (let Return (vm.load (storage.base VM #space.stack) FP)
+                     Caller (sites.get VM Return)
+                     Window (if (= Caller 0) (usize.of 0) (site.window (site.make Caller)))
+                     Next (if Hide I (wrap+ I 1))
+                  (do (unless Hide (item VM P I Name (get VM Proc) Capture))
+                      (if (or (= Window 0) (> Window FP))
+                          (if (and Capture (= (state.saved-entry VM) 0)) 0 Next)
+                          (walk VM (wrap- FP Window) Caller P Next Capture)))))))))
+
+\\ Sites are indexed by the shared compiler. Do not walk a bucket while
+\\ another isolate publishes labels, or the builder retires private code.
+(define frames-of {(handle state) --> usize --> boolean --> usize}
+  VM P Capture ->
+    (let Shared (> (isolates.group-of VM) 0)
+      (with-lock VM Shared
+        (walk VM (state.fp VM) (sites.get VM (state.site VM)) P 0 Capture))))
+
+\\ No site pointer or program lock crosses the private allocation.
+(define collect {(handle state) --> boolean --> usize}
+  VM Capture ->
+    (let Total (frames-of VM 0 Capture)
+         N (heap.minimum Total #frames)
+      (if (= N 0) #vm.nil
+          (let P (heap.alloc VM (if Capture (wrap+ N 2) (shl N 1)))
+            (cases (= P 0) (if Capture #vm.nil (runtime.error VM (bytes "out of memory")))
+                   Capture
+                     (do (vm.store P 0 (value.header #type.vector (wrap+ N 1)))
+                         (vm.store P 1 (shl Total 2))
+                         (frames-of VM (heap.after P 2) true)
+                         (bit-or P #tag.object))
+                   true (do (frames-of VM P false)
+                            (vm.store P (wrap- (shl N 1) 1) #vm.nil)
+                            (bit-or P #tag.pair)))))))
+
+(define caught? {(handle state) --> usize --> boolean}
+  VM N ->
+    (and (> (shr N 1) (state.trace-base VM))
+         (>= (shr (vm.load (storage.base VM #space.handlers) (wrap- N 2)) 1)
+             (state.floor VM))))
+
+(define capture {(handle state) --> i32}
+  VM -> (if (or (caught? VM (storage.used VM #space.handlers)) (runtime.quiet? VM)
+                (primitives.is? (state.trace VM) #type.vector))
+            0
+            (state.trace-> VM (collect VM true))))
+
+(define through {(handle state) --> usize --> usize}
+  VM Outer ->
+    (let Base (state.trace-base VM)
+      (do (unless (caught? VM Outer)
+            (state.trace-base-> VM (wrap+ 1 (shr Outer 1))))
+          (shl Base 2))))
+
+(define restore {(handle state) --> usize --> usize}
+  VM X ->
+    (if (and (value.fix? X) (<= (shr X 2) (state.trace-base VM)))
+        (do (state.trace-base-> VM (shr X 2)) X)
+        (message.message VM (bytes "shen-jit.trace-restore: ") X
+                         (bytes " is not a depth trace-through gave"))))
+
+\\ Measure the text with S = 0. Repeat into the allocated string.
+(define char {usize --> usize --> usize --> usize}
+  S I C -> (do (unless (= S 0) (objects.put S I C)) (wrap+ I 1)))
+
+(define literal {usize --> usize --> (slice u8) --> usize}
+  S I B -> (do (unless (= S 0) (io.suffix B S I 0)) (wrap+ I (length B))))
+
+(define decimal {usize --> usize --> usize --> usize}
+  S I N ->
+    (let Q (quot N 10)
+         At (if (= Q 0) I (decimal S I Q))
+      (char S At (wrap+ 48 (wrap- N (wrap* Q 10))))))
+
+(define label {usize --> usize --> usize --> usize}
+  S I X ->
+    (if (= (value.tag X) #tag.symbol)
+        (let Text (value.sym.name (value.sym.make (value.ptr X)))
+             N (heap.minimum (value.size (vm.load (value.ptr Text) 0)) 64)
+          (copy S I Text 0 N))
+        (char S I 63)))
+
+(define copy {usize --> usize --> usize --> usize --> usize --> usize}
+  _ I _ N N -> I
+  S I Text K N -> (copy S (char S I (objects.byte Text K)) Text (wrap+ K 1) N))
+
+(define file {usize --> usize --> usize}
+  Files I -> (if (= Files 0) 0 (vm.load Files (wrap- I 2))))
+
+(define run {usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  P I End Name Files File ->
+    (if (and (< I End) (= (vm.load P I) Name) (= (file Files I) File))
+        (run P (wrap+ I 1) End Name Files File)
+        I))
+
+(define render {usize --> usize --> usize --> usize --> usize --> usize --> boolean --> usize --> usize}
+  S At P I End Lines NL Files ->
+    (let Start (if (and NL (< (wrap- I 2) (shr (vm.load P 1) 2))) (char S At 10) At)
+      (if (or (= I End) (= Lines #lines))
+          (let Total (shr (vm.load P 1) 2)
+               Omitted (wrap- Total (wrap- I 2))
+            (if (= Omitted 0) At
+                (let Label (literal S Start (bytes "  ... "))
+                  (literal S (decimal S Label Omitted) (bytes " more")))))
+          (let Name (vm.load P I)
+               File (file Files I)
+               Next (run P (wrap+ I 1) End Name Files File)
+               Count (wrap- Next I)
+               Label (label S (literal S Start (bytes "  in ")) Name)
+               After (if (= Count 1) Label
+                         (let Open (literal S Label (bytes " ("))
+                           (literal S (decimal S Open Count) (bytes " times)"))))
+               Path (if (= File 0) After
+                        (copy S (literal S After (bytes " @ ")) File 0 (value.size (vm.load File 0))))
+            (render S Path P Next End (wrap+ Lines 1) true Files)))))
+
+(define text {(handle state) --> usize --> usize}
+  VM Message ->
+    (let T (state.trace VM)
+      (if (primitives.is? T #type.vector)
+          (let End (wrap+ 1 (value.size (vm.load (value.ptr T) 0)))
+               N (if (primitives.is? Message #type.string) (value.size (vm.load (value.ptr Message) 0)) 0)
+               NL (and (> N 0) (not (= (objects.byte Message (wrap- N 1)) 10)))
+               Files (if (= (storage.used VM #space.origins) 0)
+                         (usize.of 0) (storage.base VM #space.origins))
+               Size (render 0 0 (value.ptr T) 2 End 0 NL Files)
+               S (objects.new VM #type.string Size)
+            (if (= S #vm.cleared) #vm.cleared
+                (do (render S 0 (value.ptr (state.trace VM)) 2 End 0 NL Files) S)))
+          (objects.string (state.base VM) (bytes "")))))
+
+(define invoke {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (cases (= Id #prim.mark-toplevel)
+             (do (state.floor-> VM (wrap+ (state.fp VM) 1))
+                 (state.trace-> VM #vm.nil)
+                 (if-embedded #vm.false (interrupt.catch VM)))
+           (and (>= Id #prim.track) (<= Id #prim.track-exit))
+             (if-builder (tracking VM Id A B) (runtime.error VM (bytes "unknown primitive")))
+           (= Id #prim.trace-through) (through VM (storage.used VM #space.handlers))
+           (= Id #prim.trace-restore) (restore VM A)
+           (= Id #prim.backtrace) (collect VM false)
+           true (text VM A)))
+
+(define tracking {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (cases (= Id #prim.track-depth) (shl (state.trace-base VM) 2)
+           (= Id #prim.track-body) (track.body VM A)
+           (= Id #prim.track-exit) (track.exit VM A B)
+           (or (isolates.worker? VM) (isolates.running? VM))
+             (runtime.error VM (bytes "cannot change tracking while other isolates run"))
+           true (track.change VM A B)))
+
+(namespace track
+  (export body change code end enter exit find stop wrapper?)
+  (import heap install message objects patch primitives runtime (storage state space) trace
+          (value vm type tag clo)))
+
+\\ Keep the installed procedure as the identity even for a caller
+\\ holding its old value. Its compile stub selects the wrapper. The
+\\ wrapper calls a private closure with the original code and entry.
+(layout tracking words proc wrapper body words)
+
+(define code {usize --> usize}
+  Proc -> (value.ptr (vm.load (value.ptr Proc) #clo.code)))
+
+(define find {(handle state) --> usize --> usize --> usize}
+  VM Proc I ->
+    (if-builder
+      (if (= I (storage.used VM #space.tracks)) 0
+          (let T (tracking.make (storage.address VM #space.tracks I))
+            (if (= Proc (tracking.proc T)) (tracking.base T)
+                (find VM Proc (wrap+ I #tracking.words)))))
+      0))
+
+(define enter {(handle state) --> usize}
+  VM ->
+    (let FP (state.raw-fp VM)
+         F (vm.load FP 1)
+         T (tracking.make (find VM F 0))
+      (if (= (tracking.base T) 0) (value.ptr F)
+          (let Wrapper (tracking.wrapper T)
+            (do (vm.store FP 1 Wrapper) (value.ptr Wrapper))))))
+
+(define cell {usize --> usize}
+  Name -> (bit-and (value.sym.cell (value.sym.make (value.ptr Name))) #storage.sym-cell-mask))
+
+(define list {(handle state) --> usize}
+  VM -> (let S (objects.lookup VM (bytes "shen.*tracking*"))
+          (if (or (= S #vm.cleared) (= (objects.global-index S) 0)) 0
+              (storage.address VM #space.globals (objects.global-index S)))))
+
+(define wrapper? {(handle state) --> usize --> boolean}
+  VM F -> (and (= (value.tag F) #tag.proc)
+               (= (value.type (vm.load (value.ptr F) 0)) #type.closure)
+               (not (storage.permanent? VM (value.ptr F)))
+               (objects.name? (value.code.name (value.code.make (code F)))
+                              (bytes "shen-jit.track-wrapper"))))
+
+(define start {(handle state) --> usize --> usize --> usize}
+  VM Name Proc ->
+    (let List (list VM)
+         I (storage.used VM #space.tracks)
+         End (wrap+ I #tracking.words)
+      (cases (= List 0) (runtime.error VM (bytes "tracking is not initialized"))
+             (not (storage.ensure VM #space.tracks End)) (objects.oom VM)
+             true
+               (let Pair (heap.alloc VM (wrap+ 2 #clo.caps))
+                    T (tracking.make (storage.address VM #space.tracks I))
+                    Body (heap.after Pair 2)
+                 (if (or (= Pair 0) (not (patch.change VM (cell Name) 0 false)))
+                     (objects.oom VM)
+                     (do (vm.store Pair 0 Name)
+                         (vm.store Pair 1 (vm.load List 0))
+                         (vm.store List 0 (bit-or Pair #tag.pair))
+                         (vm.copy Body (value.ptr Proc) #clo.caps)
+                         (tracking.proc-> T Proc)
+                         (tracking.wrapper-> T (primitives.arg VM 1))
+                         (tracking.body-> T (bit-or Body #tag.proc))
+                         (storage.publish VM #space.tracks End)
+                         (vm.store (value.ptr Proc) #value.proc.entry (state.compile-stub VM))
+                         Name))))))
+
+\\ Rebuild newest first without changing a previous result of (tracked).
+\\ One allocation before changing entries or patching any call.
+(define remove {(handle state) --> usize --> usize --> usize --> usize --> usize}
+  VM Omit I P List ->
+    (if (= I (storage.used VM #space.tracks)) List
+        (let T (tracking.make (storage.address VM #space.tracks I))
+             Next (wrap+ I #tracking.words)
+          (if (= (tracking.base T) Omit) (remove VM Omit Next P List)
+              (do (vm.store P 0 (value.code.name (value.code.make (code (tracking.proc T)))))
+                  (vm.store P 1 List)
+                  (when (> (tracking.base T) Omit)
+                    (vm.copy (wrap- (tracking.base T) (shl #tracking.words 3))
+                             (tracking.base T) #tracking.words))
+                  (remove VM Omit Next (heap.after P 2) (bit-or P #tag.pair)))))))
+
+(define stop {(handle state) --> usize --> boolean}
+  VM Cell ->
+    (let Proc (vm.load (storage.function VM Cell) 0)
+         T (find VM Proc 0)
+      (or (= T 0)
+          (let End (wrap- (storage.used VM #space.tracks) #tracking.words)
+               P (if (= End 0) (usize.of 0) (heap.alloc VM (shl (quot End #tracking.words) 1)))
+               Native (value.code.native (value.code.make (code Proc)))
+            (and (or (= End 0) (> P 0))
+                 (patch.change VM Cell 1 false)
+                 (do (vm.store (list VM) 0 (remove VM T 0 P #vm.nil))
+                     (storage.publish VM #space.tracks End)
+                     (vm.store (value.ptr Proc) #value.proc.entry
+                               (if (= Native 0) (state.compile-stub VM) Native))
+                     true))))))
+
+(define change {(handle state) --> usize --> usize --> usize}
+  VM Name Wrapper ->
+    (let Proc (primitives.function VM Name)
+      (cases (not (= (value.tag Name) #tag.symbol))
+               (runtime.error VM (bytes "tracking requires a function name in the builder"))
+             (= Wrapper #vm.nil)
+               (if (stop VM (cell Name)) Name (objects.oom VM))
+             (install.sealed? Name)
+               (message.message VM (bytes "") Name (bytes " is sealed and cannot be tracked"))
+             (not (and (= (value.tag Proc) #tag.proc)
+                       (storage.permanent? VM (value.ptr Proc))
+                       (= (vm.load (value.ptr Proc) 0) (value.header #type.closure 0))
+                       (= (value.code.name (value.code.make (code Proc))) Name)
+                       (wrapper? VM Wrapper)
+                       (= (value.size (vm.load (value.ptr Wrapper) 0)) 0)
+                       (= (value.code.native (value.code.make (code Wrapper))) 0)))
+               (runtime.error VM (bytes "tracking needs an open Shen definition"))
+             (> (find VM Proc 0) 0) Name
+             (= (value.code.arity (value.code.make (code Proc)))
+                (value.code.arity (value.code.make (code Wrapper))))
+               (start VM Name Proc)
+             true (runtime.error VM (bytes "tracking arity mismatch")))))
+
+(define body {(handle state) --> usize --> usize}
+  VM Name ->
+    (let T (tracking.make (find VM (primitives.function VM Name) 0))
+         N (storage.used VM #space.handlers)
+      (if (and (> (tracking.base T) 0) (> N 0)
+               (= (shr (vm.load (storage.base VM #space.handlers) (wrap- N 2)) 1)
+                  (state.fp VM))
+               (= (vm.load (state.raw-fp VM) 1) (tracking.wrapper T)))
+          (do (trace.through VM (wrap- N 2)) (tracking.body T))
+          (runtime.error VM (bytes "missing tracking target")))))
+
+(define exit {(handle state) --> usize --> usize --> usize}
+  VM Saved Failed ->
+    (let X (primitives.arg VM 2)
+      (if (and (value.fix? Saved) (<= (shr Saved 2) (state.trace-base VM))
+               (or (= Failed #vm.false) (and (= Failed #vm.true) (primitives.is? X #type.exception)))
+               (wrapper? VM (vm.load (state.raw-fp VM) 1)))
+          (do (state.trace-base-> VM (shr Saved 2))
+              (if (= Failed #vm.false) X
+                  (do (state.exception-> VM X) #vm.cleared)))
+          (runtime.error VM (bytes "expected a tracing wrapper")))))
+
+\\ A save terminates this VM. The writer discards native entries.
+(define end {(handle state) --> i32}
+  VM -> (let List (list VM)
+             Call (objects.lookup VM (bytes "shen.*call*"))
+          (do (storage.publish VM #space.tracks 0)
+              (when (> List 0) (vm.store List 0 #vm.nil))
+              (if (or (= Call #vm.cleared) (= (objects.global-index Call) 0)) 0
+                  (vm.store (storage.base VM #space.globals) (objects.global-index Call) 0)))))

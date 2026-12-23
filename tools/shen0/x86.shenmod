@@ -1,0 +1,7 @@
+(shen.module
+  (version 1)
+  (name shen0-x86)
+  (sources tc-
+    "lib/encode-x86.shen0"
+    "lib/memory-x86.shen0"
+    "compiler/x86-64.shen"))

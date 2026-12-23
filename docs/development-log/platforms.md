@@ -2,6 +2,44 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Native Shen/0 shared libraries (2026-12-22)
+
+The compiler uses the C callback convention for exported functions and
+retains them through reachability and register allocation. The same
+consumer linked directly and loaded each library twenty times on Apple
+silicon, Linux ARM64, Ryzen x86-64 and Windows x86-64. It checked
+callbacks, arguments, globals, allocation and symbol visibility.
+The pinned Shen/Scheme host and production host emitted identical
+unsigned fixtures. Compared with the production tree before library
+support, all twelve unsigned launchers and runners matched with the
+same image ID. Standalone programs pay no library startup cost.
+
+## Shen/0 service and test consolidation (2026-12-22)
+
+The application pilots mixed checks of the compiler with checks of their
+own interpreters and collectors. The focused tests now exercise the
+compiler and production launcher directly. A small collector fixture
+keeps the checks that require access to private heap state.
+
+Related guest services share source files. Ordinary namespace imports
+and exports replaced the temporary section syntax. Permission and worker
+checks see every selected definition. The compiler then uses the call
+graph to omit unused library bodies while preserving declaration order.
+On macOS ARM64, cross-compiling both roles for all six
+targets before and after consolidation gave 12 byte-identical unsigned
+images with the same build ID. A normal build recomputes the ID from
+the changed sources.
+
+## Standalone Shen/0 tests (2026-12-22)
+
+The bootstrap checks exercise a large program but miss small negative cases
+and individual platform services. The Linux CI job runs those from the source
+archive so a dependency on the optional C reference fails there. Tests that
+compare against C run separately in a checkout. The static Linux probes
+check exact service names, word allocation limits, timeout preservation and
+signal queries. The save tests force each entry string allocation to fail
+without starving the error handler.
+
 ## x86-64 and Linux (2026-11-03)
 
 Every suite ran in Docker (arm64 with gcc 15, x86-64 through Rosetta with gcc 14, from the release tarball), then natively on
@@ -542,3 +580,185 @@ GFM reader and try its JSON tree as input to the Shen renderer. That
 would retain a Pandoc dependency, require a tree adapter and still need
 source text for exact search compatibility. This option has not been
 benchmarked. It offers little immediate benefit over the working filter.
+
+## Two independent hosts for the same compiler (2026-12-22)
+
+The previous checkout seed could lower stage 0 but lacked the module loader
+used by the Shen/0 compiler. Shen/JIT 0.21 runs both. For recovery without
+any Shen/JIT executable, Shen/Scheme 0.54 runs the sources of shen-compose
+0.3.0 and the same compiler. Its adapter loads the pinned namespace extension
+under the lowerer's private name and uses Chez bytevectors for output.
+Chez promotes overflowing arithmetic to bignums, so the proof checker needs
+explicit signed fixnum checks. The compiler normalizes polyadic source forms
+itself to avoid differences between host kernels.
+
+On macOS ARM64, Windows x86-64 and both Linux profiles on ARM64 and
+x86-64, three generations from the binary seed and two from Shen/Scheme
+agreed on all 81 files per target. Each generation started from source
+and built its own overrides, stage 0, runtime, image and runner delta.
+The Ubuntu 20.04 x86-64 machine needed a newer glibc loader and libraries
+for the Scheme host. The resulting launchers ran on the system libraries.
+
+## Keeping a C comparison build (2026-12-22)
+
+The C reference, SLJIT, xxHash headers and C harnesses moved together
+under `legacy/`. Its targets write to `build/legacy/`. Only explicit
+comparison and recovery targets read its rules. Source releases include
+the checked stage 0 files and use a pinned compiler host. The public
+adapter root checker starts from the allocating operations in
+`include/shen.h` so it also runs without the C collector.
+
+The baseline was the pre-move checkout tagged locally as
+`legacy-runtime-base`. The release launcher stayed byte-identical
+on Apple silicon, Linux ARM64, Ryzen x86-64 and Windows x86-64, including
+both static Linux builds. The Scheme, previous release and C reference
+builds also agreed. The independent check matched 81 files in each of
+five generations per target.
+
+On macOS the three-way differential test ran 23,062,631 checks.
+Invalid Prolog inputs exposed 563 differences in diagnostic text
+already present in the original executables. The runtimes check counts
+and vector slots in different orders. Keep the exact pairs of messages
+and their counts alongside the reference so an unexpected change fails.
+
+## Recovering the compiler from Scheme sources (2026-12-22)
+
+The published Shen/Scheme sources include readable Scheme translations
+of the kernel. Chez can compile the distribution's runtime and driver
+together. Calling the installed Scheme entry point with the script's
+arguments replaces the C launcher and avoids a dependency on an earlier
+Shen binary. This still trusts the distributed translations and Chez's
+own boot files. The separate kit keeps those inputs distinct from the
+ordinary source archive's precomputed stage 0.
+
+On macOS ARM64 with Chez 10.4.1 the offline build reproduced the pinned
+release host's complete launcher byte for byte. The same test first
+removed and then corrupted a cached archive. Both failed before compiling
+the host. Cross builds stop at unsigned code so the host never needs to
+execute a foreign binary.
+
+## Separating recovery from regular CI (2026-12-22)
+
+The initial kit check built Chez five times on each code push. Regular
+checks use the pinned Shen/Scheme binary. Nightly, manual and release
+runs exercise the kit with prebuilt Chez on all six profiles. Debian's
+ARM64 package requires a newer glibc than the release baseline, so the
+Linux checks unpack the actual release launchers on Debian trixie.
+The packed bytes cover the runtime, image and closed runner delta.
+
+On macOS ARM64 the regular bootstrap comparison still matched 81 files
+in each of five generations. The Homebrew bottle reproduced the launcher
+and its components. Debian's Chez package reproduced the Linux ARM64
+launcher built with the pinned Shen/JIT release.
+
+## A host-owned Shen/JIT session (2026-12-22)
+
+The launcher scopes its mappings to one run. An embedding host returns
+between calls, so the library owns the same storage reservations explicitly
+from open to close. It restores a snapshot after the writable globals and
+enters through the existing callback ABI. On macOS ARM64 the C consumer
+made 100,000 calls to an increment function at about 50 ns per call.
+Opening, evaluating a sum and closing took about 6 ms per iteration.
+Separate concurrent sessions would require changes to global platform
+state and callback ownership. Version 1 confines use to one owner.
+
+## Closed programs as shared libraries (2026-12-22)
+
+A terminal save with multiple retained functions feeds the ordinary
+closed runner. The library writer copies only the trailing image and
+emits named integer wrappers. No process startup, compiler entry or
+general embedding table is exported. The macOS ARM64 four-function
+example measured 262,880 unsigned bytes against 1,655,136 for the full
+embedding library. The example exercised 40 independent sessions and
+100,000 calls. It checks arguments and results at the host boundary.
+
+## Stack bounds and names for embedded libraries (2026-12-23)
+
+An embedded session estimated its stack as the launcher does: the stack
+limit of the process, below the point where the host opened it. Recursion
+between C and Shen then ran off the end of a 1 MiB thread, or of the main
+stack when the host had used 6 of its 8 MiB, and killed the process on
+macOS and Linux ARM64. Opening now asks the system for the thread's bounds
+(`pthread_getattr_np`, `pthread_get_stackaddr_np` or
+`GetCurrentThreadStackLimits`). Measuring on each entry was not needed,
+since one thread owns a session. A host that opens on a fiber, whose stack
+the thread's bounds do not cover on either side, keeps the estimate.
+
+Closed libraries refused every C call, while the same program saved as an
+executable could make it. They now allow what the program declares. Both
+kinds of library look for adapters beside their own file, found from the
+address of one of their functions, as the launcher looks beside itself.
+
+Fixed entry names kept two closed libraries out of one process, as the
+second reached the first one's session. The library's name now prefixes
+every entry point, and the header compiles as C++.
+
+## Trusting the bundled image at startup (2026-12-23)
+
+Shen/0 started in 7.25 ms against 4.45 ms for C (median of 201 runs of
+`eval -e '(+ 1 2)'`, M3 Max, macOS ARM64). Compiling and running took the
+same time in both. The difference was in loading the image. Decoding all
+its bytecode to check it took about 1.4 ms and checking each object field
+about 0.5 ms. The C loader does neither. The launcher, closed programs and
+embedded libraries now skip both for the image they carry, and startup
+takes 5.49 ms. Images from outside are still checked.
+
+`runtime.open` also filled 512 KiB of stack, although fresh pages already
+hold fixnum zero and growing the stack relies on that. Opening no longer
+fills it.
+
+Also tried on top, each worth 0.15 ms or less: skipping the object index
+and the cell checks, a checksum computed at build time, and building the
+foreign-call bridge on first use. A faster loop for the bytecode check
+saved 0.25 ms. Merging the small tables into one mapping and caching
+`getenv` were not built, as 20 mapping cycles take 0.05 ms in C and 26
+symbol lookups 0.02 ms. About 1 ms over C is left, unexplained.
+
+## Retranslating code only under Rosetta (2026-12-23)
+
+Rosetta can keep running its translation of code that was changed through
+the writable alias. The Linux x86-64 runtime worked around that by giving
+the executable alias write access and taking it away again on each change,
+on every processor. The Datalog tests made 36,209 `mprotect` calls this
+way, against 120 for C. In CI that benchmark took 1.058 times as long as C,
+over its limit of 1.05.
+
+The runtime now runs a two-instruction function at startup, changes it
+through the alias and runs it again. Only a stale answer turns the
+workaround on. On the Ryzen 5 5600X (Ubuntu 20.04 VM, C built with gcc 13,
+eight rotations) Datalog went from 1.010 to 0.992 of C with 517 calls,
+and startup did not change. Without the workaround the tests failed in all
+of six runs under Rosetta. With the check they passed in all six.
+
+The C build matters as much: with gcc 9 the ratio before this change was
+0.985, with gcc 13 1.013.
+
+**Rejected: filling code mappings with `MAP_POPULATE`.** Each page of code
+faults once per alias, about 30,000 extra faults here. Filling them took
+Datalog to 0.979 of C, but startup from 4.8 to 6.4 ms on the Ryzen, and
+from 4.6 to 7.7 ms with twice the memory on Linux ARM64.
+
+## Stage 1 against C (2026-12-23)
+
+In CI, compiling the x86-64 runtime took Shen/0 1.107 times as long as C,
+over the limit of 1.10. The same work took 1.023 times on a quiet Ryzen 5
+5600X (Ubuntu 24.04 container, gcc 13) and 1.049 on an M3 Max. Collections,
+code objects and huge pages match C's. On the Ryzen, sampled time in
+compiled code was 865 ms against 887, and in the runtime's own functions
+327 against 248.
+
+- **Nested equality.** `data.more` made four calls to save one pair of
+  tails, 1.2 million times. It now stores them directly while there is
+  room, as `install.emit` does its words. This saves 1.2% of all
+  instructions on Linux ARM64.
+- **Code placement.** Every slab of compiled code started at the same
+  offset in its page, and strides from 512 bytes were multiples of 128, so
+  blocks shared few sets of the instruction cache. Slabs now start at
+  different lines and those strides have an odd number of lines. In
+  Cachegrind, with 32 KB and eight ways, misses fell from 44.3 to 40.5
+  million, against 34.7 for C. Where the rest fall is not known. With two
+  mappings for each slab, as on Linux, slabs start at 32 of the 64 lines.
+  Using all 64 was no better: 41.4 million against 41.2 in a later run.
+
+Neither shows in wall time on Linux ARM64 on the M3 Max, whose instruction
+cache is larger: 1.046 after, 1.043 before. The Ryzen was too busy to time.

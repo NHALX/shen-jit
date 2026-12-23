@@ -1,0 +1,63 @@
+(namespace sys.fd-open
+  (export sys.open-file sys.input-fd sys.output-fd))
+
+\\ Darwin AT_FDCWD. Open with O_CLOEXEC. New files are exclusive
+\\ (O_WRONLY | O_CREAT | O_EXCL) with mode 0600 before the umask.
+(define sys.open-file {usize --> usize --> i64}
+  P Flags -> (let Fd (sys.openat -2 P Flags 384)
+               (if (= Fd -4) (sys.open-file P Flags) Fd)))
+
+(define sys.input-fd {usize --> i64}
+  P -> (sys.open-file P 16777216))
+
+(define sys.output-fd {usize --> i64}
+  P -> (sys.open-file P 16779777))
+
+(namespace sys.fd-files
+  (export macos.read macos.write-all macos.create)
+  (import (sys.fd-open sys.input-fd sys.output-fd)
+          (sys.io sys.drain sys.fill)
+          (sys.path sys.path?)))
+
+(define finish {i64 --> i64 --> i64}
+  Fd R -> (let Closed (sys.close Fd)
+            (cases (< R 0) R
+                   (< Closed 0) Closed
+                   true R)))
+
+\\ Return a possibly short count or negative errno. Paths must end
+\\ in exactly one NUL. The descriptor never leaves the call.
+(define macos.read {(slice u8) --> (span u8) --> i64}
+  Path B ->
+    (if (sys.path? Path 0)
+        (let Fd (sys.input-fd (sys.address Path))
+          (if (< Fd 0)
+              Fd
+              (let V (read-only B)
+                (finish Fd (sys.fill Fd (sys.address V) (length V))))))
+        -22))
+
+(define macos.write-all {i64 --> (slice u8) --> i32}
+  Fd B -> (sys.drain Fd (sys.address B) (length B)))
+
+\\ Return zero on success, negative errno on path/open/close failure,
+\\ or -1 on a failed drain. A partial file may remain after an error.
+(define macos.create {(slice u8) --> (slice u8) --> i64}
+  Path B ->
+    (if (sys.path? Path 0)
+        (let Fd (sys.output-fd (sys.address Path))
+          (cases (< Fd 0) Fd
+                 (= (macos.write-all Fd B) 0) (finish Fd 0)
+                 true (finish Fd -1)))
+        -22))
+
+(namespace sys.fd-table
+  (export sys.truncate-fd sys.process-clock)
+  (import (sys.fd-open sys.open-file)))
+
+\\ O_CLOEXEC | O_WRONLY | O_CREAT | O_TRUNC
+(define sys.truncate-fd {usize --> i64}
+  P -> (sys.open-file P 16778753))
+
+(define sys.process-clock {i32 --> i32}
+  _ -> 12)

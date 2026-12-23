@@ -1,0 +1,256 @@
+(namespace sys.pool
+  (export linux.with-pool sys.claim sys.header sys.size sys.free))
+
+\\ One mapping holds up to 512 slots. The second 64-byte line of each
+\\ slot is the payload. The first word holds a generation, byte offset
+\\ and live length (zero means free). All payloads are 64-byte aligned.
+\\ Tickets are local to the borrowed pool. Zero signals allocation failure.
+(define linux.with-pool {usize --> ((pool u8) --> i32) --> i32}
+  N Use ->
+    (cases (> N 65536) 115
+           (< N 128) 115
+           true
+             (let R (sys.mmap 0 N 3 34 -1 0)
+               (if (< R 0)
+                   110
+                   (let A (usize.bits-i64 R)
+                        Status (Use (sys.pool A N))
+                     (if (= (sys.munmap A N) 0) Status 113))))))
+
+(define clear-words {usize --> usize --> i32}
+  P N -> (if (= N 0)
+             0
+             (do (sys.save P 0)
+                 (clear-words (wrap+ P 8) (wrap- N 8)))))
+
+(define sys.claim {(pool u8) --> usize --> usize --> usize}
+  Pool I N ->
+    (if (> (wrap+ I 128) (sys.capacity Pool))
+        0
+        (let A (wrap+ (sys.base Pool) I)
+             Old (sys.word A)
+             Next (wrap+ (bit-and Old (usize.of-halves 4294967295 4294901760)) 65536)
+          (if (if (= Next 0) false (= (bit-and Old 127) 0))
+              (let Ticket (bit-or Next I)
+                   _ (clear-words (wrap+ A 64) 64)
+                   _ (sys.save A (bit-or Ticket N))
+                Ticket)
+              (sys.claim Pool (wrap+ I 128) N)))))
+
+(define ticket-offset {usize --> usize}
+  Ticket -> (bit-and Ticket 65408))
+
+(define sys.header {(pool u8) --> usize --> usize}
+  Pool Ticket -> (wrap+ (sys.base Pool) (ticket-offset Ticket)))
+
+(define sys.size {(pool u8) --> usize --> usize}
+  Pool Ticket ->
+    (if (> (wrap+ (ticket-offset Ticket) 128) (sys.capacity Pool))
+        0
+        (let Header (sys.word (sys.header Pool Ticket))
+             N (bit-and Header 127)
+          (if (= Ticket (wrap- Header N)) N 0))))
+
+(define sys.free {(pool u8) --> usize --> i32}
+  Pool Ticket ->
+    (if (= (sys.size Pool Ticket) 0)
+        -1
+        (do (sys.save (sys.header Pool Ticket) Ticket) 0)))
+
+(namespace sys.tickets
+  (export linux.calloc linux.size linux.release linux.resize linux.block-get linux.block-put)
+  (import (sys.pool sys.claim sys.free sys.header sys.size)))
+
+\\ Reject impossible products before multiplying. Every supported alignment
+\\ divides 64. A generation that would wrap permanently retires its slot.
+(define linux.calloc {(pool u8) --> usize --> usize --> usize --> usize}
+  Pool Count Width Align ->
+    (cases (= Align 0) 0
+           (> Align 64) 0
+           (= (bit-and Align (wrap- Align 1)) 0)
+             (cases (> Count 64) 0
+                    (> Width 64) 0
+                    true
+                      (let N (wrap* Count Width)
+                        (cases (= N 0) 0
+                               (> N 64) 0
+                               true (sys.claim Pool 0 N))))
+           true 0))
+
+(define linux.size {(pool u8) --> usize --> usize}
+  Pool Ticket -> (sys.size Pool Ticket))
+
+(define linux.release {(pool u8) --> usize --> i32}
+  Pool Ticket -> (sys.free Pool Ticket))
+
+(define linux.resize {(pool u8) --> usize --> usize --> i32}
+  Pool Ticket N ->
+    (cases (= (linux.size Pool Ticket) 0) -1
+           (= N 0) -1
+           (> N 64) -1
+           true (do (sys.save (sys.header Pool Ticket) (bit-or Ticket N)) 0)))
+
+(define linux.block-get {(pool u8) --> usize --> usize --> i32}
+  Pool Ticket I ->
+    (let B (read-only (sys.span (wrap+ (sys.header Pool Ticket) 64)
+                                (linux.size Pool Ticket)))
+      (if (< I (length B)) (i32.from-u8 (at B I)) -1)))
+
+(define linux.block-put {(pool u8) --> usize --> usize --> u8 --> i32}
+  Pool Ticket I V ->
+    (let B (sys.span (wrap+ (sys.header Pool Ticket) 64) (linux.size Pool Ticket))
+      (if (< I (length (read-only B))) (do (put-byte B I V) 0) -1)))
+
+(namespace sys.blocks
+  (export linux.with-block)
+  (import (sys.pool sys.claim sys.free sys.header)))
+
+\\ The owner stays in this frame. The callback gets only the zeroed
+\\ payload. It cannot name the ticket, resize it or return a borrow.
+(define linux.with-block {(pool u8) --> ((span u8) --> i32) --> i32}
+  Pool Use ->
+    (let Ticket (sys.claim Pool 0 64)
+      (if (= Ticket 0)
+          -1
+          (let Address (wrap+ (sys.header Pool Ticket) 64)
+               Status (Use (sys.span Address 64))
+            (if (= (sys.free Pool Ticket) 0) Status -2)))))
+
+(namespace sys.workers
+  (export sys.worker linux.workers))
+
+\\ One parent, one worker, no TLS. Parent-owned record (byte offsets):
+\\ 0 kernel completion, 8 armed event, 16 payload, 24 signal mask,
+\\ 32 old mask, 40 absolute monotonic deadline, 56 acknowledgement.
+\\ All futex words are u32.
+(define wake {usize --> i32}
+  P -> (i32.truncate-i64 (sys.futex P 129 1 0 0 0)))
+
+(define ack
+  {usize --> i32}
+  Ack -> (if (= (sys.acquire Ack) 0)
+             0
+             (do (sys.futex Ack 128 1 0 0 0) (ack Ack))))
+
+(define sys.worker {usize --> i32}
+  C ->
+    (let Data (wrap+ C 16)
+         Event (wrap+ C 8)
+         Result (if (= (sys.acquire Event) 1)
+                    (worker (i32.truncate-usize (sys.word Data)))
+                    -1)
+         _ (sys.save Data (usize.from-u32 (u32.bits-i32 Result)))
+         _ (sys.exchange Event 0)
+         _ (wake Event)
+      (ack (wrap+ C 56))))
+
+\\ Use the shared wait operation paired with the kernel's clear_child_tid.
+\\ No access to the child's stack is permitted until this loop completes.
+(define join {usize --> i32}
+  C -> (if (= (sys.acquire C) 0)
+           0
+           (do (sys.futex C 0 1 0 0 0) (join C))))
+
+\\ FUTEX_WAIT_BITSET_PRIVATE. Recheck after an early or spurious wake,
+\\ EINTR or a racing timeout. Retries keep the same absolute deadline.
+(define wait-event {usize --> usize --> i32}
+  P Time ->
+    (if (= (sys.acquire P) 0)
+        0
+        (let R (sys.futex P 137 1 Time 0 4294967295)
+          (cases (= R -110) (if (= (sys.acquire P) 0) 0 1)
+                 (or (= R 0) (= R -4) (= R -11)) (wait-event P Time)
+                 true -1))))
+
+(define await {usize --> i32}
+  C ->
+    (let T (wrap+ C 40)
+      (if (= (sys.clock 1 T) 0)
+          (do (sys.save T (wrap+ (sys.word T) 5))
+              (wait-event (wrap+ C 8) T))
+          -1)))
+
+(define reap {usize --> i32}
+  C -> (let Ack (wrap+ C 56)
+            _ (sys.release Ack 0)
+            _ (wake Ack)
+         (join C)))
+
+\\ The parent owns SIGINT and SIGPROF.
+(define start-worker {usize --> usize --> i32}
+  C SP ->
+    (let Mask (wrap+ C 24)
+         Old (wrap+ C 32)
+         _ (sys.save Mask 67108866)
+      (if (= (sys.mask 0 Mask Old 8) 0)
+          (let Child (sys.clone 2428672 SP C)
+               Restored (sys.mask 2 Old 0 8)
+            (cases (< Child 0) (do (sys.release C 0) -1)
+                   (= Restored 0) 0
+                   true (do (reap C) -1)))
+          -1)))
+
+\\ Force payload reuse while the worker is still alive. The worker
+\\ cannot exit until acknowledged. Reap before recycling its stack.
+(define rounds {usize --> usize --> i32 --> i32 --> i32}
+  C SP N Acc ->
+    (let Data (wrap+ C 16)
+         _ (sys.save Data (usize.from-u32 (u32.bits-i32 Acc)))
+         _ (sys.release (wrap+ C 56) 1)
+         _ (sys.release C 1)
+         _ (sys.release (wrap+ C 8) 1)
+      (if (= (start-worker C SP) 0)
+          (let Ready (await C)
+            (if (= Ready 0)
+                (let Next (i32.truncate-usize (sys.word Data))
+                     _ (sys.save Data 0)
+                     _ (reap C)
+                  (if (> N 1) (rounds C SP (wrap- N 1) Next) Next))
+                (do (reap C) -2)))
+          -1)))
+
+(define work {usize --> usize --> usize --> i32 --> i32}
+  Base Guard Total N ->
+    (if (= (sys.mprotect Base Guard 0) 0)
+        (let Control (stack-bytes 64)
+             C (sys.address (read-only Control))
+             SP (wrap- (wrap+ Base Total) 16)
+             _ (sys.save SP C)
+          (rounds C SP N 0))
+        -3))
+
+(define bad-page? {usize --> boolean}
+  4096 -> false
+  16384 -> false
+  65536 -> false
+  _ -> true)
+
+(define linux.workers {usize --> i32 --> i32}
+  Page N ->
+    (if (> N 0)
+        (if (bad-page? Page)
+            -3
+            (let Total (wrap+ 8388608 Page)
+                 R (sys.mmap 0 Total 3 34 -1 0)
+              (if (< R 0)
+                  -3
+                  (let Base (usize.bits-i64 R)
+                       Status (work Base Page Total N)
+                    (if (= (sys.munmap Base Total) 0) Status -4)))))
+        0))
+
+(namespace sys.raw-workers
+  (export linux.spawn sys.worker))
+
+\\ The caller owns the guarded stack and keeps C alive through join.
+\\ Share memory, files, filesystem, signals, thread group and SysV undo
+\\ state. Set TLS to C and clear its first word on kernel thread exit.
+(define linux.spawn {usize --> usize --> i64}
+  SP C -> (sys.clone 2952960 SP C))
+
+\\ Clone resumes here on the new stack. Acquire the published entry and
+\\ argument. The generated trampoline exits only this thread on return.
+(define sys.worker {usize --> i32}
+  C -> (if (= (sys.acquire C) 1)
+           (i32.truncate-usize (sys.ccall (sys.word (wrap+ C 16)) 0 0 0 0 0 (sys.word (wrap+ C 8))))
+           -1))

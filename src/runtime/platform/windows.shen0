@@ -1,0 +1,402 @@
+(namespace windows
+  (export lookup start))
+
+(define microseconds {usize --> usize}
+  Kind ->
+    (let B (stack-bytes 16)
+         P (win.address (read-only B))
+      (do (win.time Kind P)
+          (wrap+ (wrap* (vm.load P 0) 1000000) (win.usec (vm.load P 1))))))
+
+(define start {usize --> usize}
+  _ -> (let State (win.initialize 0)
+         (if (= State 0) 0
+             (do (if-embedded (usize.of 0) (do (win.binary 0) (win.binary 1) (win.binary 2)))
+                 (vm.store State 32 (microseconds 1)) State))))
+
+(define elapsed {usize --> usize}
+  _ -> (wrap- (microseconds 1) (vm.load (win.control 0) 32)))
+
+(define realtime {usize --> usize --> usize}
+  _ P -> (win.time 0 P))
+
+(define unix {usize --> usize}
+  P -> (do (win.time 0 P)
+           (vm.store P 1 (win.usec (vm.load P 1))) (usize.of 0)))
+
+(define executable {usize --> usize --> usize}
+  P _ -> (if (= (win.executable P) 0) 1 0))
+
+\\ GetModuleFileNameW already returns the executable's full name.
+(define directory {usize --> usize --> usize}
+  From Into -> (do (copy-path From Into) Into))
+
+(define copy-path {usize --> usize --> i32}
+  From Into -> (let C (vm.load-byte From)
+                 (do (vm.store-byte Into (if (= C 92) 47 C))
+                     (if (= C 0) 0 (copy-path (wrap+ From 1) (wrap+ Into 1))))))
+
+(define open {usize --> usize}
+  P -> (win.open P))
+
+(define file {usize --> usize --> usize}
+  P M -> (win.file P M))
+
+(define remove {usize --> usize}
+  P -> (win.remove P))
+
+(define temporary {usize --> usize}
+  P -> (win.temporary P))
+
+(define mode {usize --> usize}
+  P -> (win.mode P))
+
+(define environment {usize --> usize --> usize}
+  Key Into -> (win.environment Key Into))
+
+(define replace {usize --> usize --> usize}
+  A B -> (win.replace A B))
+
+(define same? {(slice u8) --> (slice u8) --> usize --> boolean}
+  A B I -> (if (< I (length A))
+               (and (< I (length B)) (= (at A I) (at B I)) (same? A B (wrap+ I 1)))
+               (= I (length B))))
+
+\\ Resolve the platform-dependent slots once, alongside the ordinary
+\\ UCRT functions. Keep the VM's stdio and image service signatures.
+(define discard {usize --> usize --> usize --> usize}
+  P N Advice ->
+    (if (and (= Advice 4) (= (win.decommit P N) 0)) 1 0))
+
+(define lookup {usize --> (slice u8) --> usize}
+  H Name ->
+    (cases
+      (same? Name (bytes "madvisec#0;") 0) (ffi.callback (fn discard))
+      (same? Name (bytes "openc#0;") 0) (ffi.callback (fn open))
+      (same? Name (bytes "fopenc#0;") 0) (ffi.callback (fn file))
+      (same? Name (bytes "unlinkc#0;") 0) (ffi.callback (fn remove))
+      (same? Name (bytes "mkstempc#0;") 0) (ffi.callback (fn temporary))
+      (same? Name (bytes "renamec#0;") 0) (ffi.callback (fn replace))
+      (same? Name (bytes "_NSGetExecutablePathc#0;") 0) (ffi.callback (fn executable))
+      (same? Name (bytes "realpathc#0;") 0) (ffi.callback (fn directory))
+      (same? Name (bytes "clockc#0;") 0) (ffi.callback (fn elapsed))
+      (same? Name (bytes "clock_gettimec#0;") 0) (ffi.callback (fn realtime))
+      (same? Name (bytes "gettimeofdayc#0;") 0) (ffi.callback (fn unix))
+      (same? Name (bytes "closec#0;") 0) (ffi.symbol H (bytes "_closec#0;"))
+      (same? Name (bytes "readc#0;") 0) (ffi.symbol H (bytes "_readc#0;"))
+      (same? Name (bytes "lseekc#0;") 0) (ffi.symbol H (bytes "_lseeki64c#0;"))
+      (same? Name (bytes "fdopenc#0;") 0) (ffi.symbol H (bytes "_fdopenc#0;"))
+      (same? Name (bytes "fseekc#0;") 0) (ffi.symbol H (bytes "_fseeki64c#0;"))
+      (same? Name (bytes "ftellc#0;") 0) (ffi.symbol H (bytes "_ftelli64c#0;"))
+      (same? Name (bytes "chmodc#0;") 0) (ffi.callback (fn mode))
+      (same? Name (bytes "getenvc#0;") 0) (ffi.callback (fn environment))
+      true (ffi.symbol H Name)))
+
+(namespace entries
+  (export prepare symbol dispose)
+  (import storage windows))
+
+(define dispose {usize --> i32} _ -> (win.dispose 0))
+
+(define prepare {(handle storage.state) --> boolean}
+  VM ->
+    (let A (stack-bytes 24)
+         P (win.address (read-only A))
+      (and (or (> (storage.state.program VM) 0) (> (windows.start 0) 0))
+           (do (vm.store P 0 (win.stream 0))
+               (vm.store P 1 (win.stream 1))
+               (vm.store P 2 (win.stream 2))
+               (streams VM P (wrap+ P 8) (wrap+ P 16))))))
+
+(define symbol {usize --> (slice u8) --> usize}
+  H Name -> (windows.lookup H Name))
+
+(namespace pages
+  (export drop open open-slab sync write)
+  (import io (machine cursor) slab))
+
+\\ Back each slab with one unnamed section and two separate views.
+\\ Publishing or retiring a slot never changes access to another slot.
+(define open {(handle cursor) --> boolean}
+  H -> (and (io.link (cursor.base H) #cursor.create (bytes "CreateFileMappingAc#0;"))
+            (io.link (cursor.base H) #cursor.map (bytes "MapViewOfFilec#0;"))
+            (io.link (cursor.base H) #cursor.protect (bytes "UnmapViewOfFilec#0;"))
+            (io.link (cursor.base H) #cursor.close (bytes "CloseHandlec#0;"))
+            (io.link (cursor.base H) #cursor.flush (bytes "FlushInstructionCachec#0;"))))
+
+(define write {(handle cursor) --> usize --> i32}
+  H On -> 0)
+
+(define sync {(handle cursor) --> usize --> usize --> usize --> boolean --> i32}
+  H RW RX N _ -> (do (ffi.call (cursor.flush H) (wrap- 0 1) RX N 0 0 0) 0))
+
+(define unmap {usize --> usize --> i32}
+  Fn P -> (do (ffi.call Fn P 0 0 0 0 0) 0))
+
+(constant write-view 2)
+(constant read-execute-view 36)
+(constant execute-readwrite 64)
+
+(define alias {(handle cursor) --> usize --> usize --> usize}
+  H Section N ->
+    (let Map (cursor.map H)
+         RW (ffi.call Map Section #write-view 0 0 N 0)
+      (if (= RW 0) 0
+          (let RX (ffi.call Map Section #read-execute-view 0 0 N 0)
+            (if (= RX 0)
+                (do (unmap (cursor.protect H) RW) (usize.of 0))
+                (do (slab.code-slab.delta-> (slab.code-slab.make RW) (wrap- RX RW)) RW))))))
+
+(define open-slab {(handle cursor) --> usize --> usize}
+  H N ->
+    (let Section (ffi.call (cursor.create H) (wrap- 0 1) 0 #execute-readwrite 0 N 0)
+      (if (= Section 0) 0
+          (let RW (alias H Section N)
+            (do (ffi.call (cursor.close H) Section 0 0 0 0 0) RW)))))
+
+(define drop {(handle cursor) --> usize --> usize --> usize --> i32}
+  H S D N -> (do (unmap (cursor.protect H) (wrap+ S D))
+                 (unmap (cursor.protect H) S)))
+
+(namespace console
+  (export action catch input install restore)
+  (import io storage))
+
+\\ POSIX signal hooks are unused on Windows.
+(define action {(handle storage.state) --> usize --> usize --> usize --> i32}
+  VM Signal New Old -> 0)
+
+(define install {(handle storage.state) --> usize --> usize --> usize --> i32}
+  VM Signal New Old -> 0)
+
+\\ Windows can start a callback on another thread before unregister
+\\ returns. Keep the small gate alive until exit. Once owner is clear
+\\ no late callback can touch a VM, a DLL or a closed thread handle.
+(layout gate words lock owner thread reading stdin)
+
+(define state {usize --> (handle gate)}
+  _ -> (gate.make (shl (shr (wrap+ (win.control 0) 7) 3) 3)))
+
+(define lock {(handle gate) --> i32}
+  G -> (if (= (vm.exchange (gate.lock-address G) 1) 0) 0 (lock G)))
+
+(define unlock {(handle gate) --> usize --> usize}
+  G X -> (do (vm.release (gate.lock-address G) 0) X))
+
+\\ If Ctrl-C arrived between setting the flag and entering ReadFile,
+\\ retry ERROR_NOT_FOUND while the reader is still active.
+\\ The reader clears the flag before it can write any output.
+(define cancel {(handle gate) --> usize}
+  G -> (if (and (= (vm.acquire (gate.reading-address G)) 1)
+                (win.retry-cancel? (gate.thread G)))
+           (cancel G) 0))
+
+(define notify {usize --> usize}
+  Event ->
+    (let G (state 0)
+         _ (lock G)
+         VM (storage.state.make (gate.owner G))
+      (if (= (storage.state.base VM) 0) (unlock G 0)
+          (do (vm.release (storage.state.interrupted-address VM) 1)
+              (storage.state.check-limit-> VM 0)
+              (cancel G)
+              (unlock G 1))))
+    where (<= Event 1)
+  _ -> 0)
+
+(define catch {(handle storage.state) --> boolean}
+  VM ->
+    (let G (state 0)
+         Thread (win.main-thread 0)
+      (and (> Thread 0)
+           (do (gate.stdin-> G (win.stdin 0))
+               (gate.thread-> G Thread)
+               (gate.owner-> G (storage.state.base VM))
+               (or (win.handler (ffi.callback (fn notify)) 1)
+                   (do (gate.owner-> G 0) (win.close-thread Thread) false))))))
+
+(define restore {(handle storage.state) --> usize}
+  VM ->
+    (if (= (storage.state.listening VM) 0) 0
+        (let G (state 0)
+          (do (win.handler (ffi.callback (fn notify)) 0)
+              (lock G)
+              (gate.owner-> G 0)
+              (unlock G 0)
+              (win.close-thread (gate.thread G))
+              (usize.of 0)))))
+
+\\ Only cancel the builder's blocking read. Return 4097 to retry
+\\ through the shared interrupt and isolate checks.
+(define input {(handle storage.state) --> usize --> usize}
+  VM Data ->
+    (if (= (storage.state.listening VM) 0)
+        (let N (ffi.call (io.service VM #io.stdio.read) 0 Data 4096 0 0 0)
+          (if (> N 4096) 0 N))
+        (let G (state 0)
+             Count (io.scratch VM)
+             _ (vm.store Count 0 0)
+             _ (lock G)
+          (if (= (vm.acquire (storage.state.interrupted-address VM)) 1) (unlock G 4097)
+              (let _ (vm.release (gate.reading-address G) 1)
+                   _ (unlock G 0)
+                   OK (win.read (gate.stdin G) Data Count)
+                   _ (vm.release (gate.reading-address G) 0)
+                   Error (if (= OK 0) (ffi.call (storage.state.win-get VM) 0 0 0 0 0 0) (usize.of 0))
+                   _ (lock G)
+                (unlock G (if (= Error 995) 4097 (vm.load Count 0))))))))
+
+(namespace profile
+  (export active? close configure profile-code report start)
+  (import closed paths (storage state)))
+
+\\ Windows has no SIGPROF. Follow profile.c and retain the independent
+\\ switch that sends primitive operations through the shared stub.
+(define configure {(handle state) --> i32}
+  VM -> (state.slow-prims-> VM
+          (if (> (paths.env VM (bytes "SHEN_JIT_SLOW_PRIMSc#0;")) 0) 1 0)))
+
+(define start {(handle state) --> i32}
+  VM -> (do (configure VM)
+            (if (> (paths.env VM (bytes "SHEN_JIT_PROFILEc#0;")) 0)
+                (closed.error (bytes "shen-jit: SHEN_JIT_PROFILE is not available on Windowsc#10;")) 0)))
+
+(define active? {(handle state) --> boolean}
+  _ -> false)
+
+(define close {(handle state) --> i32}
+  _ -> 0)
+
+(define report {(handle state) --> i32}
+  _ -> 0)
+
+(define profile-code {(handle state) --> usize --> usize --> usize --> i32}
+  _ _ _ _ -> 0)
+
+(namespace threads
+  (export call condition create destroy dispose library-path open raw service stack-low wait)
+  (import heap io isolates paths stats (storage state pthread space)))
+
+\\ The low end of the calling thread's stack, or zero if unknown or if
+\\ the caller runs on another one.
+(define stack-low {usize --> usize}
+  _ ->
+    (let H (ffi.open (bytes "kernel32.dllc#0;"))
+         Get (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "GetCurrentThreadStackLimitsc#0;")))
+         B (stack-bytes 16)
+         P (vm.range.address (vm.input-range (read-only B) 0 16))
+         _ (if (= Get 0) (do (vm.store P 0 0) (vm.store P 1 0))
+               (do (ffi.call Get P (heap.after P 1) 0 0 0 0) (i32.of 0)))
+         _ (ffi.close H)
+         Here (vm.stack-position 0)
+      (if (and (< (vm.load P 0) Here) (< Here (vm.load P 1))) (vm.load P 0) 0)))
+
+\\ Name the file that holds Address, for a library in a host process.
+\\ Flags 6 look the module up by address without retaining it. The
+\\ UTF-16 name follows the three path buffers.
+(define library-path {(handle state) --> usize --> usize}
+  VM Address ->
+    (let H (ffi.open (bytes "kernel32.dllc#0;"))
+         Find (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "GetModuleHandleExWc#0;")))
+         Name (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "GetModuleFileNameWc#0;")))
+         Ready (and (and (> Find 0) (> Name 0)) (storage.ensure VM #space.paths 2561))
+         P (storage.address VM #space.paths 1)
+         Wide (storage.address VM #space.paths 1537)
+         Found (if Ready (bit-and (ffi.call Find 6 Address P 0 0 0) 4294967295) (usize.of 0))
+         N (if (= Found 0) (usize.of 0)
+               (bit-and (ffi.call Name (vm.load P 0) Wide 4096 0 0 0) 4294967295))
+         _ (ffi.close H)
+      (if (and (> N 0) (< N 4096)) (win.narrow Wide P 4096) 0)))
+
+\\ The existing thread service table is shared by all workers.
+\\ The two 64-byte mutex slots hold CRITICAL_SECTIONs. Only the
+\\ program lock needs recursion. A condition is one zeroed word.
+(constant infinite 4294967295)
+(constant reserve-stack 65536)
+
+(define service {(handle state) --> usize --> usize}
+  VM Id -> (vm.load (state.threads VM) Id))
+
+(define load {(handle state) --> (handle pthread) --> boolean}
+  VM T ->
+    (and (io.link (pthread.base T) #pthread.lock (bytes "EnterCriticalSectionc#0;"))
+         (io.link (pthread.base T) #pthread.unlock (bytes "LeaveCriticalSectionc#0;"))
+         (io.link (pthread.base T) #pthread.mutex-init (bytes "InitializeCriticalSectionExc#0;"))
+         (io.link (pthread.base T) #pthread.mutex-drop (bytes "DeleteCriticalSectionc#0;"))
+         (io.link (pthread.base T) #pthread.join (bytes "WaitForSingleObjectc#0;"))
+         (io.link (pthread.base T) #pthread.dispose (bytes "CloseHandlec#0;"))
+         (io.link (pthread.base T) #pthread.wake (bytes "WakeConditionVariablec#0;"))
+         (io.link (pthread.base T) #pthread.wait (bytes "SleepConditionVariableCSc#0;"))
+         (do (pthread.create-> T (paths.lib VM (bytes "_beginthreadexc#0;")))
+             (pthread.allocate-> T (paths.lib VM (bytes "callocc#0;")))
+             (pthread.raw-> T (paths.lib VM (bytes "mallocc#0;")))
+             (pthread.free-> T (paths.lib VM (bytes "freec#0;")))
+             (and (> (pthread.create T) 0) (> (pthread.allocate T) 0)
+                  (> (pthread.raw T) 0) (> (pthread.free T) 0)))))
+
+\\ The actor owns the handle until reaped outside the table lock.
+(define call {(handle state) --> usize --> usize --> usize --> usize}
+  VM #pthread.join Thread _ ->
+    (let Result (ffi.call (service VM #pthread.join) Thread #infinite 0 0 0 0)
+      (do (ffi.call (service VM #pthread.dispose) Thread 0 0 0 0 0) Result))
+  VM Id A B -> (ffi.call (service VM Id) A B 0 0 0 0))
+
+(define mutexes {(handle state) --> usize --> boolean}
+  VM M ->
+    (and (> (call VM #pthread.mutex-init M 0) 0)
+         (or (> (call VM #pthread.mutex-init (heap.after M 8) 0) 0)
+             (do (call VM #pthread.mutex-drop M 0) false))))
+
+(define close {(handle state) --> i32}
+  VM ->
+    (let T (pthread.make (state.threads VM))
+         _ (ffi.close (pthread.library T))
+         _ (vm.free-pages (pthread.base T) 4096)
+         _ (state.threads-> VM 0)
+      (state.mutex-> VM 0)))
+
+(define open {(handle state) --> boolean}
+  VM ->
+    (let T (pthread.make (vm.map-pages 4096))
+      (and (> (pthread.base T) 0)
+           (let H (ffi.open (bytes "kernel32.dllc#0;"))
+                M (pthread.count-address T)
+                _ (pthread.library-> T H)
+                _ (state.threads-> VM (pthread.base T))
+                _ (state.mutex-> VM M)
+             (or (and (> H 0) (load VM T) (mutexes VM M))
+                 (do (close VM) false))))))
+
+(define destroy {(handle state) --> i32}
+  VM -> (let M (state.mutex VM)
+          (do (call VM #pthread.mutex-drop M 0)
+              (call VM #pthread.mutex-drop (heap.after M 8) 0)
+              (close VM))))
+
+(define create {(handle state) --> usize --> usize --> usize}
+  VM Entry Arg ->
+    (ffi.call (service VM #pthread.create) 0 #io.worker-stack Entry Arg #reserve-stack 0))
+
+(define condition {(handle state) --> usize}
+  VM -> (isolates.allocate VM 1))
+
+(define dispose {(handle state) --> usize --> usize}
+  VM P -> (isolates.free VM P))
+
+\\ The caller rechecks the original nanosecond deadline after
+\\ every wake. Reserve INFINITE exclusively for untimed waits.
+(define delay {(handle state) --> usize --> usize}
+  _ 0 -> #infinite
+  VM Deadline ->
+    (let Now (isolates.now VM)
+      (if (>= Now Deadline) 0
+          (heap.minimum (wrap- #infinite 1)
+                        (wrap+ 1 (stats.divide (wrap- (wrap- Deadline Now) 1) 1000000))))))
+
+(define wait {(handle state) --> usize --> usize --> usize}
+  VM Ready Deadline ->
+    (ffi.call (service VM #pthread.wait) Ready (state.mutex VM) (delay VM Deadline) 0 0 0))
+
+(define raw {(handle state) --> usize --> usize}
+  VM Words -> (if (> Words 2305843009213693951) 0
+                  (call VM #pthread.raw (shl Words 3) 0)))

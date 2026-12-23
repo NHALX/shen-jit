@@ -269,5 +269,5 @@ not add crash durability or metadata preservation beyond the [filesystem replace
 argument fidelity, binary transfers larger than pipe buffers, simultaneous stdin/stdout/stderr,
 Unicode, environment/cwd, inheritance, partial sinks, descendant-held pipes, cancellation/escalation,
 pipeline failures, typing, images/GC, backpressure and 8/64 MiB streams under a 16 MiB heap cap.
-The native suites and adapters also run under ASan/UBSan with `make test-san`. Static Linux runs the
+In a Git checkout with `legacy/`, the native suites and adapters also run under ASan/UBSan with `make test-san`. Static Linux runs the
 pure argument/option checks and skips native compilation/fixtures explicitly.

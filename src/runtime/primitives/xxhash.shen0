@@ -1,0 +1,261 @@
+(namespace xxhash
+  (export hash3 hash64 one-word p1))
+
+\\ xxHash - Extremely Fast Hash algorithm
+\\ Copyright (C) 2012-2023 Yann Collet
+\\
+\\ BSD 2-Clause License (https://www.opensource.org/licenses/bsd-license.php)
+\\
+\\ Redistribution and use in source and binary forms, with or without
+\\ modification, are permitted provided that the following conditions are
+\\ met:
+\\
+\\ * Redistributions of source code must retain the above copyright
+\\ notice, this list of conditions and the following disclaimer.
+\\ * Redistributions in binary form must reproduce the above
+\\ copyright notice, this list of conditions and the following disclaimer
+\\ in the documentation and/or other materials provided with the
+\\ distribution.
+\\
+\\ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+\\ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+\\ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+\\ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+\\ OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+\\ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+\\ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+\\ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+\\ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+\\ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+\\ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+\\ Scalar, seed-zero ports of XXH64 and XXH3_64bits in
+\\ legacy/vendor/xxhash/xxhash.h. Inputs are borrowed for the call.
+(constant xx-prime32-1 (hex "9E3779B1"))
+(constant xx-prime32-2 (hex "85EBCA77"))
+(constant xx-prime32-3 (hex "C2B2AE3D"))
+
+(define p1 {usize --> usize}
+  X -> (wrap* X (usize.of-halves (hex "9E3779B1") (hex "85EBCA87"))))
+
+(define p2 {usize --> usize}
+  X -> (wrap* X (usize.of-halves (hex "C2B2AE3D") (hex "27D4EB4F"))))
+
+(define p3 {usize --> usize}
+  X -> (wrap* X (usize.of-halves (hex "165667B1") (hex "9E3779F9"))))
+
+(define p4 {usize --> usize}
+  X -> (wrap* X (usize.of-halves (hex "85EBCA77") (hex "C2B2AE63"))))
+
+(define p5 {usize --> usize}
+  X -> (wrap* X (usize.of-halves (hex "27D4EB2F") (hex "165667C5"))))
+
+(define rot {usize --> i32 --> usize}
+  X N -> (usize.bits-word.t (word.rotl (word.bits-usize X) N)))
+
+(define avalanche {usize --> usize}
+  X -> (let A (p2 (bit-xor X (shr X 33)))
+            B (p3 (bit-xor A (shr A 29)))
+         (bit-xor B (shr B 32))))
+
+(define round {usize --> usize --> usize}
+  Acc X -> (p1 (rot (wrap+ Acc (p2 X)) 31)))
+
+(define merge {usize --> usize --> usize}
+  Acc X -> (wrap+ (p1 (bit-xor Acc (round 0 X))) (p4 1)))
+
+(define blocks {(slice u8) --> usize --> usize --> usize --> usize --> usize --> usize}
+  B I A C D E ->
+    (if (>= (wrap- (length B) I) 32)
+        (blocks B (wrap+ I 32)
+                (round A (read-le64 B I))
+                (round C (read-le64 B (wrap+ I 8)))
+                (round D (read-le64 B (wrap+ I 16)))
+                (round E (read-le64 B (wrap+ I 24))))
+        (let Sum (wrap+ (rot A 1) (rot C 7) (rot D 12) (rot E 18))
+          (merge (merge (merge (merge Sum A) C) D) E))))
+
+(define finish {(slice u8) --> usize --> usize --> usize}
+  B I X ->
+    (let Left (wrap- (length B) I)
+      (cases (>= Left 8)
+               (let H (bit-xor X (round 0 (read-le64 B I)))
+                 (finish B (wrap+ I 8) (wrap+ (p1 (rot H 27)) (p4 1))))
+             (>= Left 4)
+               (let H (bit-xor X (p1 (read-le32 B I)))
+                 (finish B (wrap+ I 4) (wrap+ (p2 (rot H 23)) (p3 1))))
+             (< I (length B))
+               (let H (bit-xor X (p5 (usize.from-u8 (at B I))))
+                 (finish B (wrap+ I 1) (p1 (rot H 11))))
+             true (avalanche X))))
+
+(define hash64 {(slice u8) --> usize}
+  B -> (let N (length B)
+            X (if (< N 32) (p5 1)
+                  (blocks B 0 (wrap+ (p1 1) (p2 1)) (p2 1) 0 (wrap- 0 (p1 1))))
+         (finish B (shl (shr N 5) 5) (wrap+ X N))))
+
+\\ Default XXH3 mixing bytes, read at byte offsets including
+\\ unaligned trailing stripes. They have no runtime initialization.
+(define secret {usize --> usize}
+  I -> (read-le64 (bytes "c#184;c#254;c#108;c#57;c#35;c#164;c#75;c#190;c#124;c#1;c#129;c#44;c#247;c#33;c#173;c#28;c#222;c#212;c#109;c#233;c#131;c#144;c#151;c#219;c#114;c#64;c#164;c#164;c#183;c#179;c#103;c#31;c#203;c#121;c#230;c#78;c#204;c#192;c#229;c#120;c#130;c#90;c#208;c#125;c#204;c#255;c#114;c#33;c#184;c#8;c#70;c#116;c#247;c#67;c#36;c#142;c#224;c#53;c#144;c#230;c#129;c#58;c#38;c#76;c#60;c#40;c#82;c#187;c#145;c#195;c#0;c#203;c#136;c#208;c#101;c#139;c#27;c#83;c#46;c#163;c#113;c#100;c#72;c#151;c#162;c#13;c#249;c#78;c#56;c#25;c#239;c#70;c#169;c#222;c#172;c#216;c#168;c#250;c#118;c#63;c#227;c#156;c#52;c#63;c#249;c#220;c#187;c#199;c#199;c#11;c#79;c#29;c#138;c#81;c#224;c#75;c#205;c#180;c#89;c#49;c#200;c#159;c#126;c#201;c#217;c#120;c#115;c#100;c#234;c#197;c#172;c#131;c#52;c#211;c#235;c#195;c#197;c#129;c#160;c#255;c#250;c#19;c#99;c#235;c#23;c#13;c#221;c#81;c#183;c#240;c#218;c#73;c#211;c#22;c#85;c#38;c#41;c#212;c#104;c#158;c#43;c#22;c#190;c#88;c#125;c#71;c#161;c#252;c#143;c#248;c#184;c#209;c#122;c#208;c#49;c#206;c#69;c#203;c#58;c#143;c#149;c#22;c#4;c#40;c#175;c#215;c#251;c#202;c#187;c#75;c#64;c#126;") I))
+
+(define final {usize --> usize}
+  X -> (let Y (wrap* (bit-xor X (shr X 37)) (usize.of-halves (hex "16566791") (hex "9E3779F9")))
+         (bit-xor Y (shr Y 32))))
+
+(define rrmxmx {usize --> usize --> usize}
+  X N ->
+    (let Prime (usize.of-halves (hex "9FB21C65") (hex "1E98DF25"))
+         A (wrap* (bit-xor X (bit-xor (rot X 49) (rot X 24))) Prime)
+         B (wrap* (bit-xor A (wrap+ (shr A 35) N)) Prime)
+      (bit-xor B (shr B 28))))
+
+(define low {usize --> usize}
+  X -> (bit-and X 4294967295))
+
+\\ Fold the unsigned 128-bit product. Two cross terms and the
+\\ carry from the low product determine the high half.
+(define fold {usize --> usize --> usize}
+  A B ->
+    (let L (wrap* (low A) (low B))
+         M (wrap+ (wrap* (shr A 32) (low B)) (shr L 32))
+         N (wrap+ (wrap* (low A) (shr B 32)) (low M))
+         H (wrap+ (wrap* (shr A 32) (shr B 32)) (shr M 32) (shr N 32))
+      (bit-xor H (wrap* A B))))
+
+(define swap {usize --> usize}
+  X ->
+    (let Byte (usize.of-halves (hex "00FF00FF") (hex "00FF00FF"))
+         Half (usize.of-halves (hex "0000FFFF") (hex "0000FFFF"))
+         A (bit-or (shl (bit-and X Byte) 8) (bit-and (shr X 8) Byte))
+         B (bit-or (shl (bit-and A Half) 16) (bit-and (shr A 16) Half))
+      (rot B 32)))
+
+\\ Precompute the XOR of two fixed secret words for each short
+\\ length class. The offsets below refer to xx.secret in bytes.
+(define short {(slice u8) --> usize}
+  B ->
+    (let N (length B)
+      (cases (> N 8)
+               (let Key24-32 (usize.of-halves (hex "6782737B") (hex "EA4239B9"))
+                    Key40-48 (usize.of-halves (hex "AF56BC3B") (hex "0996523A"))
+                    A (bit-xor (read-le64 B 0) Key24-32)
+                    C (bit-xor (read-le64 B (wrap- N 8)) Key40-48)
+                 (final (wrap+ N (swap A) C (fold A C))))
+             (>= N 4)
+               (small N (read-le32 B 0) (read-le32 B (wrap- N 4)))
+             (= N 0) (let Key56-64 (usize.of-halves (hex "8726F910") (hex "5DC21DDC"))
+                       (avalanche Key56-64))
+             true
+               (tiny N (byte B 0) (byte B (shr N 1)) (byte B (wrap- N 1))))))
+
+(define small {usize --> usize --> usize --> usize}
+  N First Last ->
+    (let Key8-16 (usize.of-halves (hex "C73AB174") (hex "C5ECD5A2"))
+         Word (bit-or (shl First 32) Last)
+      (rrmxmx (bit-xor Word Key8-16) N)))
+
+\\ The caller has the first payload word of a one-word string.
+\\ Select the same bytes as xx.short, ignoring padding.
+(define one-word {usize --> usize --> usize}
+  N Word ->
+    (if (< N 4)
+        (let First (bit-and Word 255)
+             Middle (if (= N 1) First (bit-and (shr Word 8) 255))
+             Last (if (= N 3) (bit-and (shr Word 16) 255) Middle)
+          (tiny N First Middle Last))
+        (let Shift (i32.truncate-usize (shl (wrap- N 4) 3))
+             Tail (usize.bits-word.t (word.shr (word.bits-usize Word) Shift))
+          (small N Word (low Tail)))))
+
+(define tiny {usize --> usize --> usize --> usize --> usize}
+  N First Middle Last ->
+    (let Key0-4 (usize.of (hex "87275A9B"))
+         Bits (wrap+ (shl First 16) (shl Middle 24) (shl N 8) Last)
+      (avalanche (bit-xor Bits Key0-4))))
+
+(define byte {(slice u8) --> usize --> usize}
+  B I -> (if (< I (length B)) (usize.from-u8 (at B I)) 0))
+
+(define mix {(slice u8) --> usize --> usize --> usize}
+  B I K ->
+    (fold (bit-xor (read-le64 B I) (secret K))
+          (bit-xor (read-le64 B (wrap+ I 8)) (secret (wrap+ K 8)))))
+
+(define medium {(slice u8) --> usize --> usize --> usize}
+  B I X -> (if (>= (shl I 1) (length B)) (final X)
+               (let K (shl I 1)
+                    Front (mix B I K)
+                    Back (mix B (wrap- (length B) (wrap+ I 16)) (wrap+ K 16))
+                 (medium B (wrap+ I 16) (wrap+ X Front Back)))))
+
+\\ For 129..240 bytes mix eight adjacent windows first. The second
+\\ pass restarts the secret three bytes in. Include the final window
+\\ again with its distinct key even when its input overlaps.
+(define midrange {(slice u8) --> usize --> usize --> usize}
+  B I X ->
+    (if (< I 128)
+        (midrange B (wrap+ I 16) (wrap+ X (mix B I I)))
+        (last B I (wrap+ (final X) (mix B (wrap- (length B) 16) 119)))))
+
+(define last {(slice u8) --> usize --> usize --> usize}
+  B I X ->
+    (if (<= (wrap+ I 16) (length B))
+        (last B (wrap+ I 16) (wrap+ X (mix B I (wrap- I 125))))
+        (final X)))
+
+\\ Eight accumulator lanes. Add the raw word to its neighbor and
+\\ the product of the keyed word's halves to its own lane.
+(define stripe {(span u8) --> (slice u8) --> usize --> usize --> usize --> i32}
+  _ _ _ _ 64 -> 0
+  A B P K I ->
+    (let X (read-le64 B (wrap+ P I))
+         Y (bit-xor X (secret (wrap+ K I)))
+         J (bit-xor I 8)
+         Left (wrap+ (read-le64 (read-only A) I) (wrap* (low Y) (shr Y 32)))
+         Right (wrap+ (read-le64 (read-only A) J) X)
+      (do (branch-le A I 8 (i64.bits-usize Left))
+          (branch-le A J 8 (i64.bits-usize Right))
+          (stripe A B P K (wrap+ I 8)))))
+
+(define scramble {(span u8) --> usize --> i32}
+  _ 64 -> 0
+  A I -> (let X (read-le64 (read-only A) I)
+              Y (bit-xor (bit-xor X (shr X 47)) (secret (wrap+ 128 I)))
+           (do (branch-le A I 8 (i64.bits-usize (wrap* Y #xx-prime32-1)))
+               (scramble A (wrap+ I 8)))))
+
+\\ Scramble after each complete 1024-byte block. Always leave
+\\ the final stripe for the separate unaligned secret window.
+(define stripes {(span u8) --> (slice u8) --> usize --> usize --> i32}
+  A B P K ->
+    (cases (= K 128) (do (scramble A 0) (stripes A B P 0))
+           (> (wrap- (length B) P) 64)
+             (do (stripe A B P K 0) (stripes A B (wrap+ P 64) (wrap+ K 8)))
+           true (stripe A B (wrap- (length B) 64) 121 0)))
+
+(define merge-lanes {(slice u8) --> usize --> usize --> usize}
+  _ 64 X -> (final X)
+  A I X -> (merge-lanes A (wrap+ I 16) (wrap+ X (mix A I (wrap+ 11 I)))))
+
+(define long {(slice u8) --> usize}
+  B ->
+    (let A (stack-bytes 64)
+      (do (branch-le A 0 8 (i64.of #xx-prime32-3))
+          (branch-le A 8 8 (i64.bits-usize (p1 1)))
+          (branch-le A 16 8 (i64.bits-usize (p2 1)))
+          (branch-le A 24 8 (i64.bits-usize (p3 1)))
+          (branch-le A 32 8 (i64.bits-usize (p4 1)))
+          (branch-le A 40 8 (i64.of #xx-prime32-2))
+          (branch-le A 48 8 (i64.bits-usize (p5 1)))
+          (branch-le A 56 8 (i64.of #xx-prime32-1))
+          (stripes A B 0 0)
+          (merge-lanes (read-only A) 0 (p1 (length B))))))
+
+(define hash3 {(slice u8) --> usize}
+  B -> (let N (length B)
+         (cases (<= N 16) (short B)
+                (<= N 128) (medium B 0 (p1 N))
+                (<= N 240) (midrange B 0 (p1 N))
+                true (long B))))

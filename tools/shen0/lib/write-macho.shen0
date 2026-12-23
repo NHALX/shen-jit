@@ -1,0 +1,181 @@
+(shen.x.namespace shen0.machine
+
+\\ ARM64 PIE for macOS. Names is a sequence of space-terminated
+\\ libSystem symbols in import-slot order. Spaces become NULs in both
+\\ string tables. Bound both the bind stream and __LINKEDIT to one page.
+(define macho.count {(slice u8) --> usize --> usize --> boolean --> usize}
+  S I N First ->
+    (cases (usize.> N 64) 65
+           (usize.>= I (length S)) (if First N 65)
+           true
+             (let X (at S I)
+               (cases (= X 32)
+                        (if First 65 (macho.count S (usize.wrap+ I 1) (usize.wrap+ N 1) true))
+                      (if First (= X 95) (and (u8.> X 32) (u8.> 127 X)))
+                        (macho.count S (usize.wrap+ I 1) N false)
+                      true 65))))
+
+(define macho.imports {(slice u8) --> usize}
+  Names -> (if (usize.> (length Names) 4096) 65 (macho.count Names 0 0 true)))
+
+(define macho.entry {usize --> usize --> usize}
+  Data N -> (if (= Data 0) (if (= N 0) 640 800) 800))
+
+(define macho.end {usize --> usize --> usize --> usize}
+  Entry Code Lit -> (image.align (usize.wrap+ Entry (usize.wrap+ Code Lit)) 16384))
+
+(define macho.data {usize --> usize --> usize}
+  End N -> (usize.wrap+ End (usize.wrap* 8 N)))
+
+(define macho.rw {usize --> usize --> usize}
+  Data N -> (image.align (usize.wrap+ Data (usize.wrap* 8 N)) 16384))
+
+(define macho.bind {usize --> usize --> usize}
+  N L -> (if (= N 0) 0 (image.align (usize.wrap+ 5 (usize.wrap+ L (usize.wrap* 2 N))) 8)))
+
+(define macho.strings {usize --> usize --> usize}
+  Sym N -> (usize.wrap+ Sym (usize.wrap* 16 (usize.wrap+ N 1))))
+
+(define macho.size {usize --> usize --> usize --> (slice u8) --> usize}
+  Code Lit Data Names ->
+    (if (image.code? Code Lit)
+        (if (= (usize.bit-and Code 3) 0)
+            (if (usize.> Data 262144)
+                0
+                (let N (macho.imports Names)
+                  (if (usize.> N 64)
+                      0
+                      (let L (length Names)
+                           End (macho.end (macho.entry Data N) Code Lit)
+                           Link (usize.wrap+ End (macho.rw Data N))
+                           Sym (usize.wrap+ Link (macho.bind N L))
+                        (usize.wrap+ (macho.strings Sym N) (image.align (usize.wrap+ 7 L) 8))))))
+            0)
+        0))
+
+(define macho.name {(span u8) --> usize --> (slice u8) --> usize --> usize}
+  B I S J -> (if (usize.>= J (length S))
+                 I
+                 (macho.name B (image.le B I 1 (usize.from-u8 (at S J))) S (usize.inc J))))
+
+\\ LC_SEGMENT_64. PAGEZERO is the only segment below the image base.
+(define macho.segment {(span u8) --> usize --> (slice u8) --> usize --> usize --> usize
+                        --> usize --> usize --> usize}
+  B I Name Offset Size File Prot Sections ->
+    (let Address (if (= I 32) Offset (usize.wrap+ 4294967296 Offset))
+         _ (image.pair B I 25 (usize.wrap+ 72 (usize.wrap* 80 Sections)))
+         _ (macho.name B (usize.wrap+ I 8) Name 0)
+         _ (image.le B (usize.wrap+ I 24) 8 Address)
+         _ (image.le B (usize.wrap+ I 32) 8 Size)
+         _ (image.le B (usize.wrap+ I 40) 8 Offset)
+         _ (image.le B (usize.wrap+ I 48) 8 File)
+         _ (image.pair B (usize.wrap+ I 56) Prot Prot)
+      (image.le B (usize.wrap+ I 64) 4 Sections)))
+
+(define macho.section {(span u8) --> usize --> (slice u8) --> (slice u8) --> usize
+                        --> usize --> usize --> usize}
+  B I Name Segment Offset Size Align ->
+    (do (macho.name B I Name 0)
+        (macho.name B (usize.wrap+ I 16) Segment 0)
+        (image.le B (usize.wrap+ I 32) 8 (usize.wrap+ 4294967296 Offset))
+        (image.le B (usize.wrap+ I 40) 8 Size)
+        (image.pair B (usize.wrap+ I 48) Offset Align)))
+
+(define macho.header {(span u8) --> usize --> usize --> usize --> usize --> usize}
+  B Code Entry End RW ->
+    (do (let-constant Magic (hex "FEEDFACF")
+          (image.pair B 0 Magic (hex "0100000C")))
+        (image.pair B 8 0 2)
+        (if (= RW 0) (image.pair B 16 10 584) (image.pair B 16 11 736))
+        (image.le B 24 4 (hex "00200085"))
+        (macho.segment B 32 (bytes "__PAGEZERO") 0 4294967296 0 0 0)
+        (macho.segment B 104 (bytes "__TEXT") 0 End End 5 1)
+        (macho.section B 176 (bytes "__text") (bytes "__TEXT") Entry Code 2)
+        (let-constant Instructions (hex "80000400")
+          (image.le B 240 4 Instructions))
+        (if (= RW 0)
+            256
+            (do (macho.segment B 256 (bytes "__DATA") End RW RW 3 1)
+                (macho.section B 328 (bytes "__data") (bytes "__DATA") End RW 3)
+                408))))
+
+\\ Remaining load commands, relative to the __LINKEDIT command.
+(define macho.commands {(span u8) --> usize --> usize --> usize --> usize --> usize
+                         --> usize --> usize --> usize}
+  B I Link Size Sym Strings N Main ->
+    (do (macho.segment B I (bytes "__LINKEDIT") Link 16384 (usize.wrap- Size Link) 1 0)
+        (image.pair B (usize.wrap+ I 72) 2147483682 48)
+        (image.pair B (usize.wrap+ I 88) (if (= N 0) 0 Link) (usize.wrap- Sym Link))
+        (image.pair B (usize.wrap+ I 120) 2 24)
+        (image.pair B (usize.wrap+ I 128) Sym (usize.wrap+ N 1))
+        (image.pair B (usize.wrap+ I 136) Strings (usize.wrap- Size Strings))
+        (image.pair B (usize.wrap+ I 144) 11 80)
+        (image.pair B (usize.wrap+ I 160) 0 1)
+        (image.pair B (usize.wrap+ I 168) 1 N)
+        (macho.system B I Main)))
+
+\\ dyld, build version, LC_MAIN and libSystem.
+(define macho.system {(span u8) --> usize --> usize --> usize}
+  B I Main ->
+    (do (image.pair B (usize.wrap+ I 224) 14 32)
+        (image.le B (usize.wrap+ I 232) 4 12)
+        (macho.name B (usize.wrap+ I 236) (bytes "/usr/lib/dyld") 0)
+        (image.pair B (usize.wrap+ I 256) 50 24)
+        (image.pair B (usize.wrap+ I 264) 1 720896)
+        (image.pair B (usize.wrap+ I 272) 720896 0)
+        (image.pair B (usize.wrap+ I 280) 2147483688 24)
+        (image.le B (usize.wrap+ I 288) 8 Main)
+        (image.pair B (usize.wrap+ I 304) 12 56)
+        (image.pair B (usize.wrap+ I 312) 24 2)
+        (image.pair B (usize.wrap+ I 320) 65536 65536)
+        (macho.name B (usize.wrap+ I 328) (bytes "/usr/lib/libSystem.B.dylib") 0)))
+
+\\ Write binding opcodes and undefined nlist_64 entries in lockstep.
+(define macho.symbols {(span u8) --> (slice u8) --> usize --> usize --> usize --> usize
+                        --> boolean --> usize}
+  B Names I Op Sym Strings First ->
+    (cases (usize.>= I (length Names)) Op
+           First
+             (do (image.pair B Sym (usize.wrap+ I 7) 16777217)
+                 (macho.symbols B Names I (image.le B Op 1 64) (usize.wrap+ Sym 16) Strings false))
+           true
+             (let X (at Names I)
+               (if (= X 32)
+                   (macho.symbols B Names (usize.inc I)
+                                  (image.le B (usize.wrap+ Op 1) 1 144) Sym Strings true)
+                   (do (image.le B (usize.wrap+ Strings I) 1 (usize.from-u8 X))
+                       (macho.symbols B Names (usize.inc I)
+                                      (image.le B Op 1 (usize.from-u8 X)) Sym Strings false))))))
+
+(define macho.link {(span u8) --> usize --> usize --> usize --> usize --> (slice u8) --> usize}
+  B Main Link Sym Strings Names ->
+    (do (image.pair B Sym 1 271)
+        (image.le B (usize.wrap+ Sym 8) 8 (usize.wrap+ 4294967296 Main))
+        (macho.name B (usize.wrap+ Strings 1) (bytes "_main") 0)
+        (if (= Link Sym)
+            0
+            (do (image.le B Link 4 7491857)
+                (macho.symbols B Names 0 (usize.wrap+ Link 4) (usize.wrap+ Sym 16)
+                               (usize.wrap+ Strings 7) true)))))
+
+\\ Main is code-relative. Leave room before __text for ad hoc signing.
+(define macho.write {(span u8) --> usize --> usize --> usize --> usize --> (slice u8) --> usize}
+  B Code Lit Main Data Names ->
+    (let Size (macho.size Code Lit Data Names)
+      (cases (= Size 0) 0
+             (usize.> Size (length (read-only B))) 0
+             (usize.>= Main Code) 0
+             (= (usize.bit-and Main 3) 0)
+               (let N (macho.imports Names)
+                    Entry (macho.entry Data N)
+                    End (macho.end Entry Code Lit)
+                    RW (macho.rw Data N)
+                    Link (usize.wrap+ End RW)
+                    Sym (usize.wrap+ Link (macho.bind N (length Names)))
+                    Strings (macho.strings Sym N)
+                    Start (usize.wrap+ Entry Main)
+                    I (macho.header B Code Entry End RW)
+                    _ (macho.commands B I Link Size Sym Strings N Start)
+                    _ (macho.link B Start Link Sym Strings Names)
+                 Size)
+             true 0))))

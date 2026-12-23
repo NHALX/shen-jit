@@ -1,0 +1,99 @@
+(namespace sys.arm
+  (export linux.clean-lines linux.invalidate-lines linux.cache-policy linux.sync-with
+          linux.sync-code linux.step sys.sync linux.return-u8)
+  (import (sys.code sys.end)))
+
+(define linux.clean-lines {usize --> usize --> usize --> i32}
+  P End Step ->
+    (if (>= P End) 0
+        (do (sys.clean P) (linux.clean-lines (wrap+ P Step) End Step))))
+
+(define linux.invalidate-lines {usize --> usize --> usize --> i32}
+  P End Step ->
+    (if (>= P End) 0
+        (do (sys.invalidate P) (linux.invalidate-lines (wrap+ P Step) End Step))))
+
+\\ Linux exposes system-wide line sizes. Pack the two steps once per
+\\ writer. A zero step means that CTR_EL0.IDC or DIC skips that walk.
+(define linux.cache-policy {usize --> usize}
+  A ->
+    (let CTR (sys.cache-info A)
+         D (if (= (bit-and CTR (shl 1 28)) 0) (linux.step (bit-and (shr CTR 16) 15) 4) 0)
+         I (if (= (bit-and CTR (shl 1 29)) 0) (linux.step (bit-and CTR 15) 4) 0)
+      (bit-or (shl D 32) I)))
+
+(define linux.sync-with {usize --> usize --> usize --> usize --> i32}
+  Policy RW RX N ->
+    (let D (shr Policy 32)
+         I (bit-and Policy 4294967295)
+      (do (if (> D 0) (linux.clean-lines (bit-and RW (wrap- 0 D)) (wrap+ RW N) D) 0)
+          (sys.barrier RW)
+          (if (> I 0) (linux.invalidate-lines (bit-and RX (wrap- 0 I)) (wrap+ RX N) I) 0)
+          (sys.publish RX))))
+
+(define linux.sync-code {usize --> usize --> usize --> i32}
+  RW RX N -> (linux.sync-with (linux.cache-policy RW) RW RX N))
+
+(define linux.step {usize --> usize --> usize}
+  0 N -> N
+  I N -> (linux.step (wrap- I 1) (shl N 1)))
+
+(define sys.sync {usize --> usize --> i32}
+  A N -> (linux.sync-code A A N))
+
+(define ret {(span u8) --> (result.t (i32 * usize)) --> usize}
+  B (:err _) -> 0
+  B (:ok I) -> (sys.end (arm-ret B I)))
+
+(define linux.return-u8 {(span u8) --> u8 --> usize}
+  B N -> (ret B (arm-movz B 0 0 (i64.from-u8 N))))
+
+(namespace sys.x86
+  (export sys.sync linux.return-u8 linux.sync-code linux.cache-policy linux.sync-with)
+  (import (sys.code sys.end)))
+
+\\ x86-64 has coherent instruction and data caches.
+(define sys.sync {usize --> usize --> i32}
+  A N -> 0)
+
+(define ret {(span u8) --> (result.t (i32 * usize)) --> usize}
+  B (:err _) -> 0
+  B (:ok I) -> (sys.end (branch-le B I 1 195)))
+
+(define linux.return-u8 {(span u8) --> u8 --> usize}
+  B N -> (ret B (x-literal B 0 (i64.from-u8 N))))
+
+(define linux.sync-code {usize --> usize --> usize --> i32}
+  RW RX N -> 0)
+
+(define linux.cache-policy {usize --> usize}
+  A -> 0)
+
+(define linux.sync-with {usize --> usize --> usize --> usize --> i32}
+  Policy RW RX N -> 0)
+
+(namespace sys.code
+  (export sys.end linux.jit))
+
+(define sys.end {(result.t (i32 * usize)) --> usize}
+  (:err _) -> 0
+  (:ok I) -> I)
+
+\\ The writer borrows RW storage and returns the number of bytes emitted.
+\\ Only the owner can publish the mapping. Release on every returning path.
+(define execute {usize --> usize --> usize --> i32}
+  A Capacity Used ->
+    (cases (= Used 0) 111
+           (> Used Capacity) 111
+           true
+             (do (sys.sync A Used)
+                 (if (= (sys.mprotect A Capacity 5) 0) (sys.invoke A) 112))))
+
+(define linux.jit {usize --> ((span u8) --> usize) --> i32}
+  N Fill ->
+    (let R (sys.mmap 0 N 3 34 -1 0)
+      (if (< R 0)
+          110
+          (let A (usize.bits-i64 R)
+               Status (execute A N (Fill (sys.span A N)))
+            (if (= (sys.munmap A N) 0) Status 113)))))

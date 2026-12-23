@@ -1,0 +1,255 @@
+(shen.x.namespace shen0.machine
+
+\\ ARM64 physical forms for the private register convention.
+\\ W is 0 for 32-bit operands and 1 for 64-bit operands.
+(define arm-sized {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I W Op -> (branch-le B I 4 (i64.bit-or Op (i64.shl W 31))))
+
+(define arm-movz {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I Reg N -> (branch-le B I 4 (i64.bit-or (hex "52800000") (i64.bit-or Reg (i64.shl N 5)))))
+
+(define arm-movk {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I Half N ->
+    (if (= N 0)
+        (ok I)
+        (branch-le B I 4 (i64.bit-or (hex "F2800000")
+                           (i64.bit-or (i64.shl Half 21) (i64.shl N 5))))))
+
+(define arm-cset {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Inverse -> (branch-le B I 4 (i64.bit-or 446629856 (i64.shl Inverse 12))))
+
+\\ Scaled stack accesses. Each logical slot spans two 8-byte words.
+(define arm-stack {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I Op Slot ->
+    (cases (i64.< Slot 0) (err 2)
+           (i64.> Slot 2047) (err 4)
+           true (branch-le B I 4 (i64.bit-or Op (i64.shl Slot 11)))))
+
+(define arm-adr {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I Reg D ->
+    (if (= (usize.bit-and I 3) 0)
+        (cases (i64.< D -1048576) (err 4)
+               (i64.> D 1048575) (err 4)
+               true
+                 (let Lo (i64.shl (i64.bit-and D 3) 29)
+                      Hi (arm-imm19 D)
+                   (branch-le B I 4
+                              (i64.bit-or (i64.bit-or 268435456 Reg) (i64.bit-or Lo Hi)))))
+        (err 3)))
+
+(define arm-test-zero {(span u8) --> usize --> boolean --> i64 --> (result.t (i32 * usize))}
+  B I Zero D ->
+    (if (= (i64.bit-and (i64.bit-or D (i64.bits-usize I)) 3) 0)
+        (cases (i64.< D -1048576) (err 4)
+               (i64.> D 1048572) (err 4)
+               true
+                 (branch-le B I 4
+                            (i64.bit-or (if Zero 872415232 889192448)
+                                        (arm-imm19 D))))
+        (err 3)))
+
+(define arm-jump {(span u8) --> usize --> boolean --> i64 --> (result.t (i32 * usize))}
+  B I Link D ->
+    (if (= (i64.bit-and (i64.bit-or D (i64.bits-usize I)) 3) 0)
+        (cases (i64.< D -134217728) (err 4)
+               (i64.> D 134217724) (err 4)
+               true
+                 (branch-le B I 4
+                              (i64.bit-or (if Link (hex "94000000") (hex "14000000"))
+                                          (arm-imm26 D))))
+        (err 3)))
+
+(define arm-sxtb {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 318774272))
+
+(define arm-uxtb {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 1392516096))
+
+(define arm-sxth {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 318782464))
+
+(define arm-uxth {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 1392524288))
+
+(define arm-sxtw {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2470476800))
+
+(define arm-truncate {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 704644064))
+
+(define arm-neg-count {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 1258292192))
+
+(define arm-to-d0 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2657550368))
+
+(define arm-to-d1 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2657550337))
+
+(define arm-fmul {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 509675520))
+
+(define arm-fadd {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 509683712))
+
+(define arm-from-d0 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2657484800))
+
+(define arm-fcmp {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 509681664))
+
+(define arm-mi {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 446650336))
+
+(define arm-gt {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 446683104))
+
+(define arm-tag {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 704840672))
+
+(define arm-save-tag {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4162785251))
+
+(define arm-view {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2852193248))
+
+(define arm-zeros {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2847899647))
+
+(define arm-sp {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2432697312))
+
+(define arm-load-byte {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 945842208))
+
+(define arm-to-w3 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 704644067))
+
+(define arm-store-byte {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 941713411))
+
+(define arm-to-x2 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2852127714))
+
+(define arm-second {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2852258784))
+
+(define arm-save-pair {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (hex "A9BF0BE0")))
+
+(define arm-restore-pair {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2831223776))
+
+(define arm-fetch {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3107979296))
+
+(define arm-store {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3103784992))
+
+(define arm-store-pointer {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4177526816))
+
+(define arm-load-pointer {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4181721121))
+
+(define arm-indirect {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3594453024))
+
+(define arm-argc {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3107980256))
+
+(define arm-svc {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3556769793))
+
+(define arm-enter {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2847898592))
+
+(define arm-unlink {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2831252449))
+
+(define arm-ret {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3596551104))
+
+(define arm-save {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4162785248))
+
+(define arm-pop {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4165011425))
+
+(define arm-restore {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4165011424))
+
+(define arm-eintr {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2969571359))
+
+(define arm-test {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 4043309087))
+
+(define arm-advance {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2332033057))
+
+(define arm-remaining {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3942645826))
+
+(define arm-cmp {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 1795162175))
+
+(define arm-sdiv-temp {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448793634))
+
+(define arm-udiv-temp {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448792610))
+
+(define arm-msub {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 453018688))
+
+(define arm-add {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 184549408))
+
+(define arm-sub {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 1258291232))
+
+(define arm-mul {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 453016608))
+
+(define arm-band {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 167772192))
+
+(define arm-bor {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 704643104))
+
+(define arm-bxor {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 1241514016))
+
+(define arm-shl {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448798752))
+
+(define arm-sar {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448800800))
+
+(define arm-shr {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448799776))
+
+(define arm-rotr {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448801824))
+
+(define arm-sdiv {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448793632))
+
+(define arm-udiv {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I W -> (arm-sized B I W 448792608))
+
+(define arm-load {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (arm-stack B I 4181722080 Slot))
+
+(define arm-load-second {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (arm-stack B I 4181723106 Slot))
+
+(define arm-load-tag {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (arm-stack B I 4181722083 Slot))
+
+(define arm-replace {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (arm-stack B I 4177527776 Slot))
+
+(define arm-replace-second {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (arm-stack B I 4177528802 Slot)))

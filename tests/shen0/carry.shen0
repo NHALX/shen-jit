@@ -1,0 +1,16 @@
+(closed result.t ok err)
+
+(define carry {i32 --> (result.t (u64 * u64)) --> (result.t (u64 * u64))}
+  0 R -> R
+  N R -> (carry (i32.wrap- N 1) R))
+
+(define start {i32 --> (result.t (u64 * u64))}
+  1 -> (ok (u64.of-halves 4294967295 1))
+  _ -> (err (u64.of-halves 2147483648 1)))
+
+(define finish {(result.t (u64 * u64)) --> i32}
+  (:ok X) -> (if (u64.= X (u64.of-halves 4294967295 1)) 42 90)
+  (:err E) -> (if (u64.= E (u64.of-halves 2147483648 1)) 7 91))
+
+(define main {i32 --> i32}
+  N -> (finish (carry 100001 (start N))))

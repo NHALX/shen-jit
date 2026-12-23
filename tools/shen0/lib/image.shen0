@@ -1,0 +1,21 @@
+(shen.x.namespace shen0.machine
+
+\\ Write into a fresh zero-filled image. Layout bounds are checked
+\\ before emission. All offsets and sizes fit the hosted fixnum range.
+(define image.align {usize --> usize --> usize}
+  N A -> (usize.bit-and (usize.wrap+ N (usize.wrap- A 1)) (usize.wrap- 0 A)))
+
+(define image.le {(span u8) --> usize --> usize --> usize --> usize}
+  B I N V ->
+    (cases (= N 0) I
+           (usize.>= I (length (read-only B))) 0
+           true (image.le (put-byte B I (u8.truncate-usize V)) (usize.inc I)
+                          (usize.wrap- N 1) (usize.shr V 8))))
+
+(define image.pair {(span u8) --> usize --> usize --> usize --> usize}
+  B I X Y -> (do (image.le B I 4 X) (image.le B (usize.wrap+ I 4) 4 Y)))
+
+(define image.code? {usize --> usize --> boolean}
+  Code Lit -> (cases (= Code 0) false
+                     (usize.> Code 524288) false
+                     true (usize.<= Lit (usize.wrap- 524288 Code)))))

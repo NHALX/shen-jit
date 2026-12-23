@@ -1,0 +1,145 @@
+(namespace threading
+  (export pthread_create pthread_join pthread_sigmask
+          pthread_attr_init pthread_attr_destroy pthread_attr_setstacksize
+          pthread_mutexattr_init pthread_mutexattr_destroy pthread_mutexattr_settype
+          pthread_mutex_init pthread_mutex_destroy pthread_mutex_lock pthread_mutex_unlock
+          pthread_cond_init pthread_cond_destroy pthread_cond_wait pthread_cond_timedwait
+          pthread_cond_signal)
+  (import raw))
+
+\\ Internal callbacks for the operations used by the POSIX isolate driver.
+\\ No users of these attributes request defaults, detached workers, thread
+\\ results, cancellation or process-shared synchronization.
+(define pthread_attr_init {usize --> usize}
+  A -> (do (vm.store A 0 0) (usize.of 0)))
+
+(define pthread_attr_setstacksize {usize --> usize --> usize}
+  A Size -> (do (vm.store A 0 Size) (usize.of 0)))
+
+(define pthread_attr_destroy {usize --> usize}
+  _ -> 0)
+
+(define pthread_sigmask {usize --> usize --> usize --> usize}
+  How Set Old -> (wrap- 0 (raw.call (raw.number 135 14) How Set Old 8 0 0)))
+
+\\ A 64 KiB guard works on all supported Linux page sizes. The stack
+\\ grows down from SP. Its initial word names the control block just
+\\ above the stack, also the thread pointer. The kernel clears alive
+\\ and performs a shared futex wake only after the thread has exited.
+(constant guard 65536)
+(layout control words alive entry argument mapping self error spare extra)
+
+(define start {usize --> usize --> usize --> usize --> usize --> usize}
+  Out Base Size Entry Arg ->
+    (let C (control.make (wrap+ Base #guard Size))
+         P (control.base C)
+         SP (wrap- P 16)
+         _ (control.entry-> C Entry)
+         _ (control.argument-> C Arg)
+         _ (control.mapping-> C Base)
+         _ (control.self-> C P)
+         _ (vm.store SP 0 P)
+         _ (vm.release P 1)
+      (if (< (linux.spawn SP P) 0) 11
+          (do (vm.store Out 0 P) (usize.of 0)))))
+
+(define pthread_create {usize --> usize --> usize --> usize --> usize}
+  Out Attr Entry Arg ->
+    (let Size (vm.load Attr 0)
+         Total (wrap+ #guard Size (shl #control.words 3))
+         Base (raw.call (raw.number 222 9) 0 Total 3 34 (wrap- 0 1) 0)
+      (cases (< (i64.bits-usize Base) 0) 11
+             (and (= (raw.call (raw.number 226 10) Base #guard 0 0 0 0) 0)
+                  (= (start Out Base Size Entry Arg) 0)) 0
+             true (do (raw.release Base Total) (usize.of 11)))))
+
+(define futex {usize --> usize --> usize --> usize --> usize}
+  P Op Value Time ->
+    (raw.call (raw.number 98 202) P Op Value Time 0 4294967295))
+
+(define pthread_join {usize --> usize --> usize}
+  P Result ->
+    (if (= (vm.acquire P) 0)
+        (let Base (control.mapping (control.make P))
+             Total (wrap+ (wrap- P Base) (shl #control.words 3))
+          (do (raw.release Base Total) (usize.of 0)))
+        (do (futex P 0 1 0) (pthread_join P Result))))
+
+(define pthread_mutexattr_init {usize --> usize}
+  A -> (pthread_attr_init A))
+
+(define pthread_mutexattr_settype {usize --> usize --> usize}
+  A Kind -> (do (vm.store A 0 Kind) (usize.of 0)))
+
+(define pthread_mutexattr_destroy {usize --> usize}
+  _ -> 0)
+
+\\ Fast acquisition sets the futex to 1. A waiter takes the lock with
+\\ value 2, preserving the wake obligation for any remaining sleepers.
+\\ Only the recursive program lock needs an owner and nesting depth.
+(layout mutex words gate recursive owner depth)
+
+(define pthread_mutex_init {usize --> usize --> usize}
+  P Attr ->
+    (let M (mutex.make P)
+      (do (mutex.gate-> M 0)
+          (mutex.recursive-> M (if (= Attr 0) 0 (vm.load Attr 0)))
+          (mutex.owner-> M 0)
+          (mutex.depth-> M 0)
+          (usize.of 0))))
+
+(define pthread_mutex_destroy {usize --> usize}
+  _ -> 0)
+
+(define contend {usize --> usize}
+  P -> (if (= (vm.exchange P 2) 0) 0
+           (do (futex P 128 2 0) (contend P))))
+
+(define pthread_mutex_lock {usize --> usize}
+  P ->
+    (let M (mutex.make P)
+         Owner (mutex.owner-address M)
+         Id (if (= (mutex.recursive M) 0) (i32.of 0) (i32.truncate-usize (raw.tid 0)))
+      (if (and (> Id 0) (= (vm.acquire Owner) Id))
+          (do (mutex.depth-> M (wrap+ (mutex.depth M) 1)) (usize.of 0))
+          (do (if (= (vm.exchange P 1) 0) 0 (contend P))
+              (when (> Id 0) (vm.release Owner Id))
+              (usize.of 0)))))
+
+(define pthread_mutex_unlock {usize --> usize}
+  P ->
+    (let M (mutex.make P)
+         Depth (mutex.depth M)
+      (if (> Depth 0)
+          (do (mutex.depth-> M (wrap- Depth 1)) (usize.of 0))
+          (do (when (> (mutex.recursive M) 0) (vm.release (mutex.owner-address M) 0))
+              (if (= (vm.exchange P 0) 2) (futex P 129 1 0) 0)
+              (usize.of 0)))))
+
+\\ A single actor waits on each condition. The group mutex serializes
+\\ snapshots and signals. A changed sequence prevents a missed signal
+\\ between unlocking and entering the kernel. Callers retest readiness.
+(define pthread_cond_init {usize --> usize --> usize}
+  P _ -> (do (vm.release P 0) (usize.of 0)))
+
+(define pthread_cond_destroy {usize --> usize}
+  _ -> 0)
+
+(define pthread_cond_signal {usize --> usize}
+  P -> (do (vm.release P (wrap+ (vm.acquire P) 1))
+           (futex P 129 1 0)
+           (usize.of 0)))
+
+\\ FUTEX_WAIT_BITSET_PRIVATE | FUTEX_CLOCK_REALTIME uses the same
+\\ absolute deadline as pthread_cond_timedwait. A null pointer waits
+\\ indefinitely. Interruptions and raced signals count as spurious wakes.
+(define pthread_cond_timedwait {usize --> usize --> usize --> usize}
+  P M Time ->
+    (let Seen (usize.from-u32 (u32.bits-i32 (vm.acquire P)))
+         _ (pthread_mutex_unlock M)
+         Result (i32.truncate-usize (futex P 393 Seen Time))
+         _ (pthread_mutex_lock M)
+      (if (= Result -110) 110 0)))
+
+(define pthread_cond_wait {usize --> usize --> usize}
+  P M -> (pthread_cond_timedwait P M 0))

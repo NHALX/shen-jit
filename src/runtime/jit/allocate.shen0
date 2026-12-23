@@ -1,0 +1,395 @@
+(namespace allocate
+  (export after bump clear fact-fixnum get handles? header mask-miss miss prim slow type)
+  (import arithmetic (decode build) (emit r machine) encoder heap (inventory op prim) jit
+          lower (storage state) (value vm tag)))
+
+\\ The allocation stub returns the untagged base in R0 and reloads
+\\ HP. Only the successful fast path advances HP here.
+(define bump {(handle build) --> usize --> usize}
+  E Words -> (reserve E Words true))
+
+(define reserve {(handle build) --> usize --> boolean --> usize}
+  E Words Base ->
+    (let _ (emit.offset E #r.r1 #r.hp (shl Words 3))
+         Full (emit.above-limit E #r.r1 #state.limit-hp)
+      (do (if Base (emit.mov E #r.r0 #r.hp) (usize.of 0))
+          (emit.mov E #r.hp #r.r1)
+          (decode.queue E #decode.slow.alloc Words Full 0 0 0 0))))
+
+\\ Each primitive leaves its result in R0. Reuse the full helper on
+\\ failure, including its allocation, root publication and diagnostics.
+(define slow {(handle build) --> usize --> usize --> boolean}
+  E P Done ->
+    (and (lower.args (build.base E) P 0 (vm.load P 3))
+         (do (lower.helper E (vm.load P 2) (vm.load P 3))
+             (lower.here E Done)
+             true)))
+
+(define put {(handle build) --> usize --> usize --> usize --> usize}
+  E P I Bytes ->
+    (emit.store E #r.r0 Bytes (lower.source E #r.r1 (vm.load P (wrap+ I 4)))))
+
+\\ Only consecutive cons instructions can share a reservation. There
+\\ is no label, allocation or helper between their stores. Stress mode
+\\ still visits the allocator for every pair. Bound the request size.
+(define run {usize --> usize --> usize --> usize}
+  P End N ->
+    (if (and (< N 32) (< P End) (= (vm.load P 0) #op.prim)
+             (= (vm.load P 2) #prim.cons) (= (vm.load P 3) 2))
+        (run (decode.next P) End (wrap+ N 2)) N))
+
+\\ Both paths leave HP just beyond the reservation. Address each
+\\ pair relative to it, including the pair that triggered collection.
+(define cons {(handle build) --> usize --> boolean}
+  E P ->
+    (let Left (build.reserved E)
+         Words (cases (> Left 0) Left
+                      (> (state.stress (state.make (build.vm E))) 0) (usize.of 2)
+                      true (run (decode.next P) (build.end E) 2))
+         Offset (wrap- 0 (shl Words 3))
+      (do (if (= Left 0) (reserve E Words false) (usize.of 0))
+          (build.reserved-> E (wrap- Words 2))
+          (lower.store-operand E #r.hp Offset (vm.load P 4))
+          (lower.store-operand E #r.hp (wrap+ Offset 8) (vm.load P 5))
+          (emit.offset E #r.r0 #r.hp (wrap+ Offset #tag.pair))
+          true)))
+
+(define triple {(handle build) --> usize --> boolean}
+  E P ->
+    (do (bump E 4)
+        (emit.imm E #r.r1 (value.header #value.type.vector 3))
+        (emit.store E #r.r0 0 #r.r1)
+        (put E P 0 8)
+        (put E P 1 16)
+        (put E P 2 24)
+        (emit.offset E #r.r0 #r.r0 #tag.object)
+        true))
+
+\\ For a short constant length, reserve once and emit the payload
+\\ stores directly. Reload the fill after a possible collection.
+(define vector {(handle build) --> usize --> boolean}
+  E P ->
+    (let X (vm.load P 4)
+         N (if (> (shr X 31) 0) (vm.load (lower.constant E (bit-and X 2147483647)) 0) #vm.nil)
+      (if (and (value.fix? N) (> N 0) (<= N 32))
+          (let K (shr N 2)
+               _ (bump E (wrap+ K 1))
+               _ (emit.imm E #r.r1 (value.header #value.type.vector K))
+               _ (emit.store E #r.r0 0 #r.r1)
+               _ (if (= (vm.load P 2) #prim.absvector)
+                     (lower.vm E #r.r1 #state.fail)
+                     (lower.operand E #r.r1 (vm.load P 5)))
+            (do (fill E K)
+                (emit.offset E #r.r0 #r.r0 #tag.object)
+                true))
+          (dynamic E P))))
+
+(define fill {(handle build) --> usize --> usize}
+  _ 0 -> 0
+  E N -> (do (emit.store E #r.r0 (shl N 3) #r.r1)
+             (fill E (wrap- N 1))))
+
+\\ R1 holds the tagged length (4*n), R2 the new HP and R3 the fill.
+\\ The unsigned size check also catches negative fixnums. A zero-length
+\\ vector needs a padding word for forwarding.
+(define dynamic {(handle build) --> usize --> boolean}
+  E P ->
+    (let _ (lower.operand E #r.r1 (vm.load P 4))
+         _ (emit.imm E #r.r2 (shl (wrap- #heap.large 2) 2))
+         Large (emit.gt E #r.r1 #r.r2)
+         _ (emit.and-bits E #r.r2 #r.r1 3)
+         _ (emit.imm E #r.r4 0)
+         Fraction (emit.ne E #r.r2 #r.r4)
+         _ (if (= (vm.load P 2) #prim.absvector)
+               (lower.vm E #r.r3 #state.fail)
+               (lower.operand E #r.r3 (vm.load P 5)))
+         _ (emit.shift-left E #r.r2 #r.r1 1)
+         Nonempty (emit.ne E #r.r2 #r.r4)
+         _ (emit.imm E #r.r2 8)
+         _ (emit.imm E #r.r3 0)
+         _ (lower.here E Nonempty)
+         _ (emit.offset E #r.r0 #r.hp 8)
+         _ (emit.add E #r.r2 #r.r2 #r.r0)
+         Full (emit.above-limit E #r.r2 #state.limit-hp)
+         _ (emit.shift-left E #r.r1 #r.r1 6)
+         _ (emit.offset E #r.r1 #r.r1 (value.header #value.type.vector 0))
+         _ (emit.store E #r.hp 0 #r.r1)
+         _ (emit.offset E #r.r0 #r.hp #tag.object)
+         _ (emit.offset E #r.hp #r.hp 8)
+         \\ Fill pairs up to the last payload word. The padding
+         \\ of a zero-length vector follows the one-word path.
+         _ (emit.offset E #r.r1 #r.r2 (wrap- 0 8))
+         _ (emit.mov E #r.r4 #r.r3)
+         One (emit.eq E #r.hp #r.r1)
+         Fill (emit.align E 32)
+         _ (encoder.op E #machine.store-pair #r.hp #r.r3 #r.r4)
+         _ (emit.offset E #r.hp #r.hp 16)
+         _ (emit.bind E (emit.gt E #r.r1 #r.hp) Fill)
+         _ (lower.here E One)
+         Even (emit.eq E #r.hp #r.r2)
+         _ (emit.store E #r.hp 0 #r.r3)
+         _ (emit.mov E #r.hp #r.r2)
+         _ (lower.here E Even)
+      (> (decode.queue E #decode.slow.primitive P Large Fraction Full 0 0) 0)))
+
+\\ Test the low bits of R0, preserving it for a subsequent load.
+(define miss {(handle build) --> usize --> usize --> usize}
+  E Mask Tag ->
+    (mask-miss E #r.r0 Mask Tag))
+
+(define mask-miss {(handle build) --> usize --> usize --> usize --> usize}
+  E R Mask 0 -> (encoder.op E #machine.bits-set R Mask 0)
+  E R Mask Tag ->
+    (do (emit.offset E #r.r1 R (wrap- 0 Tag))
+        (encoder.op E #machine.bits-set #r.r1 Mask 0)))
+
+\\ On failure hd and tl always raise. The hot load may therefore
+\\ overwrite the source home, even on a self-tail update.
+(define pair {(handle build) --> usize --> boolean}
+  E P ->
+    (let R (lower.source E #r.r0 (vm.load P 4))
+         D (arithmetic.dest E P)
+         Miss (if (= (get E (vm.load P 4)) #fact-pair) (usize.of 0)
+                  (mask-miss E R 7 #tag.pair))
+         Offset (if (= (vm.load P 2) #prim.hd) (usize.of 0) 8)
+      (do (emit.load E D R (wrap- Offset #tag.pair))
+          (if (= Miss 0) (usize.of 0) (decode.queue E #decode.slow.pair P Miss 0 0 0 0))
+          (arithmetic.finish (build.base E) P D))))
+
+(define number {(handle build) --> usize --> boolean}
+  E P ->
+    (let _ (lower.operand E #r.r0 (vm.load P 4))
+         _ (emit.and-bits E #r.r1 #r.r0 3)
+         _ (emit.imm E #r.r2 0)
+         Fix (emit.eq E #r.r1 #r.r2)
+         Other (miss E 7 #tag.object)
+         _ (emit.load E #r.r0 #r.r0 (wrap- 0 #tag.object))
+         Nonfloat (miss E 127 (value.header #value.type.float 0))
+         _ (lower.here E Fix)
+         _ (emit.imm E #r.r0 #vm.true)
+         Done (emit.branch E)
+      (do (lower.here E Other)
+          (lower.here E Nonfloat)
+          (emit.imm E #r.r0 #vm.false)
+          (lower.here E Done)
+          true)))
+
+\\ A struct read also requires the declared length in tagged units.
+\\ Facts apply to a straight-line sequence. Only the identity and
+\\ size of the object are stable, never the contents of its fields.
+(constant fact-length 16383)
+(constant fact-private 16384)
+(constant fact-pair 32768)
+(constant fact-fixnum 65536)
+
+(define base {(handle build) --> usize}
+  E -> (heap.after (build.base E) (wrap+ #build.words #decode.edges)))
+
+(define clear {(handle build) --> i32}
+  E -> (storage.fill (base E) 0 #decode.facts 0))
+
+(define get {(handle build) --> usize --> usize}
+  E I -> (if (< I #decode.facts) (vm.load (base E) I) 0))
+
+(define set {(handle build) --> usize --> usize --> i32}
+  E I V -> (if (< I #decode.facts) (vm.store (base E) I V) 0))
+
+(define result {(handle build) --> usize --> usize --> usize}
+  E P Id ->
+    (cases (= Id #prim.cons) #fact-pair
+           (= Id #prim.symbol-kind) #fact-fixnum
+           (= Id #prim.absvector3) (wrap+ #fact-private 3)
+           (= Id #prim.set-address) (get E (vm.load P 4))
+           (or (= Id #prim.absvector) (= Id #prim.filled-vector))
+             (let N (constant E (vm.load P 4))
+               (if (and (value.fix? N) (< (shr N 2) #fact-length))
+                   (bit-or #fact-private (shr N 2)) 0))
+           true 0))
+
+(define after {(handle build) --> usize --> usize --> usize --> i32}
+  E P Op Read ->
+    (cases (or (= Op #op.label) (= Op #op.loop)
+               (and (>= Op #op.call) (<= Op #op.tail-call-value))) (clear E)
+           (= Op #op.move) (set E (vm.load P 1) (get E (vm.load P 2)))
+           (= Op #op.prim)
+             (let Id (vm.load P 2)
+               (do (when (or (> Read 0) (= Id #prim.hd) (= Id #prim.tl))
+                     (set E (vm.load P 4) #fact-pair))
+                   (set E (vm.load P 1) (result E P Id))
+                   (if (> Read 0) (set E (vm.load Read 1) 0) 0)))
+           (or (< Op #op.prim) (= Op #op.exception) (= Op #op.float-box)
+               (= Op #op.word-box)) (set E (vm.load P 1) 0)
+           true 0))
+
+(define constant {(handle build) --> usize --> usize}
+  E X -> (if (> (shr X 31) 0) (vm.load (lower.constant E (bit-and X 2147483647)) 0) #vm.nil))
+
+(define field {(handle build) --> usize --> usize --> boolean --> usize --> usize}
+  E P R Write Offset ->
+    (if Write
+        (do (emit.store E R Offset (lower.source E #r.r1 (vm.load P 6)))
+            (if (= R #r.r0) (usize.of 1) (emit.mov E #r.r0 R)))
+        (emit.load E #r.r0 R Offset)))
+
+\\ Subtract the shortest valid header. A short vector sets the sign
+\\ bit. Low bits reject the wrong type and, on writes, shared storage.
+(define fixed {(handle build) --> usize --> boolean --> usize --> usize --> boolean}
+  E P Write Index Need ->
+    (let X (vm.load P 4)
+         R (lower.source E #r.r0 X)
+         Old (get E X)
+         N (bit-and Old #fact-length)
+         Private (bit-and Old #fact-private)
+         Offset (wrap- (shl (wrap+ Index 1) 3) #tag.object)
+      (if (or (= (vm.load P 2) #prim.field)
+              (and (>= N Need) (or (not Write) (> Private 0))))
+          (> (field E P R Write Offset) 0)
+          (let Other (mask-miss E R 7 #tag.object)
+               _ (emit.load E #r.r1 R (wrap- 0 #tag.object))
+               _ (emit.offset E #r.r1 #r.r1 (wrap- 0 (value.header #value.type.vector Need)))
+               Mask (bit-or (shl (usize.of 1) 63) (if Write 255 127))
+               Miss (encoder.op E #machine.bits-set #r.r1 Mask 0)
+            (do (set E X (bit-or (if (> N Need) N Need) (if Write #fact-private Private)))
+                (field E P R Write Offset)
+                (> (decode.queue E #decode.slow.primitive P Other Miss 0 0 0) 0))))))
+
+(define address {(handle build) --> usize --> boolean}
+  E P ->
+    (let Id (vm.load P 2)
+         Write (= Id #prim.set-address)
+         I (constant E (vm.load P 5))
+         Min (if (= Id #prim.struct-ref) (constant E (vm.load P 6)) (wrap+ I 4))
+      (cases (and (value.fix? I) (< I 16384) (value.fix? Min) (> Min I) (<= Min 16384))
+               (fixed E P Write (shr I 2) (shr Min 2))
+             (or (= Id #prim.field) (= Id #prim.struct-ref))
+               (and (lower.args (build.base E) P 0 (vm.load P 3)) (> (lower.helper E Id (vm.load P 3)) 0))
+             true (indexed E P Write))))
+
+\\ Compare unsigned in tagged units, catching negative indices too.
+(define indexed {(handle build) --> usize --> boolean --> boolean}
+  E P Write ->
+    (let _ (lower.operand E #r.r0 (vm.load P 4))
+         Other (miss E 7 #tag.object)
+         _ (emit.load E #r.r1 #r.r0 (wrap- 0 #tag.object))
+         _ (emit.and-bits E #r.r2 #r.r1 (if Write 255 127))
+         Wrong (emit.ne-imm E #r.r2 (value.header #value.type.vector 0))
+         _ (lower.operand E #r.r2 (vm.load P 5))
+         Fraction (encoder.op E #machine.bits-set #r.r2 3 0)
+         _ (emit.shift-right E #r.r1 #r.r1 8)
+         _ (emit.shift-left E #r.r3 #r.r1 2)
+         Outside (encoder.op E #machine.ge #r.r2 #r.r3 0)
+         _ (emit.shift-left E #r.r2 #r.r2 1)
+         _ (emit.add E #r.r2 #r.r2 #r.r0)
+         Offset (wrap- (usize.of 8) #tag.object)
+         _ (if Write
+               (emit.store E #r.r2 Offset (lower.source E #r.r1 (vm.load P 6)))
+               (emit.load E #r.r0 #r.r2 Offset))
+      (> (decode.queue E #decode.slow.primitive P Other Wrong Fraction Outside 0) 0)))
+
+\\ A tag check suffices for immediates. Only inspect headers after
+\\ proving the object tag, and payloads after proving a nonempty vector.
+(define tag-value {(handle build) --> usize --> usize --> boolean}
+  E P Id ->
+    (let R (lower.source E #r.r0 (vm.load P 4))
+         Dest (arithmetic.dest E P)
+         Other (jit.tag-miss E R Id)
+         _ (emit.imm E Dest #vm.true)
+         Done (emit.branch E)
+      (do (lower.here E Other)
+          (emit.imm E Dest #vm.false)
+          (lower.here E Done)
+          (arithmetic.finish (build.base E) P Dest))))
+
+(define header {(handle build) --> usize --> usize}
+  E Type ->
+    (do (emit.load E #r.r3 #r.r0 (wrap- 0 #tag.object))
+        (emit.and-bits E #r.r1 #r.r3 127)
+        (emit.ne-imm E #r.r1 (value.header Type 0))))
+
+(define answer {(handle build) --> usize --> usize}
+  E Miss ->
+    (let _ (emit.imm E #r.r0 #vm.true)
+         Done (emit.branch E)
+      (do (lower.here E Miss)
+          (emit.imm E #r.r0 #vm.false)
+          (lower.here E Done))))
+
+(define vector-test {(handle build) --> usize --> usize}
+  E P ->
+    (let _ (emit.imm E #r.r1 256)
+         Empty (emit.gt E #r.r1 #r.r3)
+         _ (emit.load E #r.r0 #r.r0 (wrap- 8 #tag.object))
+         _ (if (= (vm.load P 2) #prim.taggedp)
+               (do (lower.operand E #r.r1 (vm.load P 5))
+                   (answer E (emit.ne E #r.r0 #r.r1)))
+               (let Boxed (miss E 3 0)
+                    _ (emit.imm E #r.r2 0)
+                    _ (answer E (emit.slt E #r.r0 #r.r2))
+                    Done (emit.branch E)
+                 (do (lower.here E Boxed)
+                     (lower.operand E #r.r0 (vm.load P 4))
+                     (lower.arg E 0 #r.r0)
+                     (lower.helper E #prim.vectorp 1)
+                     (lower.here E Done))))
+         End (emit.branch E)
+      (do (lower.here E Empty)
+          (emit.imm E #r.r0 #vm.false)
+          (lower.here E End))))
+
+(define symbol-kind {(handle build) --> usize --> boolean}
+  E P ->
+    (let R (lower.source E #r.r2 (vm.load P 4))
+         _ (emit.imm E #r.r0 0)
+         Other (mask-miss E R 7 #tag.symbol)
+      (do (emit.load E #r.r0 R (wrap- (shl #value.sym.cell 3) #tag.symbol))
+          (emit.shift-right E #r.r0 #r.r0 54)
+          (emit.and-bits E #r.r0 #r.r0 12)
+          (> (lower.here E Other) 0))))
+
+(define predicate {(handle build) --> usize --> boolean}
+  E P ->
+    (let Id (vm.load P 2)
+         _ (lower.operand E #r.r0 (vm.load P 4))
+         Other (miss E 7 #tag.object)
+         Vector (or (= Id #prim.taggedp) (= Id #prim.vectorp))
+         Wrong (header E (type Id))
+         _ (if Vector (vector-test E P) (emit.imm E #r.r0 #vm.true))
+         Done (emit.branch E)
+      (do (lower.here E Other)
+          (lower.here E Wrong)
+          (emit.imm E #r.r0 #vm.false)
+          (lower.here E Done)
+          true)))
+
+
+(define type {usize --> usize}
+  #prim.pointerp -> #value.type.pointer
+  #prim.stringp -> #value.type.string
+  _ -> #value.type.vector)
+
+(define predicate? {usize --> boolean}
+  Id -> (or (= Id #prim.fixnump) (= Id #prim.pvarp) (= Id #prim.symbolp)
+            (= Id #prim.symbol-kind) (= Id #prim.stringp) (= Id #prim.absvectorp)
+            (= Id #prim.vectorp) (= Id #prim.taggedp) (= Id #prim.pointerp)))
+
+(define handles? {usize --> boolean}
+  Id -> (or (predicate? Id) (and (>= Id #prim.numberp) (<= Id #prim.consp))
+            (= Id #prim.absvector) (= Id #prim.filled-vector)
+            (= Id #prim.struct-ref) (= Id #prim.field)
+            (= Id #prim.absvector3) (= Id #prim.get-address) (= Id #prim.set-address)))
+
+(define prim {(handle build) --> usize --> boolean}
+  E P ->
+    (let Id (vm.load P 2)
+      (cases (or (= Id #prim.hd) (= Id #prim.tl)) (pair E P)
+             (or (= Id #prim.pvarp) (= Id #prim.symbolp) (= Id #prim.fixnump) (= Id #prim.consp))
+               (tag-value E P Id)
+             true
+               (and (cases (= Id #prim.symbol-kind) (symbol-kind E P)
+                           (predicate? Id) (predicate E P)
+                           (= Id #prim.numberp) (number E P)
+                           (= Id #prim.cons) (cons E P)
+                           (= Id #prim.absvector3) (triple E P)
+                           (or (= Id #prim.absvector) (= Id #prim.filled-vector)) (vector E P)
+                           true (address E P))
+                    (do (lower.store E (vm.load P 1) #r.r0) true)))))

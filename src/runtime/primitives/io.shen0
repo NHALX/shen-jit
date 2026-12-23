@@ -1,0 +1,492 @@
+(namespace io
+  (export close huge-pages copy exit invoke link one open path scratch scratch-index service slurp stdio
+          stream-kind-mask stack-margin stream-output suffix worker-stack)
+  (import api binary entries foreign heap image interrupt (inventory prim) isolates message
+          numbers objects paths pointer primitives runtime stats (storage state space)
+          (value vm type stream)))
+
+\\ C streams stay outside the moving heap. The per-VM table also
+\\ owns two mode strings and scratch for a path, file or timeval.
+(layout stdio words
+  library fopen fclose fgetc fputc fflush ferror fread fwrite
+  memcpy memmove strlen clock gettimeofday realtime exit rb wb
+  sigaction feof strerror select read zero next end input)
+
+(define scratch-index {usize --> usize}
+  _ -> (wrap+ #stdio.input 552))
+(constant stream-output 4)
+(constant stream-kind-mask 3)
+
+(define link {usize --> usize --> (slice u8) --> boolean}
+  Table Id Name ->
+    (let F (entries.symbol (vm.load Table 0) Name)
+      (and (> F 0) (= (vm.store Table Id F) 0))))
+
+(define setup {(handle state) --> (handle stdio) --> boolean}
+  VM Table ->
+    (and (link (stdio.base Table) #stdio.fopen (bytes "fopenc#0;"))
+         (link (stdio.base Table) #stdio.fclose (bytes "fclosec#0;"))
+         (link (stdio.base Table) #stdio.fgetc (bytes "fgetcc#0;"))
+         (link (stdio.base Table) #stdio.fputc (bytes "fputcc#0;"))
+         (link (stdio.base Table) #stdio.fflush (bytes "fflushc#0;"))
+         (link (stdio.base Table) #stdio.ferror (bytes "ferrorc#0;"))
+         (link (stdio.base Table) #stdio.fread (bytes "freadc#0;"))
+         (link (stdio.base Table) #stdio.fwrite (bytes "fwritec#0;"))
+         (link (stdio.base Table) #stdio.memmove (bytes "memmovec#0;"))
+         (link (stdio.base Table) #stdio.memcpy (bytes "memcpyc#0;"))
+         (link (stdio.base Table) #stdio.strlen (bytes "strlenc#0;"))
+         (link (stdio.base Table) #stdio.realtime (bytes "clock_gettimec#0;"))
+         (link (stdio.base Table) #stdio.clock (bytes "clockc#0;"))
+         (link (stdio.base Table) #stdio.gettimeofday (bytes "gettimeofdayc#0;"))
+         (link (stdio.base Table) #stdio.exit (bytes "exitc#0;"))
+         (or (= (usize.of #outgoing.windows) 1)
+             (link (stdio.base Table) #stdio.sigaction (bytes "sigactionc#0;")))
+         (or (not (= (usize.of #outgoing.apple) 1))
+             (link (stdio.base Table) #stdio.zero (bytes "memsetc#0;")))
+         (link (stdio.base Table) #stdio.feof (bytes "feofc#0;"))
+         (link (stdio.base Table) #stdio.strerror (bytes "strerrorc#0;"))
+         (or (= (usize.of #outgoing.windows) 1)
+             (link (stdio.base Table) #stdio.select (bytes "selectc#0;")))
+         (link (stdio.base Table) #stdio.read (bytes "readc#0;"))
+         (do (stdio.rb-> Table (if (or (= #outgoing.apple (usize.of 1))
+                                       (= #outgoing.windows (usize.of 1))) (hex "6272") (hex "656272")))
+             (stdio.wb-> Table (if (or (= #outgoing.apple (usize.of 1))
+                                       (= #outgoing.windows (usize.of 1))) (hex "6277") (hex "656277")))
+             true)))
+
+\\ RLIMIT_STACK is 3 on Linux and Darwin.
+\\ The main stack follows RLIMIT_STACK. The worker stack is 8 MiB.
+\\ Leave 256 KiB for callback frames and reporting stack overflow.
+(constant worker-stack 8388608)
+(constant stack-margin 262144)
+
+(define stack-limit {(handle state) --> (handle stdio) --> i32}
+  VM Table ->
+    (let P (scratch VM)
+         Query (if (isolates.worker? VM) (usize.of 0)
+                   (entries.symbol (stdio.library Table) (bytes "getrlimitc#0;")))
+         Size (if (and (= (state.program VM) 0) (> Query 0)
+                       (= (ffi.call Query 3 P 0 0 0 0) 0) (< (vm.load P 0) (shl 1 63)))
+                  (vm.load P 0) (usize.of #worker-stack))
+         Usable (wrap- Size (heap.minimum Size #stack-margin))
+         Here (vm.stack-position 0)
+      (state.c-limit-> VM (if (>= Usable Here) 0 (wrap- Here Usable)))))
+
+(define huge-pages {(handle state) --> usize}
+  VM ->
+    (if (= (usize.of #outgoing.apple) 1) 0
+        (let Advise (paths.lib VM (bytes "madvisec#0;"))
+          (if (= Advise 0) 0
+              (ffi.call Advise (state.heap-map VM)
+                        (storage.heap-size (state.reserved VM)) 14 0 0 0)))))
+
+\\ Only the builder owns the library. Copy the immutable service
+\\ prefix and leave the worker's input cursors and buffers private.
+(define connect {(handle state) --> (handle stdio) --> boolean}
+  VM Table ->
+    (if (isolates.worker? VM)
+        (do (vm.copy (stdio.base Table) (storage.base (state.make (state.program VM)) #space.io)
+                     #stdio.next)
+            true)
+        (let H (if-static (usize.of 1) (io.libc 0))
+          (and (> H 0)
+               (do (stdio.library-> Table H)
+                   (or (setup VM Table) (if-static false (do (ffi.close H) false))))))))
+
+(define open {(handle state) --> boolean}
+  VM ->
+    (let Table (stdio.make (storage.base VM #space.io))
+      (and (storage.ensure VM #space.io (scratch-index 0))
+           (storage.ensure VM #space.buffer 18)
+           (connect VM Table)
+           (do (stack-limit VM Table)
+               (when (> (state.heap-map VM) 0) (huge-pages VM))
+               (state.file-sweep-> VM (ffi.callback (fn sweep)))
+               true))))
+
+(define service {(handle state) --> usize --> usize}
+  VM Id -> (vm.load (storage.base VM #space.io) Id))
+
+(define one {(handle state) --> usize --> usize --> i32}
+  VM Id A -> (i32.truncate-usize (ffi.call (service VM Id) A 0 0 0 0 0)))
+
+(define copy {(handle state) --> usize --> usize --> usize --> usize}
+  VM Dest Source N -> (ffi.call (service VM #stdio.memcpy) Dest Source N 0 0 0))
+
+(define scratch {(handle state) --> usize}
+  VM -> (storage.base VM #space.buffer))
+
+\\ Each entry is the raw address of a movable stream. Closing a file
+\\ clears its open bit. Only dead objects still open need an fclose.
+(define reap {(handle state) --> usize --> usize --> boolean --> usize}
+  VM I Kept All ->
+    (if (= I (storage.used VM #space.files))
+        (do (storage.publish VM #space.files Kept) (usize.of 0))
+        (let Files (storage.base VM #space.files)
+             Old (vm.load Files I)
+             Live (and (not All) (= (vm.load Old 0) #vm.forward))
+             P (if Live (value.ptr (vm.load Old 1)) Old)
+             Open (> (bit-and (vm.load P #stream.flags) #image.stream-open) 0)
+             Next (wrap+ I 1)
+          (cases (not Open) (reap VM Next Kept All)
+                 Live (do (vm.store Files Kept P)
+                          (reap VM Next (wrap+ Kept 1) All))
+                 true (do (one VM #stdio.fclose (vm.load P #stream.handle))
+                          (reap VM Next Kept All))))))
+
+(define sweep {usize --> usize}
+  VM -> (reap (state.make VM) 0 0 false))
+
+(define close {(handle state) --> i32}
+  VM -> (do (interrupt.restore VM)
+            (reap VM 0 0 true)
+            (state.file-sweep-> VM 0)
+            (one VM #stdio.fflush (state.stdout VM))
+            (if-static (i32.of 0) (if (isolates.worker? VM) 0 (ffi.close (service VM #stdio.library))))))
+
+(define resource {usize --> usize --> usize}
+  X Direction ->
+    (if (and (primitives.is? X #type.stream)
+             (= (bit-and (vm.load (value.ptr X) #stream.flags) (bit-or #image.stream-open #stream-output))
+                (bit-or #image.stream-open Direction)))
+        (vm.load (value.ptr X) #stream.handle) 0))
+
+(define shut {(handle state) --> usize --> usize}
+  VM X ->
+    (if (primitives.is? X #type.stream)
+        (let P (value.ptr X)
+             Flags (vm.load P #stream.flags)
+             Op (if (= (bit-and Flags #stream-kind-mask) #image.stream-kind.file)
+                    (usize.of #stdio.fclose) #stdio.fflush)
+          (if (= (bit-and Flags #image.stream-open) 0) #vm.nil
+              (do (vm.store P #stream.flags (bit-xor Flags #image.stream-open))
+                  (if (= (one VM Op (vm.load P #stream.handle)) 0) #vm.nil
+                      (failed VM (bytes "close: ") (foreign.errno VM))))))
+        (message.message VM (bytes "close: ") X (bytes " is not a stream"))))
+
+\\ Preserve errno across fclose. Build the message only on failure.
+(define failed {(handle state) --> (slice u8) --> usize --> usize}
+  VM Prefix Err ->
+    (let Code (if (= Err 0) (usize.of 5) Err)
+         Text (ffi.call (service VM #stdio.strerror) Code 0 0 0 0 0)
+         N (heap.minimum (api.get-length VM Text) (wrap- 127 (length Prefix)))
+         Message (objects.new VM #type.string (wrap+ (length Prefix) N))
+      (if (= Message #vm.cleared) Message
+          (do (suffix Prefix Message 0 0)
+              (copy VM (wrap+ (value.ptr Message) 8 (length Prefix)) Text N)
+              (runtime.raise VM Message)))))
+
+(define read-unit {(handle state) --> usize --> usize}
+  VM X ->
+    (let F (resource X 0)
+      (cases (= F 0) (message.message VM (bytes "read-byte: ") X (bytes " is not an open input stream"))
+             (= F (state.stdin VM))
+               (do (one VM #stdio.fflush (state.stdout VM))
+                   (interrupt.read VM))
+             true
+               (let C (one VM #stdio.fgetc F)
+                 (cases (>= C 0) (shl (usize.from-u32 (u32.bits-i32 C)) 2)
+                        (= (one VM #stdio.ferror F) 0) (value.fix -1)
+                        true (failed VM (bytes "read-byte: ") (foreign.errno VM)))))))
+
+(define byte? {usize --> boolean}
+  X -> (and (value.fix? X) (<= X (value.fix 255))))
+
+(define write-byte {(handle state) --> usize --> usize --> usize}
+  VM X S ->
+    (let F (resource S #stream-output)
+      (cases (= F 0) (message.message VM (bytes "write-byte: ") S (bytes " is not an open output stream"))
+             (not (byte? X)) (message.message VM (bytes "write-byte: ") X (bytes " is not a byte"))
+             (< (i32.truncate-usize (ffi.call (service VM #stdio.fputc) (shr X 2) F 0 0 0 0)) 0)
+               (failed VM (bytes "write-byte: ") (foreign.errno VM))
+             true X)))
+
+(define write-bytes {(handle state) --> usize --> usize --> usize}
+  VM X Index ->
+    (let Count (primitives.arg VM 2)
+         F (resource (primitives.arg VM 3) #stream-output)
+         I (shr Index 2)
+         N (shr Count 2)
+      (cases (= F 0) (runtime.error VM (bytes "shen-jit.write-bytes: expected an open output stream"))
+             (and (pointer.memory? X) (value.fix? Count) (binary.range? X Index N))
+               (if (= (ffi.call (service VM #stdio.fwrite) (wrap+ (pointer.base X) I) 1 N F 0 0) N)
+                   Count (failed VM (bytes "shen-jit.write-bytes: ") (foreign.errno VM)))
+             true (runtime.error VM (bytes "shen-jit.write-bytes: invalid buffer or range")))))
+
+\\ open and get-time include the original argument in their diagnostics.
+\\ Reload its name from the root array after allocating the message.
+(define time {(handle state) --> usize --> usize}
+  VM X ->
+    (cases (objects.name? X (bytes "run"))
+             (let T (ffi.call (service VM #stdio.clock) 0 0 0 0 0 0)
+               (numbers.box VM (fl/ (float.from-i64 (i64.bits-usize T)) (float.from-i64 1000000))))
+           (objects.name? X (bytes "unix"))
+             (let T (scratch VM)
+               (if (= (one VM #stdio.gettimeofday T) 0)
+                   (numbers.box VM
+                     (fl+ (float.from-i64 (i64.bits-usize (vm.load T 0)))
+                          (fl/ (float.from-i64 (i64.bits-usize (bit-and (vm.load T 1) 4294967295)))
+                               (float.from-i64 1000000))))
+                   (runtime.error VM (bytes "gettimeofday failed"))))
+           true (message.message VM (bytes "get-time: ") X (bytes " is not run or unix"))))
+
+\\ Both source strings stay rooted while the scratch region grows.
+\\ The last word is zeroed before copying to ensure a terminator.
+(define path {(handle state) --> usize --> usize --> usize}
+  VM Path Mode ->
+    (let Home (objects.global VM (bytes "*home-directory*"))
+         H (if (primitives.is? Home #type.string) (value.size (vm.load (value.ptr Home) 0)) 0)
+         N (value.size (vm.load (value.ptr Path) 0))
+         Size (wrap+ H N)
+         Ready (storage.ensure VM #space.buffer (wrap+ 1 (shr Size 3)))
+         P (scratch VM)
+      (if Ready
+          (do (vm.store P (shr Size 3) 0)
+              (if (> H 0) (copy VM P (wrap+ (value.ptr Home) 8) H) (usize.of 0))
+              (copy VM (wrap+ P H) (wrap+ (value.ptr Path) 8) N)
+              (if (= (ffi.call (service VM #stdio.strlen) P 0 0 0 0 0) Size)
+                  (ffi.call (service VM #stdio.fopen) P (storage.address VM #space.io Mode) 0 0 0 0)
+                  0))
+          0)))
+
+(define file {(handle state) --> usize --> usize --> usize}
+  VM Path Direction ->
+    (let Out (objects.name? Direction (bytes "out"))
+      (cases (not (primitives.is? Path #type.string)) (message.message VM (bytes "open: ") Path (bytes " is not a string"))
+             (not (or Out (objects.name? Direction (bytes "in"))))
+               (message.message VM (bytes "open: the direction ") Direction (bytes " is not in or out"))
+             true
+               (let F (path VM Path (if Out #stdio.wb #stdio.rb))
+                 (if (= F 0) (message.message VM (bytes "open: cannot open ")
+                                              (primitives.arg VM 0) (bytes ""))
+                     (let P (heap.alloc VM #stream.words)
+                          I (storage.used VM #space.files)
+                          Flags (bit-or (bit-or (usize.of #image.stream-kind.file)
+                                                #image.stream-open) (if Out #stream-output 0))
+                       (if (and (> P 0) (storage.ensure VM #space.files (wrap+ I 1)))
+                           (do (vm.store P 0 (value.header #type.stream 0))
+                               (vm.store P #stream.flags Flags)
+                               (vm.store P #stream.handle F)
+                               (vm.store (storage.base VM #space.files) I P)
+                               (storage.publish VM #space.files (wrap+ I 1))
+                               (bit-or P #value.tag.object))
+                           (do (one VM #stdio.fclose F)
+                               (runtime.error VM (bytes "out of memory"))))))))))
+
+(define slurp {(handle state) --> usize --> usize --> usize}
+  VM F N ->
+    (if (storage.ensure VM #space.buffer (wrap+ (shr (wrap+ N 7) 3) 8192))
+        (let Got (ffi.call (service VM #stdio.fread) (wrap+ (scratch VM) N) 1 65536 F 0 0)
+             End (wrap+ N Got)
+          (cases (> (one VM #stdio.ferror F) 0) (wrap- (usize.of 0) 1)
+                 (or (= Got 0) (> (one VM #stdio.feof F) 0)) End
+                 true (slurp VM F End)))
+        (wrap- (usize.of 0) 2)))
+
+(define list {usize --> usize --> usize --> usize --> usize}
+  _ _ 0 Tail -> Tail
+  S P N Tail ->
+    (let I (wrap- N 1)
+         Pair (heap.after P (shl I 1))
+      (do (vm.store Pair 0 (shl (objects.byte S I) 2))
+          (vm.store Pair 1 Tail)
+          (list S P I (bit-or Pair #value.tag.pair)))))
+
+(define contents {(handle state) --> usize --> boolean --> usize}
+  VM N List ->
+    (let P (scratch VM)
+      (cases List
+               (if (= N 0) #vm.nil
+                   (let Pairs (heap.alloc VM (shl N 1))
+                     (if (= Pairs 0) (runtime.error VM (bytes "out of memory"))
+                         (list (wrap- P 8) Pairs N #vm.nil))))
+             true
+               (let S (objects.new VM #type.string N)
+                 (if (= S #vm.cleared) #vm.cleared
+                     (do (copy VM (wrap+ (value.ptr S) 8) P N) S))))))
+
+(define whole {(handle state) --> usize --> usize --> usize}
+  VM Path Mode ->
+    (if (primitives.is? Path #type.string)
+        (let F (path VM Path #stdio.rb)
+          (if (= F 0) (message.message VM (bytes "open: cannot open ") (primitives.arg VM 0) (bytes ""))
+              (let N (slurp VM F 0)
+                   Err (foreign.errno VM)
+                   _ (one VM #stdio.fclose F)
+                (cases (= N (wrap- (usize.of 0) 2)) (objects.oom VM)
+                       (= N (wrap- (usize.of 0) 1)) (failed VM (bytes "read-file: ") Err)
+                       true (contents VM N (= Mode #vm.true))))))
+        (message.message VM (bytes "open: ") Path (bytes " is not a string"))))
+
+(define invoke {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B ->
+    (cases (= Id #prim.exit)
+             (if (byte? A) (if-embedded (message.message VM (bytes "exit: ") A (bytes ""))
+                              (exit VM (shr A 2)))
+                 (message.message VM (bytes "") A (bytes " is not an exit status")))
+           (= Id #prim.read-file) (whole VM A B)
+           (= Id #prim.write-bytes) (write-bytes VM A B)
+           true
+             (jump-table Id
+               #prim.get-time -> (time VM A)
+               #prim.open -> (file VM A B)
+               #prim.close -> (shut VM A)
+               #prim.read-byte -> (read-unit VM A)
+               #prim.write-byte -> (write-byte VM A B)
+               #prim.char-streamp -> #vm.false
+               _ -> (runtime.error VM (bytes "character streams are not supported")))))
+(define suffix {(slice u8) --> usize --> usize --> usize --> i32}
+  B S Start I ->
+    (if (>= I (length B)) 0
+        (do (objects.put S (wrap+ Start I) (usize.from-u8 (at B I)))
+            (suffix B S Start (wrap+ I 1)))))
+
+\\ Flushing every libc stream could block on another isolate's input.
+(define flush-files {(handle state) --> usize --> i32}
+  VM I ->
+    (if (>= I (storage.used VM #space.files)) 0
+        (let File (vm.load (storage.base VM #space.files) I)
+             Mask (bit-or (usize.of #image.stream-open) #stream-output)
+          (do (when (= (bit-and (vm.load File #stream.flags) Mask) Mask)
+                (one VM #stdio.fflush (vm.load File #stream.handle)))
+              (flush-files VM (wrap+ I 1))))))
+
+\\ Keep the program lock until _exit. The winning VM can collect
+\\ and read shared program statistics without racing publication.
+(define exit {(handle state) --> usize --> usize}
+  VM Status ->
+    (let Exit (paths.lib VM (bytes "_exitc#0;"))
+      (do (when (> (isolates.group-of VM) 0) (storage.program-lock VM))
+          (stats.roots VM)
+          (one VM #stdio.fflush (state.stdout VM))
+          (one VM #stdio.fflush (state.stderr VM))
+          (flush-files VM 0)
+          (ffi.call Exit Status 0 0 0 0 0))))
+
+(namespace interrupt
+  (export action catch install listening? poll read restore take?)
+  (import (decode build) emit console heap (io stdio) (isolates actor group) lower objects
+          runtime (storage state space) (value vm)))
+
+(define action {(handle state) --> usize --> usize --> usize --> i32}
+  VM Signal New Old -> (console.action VM Signal New Old))
+
+(define install {(handle state) --> usize --> usize --> usize --> i32}
+  VM Signal New Old -> (console.install VM Signal New Old))
+
+(define restore {(handle state) --> usize}
+  VM -> (console.restore VM))
+
+\\ Old return addresses, sites and patches can still be in use. Move
+\\ executable allocations off the weak list until runtime shutdown.
+(define retain {(handle state) --> usize --> usize --> i32}
+  VM I J ->
+    (if (= I (storage.used VM #space.natives))
+        (do (storage.publish VM #space.bodies J)
+            (storage.publish VM #space.natives 0))
+        (do (vm.store (storage.base VM #space.bodies) J
+                      (vm.load (storage.base VM #space.natives) (wrap+ I 1)))
+            (retain VM (wrap+ I 2) (wrap+ J 1)))))
+
+(define reset {usize --> usize --> usize --> i32}
+  _ P P -> 0
+  Stub P End ->
+    (let H (vm.load P 0)
+         T (if (value.header? H) (value.type H) 0)
+      (do (cases (= T #value.type.closure) (vm.store P #value.proc.entry Stub)
+                 (= T #value.type.code) (value.code.native-> (value.code.make P) 0)
+                 true 0)
+          (reset Stub (heap.after P (value.words H)) End))))
+
+(define uncompile {(handle state) --> usize --> i32}
+  VM Area ->
+    (reset (state.compile-stub VM) (storage.base VM Area)
+           (storage.address VM Area (storage.used VM Area))))
+
+\\ Collect once so that all movable code and closures are in live
+\\ space. Large objects are vectors and byte payloads only.
+(define prepare {(handle state) --> boolean}
+  VM ->
+    (and (heap.collect VM 0)
+         (let I (storage.used VM #space.bodies)
+              N (shr (storage.used VM #space.natives) 1)
+           (and (storage.ensure VM #space.bodies (wrap+ I N))
+                (do (retain VM 0 I)
+                    (uncompile VM (state.live VM))
+                    (uncompile VM #space.objects)
+                    true)))))
+
+(define catch {(handle state) --> usize}
+  VM ->
+    (do (state.repl-depth-> VM (storage.used VM #space.handlers))
+        (cases (isolates.worker? VM) #vm.false
+               (> (state.listening VM) 0) #vm.true
+               (isolates.running? VM) #vm.false
+               (not (prepare VM)) (objects.oom VM)
+               true
+                 (if (console.catch VM)
+                     (do (state.listening-> VM 1) #vm.true)
+                     (runtime.error VM (bytes "cannot catch SIGINT"))))))
+
+\\ Keep raising through inner traps. Outside the top-level handler the
+\\ REPL is printing a prompt or error and has nothing to interrupt.
+(define take? {(handle state) --> boolean}
+  VM ->
+    (let Flag (state.interrupted-address VM)
+         Depth (storage.used VM #space.handlers)
+         Level (state.repl-depth VM)
+      (and (= (vm.acquire Flag) 1)
+           (do (when (<= Depth Level) (do (vm.release Flag 0) (storage.reset-check VM)))
+               (>= Depth Level)))))
+
+\\ One input buffer, with a cancellable turn for each read. Release the
+\\ table lock before reading so a writer, sender or kill can proceed.
+(define turn {(handle state) --> usize}
+  VM ->
+    (let G (group.make (isolates.group-of VM)) Stop (isolates.stopped VM)
+      (cases (> Stop 0) (isolates.raise-stop VM (isolates.unlock VM Stop))
+             (> (group.reader G) 0)
+               (do (actor.reading-> (actor.make (isolates.self VM)) 1)
+                   (isolates.wait VM 0)
+                   (actor.reading-> (actor.make (isolates.self VM)) 0)
+                   (turn VM))
+             true
+               (let _ (group.reader-> G (state.base VM))
+                    _ (isolates.unlock VM 0)
+                    X (byte VM)
+                 (do (isolates.lock VM)
+                     (group.reader-> G 0)
+                     (isolates.readers VM (group.first G))
+                     (isolates.unlock VM X))))))
+
+(define read {(handle state) --> usize}
+  VM -> (if (= (isolates.group-of VM) 0) (byte VM)
+            (do (isolates.lock VM) (turn VM))))
+
+(define byte {(handle state) --> usize}
+  VM ->
+    (let T (stdio.make (storage.base (state.make (isolates.builder VM)) #space.io))
+         I (stdio.next T)
+         Buf (stdio.end-address T)
+      (cases (< I (stdio.end T))
+               (do (stdio.next-> T (wrap+ I 1))
+                   (shl (objects.byte Buf I) 2))
+             (isolates.pending? VM) (runtime.error VM (bytes "killed"))
+             (take? VM) (runtime.error VM (bytes "interrupted"))
+             true
+               (let N (console.input VM (wrap+ Buf 8))
+                 (cases (= N 0) (value.fix -1)
+                        (> N 4096) (byte VM)
+                        true (do (stdio.next-> T 0)
+                                 (stdio.end-> T N)
+                                 (byte VM)))))))
+
+\\ Ordinary calls already test the stack limit. An explicit backedge
+\\ bypasses the prologue, so only REPL loops need another check.
+(define listening? {(handle build) --> boolean}
+  E -> (> (state.listening (state.make (build.vm E))) 0))
+
+(define poll {(handle build) --> usize}
+  E -> (if (listening? E)
+           (do (lower.vm E #emit.r.r0 #state.interrupted)
+               (decode.queue E #decode.slow.loop 0 (emit.ne-imm E #emit.r.r0 0) 0 0 0 0)) 0))

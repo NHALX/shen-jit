@@ -1,0 +1,111 @@
+(namespace sys.io
+  (export sys.drain sys.fill))
+
+(define sys.drain {i64 --> usize --> usize --> i32}
+  Fd P N ->
+    (if (= N 0)
+        0
+        (let R (sys.write Fd P N)
+          (cases (= R -4) (sys.drain Fd P N)
+                 (<= R 0) -1
+                 true (let K (usize.bits-i64 R)
+                        (sys.drain Fd (wrap+ P K) (wrap- N K)))))))
+
+(define sys.fill {i64 --> usize --> usize --> i64}
+  Fd P N -> (let R (sys.read Fd P N)
+              (if (= R -4) (sys.fill Fd P N) R)))
+
+(namespace sys.output
+  (export linux.write-prefix)
+  (import (sys.io sys.drain)))
+
+(define linux.write-prefix {(slice u8) --> i32 --> i32}
+  B N -> (let K (usize.from-u32 (u32.bits-i32 N))
+           (if (> K (length B)) -1 (sys.drain 1 (sys.address B) K))))
+
+(namespace sys.input
+  (export linux.with-input linux.write-word)
+  (import (sys.io sys.drain sys.fill)))
+
+\\ Borrow a bounded stdin read, optionally offset from the page boundary.
+(define linux.with-input {usize --> ((slice u8) --> i32) --> i32}
+  Offset Use ->
+    (if (>= Offset 64)
+        115
+        (let R (sys.mmap 0 65600 3 34 -1 0)
+          (if (< R 0)
+              110
+              (let A (usize.bits-i64 R)
+                   P (wrap+ A Offset)
+                   N (sys.fill 0 P 65536)
+                   Status (if (< N 0)
+                              (i32.of 111)
+                              (Use (read-only (sys.span P (usize.bits-i64 N)))))
+                (if (= (sys.munmap A 65600) 0) Status 113))))))
+
+(define linux.write-word {u64 --> i32}
+  X -> (let B (stack-bytes 8)
+            _ (sys.save (sys.address (read-only B)) (usize.bits-u64 X))
+         (sys.drain 1 (sys.address (read-only B)) 8)))
+
+(namespace sys.stream
+  (export linux.with-stdin)
+  (import (sys.io sys.fill)))
+
+\\ Each nonempty prefix is borrowed until Use returns. Only 1 requests
+\\ another read. EOF succeeds without calling Use on an empty slice.
+(define pump {(span u8) --> ((slice u8) --> i32) --> i32}
+  B Use ->
+    (let V (read-only B)
+         P (sys.address V)
+         N (sys.fill 0 P (length V))
+      (cases (< N 0) 111
+             (= N 0) 0
+             true
+               (let Status (Use (read-only (sys.span P (usize.bits-i64 N))))
+                 (if (= Status 1) (pump B Use) Status)))))
+
+\\ Own one mapping for the whole stream. Stdin belongs to the caller.
+(define linux.with-stdin {usize --> ((slice u8) --> i32) --> i32}
+  Capacity Use ->
+    (if (or (= Capacity 0) (> Capacity 65536))
+        115
+        (let R (sys.mmap 0 Capacity 3 34 -1 0)
+          (if (< R 0)
+              110
+              (let P (usize.bits-i64 R)
+                   Status (pump (sys.span P Capacity) Use)
+                (if (= (sys.munmap P Capacity) 0) Status 113))))))
+
+(namespace sys.path
+  (export sys.path?))
+
+\\ Only NUL-terminated paths without embedded NULs cross the kernel boundary.
+(define sys.path? {(slice u8) --> usize --> boolean}
+  Path I -> false where (>= I (length Path))
+  Path I -> (= (usize.inc I) (length Path)) where (= (at Path I) 0)
+  Path I -> (sys.path? Path (usize.inc I)))
+
+(namespace sys.arguments
+  (export io.with-arg))
+
+\\ Only the entry code can initialize these words. The argv vector and
+\\ its strings remain owned by the process throughout main.
+(pre.record sys.argv (lo i32 0) (hi i32 0) (count i32 0))
+
+\\ Scan one byte at a time. Never load a word across the terminator.
+(define arg-size {usize --> usize --> usize}
+  P I -> (let B (read-only (sys.span (wrap+ P I) 1))
+           (if (< 0 (length B))
+               (if (= (at B 0) 0) (wrap+ I 1) (arg-size P (wrap+ I 1)))
+               0)))
+
+\\ Index zero names the program. Include the NUL so the slice is a path.
+(define io.with-arg {i32 --> ((slice u8) --> i32) --> i32}
+  Index Use ->
+    (if (>= (u32.bits-i32 Index) (u32.bits-i32 (pre.get sys.argv count)))
+        115
+        (let Base (bit-or (shl (usize.from-u32 (u32.bits-i32 (pre.get sys.argv hi))) 32)
+                          (usize.from-u32 (u32.bits-i32 (pre.get sys.argv lo))))
+             P (sys.word (wrap+ Base (shl (usize.from-u32 (u32.bits-i32 Index)) 3)))
+          (Use (read-only (sys.span P (arg-size P 0)))))))

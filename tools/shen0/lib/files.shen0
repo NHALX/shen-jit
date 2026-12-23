@@ -1,0 +1,194 @@
+(namespace sys.file-scope
+  (export sys.close-status))
+
+\\ A descriptor is borrowed only until the callback returns. Preserve
+\\ the first error and never retry close on a potentially reused number.
+(define sys.close-status {i64 --> i32 --> i32}
+  Fd Status -> (let R (sys.close Fd)
+                 (if (= Status 0) (if (= R 0) 0 113) Status)))
+
+(namespace sys.file-input
+  (export io.with-input io.read)
+  (import (sys.fd-open sys.input-fd)
+          (sys.file-scope sys.close-status)
+          (sys.io sys.fill)
+          (sys.path sys.path?)))
+
+(define io.with-input {(slice u8) --> (i32 --> i32) --> i32}
+  Path Use ->
+    (if (sys.path? Path 0)
+        (let Fd (sys.input-fd (sys.address Path))
+          (if (< Fd 0) 112 (sys.close-status Fd (Use (i32.truncate-i64 Fd)))))
+        115))
+
+\\ A single bounded read. Zero indicates EOF for a nonempty buffer.
+(define io.read {i32 --> (span u8) --> i64}
+  Fd B -> (let V (read-only B)
+            (sys.fill (i64.from-i32 Fd) (sys.address V) (length V))))
+
+(namespace sys.file-output
+  (export io.with-output io.write)
+  (import (sys.fd-open sys.output-fd)
+          (sys.file-scope sys.close-status)
+          (sys.io sys.drain)
+          (sys.path sys.path?)))
+
+\\ Create exclusively. A failed callback may leave a partial file.
+(define io.with-output {(slice u8) --> (i32 --> i32) --> i32}
+  Path Use ->
+    (if (sys.path? Path 0)
+        (let Fd (sys.output-fd (sys.address Path))
+          (if (< Fd 0) 112 (sys.close-status Fd (Use (i32.truncate-i64 Fd)))))
+        115))
+
+(define io.write {i32 --> (slice u8) --> i32}
+  Fd B -> (sys.drain (i64.from-i32 Fd) (sys.address B) (length B)))
+
+(namespace sys.file-chunks
+  (export sys.next-chunk io.chunks)
+  (import (sys.io sys.fill)))
+
+\\ The specialized loop carries both words in its own frame. Concurrent
+\\ streams do not share a cursor, descriptor slot or scratch mapping.
+(defstruct sys.reader (fd : i32) (base : usize))
+(value sys.reader)
+
+(define sys.next-chunk {sys.reader --> ((slice u8) --> i32) --> i32}
+  R Use ->
+    (let P (sys.reader.base R)
+         N (sys.fill (i64.from-i32 (sys.reader.fd R)) P 65536)
+      (cases (< N 0) 111
+             (= N 0) 0
+             true
+               (let Status (Use (read-only (sys.span P (usize.bits-i64 N))))
+                 (if (= Status 1) (sys.next-chunk R Use) Status)))))
+
+\\ Borrow the descriptor. Return 1 per chunk to continue, otherwise stop.
+(define io.chunks {i32 --> ((slice u8) --> i32) --> i32}
+  Fd Use ->
+    (let R (sys.mmap 0 65536 3 34 -1 0)
+      (if (< R 0)
+          110
+          (let P (usize.bits-i64 R)
+               Status (sys.next-chunk (sys.reader.make Fd P) Use)
+            (if (= (sys.munmap P 65536) 0) Status 113)))))
+
+(namespace sys.file-exact
+  (export buffer.read-exact io.read-exact)
+  (import (sys.arena sys.expect sys.len sys.payload)
+          (sys.buffer buffer.seal sys.reserve)
+          (sys.io sys.fill)))
+
+\\ Retry short reads. An incomplete section is an error. Publish an
+\\ arena buffer only once the entire section has been initialized.
+(define read-exact {i64 --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  Fd P N -> (let R (sys.fill Fd P N)
+              (and (> R 0)
+                   (let K (usize.bits-i64 R)
+                     (read-exact Fd (wrap+ P K) (wrap- N K))))))
+
+(define buffer.read-exact {(arena u8) --> usize --> i32 --> usize --> i32}
+  A H Fd N ->
+    (let D (sys.expect A H 2)
+      (cases (= D 0) 114
+             (> (sys.len D) 0) 114
+             (= false (sys.reserve A D N)) 114
+             (read-exact (i64.from-i32 Fd) (sys.payload D) N)
+               (do (sys.save (wrap+ D 16) N) (buffer.seal A H))
+             true 111)))
+
+(define io.read-exact {i32 --> (span u8) --> i32}
+  Fd B -> (let V (read-only B)
+            (if (read-exact (i64.from-i32 Fd) (sys.address V) (length V)) 0 111)))
+
+(namespace sys.file-table
+  (export io.with-files io.open-file io.truncate-file io.close-file io.read-file io.write-file
+          io.clock)
+  (import (sys.fd-open sys.input-fd sys.output-fd)
+          (sys.fd-table sys.process-clock sys.truncate-fd)
+          (sys.file-scope sys.close-status)
+          (sys.io sys.drain sys.fill)
+          (sys.path sys.path?)))
+
+\\ A single active scope owns up to 32 files. Tickets survive slot
+\\ reuse and scope changes only as stale numbers. Never wrap the serial.
+(pre.record sys.files (active i32 0) (serial i32 0))
+(pre.array sys.tickets i32 32)
+(pre.array sys.descriptors i32 32)
+
+(define find-file {i32 --> usize --> usize}
+  _ 32 -> 32
+  Ticket I -> (if (= Ticket (pre.get sys.tickets I)) I
+                  (find-file Ticket (wrap+ I 1))))
+
+(define retire {usize --> i32 --> i32}
+  I Status -> (do (pre.put sys.tickets I 0)
+                  (sys.close-status (i64.from-i32 (pre.get sys.descriptors I)) Status)))
+
+(define finish-files {usize --> i32 --> i32}
+  32 Status -> (do (pre.put sys.files active 0) Status)
+  I Status -> (finish-files (wrap+ I 1)
+                (if (= (pre.get sys.tickets I) 0) Status (retire I Status))))
+
+(define io.with-files {i32 --> (i32 --> i32) --> i32}
+  Arg Use -> (if (= (pre.get sys.files active) 0)
+             (do (pre.put sys.files active 1) (finish-files 0 (Use Arg)))
+             115))
+
+\\ Reserve a slot before creating an output. As with io.with-output
+\\ a file may remain on disk if a subsequent operation fails.
+(define io.open-file {(slice u8) --> boolean --> i32}
+  Path Output -> (ticket Path (if Output 1 0)))
+
+(define io.truncate-file {(slice u8) --> i32}
+  Path -> (ticket Path 2))
+
+(define ticket {(slice u8) --> i32 --> i32}
+  Path Mode ->
+    (let I (find-file 0 0)
+         Serial (pre.get sys.files serial)
+      (if (and (= (pre.get sys.files active) 1) (< I 32)
+               (< Serial 2147483647) (sys.path? Path 0))
+          (let P (sys.address Path)
+               Fd (cases (= Mode 0) (sys.input-fd P)
+                         (= Mode 1) (sys.output-fd P)
+                         true (sys.truncate-fd P))
+               Ticket (wrap+ Serial 1)
+            (cases (< Fd 0) 0
+                   (< Fd 3) (do (sys.close-status Fd 0) 0)
+                   true (do (pre.put sys.files serial Ticket)
+                            (pre.put sys.descriptors I (i32.truncate-i64 Fd))
+                            (pre.put sys.tickets I Ticket)
+                            Ticket)))
+          0)))
+
+(define file-slot {i32 --> usize}
+  Ticket -> (if (> Ticket 0) (find-file Ticket 0) 32))
+
+(define io.close-file {i32 --> i32}
+  Ticket -> (let I (file-slot Ticket)
+              (if (< I 32) (retire I 0) 115)))
+
+(define io.read-file {i32 --> (span u8) --> i64}
+  Ticket B -> (let I (file-slot Ticket)
+                   V (read-only B)
+                (if (< I 32)
+                    (sys.fill (i64.from-i32 (pre.get sys.descriptors I)) (sys.address V) (length V))
+                    -1)))
+
+(define io.write-file {i32 --> (slice u8) --> i32}
+  Ticket B -> (let I (file-slot Ticket)
+                (if (< I 32)
+                    (sys.drain (i64.from-i32 (pre.get sys.descriptors I)) (sys.address B) (length B))
+                    -1)))
+
+(define io.clock {boolean --> float}
+  Run ->
+    (let T (stack-bytes 16)
+         P (sys.address (read-only T))
+      (if (= (sys.clock (if Run (sys.process-clock 0) 0) P) 0)
+          (fl+ (float.from-i64 (i64.bits-usize (sys.word P)))
+               (fl/ (float.from-i64 (i64.bits-usize (sys.word (wrap+ P 8))))
+                    (float.from-i64 1000000000)))
+          (float.from-i64 -1))))

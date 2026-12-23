@@ -839,6 +839,26 @@ cat > "$dir/failed-load.shen" <<'EOF'
 EOF
 SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" script "$dir/failed-load.shen" > "$dir/failed-load.out" 2>&1
 check failed-install-gives-back-constants "$dir/failed-load.out" "done"
+# A collection while a function without constants is installed may drop the free end of the constant
+# slots, where its own empty range starts. The dropped code is made well above keep's frame, so that no
+# stale stack slot holds it, and has more constants than any hole takes. keep's frame size alternates,
+# as an identical definition would share the old code.
+cat > "$dir/no-constants.shen" <<'EOF'
+(define many 0 -> [] N -> [N | (many (- N 1))])
+(define drop
+  0 Constants -> (do (shen-jit.install [code dropped 0 2 Constants [[return [const 0]]] []]) 0)
+  N Constants -> (+ 0 (drop (- N 1) Constants)))
+(define keep
+  Frame -> (do (shen-jit.install [defun kept [code kept 1 Frame [] [[return 2]] []]]) 0))
+(define strand
+  0 _ -> done
+  N Constants -> (do (drop 9 Constants) (keep (+ 3 (shen-jit.bit-and N 1))) (strand (- N 1) Constants)))
+(output "~A~%" (trap-error (strand 100 (many 2000)) (/. E (error-to-string E))))
+EOF
+for stress in 20 50 100; do
+    SHEN_JIT_GC_STRESS=$stress "$SHEN" script "$dir/no-constants.shen" > "$dir/no-constants.out" 2>&1
+    check "install-without-constants-$stress" "$dir/no-constants.out" "done"
+done
 # Size settings: less than a word is a word, raised to what the image needs, not no limit, and what
 # is not a size is refused.
 SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=1 "$SHEN" eval -e '(trap-error (do (absvector 1000000) allocated) (/. E (error-to-string E)))' \
@@ -1739,14 +1759,18 @@ EOF
 (define-foreign-procedure c.worker-stack c.lib "worker_stack" 0)
 (define c.deep N -> (c.call (/. X (c.deep (+ X 1))) N))
 EOF
+    # The reply can arrive before the worker exits. Wait for its monitor before defining c.down.
     cat > "$dir/nest.shen" <<'EOF'
 (output "main: ~A~%" (trap-error (c.deep 0) (/. E (error-to-string E))))
 (define c.in-isolate Out ->
   (channel.send Out (trap-error (if (c.worker-stack) (c.deep 0) "invalid worker stack")
                                 (/. E (error-to-string E)))))
-(set c.out (channel.new 1))
-(isolate.spawn c.in-isolate (channel.sender (value c.out)))
-(output "isolate: ~A~%" (channel.receive (value c.out)))
+(let Out (channel.new 1)
+     Worker (isolate.spawn c.in-isolate (channel.sender Out))
+     Done (isolate.monitor Worker)
+     Reply (channel.receive Out)
+     _ (channel.receive Done)
+  (output "isolate: ~A~%" Reply))
 (output "goes on: ~A~%" (c.call (/. X (+ X 1)) 1))
 (define c.down N -> (if (= N 0) 0 (+ 1 (c.down (- N 1)))))
 (output "stack moved: ~S~%" (let A (cn "a" "b") (cons A (c.call (/. X (c.down 300000)) 1))))
@@ -1920,6 +1944,10 @@ check deep-equal-heads "$dir/deep.out" "heads true false"
 check deep-equal-vectors "$dir/deep.out" "vectors true false"
 check deep-equal-both "$dir/deep.out" "both true false"
 check deep-equal-wide "$dir/deep.out" "wide true false"
+# Cyclic terms raise a catchable error instead of overflowing or terminating the process.
+"$SHEN" eval -e '(let A (absvector 2) B (absvector 2) _ (address-> A 0 A) _ (address-> A 1 A) _ (address-> B 0 B) _ (address-> B 1 B) (output "~A~%" (trap-error (= A B) (/. E (error-to-string E)))))' \
+    > "$dir/cyclic-equal.out" 2>&1
+check cyclic-equal "$dir/cyclic-equal.out" "=: cyclic or oversized term"
 fi
 
 # Names outside ASCII, which Windows takes only as UTF-16: a file that open writes and reads, a source

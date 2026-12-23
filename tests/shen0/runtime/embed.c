@@ -1,0 +1,188 @@
+#include "shen_embed.h"
+#include <assert.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
+
+static void handler(int sig) { (void)sig; }
+
+static shen_embed_api api;
+
+/* Recursion through C must raise before it reaches the end of this
+   thread's stack, however much the host used before opening. */
+static void nested(void)
+{
+    shen_runtime *rt;
+    shen_config cfg = {sizeof cfg, NULL, 0, 1048576, "lib", SHEN_ALLOW_FOREIGN};
+    assert(shen_open(&api, &cfg, &rt) == SHEN_OK);
+    shen_vm *vm = shen_enter(&api, rt);
+    assert(vm && shen_eval(&api, vm, "(module.load \"lib/ffi.shenmod\")") != SHEN_ERROR);
+    assert(shen_load(&api, vm, "tests/shen0/runtime/embed-nested.shen") != SHEN_ERROR);
+    for (int i = 0; i < 2; i++) {
+        assert(shen_eval(&api, vm, "(embedded.down 100)") == shen_make_fixnum(100));
+        assert(shen_eval(&api, vm, "(embedded.down 100000000)") == SHEN_ERROR);
+        size_t n;
+        const char *p = shen_string_bytes(vm, shen_exception_message(vm), &n);
+        assert(n == 14 && !memcmp(p, "stack overflow", n));
+    }
+    shen_leave(&api, vm);
+    assert(shen_close(&api, rt) == SHEN_OK);
+}
+
+static void use_stack(size_t bytes)
+{
+    volatile char page[4096];
+    page[0] = 1;
+    if (bytes < sizeof page) nested();
+    else use_stack(bytes - sizeof page);
+    page[1] = page[0];
+}
+
+static void *thread(void *used)
+{
+    use_stack((size_t)used);
+    return NULL;
+}
+
+static void nested_on_thread(size_t stack, size_t used)
+{
+    pthread_t id;
+    pthread_attr_t attr;
+    assert(!pthread_attr_init(&attr) && !pthread_attr_setstacksize(&attr, stack));
+    assert(!pthread_create(&id, &attr, thread, (void *)used));
+    assert(!pthread_join(id, NULL) && !pthread_attr_destroy(&attr));
+}
+
+int main(int argc, char **argv)
+{
+    shen_runtime *rt, *other;
+    shen_config cfg = {sizeof cfg, "bad", 3, 0, NULL, 0};
+    assert(argc == 3);
+    signal(SIGINT, handler);
+    assert(shen_get_api(0, sizeof api, (uintptr_t)&api) == SHEN_INCOMPATIBLE);
+    assert(shen_get_api(1, sizeof api - 1, (uintptr_t)&api) == SHEN_INCOMPATIBLE);
+    assert(shen_get_api(SHEN_EMBED_VERSION, sizeof api, (uintptr_t)&api) == SHEN_OK);
+    assert(shen_open(&api, &cfg, &rt) == SHEN_BAD_IMAGE && !rt);
+    cfg.image_size = 0;
+    assert(shen_open(&api, &cfg, &rt) == SHEN_INVALID);
+    cfg.image = NULL;
+    cfg.flags = 2;
+    assert(shen_open(&api, &cfg, &rt) == SHEN_INVALID && !rt);
+    cfg.flags = 0;
+#ifdef __linux__
+    /* Fail partway through reservation, then reopen under a real VA cap. */
+    struct rlimit saved, cap;
+    assert(!getrlimit(RLIMIT_AS, &saved));
+    cap = saved;
+    if (saved.rlim_cur >= (UINT64_C(8) << 30)) {
+        cap.rlim_cur = UINT64_C(64) << 20;
+        assert(!setrlimit(RLIMIT_AS, &cap));
+        assert(shen_open(&api, &cfg, &rt) == SHEN_NO_MEMORY && !rt);
+        cap.rlim_cur = UINT64_C(8) << 30;
+        assert(!setrlimit(RLIMIT_AS, &cap));
+    }
+#endif
+    assert(shen_open(&api, &cfg, &rt) == SHEN_OK);
+    shen_vm *session = shen_enter(&api, rt);
+    assert(session && shen_eval(&api, session, "(+ 1 2)") == shen_make_fixnum(3));
+    shen_leave(&api, session);
+    assert(shen_close(&api, rt) == SHEN_OK);
+#ifdef __linux__
+    assert(!setrlimit(RLIMIT_AS, &saved));
+#endif
+    nested();
+    nested_on_thread(1 << 20, 0);
+    nested_on_thread(8 << 20, 6 << 20);
+#ifndef _WIN32
+    use_stack(6 << 20);
+#endif
+    cfg.max_heap_words = 1;
+    assert(shen_open(&api, &cfg, &rt) != SHEN_OK && !rt);
+    cfg.max_heap_words = 1048576;
+    FILE *f = fopen(argv[1], "rb");
+    assert(f && !fseek(f, 0, SEEK_END));
+    cfg.image_size = ftell(f);
+    rewind(f);
+    void *image = malloc(cfg.image_size);
+    assert(image && fread(image, 1, cfg.image_size, f) == cfg.image_size);
+    fclose(f);
+    cfg.image = image;
+    cfg.module_path = &"Xlib"[1];
+
+    clock_t start = clock();
+    for (int i = 0; i < 12; i++) {
+        cfg.flags = i == 3 ? SHEN_ALLOW_FOREIGN : 0;
+        assert(shen_open(&api, i & 1 ? &cfg : NULL, &rt) == SHEN_OK);
+        assert(shen_open(&api, NULL, &other) == SHEN_BUSY);
+        shen_vm *vm = shen_enter(&api, rt);
+        assert(vm && !shen_enter(&api, rt));
+        assert(shen_close(&api, rt) == SHEN_BUSY);
+        assert(shen_eval(&api, vm, "(+ 40 2)") == shen_make_fixnum(42));
+        if (i == 1 || i == 3) {
+            /* The second function compiles to a direct float-call1. */
+            const char *names[] = {"foreign-cos", "saved-foreign"};
+            for (int j = 0; j < 2; j++) {
+                shen_value arg = shen_make_fixnum(0);
+                shen_value fn = shen_function(vm, names[j]);
+                assert(fn != SHEN_NONE);
+                shen_value x = shen_call(vm, fn, 1, &arg);
+                if (!(cfg.flags & SHEN_ALLOW_FOREIGN)) assert(x == SHEN_ERROR);
+                else assert(shen_is_float(vm, x));
+            }
+        }
+        if (i == 1) {
+            assert(shen_eval(&api, vm, "(absvector 2000000)") == SHEN_ERROR);
+            assert(shen_eval(&api, vm, "(+ 20 22)") == shen_make_fixnum(42));
+        }
+        if (i == 0) {
+            assert(shen_load(&api, vm, argv[2]) != SHEN_ERROR);
+            shen_root_box *root = shen_root_new(vm, shen_make_string(vm, "abc", 3));
+            assert(root);
+            /* Force the directory and its backing blocks to grow while
+               an earlier root and its address remain live. */
+            shen_root_box **many = calloc(9000, sizeof *many);
+            assert(many);
+            for (int j = 0; j < 9000; ++j) {
+                many[j] = shen_root_new(vm, shen_make_fixnum(j));
+                assert(many[j]);
+            }
+            shen_leave(&api, vm);
+            vm = shen_enter(&api, rt);
+            assert(shen_eval(&api, vm, "(shen-jit.collect)") != SHEN_ERROR);
+            size_t n;
+            const char *p = shen_string_bytes(vm, shen_root_get(root), &n);
+            assert(n == 3 && !memcmp(p, "abc", n));
+            for (int j = 0; j < 9000; ++j) {
+                assert(shen_root_get(many[j]) == shen_make_fixnum(j));
+                shen_root_delete(many[j]);
+            }
+            free(many);
+            shen_root_delete(root);
+            assert(shen_eval(&api, vm, "(simple-error \"oops\")") == SHEN_ERROR);
+            assert(shen_is_string(vm, shen_exception_message(vm)));
+            assert(shen_eval(&api, vm, "(shen-jit.exit 7)") == SHEN_ERROR);
+            assert(shen_eval(&api, vm, "(embedded.increment 41)") == shen_make_fixnum(42));
+            shen_value arg = shen_make_fixnum(41);
+            shen_root_box *fn = shen_root_new(vm, shen_function(vm, "embedded.increment"));
+            clock_t before = clock();
+            for (int j = 0; j < 100000; j++)
+                assert(shen_call(vm, shen_root_get(fn), 1, &arg) == shen_make_fixnum(42));
+            printf("call %.0f ns\n", (clock() - before) * 1e4 / CLOCKS_PER_SEC);
+            shen_root_delete(fn);
+            start = clock();
+        }
+        shen_leave(&api, vm);
+        assert(shen_close(&api, rt) == SHEN_OK);
+        assert(!shen_enter(&api, rt));
+    }
+    printf("open, eval and close %.2f ms\n", (clock() - start) * 1000.0 / (11 * CLOCKS_PER_SEC));
+    assert(signal(SIGINT, SIG_DFL) == handler);
+    free(image);
+    return 0;
+}

@@ -26,19 +26,19 @@ The functions that Shen/Scheme 0.54 replaces in its `src/overrides.shen`, with w
 
 | Function | Shen/Scheme | Shen/JIT | Decision |
 | --- | --- | --- | --- |
-| `hash` | Chez `equal-hash` | C (`shen-jit.hash`) | Done |
-| `shen.dict`, `shen.dict?`, `shen.dict-count`, `shen.<-dict`, `shen.dict->`, `shen.dict-rm`, `shen.dict-fold` | Chez hashtables | C dictionaries, with the kernel's tag at index 0, so the kernel's `shen.dict?` still works | Done |
+| `hash` | Chez `equal-hash` | runtime primitive (`shen-jit.hash`) | Done |
+| `shen.dict`, `shen.dict?`, `shen.dict-count`, `shen.<-dict`, `shen.dict->`, `shen.dict-rm`, `shen.dict-fold` | Chez hashtables | runtime dictionaries, with the kernel's tag at index 0, so the kernel's `shen.dict?` still works | Done |
 | `shen.dict-keys`, `shen.dict-values` | native | the kernel's, over the port's `shen.dict-fold` | Fine as is |
 | `vector` | native | the port's: `absvector` already fills with `(fail)` | Done |
 | `@p` | native | `shen-jit.absvector3`, inline | Done |
-| `variable?`, `symbol?` | native name analysis | C, by the kernel's rules for names | Done |
+| `variable?`, `symbol?` | native name analysis | runtime primitive, by the kernel's rules for names | Done |
 | `shen.analyse-symbol?` | native | the kernel's | Not needed: its only caller is `symbol?` |
 | `shen.pvar?` | native | `shen-jit.pvar?`, inline: a mask and a compare | Done |
 | `integer?` | Chez `integer?` | a primitive, inline for fixnums | Done |
 | `not`, `boolean?` | native | the kernel's, small enough to inline | Not needed |
 | `shen.numbyte?`, `shen.byte->digit` | native | the kernel's `shen.digit?` and `shen.byte->digit`, small enough to inline | Not needed |
 | `pr` | writes the string at once | One `shen-jit.write-bytes` reads directly from the string. The kernel uses `write-byte` and `pos` under a handler for each byte | Done |
-| `read-file-as-bytelist`, `read-file-as-string` | native | C (`shen-jit.read-file`) | Done |
+| `read-file-as-bytelist`, `read-file-as-string` | native | runtime primitive (`shen-jit.read-file`) | Done |
 | `char-stream?`, `read-unit-string`, `write-string` | no character streams | the same | Done |
 | `input+` | `shen.input-h+` | the port's | Done |
 | `shen.push-factorised-branch`, `shen.eval-factorised-branch` | its own factorised compilation | none | Not applicable: Shen/JIT factorises with the kernel's `shen.factor` |
@@ -81,7 +81,7 @@ The functions that Shen/Scheme 0.54 replaces in its `src/overrides.shen`, with w
 | `map`, `shen.map-h` | Apply the function left to right, two elements per call. Build the first 64 output pairs directly and use the tail loop and reverse for the rest |
 | `remove` | Copy up to 64 initial nonmatching elements directly. At the first match, pass the matched value and the remaining input to the kernel helper |
 | `shen.proc-nl`, `shen.insert-h` | Scan by byte offset. Allocate a newline buffer only on the first `~%`. Pass the suffix after the first `~A`, `~R` or `~S` to the kernel’s `shen.app` |
-| `append` | `shen-jit.append` copies the first list in C, in one pass straight into the free space, and keeps the copy by moving the heap pointer once the list proves proper; the empty list stays inline. Same error for a list that does not end in `[]` |
+| `append` | `shen-jit.append` copies the first list in a runtime helper, in one pass straight into the free space, and keeps the copy by moving the heap pointer once the list proves proper; the empty list stays inline. Same error for a list that does not end in `[]` |
 | `shen.update-lambdatable` | Reading a definition made its lambda form at once, one compilation per definition. `fn` makes it when first asked, so most are never made; the port only takes away a form made for an old arity. `shen.*gensym*` still moves by the arity, so later gensyms are as before. `shen.lambda-entry` still makes forms at once; it is rare |
 | `shen-jit.eval-kl` | Returns anything but a list as itself, without lowering it: `load` evaluates what each `define` returns, `(fn F)`'s printer, which compiled a throwaway expression per definition. Refuses in an isolate |
 | `shen.<atom>` | Tries the number rules only when the first byte is a digit, `-`, `+` or `.`, the only bytes any of them can start with |

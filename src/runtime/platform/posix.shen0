@@ -1,0 +1,617 @@
+(namespace console
+  (export action catch input install restore)
+  (import foreign heap (io stdio) isolates storage))
+
+\\ Only the REPL installs a handler. Publish the fixed VM address
+\\ before sigaction(), and restore the old disposition before releasing it.
+\\ Static record fields are i32. The handler writes only aligned VM fields.
+(pre.record interrupt-state (lo i32 0) (hi i32 0))
+
+(define notify {usize --> usize}
+  _ ->
+    (let Lo (usize.from-u32 (u32.bits-i32 (pre.get interrupt-state lo)))
+         Hi (usize.from-u32 (u32.bits-i32 (pre.get interrupt-state hi)))
+         VM (storage.state.make (bit-or Lo (shl Hi 32)))
+      (do (vm.release (storage.state.interrupted-address VM) 1)
+          (storage.state.check-limit-> VM 0)
+          (usize.of 0))))
+
+\\ Both supported libc layouts put the handler first. Leave the
+\\ mask, flags and restorer zero. Preserve the complete old action.
+(define action {(handle storage.state) --> usize --> usize --> usize --> i32}
+  VM Signal New Old ->
+    (i32.truncate-usize (ffi.call (io.service VM #stdio.sigaction) Signal New Old 0 0 0)))
+
+(define install {(handle storage.state) --> usize --> usize --> usize --> i32}
+  VM Signal Handler Old ->
+    (let New (storage.address VM #storage.space.io (wrap+ #stdio.input 512))
+      (do (vm.store New 0 Handler)
+          (storage.fill New 1 20 0)
+          (action VM Signal New Old))))
+
+(define catch {(handle storage.state) --> boolean}
+  VM ->
+    (let _ (pre.put interrupt-state lo (i32.truncate-usize (storage.state.base VM)))
+         _ (pre.put interrupt-state hi (i32.truncate-usize (shr (storage.state.base VM) 32)))
+         Old (storage.address VM #storage.space.io (wrap+ #stdio.input 532))
+      (and (= (install VM 2 (ffi.callback (fn notify)) Old) 0)
+           (= (storage.state.old-handler-> VM Old) 0))))
+
+(define restore {(handle storage.state) --> usize}
+  VM -> (if (> (storage.state.listening VM) 0)
+            (do (action VM 2 (storage.state.old-handler VM) 0) (usize.of 0)) 0))
+
+\\ A blocking stdio read can restart after a signal. Wait on fd 0 before
+\\ reading a batch. Like prims.c, use select so macOS notices EOF on
+\\ a FIFO. Reuse the empty buffer for fd_set and a 100 ms timeval.
+(define input {(handle storage.state) --> usize --> usize}
+  VM Data ->
+    (let FD (io.scratch VM)
+         Limit (heap.after FD 16)
+         _ (vm.store FD 0 1)
+         _ (storage.fill FD 1 17 0)
+         _ (vm.store Limit 1 100000)
+         Ready (i32.truncate-usize (ffi.call (io.service VM #stdio.select) 1 FD 0 0
+                                             (if (= (isolates.group-of VM) 0) 0 Limit) 0))
+      (if (or (= Ready 0) (and (< Ready 0) (= (foreign.errno VM) 4)))
+          (usize.of 4097)
+          (let N (ffi.call (io.service VM #stdio.read) 0 Data 4096 0 0 0)
+            (if (and (> N 4096) (not (= (foreign.errno VM) 4))) 0 N)))))
+
+(namespace profile
+  (export active? close configure profile-code report start)
+  (import api closed data heap interrupt (io stdio) paths pointer report stats (storage state)
+          trace value))
+
+\\ One process-wide table shared by the builder and its workers. Only
+\\ sampled runs pin native code and the signal handler until process exit.
+(layout samples words
+  lock slots allocate resize sort lookup ranges used capacity taken done info
+  (timer 15) (set 19) action)
+(layout sample-range words start end name)
+(layout sample words name external count)
+(constant samples-limit 1048576)
+(constant samples-lines 30)
+
+(define allocate {(handle samples) --> usize --> usize}
+  P Words -> (ffi.call (samples.allocate P) Words 8 0 0 0 0))
+
+\\ The handler sees only an immutable address and aligned words. The
+\\ claimed counter and PC array stay mapped until process exit, since
+\\ another thread may still be returning from the signal handler.
+(pre.record sampler (lo i32 0) (hi i32 0))
+
+(define pc {usize --> usize}
+  U ->
+    (cases (= (usize.of #outgoing.apple) 1) (vm.load (vm.load U 6) 34)
+           (= (usize.of #outgoing.sysv) 1) (vm.load U 21)
+           true (vm.load U 55)))
+
+(define signal {usize --> usize --> usize --> usize}
+  _ _ Context ->
+    (let Lo (usize.from-u32 (u32.bits-i32 (pre.get sampler lo)))
+         Hi (usize.from-u32 (u32.bits-i32 (pre.get sampler hi)))
+         A (bit-or Lo (shl Hi 32))
+         I (vm.increment A)
+      (do (when (< I #samples-limit) (vm.store A (wrap+ I 1) (pc Context)))
+          (usize.of 0))))
+
+(define timer {(handle samples) --> usize --> boolean}
+  P Micros ->
+    (let Time (samples.timer-address P)
+      (do (vm.store Time 1 Micros)
+          (vm.store Time 3 Micros)
+          (= (ffi.call (samples.set P) 2 Time 0 0 0 0) 0))))
+
+\\ SIGPROF is 27 on both systems. Darwin's sigaction flags follow a
+\\ 32-bit mask. Linux uses a 128-byte sigset_t. Set SA_SIGINFO and
+\\ SA_RESTART before arming ITIMER_PROF with a one millisecond period.
+(define arm {(handle state) --> (handle samples) --> boolean}
+  VM P ->
+    (let A (vm.map-pages (shl (wrap+ (usize.of #samples-limit) 1) 3))
+         New (samples.action-address P)
+      (and (> A 0)
+           (do (pre.put sampler lo (i32.truncate-usize A))
+               (pre.put sampler hi (i32.truncate-usize (shr A 32)))
+               (samples.slots-> P A)
+               (vm.store New 0 (ffi.callback (fn signal)))
+               (if (= (usize.of #outgoing.apple) 1)
+                   (vm.store32 (wrap+ New 12) 66)
+                   (vm.store32 (wrap+ New 136) 268435460))
+               (and (= (interrupt.action VM 27 New 0) 0) (timer P 1000))))))
+
+(define open {(handle state) --> boolean}
+  VM ->
+    (let D (if-static (usize.of 0) (foreign.dl 0))
+         Alloc (paths.lib VM (bytes "callocc#0;"))
+         Resize (paths.lib VM (bytes "reallocc#0;"))
+         Sort (if-static (usize.of 0) (paths.lib VM (bytes "qsortc#0;")))
+         Set (paths.lib VM (bytes "setitimerc#0;"))
+         Lookup (if-static (usize.of 0) (ffi.symbol D (bytes "dladdrc#0;")))
+      (and (> Alloc 0) (> Resize 0) (if-static true (and (> Sort 0) (> Lookup 0))) (> Set 0)
+           (let P (samples.make (ffi.call Alloc (wrap+ (usize.of #samples.action) 20) 8 0 0 0 0))
+             (and (> (samples.base P) 0)
+                  (do (samples.allocate-> P Alloc)
+                      (samples.resize-> P Resize)
+                      (samples.sort-> P Sort)
+                      (samples.lookup-> P Lookup)
+                      (samples.set-> P Set)
+                      (and (arm VM P) (= (state.profile-> VM (samples.base P)) 0))))))))
+
+\\ Create the process map exclusively so a stale path cannot redirect
+\\ writes. Ignore failures, as for a failed open in the production JIT.
+(define perf-open {(handle state) --> i32}
+  VM ->
+    (let Get (paths.lib VM (bytes "getpidc#0;"))
+         P (io.scratch VM)
+      (if (= Get 0) 0
+          (let I (trace.literal P 0 (bytes "/tmp/perf-"))
+               J (trace.decimal P I (ffi.call Get 0 0 0 0 0 0))
+               _ (trace.literal P J (bytes ".mapc#0;"))
+               Mode (if (= (usize.of #outgoing.apple) 1) (hex "7877") (usize.of (hex "786577")))
+               _ (vm.store P 8 Mode)
+            (state.perf-map-> VM
+                              (ffi.call (io.service VM #stdio.fopen) (wrap+ P 8) (wrap+ P 64) 0 0 0 0))))))
+
+(define close {(handle state) --> i32}
+  VM -> (let F (state.perf-map VM)
+          (if (= F 0) 0 (io.one VM #stdio.fclose F))))
+
+(define hex-digit {usize --> usize --> usize --> usize}
+  Put F N ->
+    (let Digit (bit-and N 15)
+      (do (if (< N 16) (usize.of 0) (hex-digit Put F (shr N 4)))
+          (ffi.call Put (wrap+ Digit (if (< Digit 10) 48 87)) F 0 0 0 0))))
+
+\\ All publishers hold the program lock. Flush each entry for live readers.
+(define code {(handle state) --> usize --> usize --> usize --> usize --> i32}
+  VM F Start Size Name ->
+    (let Put (io.service VM #stdio.fputc)
+      (do (hex-digit Put F Start)
+          (ffi.call Put 32 F 0 0 0 0)
+          (hex-digit Put F Size)
+          (ffi.call Put 32 F 0 0 0 0)
+          (ffi.call (io.service VM #stdio.fwrite) (wrap+ (value.ptr Name) 8) 1 (data.size Name) F 0 0)
+          (ffi.call Put 10 F 0 0 0 0)
+          (io.one VM #stdio.fflush F))))
+
+(define active? {(handle state) --> boolean}
+  VM -> (or (> (state.profile VM) 0) (> (state.perf-map VM) 0)))
+
+\\ JIT options also apply while building the initial image.
+\\ Like main.c, only ordinary launches start the sampling timer.
+(define configure {(handle state) --> i32}
+  VM -> (do (state.slow-prims-> VM
+                                (if (> (paths.env VM (bytes "SHEN_JIT_SLOW_PRIMSc#0;")) 0) 1 0))
+            (if (> (paths.env VM (bytes "SHEN_JIT_PERF_MAPc#0;")) 0) (perf-open VM) 0)))
+
+(define start {(handle state) --> i32}
+  VM -> (do (configure VM)
+            (if (and (> (paths.env VM (bytes "SHEN_JIT_PROFILEc#0;")) 0)
+                     (not (open VM)))
+                (closed.error (bytes "shen-jit: cannot start the profilerc#10;")) 0)))
+
+(define lock {usize --> usize --> usize}
+  P 0 -> (do (vm.release P 0) (usize.of 0))
+  P _ -> (if (= (vm.exchange P 1) 0) 0 (lock P 1)))
+
+(define room {(handle samples) --> usize --> boolean}
+  P N ->
+    (if (< N (samples.capacity P)) true
+        (let Cap (if (= N 0) (usize.of 1024) (shl N 1))
+             Next (ffi.call (samples.resize P) (samples.ranges P)
+                            (wrap* Cap (size-of sample-range)) 0 0 0 0)
+          (and (> Next 0) (= (samples.ranges-> P Next) 0)
+               (= (samples.capacity-> P Cap) 0)))))
+
+(define range {(handle samples) --> usize --> (handle sample-range)}
+  P I -> (sample-range.make (wrap+ (samples.ranges P) (wrap* I (size-of sample-range)))))
+
+(define register {(handle state) --> (handle samples) --> usize --> usize --> usize --> i32}
+  VM P Start Size Name ->
+    (let N (samples.used P)
+         Len (data.size Name)
+      (if (and (= (samples.done P) 0) (room P N))
+          (let Copy (allocate P (wrap+ (shr Len 3) 1))
+               R (range P N)
+            (if (= Copy 0) 0
+                (do (io.copy VM Copy (wrap+ (value.ptr Name) 8) Len)
+                    (sample-range.start-> R Start)
+                    (sample-range.end-> R (wrap+ Start Size))
+                    (sample-range.name-> R Copy)
+                    (samples.used-> P (wrap+ N 1)))))
+          0)))
+
+(define profile-code {(handle state) --> usize --> usize --> usize --> i32}
+  VM Start Size Symbol ->
+    (if (= (value.tag Symbol) #value.tag.symbol)
+        (let P (samples.make (state.profile VM))
+             F (state.perf-map VM)
+             Name (value.sym.name (value.sym.make (value.ptr Symbol)))
+          (do (when (> F 0) (code VM F Start Size Name))
+              (if (= (samples.base P) 0) 0
+                  (do (lock (samples.base P) 1)
+                      (register VM P Start Size Name)
+                      (lock (samples.base P) 0) 0))))
+        0))
+
+\\ qsort comparators return the low 32 bits as a signed C int.
+(define order {usize --> usize --> usize}
+  A B -> (cases (< A B) (wrap- 0 1) (> A B) 1 true 0))
+
+(define address {usize --> usize --> usize}
+  X Y -> (order (vm.load X 0) (vm.load Y 0)))
+
+(define frequency {usize --> usize --> usize}
+  X Y -> (order (sample.count (sample.make Y)) (sample.count (sample.make X))))
+
+(define string {usize --> usize --> usize}
+  A B -> (let X (pointer.byte A) Y (pointer.byte B)
+           (if (and (> X 0) (= X Y)) (string (wrap+ A 1) (wrap+ B 1))
+               (order X Y))))
+
+(define name {usize --> usize --> usize}
+  A B -> (let Left (sample.make A)
+              Right (sample.make B)
+              Kind (order (sample.external Left) (sample.external Right))
+              X (sample.name Left) Y (sample.name Right)
+           (cases (> Kind 0) Kind
+                  (or (= X 0) (= Y 0) (= X Y)) (order X Y)
+                  true (string X Y))))
+
+\\ Static Linux has no libc qsort. Sift whole records in place so even a
+\\ full profile needs no additional allocation while reporting.
+(define swap {usize --> usize --> usize --> usize}
+  _ _ 0 -> 0
+  A B Words ->
+    (let I (wrap- Words 1)
+         X (vm.load A I)
+      (do (vm.store A I (vm.load B I))
+          (vm.store B I X)
+          (swap A B I))))
+
+(define before? {usize --> usize --> usize --> boolean}
+  Compare A B -> (< (i32.truncate-usize (ffi.call Compare A B 0 0 0 0)) 0))
+
+(define sift {usize --> usize --> usize --> usize --> usize --> usize}
+  Base N Words Compare I ->
+    (let Left (wrap+ (shl I 1) 1)
+      (if (>= Left N) 0
+          (let Step (shl Words 3)
+               Parent (wrap+ Base (wrap* I Step))
+               A (wrap+ Base (wrap* Left Step))
+               Right (wrap+ Left 1)
+               B (wrap+ A Step)
+               Next (and (< Right N) (before? Compare A B))
+               Child (if Next B A)
+            (if (before? Compare Parent Child)
+                (do (swap Parent Child Words)
+                    (sift Base N Words Compare (if Next Right Left)))
+                0)))))
+
+\\ Build the heap from its last parent, then move its maximum to the end.
+(define heapsort {usize --> usize --> usize --> usize --> usize --> usize}
+  Base N Words Compare Parents ->
+    (cases (> Parents 0)
+             (let I (wrap- Parents 1)
+               (do (sift Base N Words Compare I)
+                   (heapsort Base N Words Compare I)))
+           (< N 2) 0
+           true
+             (let Last (wrap- N 1)
+               (do (swap Base (wrap+ Base (shl (wrap* Last Words) 3)) Words)
+                   (sift Base Last Words Compare 0)
+                   (heapsort Base Last Words Compare 0)))))
+
+(define sort {(handle samples) --> usize --> usize --> usize --> usize --> usize}
+  P Base N Words Compare ->
+    (if (< N 2) 0
+        (if-static (heapsort Base N Words Compare (shr N 1))
+                   (ffi.call (samples.sort P) Base N (shl Words 3) Compare 0 0))))
+
+(define search {(handle samples) --> usize --> usize --> usize --> usize}
+  P PC Lo Hi ->
+    (if (< Lo Hi)
+        (let Mid (shr (wrap+ Lo Hi) 1)
+          (if (<= (sample-range.start (range P Mid)) PC)
+              (search P PC (wrap+ Mid 1) Hi)
+              (search P PC Lo Mid)))
+        (if (= Lo 0) 0
+            (let R (range P (wrap- Lo 1))
+              (if (< PC (sample-range.end R)) (sample-range.name R) 0)))))
+
+(define external {(handle samples) --> usize --> usize}
+  P PC ->
+    (let Info (samples.info-address P)
+      (if-static (usize.of 0)
+          (if (= (ffi.call (samples.lookup P) PC Info 0 0 0 0) 0) 0 (vm.load Info 2)))))
+
+(define next {usize --> usize --> usize --> usize --> usize}
+  A PC I N -> (if (and (< I N) (= (vm.load A I) PC)) (next A PC (wrap+ I 1) N) I))
+
+\\ Resolve each distinct address once. Then combine all addresses
+\\ named by the same Shen function or the same external symbol.
+(define resolve {(handle samples) --> usize --> usize --> usize --> (handle sample) --> usize --> usize}
+  P A I N E M ->
+    (if (>= I N) M
+        (let PC (vm.load A I)
+             J (next A PC (wrap+ I 1) N)
+             Name (search P PC 0 (samples.used P))
+          (do (sample.external-> E (if (= Name 0) 1 0))
+              (sample.name-> E (if (= Name 0) (external P PC) Name))
+              (sample.count-> E (wrap- J I))
+              (resolve P A J N (sample.make (wrap+ (sample.base E) (size-of sample)))
+                       (wrap+ M 1))))))
+
+(define merge {usize --> usize --> usize --> usize --> usize}
+  _ 0 _ K -> K
+  E N Base K ->
+    (let Out (wrap+ Base (wrap* K (size-of sample)))
+         Prev (sample.make (wrap- Out (size-of sample)))
+         Same (and (> K 0) (= (name (sample.base Prev) E) 0))
+      (do (if Same
+              (sample.count-> Prev (wrap+ (sample.count Prev) (sample.count (sample.make E))))
+              (vm.copy Out E (words-of sample)))
+          (merge (wrap+ E (size-of sample)) (wrap- N 1) Base (if Same K (wrap+ K 1))))))
+
+(define pad {usize --> usize --> i32}
+  N Unit -> (if (< N Unit) (do (closed.error (bytes " ")) (pad N (quot Unit 10))) 0))
+
+(define lines {usize --> (handle sample) --> usize --> usize --> i32}
+  _ _ _ 0 -> 0
+  VM E N K ->
+    (let Count (sample.count E)
+         Percent (stats.divide (wrap+ (wrap* Count 1000) (shr N 1)) N)
+         Name (sample.name E)
+      (do (pad Percent 10000)
+          (stats.fixed (state.make VM) Percent 10)
+          (closed.error (bytes "% "))
+          (pad Count 1000000)
+          (report.number (state.make VM) Count)
+          (closed.error (bytes "  "))
+          (if (= Name 0) (closed.error (bytes "(unnamed code)"))
+              (vm.with-bytes (vm.range.make Name (api.get-length (state.make VM) Name))
+                             (fn closed.byte-data)))
+          (when (> (sample.external E) 0) (closed.error (bytes " (C)")))
+          (closed.error (bytes "c#10;"))
+          (lines VM (sample.make (wrap+ (sample.base E) (size-of sample))) N (wrap- K 1)))))
+
+(define print {(handle state) --> (handle samples) --> usize --> usize --> usize --> i32}
+  VM P A E N ->
+    (let Address (ffi.callback (fn address))
+         _ (sort P A N 1 Address)
+         _ (sort P (samples.ranges P) (samples.used P) (words-of sample-range) Address)
+         M (resolve P A 0 N (sample.make E) 0)
+         _ (sort P E M (words-of sample) (ffi.callback (fn name)))
+         K (merge E M E 0)
+         _ (sort P E K (words-of sample) (ffi.callback (fn frequency)))
+         CPU (ffi.call (io.service VM #stdio.clock) 0 0 0 0 0 0)
+         Taken (samples.taken P)
+      (do (closed.error (bytes "shen-jit: profile of "))
+          (report.number VM N)
+          (closed.error (bytes " samples over "))
+          (stats.fixed VM (quot (wrap+ CPU 5000) 10000) 100)
+          (closed.error (bytes " s of CPU time"))
+          (when (> Taken #samples-limit)
+            (do (closed.error (bytes " ("))
+                (report.number VM (wrap- Taken #samples-limit))
+                (closed.error (bytes " more not recorded)"))))
+          (closed.error (bytes "c#10;"))
+          (lines (state.base VM) (sample.make E) N (heap.minimum K #samples-lines)))))
+
+\\ Copy completed slots only, ignoring a sample claimed but not yet
+\\ stored. Stop the timer before taking the high-water mark.
+(define copy {usize --> usize --> usize --> usize --> usize}
+  _ _ 0 J -> J
+  A Out I J ->
+    (let PC (vm.load A I)
+      (do (vm.store Out J PC)
+          (copy A Out (wrap- I 1) (if (= PC 0) J (wrap+ J 1))))))
+
+(define finish {(handle state) --> (handle samples) --> i32}
+  VM P ->
+    (let _ (timer P 0)
+         Slots (samples.slots P)
+         Taken (vm.load Slots 0)
+         _ (samples.taken-> P Taken)
+         Count (heap.minimum Taken #samples-limit)
+         A (allocate P (wrap+ Count 1))
+         Free (paths.lib VM (bytes "freec#0;"))
+      (if (= A 0) 0
+          (let N (copy Slots A Count 0)
+               E (allocate P (wrap+ (wrap* N (words-of sample)) 1))
+            (do (if (= E 0) (i32.of 0)
+                    (do (print VM P A E N)
+                        (ffi.call Free E 0 0 0 0 0) 0))
+                (ffi.call Free A 0 0 0 0 0)
+                0)))))
+
+\\ The done flag freezes the range table. Once the lock is released,
+\\ late publishers see done and leave the snapshot untouched.
+(define report {(handle state) --> i32}
+  VM ->
+    (let P (samples.make (state.profile VM))
+      (if (= (samples.base P) 0) 0
+          (let _ (lock (samples.base P) 1)
+               First (= (samples.done P) 0)
+               _ (samples.done-> P 1)
+               _ (lock (samples.base P) 0)
+            (if First (finish VM P) 0)))))
+
+(namespace threads
+  (export call condition create destroy dispose library-path open raw service stack-low wait)
+  (import foreign heap io isolates paths stats (storage state pthread)))
+
+\\ The low end of the calling thread's stack, or zero if unknown or if
+\\ the caller runs on another one, such as a fiber's. Linux fills a
+\\ pthread_attr_t of at most 64 bytes. Older glibc keeps
+\\ pthread_getattr_np in libpthread.
+(define stack-low {usize --> usize}
+  _ ->
+    (let H (if-static (usize.of 0)
+             (if (= (usize.of #outgoing.apple) 1) (io.libc 0)
+                 (ffi.open (bytes "libpthread.so.0c#0;"))))
+      (if (= H 0) 0
+          (let Low (if (= (usize.of #outgoing.apple) 1) (stack-darwin H) (stack-linux H))
+            (do (ffi.close H) Low)))))
+
+(define around {usize --> usize --> usize}
+  Low Size -> (if (< (wrap- (vm.stack-position 0) Low) Size) Low 0))
+
+(define stack-darwin {usize --> usize}
+  H ->
+    (let Self (ffi.symbol H (bytes "pthread_selfc#0;"))
+         Top (ffi.symbol H (bytes "pthread_get_stackaddr_npc#0;"))
+         Size (ffi.symbol H (bytes "pthread_get_stacksize_npc#0;"))
+      (if (or (= Self 0) (or (= Top 0) (= Size 0))) 0
+          (let Thread (ffi.call Self 0 0 0 0 0 0)
+               N (ffi.call Size Thread 0 0 0 0 0)
+            (around (wrap- (ffi.call Top Thread 0 0 0 0 0) N) N)))))
+
+\\ C leaves the upper half of an int result undefined.
+(define nonzero? {usize --> boolean}
+  Result -> (> (bit-and Result 4294967295) 0))
+
+(define stack-linux {usize --> usize}
+  H ->
+    (let B (stack-bytes 80)
+         Attr (vm.range.address (vm.input-range (read-only B) 0 80))
+         Out (heap.after Attr 8)
+         Self (ffi.symbol H (bytes "pthread_selfc#0;"))
+         Get (ffi.symbol H (bytes "pthread_getattr_npc#0;"))
+         Stack (ffi.symbol H (bytes "pthread_attr_getstackc#0;"))
+         Drop (ffi.symbol H (bytes "pthread_attr_destroyc#0;"))
+      (if (or (or (= Self 0) (= Get 0)) (or (= Stack 0) (= Drop 0))) 0
+          (if (nonzero? (ffi.call Get (ffi.call Self 0 0 0 0 0 0) Attr 0 0 0 0)) 0
+              (let Low (if (nonzero? (ffi.call Stack Attr Out (heap.after Out 1) 0 0 0)) (usize.of 0)
+                           (around (vm.load Out 0) (vm.load Out 1)))
+                (do (ffi.call Drop Attr 0 0 0 0 0) Low))))))
+
+\\ Name the file that holds Address, for a library in a host process.
+\\ dladdr returns a borrowed name in the first of four words.
+(define library-path {(handle state) --> usize --> usize}
+  _ Address ->
+    (let H (if-static (usize.of 0) (foreign.dl 0))
+         Find (if (= H 0) (usize.of 0) (ffi.symbol H (bytes "dladdrc#0;")))
+         B (stack-bytes 32)
+         Info (vm.range.address (vm.input-range (read-only B) 0 32))
+         Path (if (= Find 0) (usize.of 0)
+                  (if (nonzero? (ffi.call Find Address Info 0 0 0 0)) (vm.load Info 0) (usize.of 0)))
+      (do (if (= H 0) (i32.of 0) (ffi.close H)) Path)))
+
+\\ A group owns one service table, the public and recursive mutexes
+\\ and the scratch used under the public lock during pthread_create.
+\\ Darwin and Linux fit each pthread object in 64 bytes, sigset_t in 128.
+(define service {(handle state) --> usize --> usize}
+  VM Id -> (vm.load (state.threads VM) Id))
+
+(define load {(handle state) --> (handle pthread) --> boolean}
+  VM T ->
+    (and (io.link (pthread.base T) #pthread.lock (bytes "pthread_mutex_lockc#0;"))
+         (io.link (pthread.base T) #pthread.unlock (bytes "pthread_mutex_unlockc#0;"))
+         (io.link (pthread.base T) #pthread.create (bytes "pthread_createc#0;"))
+         (io.link (pthread.base T) #pthread.join (bytes "pthread_joinc#0;"))
+         (io.link (pthread.base T) #pthread.attr-init (bytes "pthread_attr_initc#0;"))
+         (io.link (pthread.base T) #pthread.stack-size (bytes "pthread_attr_setstacksizec#0;"))
+         (io.link (pthread.base T) #pthread.attr-drop (bytes "pthread_attr_destroyc#0;"))
+         (io.link (pthread.base T) #pthread.mask (bytes "pthread_sigmaskc#0;"))
+         (io.link (pthread.base T) #pthread.mutex-init (bytes "pthread_mutex_initc#0;"))
+         (io.link (pthread.base T) #pthread.mutex-drop (bytes "pthread_mutex_destroyc#0;"))
+         (io.link (pthread.base T) #pthread.attr-new (bytes "pthread_mutexattr_initc#0;"))
+         (io.link (pthread.base T) #pthread.recursive (bytes "pthread_mutexattr_settypec#0;"))
+         (io.link (pthread.base T) #pthread.attr-free (bytes "pthread_mutexattr_destroyc#0;"))
+         (io.link (pthread.base T) #pthread.condition (bytes "pthread_cond_initc#0;"))
+         (io.link (pthread.base T) #pthread.dispose (bytes "pthread_cond_destroyc#0;"))
+         (io.link (pthread.base T) #pthread.wake (bytes "pthread_cond_signalc#0;"))
+         (io.link (pthread.base T) #pthread.wait (bytes "pthread_cond_waitc#0;"))
+         (io.link (pthread.base T) #pthread.timed (bytes "pthread_cond_timedwaitc#0;"))
+         (do (pthread.allocate-> T (paths.lib VM (bytes "callocc#0;")))
+             (pthread.raw-> T (paths.lib VM (bytes "mallocc#0;")))
+             (pthread.free-> T (paths.lib VM (bytes "freec#0;")))
+             (and (> (pthread.allocate T) 0) (> (pthread.raw T) 0)
+                  (> (pthread.free T) 0)))))
+
+(define call {(handle state) --> usize --> usize --> usize --> usize}
+  VM Id A B -> (ffi.call (service VM Id) A B 0 0 0 0))
+
+(define mutexes {(handle state) --> usize --> boolean}
+  VM M ->
+    (let Attr (heap.after M 16)
+         Kind (if (= (usize.of #outgoing.apple) 1) (usize.of 2) 1)
+      (and (= (call VM #pthread.attr-new Attr 0) 0)
+           (let Ready (and (= (call VM #pthread.recursive Attr Kind) 0)
+                           (= (call VM #pthread.mutex-init (heap.after M 8) Attr) 0))
+                _ (call VM #pthread.attr-free Attr 0)
+             (and Ready
+                  (or (= (call VM #pthread.mutex-init M 0) 0)
+                      (do (call VM #pthread.mutex-drop (heap.after M 8) 0) false)))))))
+
+(define close {(handle state) --> i32}
+  VM ->
+    (let T (pthread.make (state.threads VM))
+         _ (if-static (i32.of 0) (ffi.close (pthread.library T)))
+         _ (vm.free-pages (pthread.base T) 4096)
+         _ (state.threads-> VM 0)
+      (state.mutex-> VM 0)))
+
+(define open {(handle state) --> boolean}
+  VM ->
+    (let T (pthread.make (vm.map-pages 4096))
+      (and (> (pthread.base T) 0)
+           (let H (if-static (usize.of 1)
+                    (if (= (usize.of #outgoing.apple) 1) (io.libc 0)
+                        (ffi.open (bytes "libpthread.so.0c#0;"))))
+                M (pthread.count-address T)
+                _ (pthread.library-> T H)
+                _ (state.threads-> VM (pthread.base T))
+                _ (state.mutex-> VM M)
+             (or (and (> H 0) (load VM T) (mutexes VM M))
+                 (do (close VM) false))))))
+
+(define destroy {(handle state) --> i32}
+  VM -> (let M (state.mutex VM)
+          (do (call VM #pthread.mutex-drop M 0)
+              (call VM #pthread.mutex-drop (heap.after M 8) 0)
+              (close VM))))
+
+\\ Like isolate.c, block SIGINT across creation so the worker inherits
+\\ the blocked mask. Restore the creator's mask even on failure.
+(define create {(handle state) --> usize --> usize --> usize}
+  VM Entry Arg ->
+    (let Attr (heap.after (state.mutex VM) 16)
+         Block (heap.after Attr 8)
+         Saved (heap.after Block 16)
+         Out (heap.after Saved 16)
+         How (usize.of #outgoing.apple)
+         Mask (service VM #pthread.mask)
+         _ (vm.store Block 0 2)
+      (if (= (call VM #pthread.attr-init Attr 0) 0)
+          (let Started (and (= (call VM #pthread.stack-size Attr #io.worker-stack) 0)
+                            (= (ffi.call Mask How Block Saved 0 0 0) 0)
+                            (let Err (ffi.call (service VM #pthread.create) Out Attr Entry Arg 0 0)
+                              (do (ffi.call Mask (wrap+ How 2) Saved 0 0 0 0) (= Err 0))))
+            (do (call VM #pthread.attr-drop Attr 0)
+                (if Started (vm.load Out 0) 0)))
+          0)))
+
+(define condition {(handle state) --> usize}
+  VM -> (let P (isolates.allocate VM 10)
+          (if (or (= P 0) (= (call VM #pthread.condition P 0) 0)) P
+              (do (isolates.free VM P) 0))))
+
+(define dispose {(handle state) --> usize --> usize}
+  VM P -> (do (call VM #pthread.dispose P 0) (isolates.free VM P)))
+
+(define wait {(handle state) --> usize --> usize --> usize}
+  VM Ready Deadline ->
+    (let M (state.mutex VM)
+      (if (= Deadline 0) (call VM #pthread.wait Ready M)
+          (let Time (heap.after Ready 8)
+               Sec (stats.divide Deadline 1000000000)
+            (do (vm.store Time 0 Sec)
+                (vm.store Time 1 (wrap- Deadline (wrap* Sec 1000000000)))
+                (ffi.call (service VM #pthread.timed) Ready M Time 0 0 0))))))
+
+(define raw {(handle state) --> usize --> usize}
+  VM Words -> (if (> Words 2305843009213693951) 0
+                  (call VM #pthread.raw (shl Words 3) 0)))

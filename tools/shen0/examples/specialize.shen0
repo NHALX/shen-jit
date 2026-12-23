@@ -1,0 +1,12 @@
+\\ The compiler knows Step at the call site and specializes repeat for dec.
+(define repeat {i32 --> (i32 --> i32) --> i32}
+  Count Step ->
+    (if (> Count 0)
+        (repeat (Step Count) Step)
+        42))
+
+(define dec {i32 --> i32}
+  Count -> (wrap- Count 1))
+
+(define main {i32 --> i32}
+  _ -> (repeat (i32.of 1000000) (fn dec)))

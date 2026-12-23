@@ -1,0 +1,477 @@
+(namespace image
+  (export checksum compatible? escape format magic offset program-end sections? suffix trailer? version
+          width)
+  (import heap (inventory prim) storage (value type) xxhash))
+
+\\ Image v8 hashes primitive names in ABI order, omitting the arity
+\\ digit and stopping before the internal raise-cond instruction.
+(define names {(slice u8) --> usize --> usize --> usize --> usize}
+  B I N H ->
+    (if (= N #prim.raise-cond) H
+        (let Start (wrap+ I 1)
+             End (inventory.boundary B Start)
+             Hash (vm.with-input (vm.input-range B Start End) (fn xxhash.hash3))
+          (names B (wrap+ End 1) (wrap+ N 1) (wrap+ (wrap* H 31) Hash)))))
+
+(define checksum {usize --> usize}
+  _ -> (names (bytes (inventory-table primitives)) 0 0 0))
+
+\\ The last trailer locates the saved image, even after a launcher or
+\\ an earlier image. All section offsets are relative to the header input.
+\\ An image that ships inside the running file is trusted like the code
+\\ around it. Relocate its objects without checking them again.
+(constant magic (hex "49484a53"))
+(constant program-end (hex "50484a53"))
+(constant suffix (hex "444e452d"))
+(constant version 8)
+(constant escape 1073741823)
+(constant offset 2305843009213693951)
+
+(defstruct saved
+  (vm : usize) (start : usize) (symbols : usize) (program : usize)
+  (heap : usize) (roots : usize) (end : usize) (moving : usize)
+  (fd : i32) (trusted : i32) (width : usize) (scanned : usize) (size : usize) (table-end : usize))
+(mutable saved)
+
+(define compatible? {(slice u8) --> usize --> boolean}
+  B P ->
+    (and (= (read-le32 B P) #magic)
+         (= (read-le32 B (wrap+ P 4)) #version)
+         (= (read-le64 B (wrap+ P 8)) (image.build 0))
+         (= (read-le64 B (wrap+ P 16)) (image.build 1))
+         (= (read-le64 B (wrap+ P 24)) (image.build 2))
+         (= (read-le64 B (wrap+ P 32)) (image.build 3))
+         (= (read-le64 B (wrap+ P 40)) 8)
+         (= (read-le64 B (wrap+ P 104)) #prim.raise-cond)
+         (= (read-le64 B (wrap+ P 112)) (checksum 0))))
+
+\\ The section lengths determine the symbol record stride.
+(define width {usize --> usize --> usize}
+  Program Heap -> (if (or (> Program #storage.gib-words) (> Heap #storage.gib-words)) 8 4))
+
+(define sections? {(slice u8) --> (ref saved) --> usize --> boolean}
+  B S P ->
+    (let Words (read-le64 B (wrap+ P 48))
+         Count (shr Words 2)
+         Program (read-le64 B (wrap+ P 56))
+         Heap (read-le64 B (wrap+ P 64))
+         Width (width Program Heap)
+         Stride (wrap+ Width 16)
+         Cells (read-le64 B (wrap+ P 72))
+         Globals (read-le64 B (wrap+ P 88))
+         Left (wrap- (saved.end S) (wrap+ P 120))
+      (and (= (bit-and Words 3) 0)
+           (<= Count (if (= Width 8) (quot Left 24) (quot Left 20)))
+           (<= Program (shr Left 3))
+           (<= Heap (shr Left 3))
+           (<= (read-le64 B (wrap+ P 96)) Count)
+           (or (and (= Cells 0) (= Count 0)) (= Cells (shl (wrap+ Count 1) 1)))
+           (<= (read-le64 B (wrap+ P 80)) 4294967295)
+           (> Globals 0) (<= Globals #storage.sym-cell-mask)
+           (do (saved.width-> S Width)
+               (saved.start-> S P)
+               (saved.symbols-> S (wrap+ P 120))
+               (saved.program-> S (wrap+ (saved.symbols S) (wrap* Count Stride)))
+               (saved.heap-> S (wrap+ (saved.program S) (shl Program 3)))
+               (saved.roots-> S (wrap+ (saved.heap S) (shl Heap 3)))
+               (<= (wrap+ (saved.roots S) 24) (saved.end S))))))
+
+(define trailer? {(slice u8) --> usize --> usize --> (ref saved) --> boolean}
+  B I N S ->
+    (let Size (read-le64 B I)
+         Kind (read-le32 B (wrap+ I 8))
+      (and (= (read-le32 B (wrap+ I 12)) #suffix)
+           (or (= Kind #magic) (= Kind #program-end))
+           (>= Size 136) (<= Size N)
+           (do (saved.size-> S N) (saved.start-> S (wrap- N Size)) true))))
+
+(define header? {(slice u8) --> (ref saved) --> boolean}
+  B S ->
+    (let N (length B)
+      (and (>= N 136)
+           (trailer? B (wrap- N 16) N S)
+           (compatible? B (saved.start S))
+           (do (saved.end-> S (wrap- N 16))
+               (sections? B S (saved.start S))))))
+
+\\ Record exactly the starts of objects. The table is zero-initialized.
+(define tag {usize --> usize}
+  H -> (cases (not (value.header? H)) #value.tag.pair
+              (or (= (value.type H) #type.closure) (= (value.type H) #type.foreign)) #value.tag.proc
+              true #value.tag.object))
+
+(define header-word? {usize --> boolean}
+  H -> (let T (value.type H)
+         (or (not (value.header? H))
+             (and (not (= T #type.symbol))
+                  (or (= (bit-and H #value.vm-shared) 0) (= T #type.bytes) (= T #type.vector))
+                  (or (= (value.size H) 0) (<= T #type.bytes) (= T #type.vector)
+                      (= T #type.closure) (= T #type.foreign)
+                      (and (= T #type.pointer) (= (value.size H) 1)))))))
+
+(define index {usize --> (ref saved) --> usize --> usize --> usize --> boolean}
+  Addr S W I End ->
+    (or (= I End)
+        (let H (vm.load Addr 0)
+             N (value.words H)
+             K (shr (wrap- I (saved.program S)) 3)
+          (and (header-word? H) (> N 0) (<= N (shr (wrap- End I) 3))
+               (do (vm.store-byte (wrap+ W K) (tag H))
+                   (index (heap.after Addr N) S W (wrap+ I (shl N 3)) End))))))
+
+\\ Decode minimally packed rotated u32s. The format character counts
+\\ operands except c, where the third word counts the remaining ones.
+(define format {usize --> usize}
+  Op ->
+    (let Counts (bytes (inventory-table widths))
+      (if (< Op (length Counts)) (usize.from-u8 (at Counts Op)) 0)))
+
+(define instructions?
+  {(slice u8) --> usize --> usize --> usize --> usize --> boolean --> usize --> boolean}
+  _ End End Scale _ _ Left -> (and (= Scale 1) (= Left 0))
+  B I End Scale Bits Counted Left ->
+    (and (< I (length B))
+         (let X (usize.from-u8 (at B I))
+              Next (wrap+ I 1)
+              Acc (bit-or Bits (wrap* Scale (bit-and X 127)))
+              Word (bit-or (shr Acc 1) (shl (bit-and Acc 1) 31))
+           (cases (and (= Scale 268435456) (> X 15)) false
+                  (>= X 128) (instructions? B Next End (shl Scale 7) Acc Counted Left)
+                  (and (> Scale 1) (= X 0)) false
+                  (= Left 0)
+                    (let F (format Word)
+                      (and (> F 0)
+                           (instructions? B Next End 1 0 (= F 99) (if (= F 99) 3 (wrap- F 48)))))
+                  (and Counted (= Left 1)) (instructions? B Next End 1 0 false Word)
+                  true (instructions? B Next End 1 0 Counted (wrap- Left 1))))))
+
+(namespace image
+  (export code? decode metadata reserve stream-kind stream-open)
+  (import heap launch (storage state space owner) symbols (value vm type sym pointer)))
+
+\\ Restore into an empty builder. Discard the whole scope on failure.
+\\ A header can never be a value, so it signals a malformed reference.
+(define position {(ref saved) --> usize --> usize}
+  S X -> (wrap+ (if (= (shr X 61) 1) (saved.program S) (saved.heap S))
+                (value.ptr (bit-and X #offset))))
+
+(define trusted? {(ref saved) --> boolean}
+  S -> (= (saved.trusted S) 1))
+
+(define relocate {(ref saved) --> usize --> usize}
+  S X ->
+    (let VM (state.make (saved.vm S))
+         Kind (shr X 61)
+         Offset (bit-and X #offset)
+      (cases (not (value.pointer? X)) X
+             (= Kind 0) (wrap+ (saved.moving S) Offset)
+             (= Kind 1) (wrap+ (storage.base VM #space.objects) Offset)
+             true (wrap+ (storage.base VM #space.symbols) Offset))))
+
+(define value {(ref saved) --> usize --> usize --> usize}
+  S Index X ->
+    (let VM (state.make (saved.vm S))
+         Kind (shr X 61)
+         Offset (bit-and X #offset)
+         Tag (value.tag X)
+      (cases (value.fix? X) X
+             (= Tag #value.tag.special)
+               (if (or (<= X #vm.cleared) (= (bit-and X 255) #value.vm-pvar-tag)) X #value.tag.header)
+             (= Kind 2)
+               (let A (wrap+ (storage.base VM #space.symbols) Offset)
+                 (if (and (= (bit-and X 31) #value.tag.symbol)
+                          (storage.symbol? VM (value.ptr A)) (> (vm.load (value.ptr A) 0) 0))
+                     A #value.tag.header))
+             (< Kind 2)
+               (let P (position S X)
+                    K (shr (wrap- P (saved.program S)) 3)
+                    Base (if (= Kind 1) (storage.base VM #space.objects) (saved.moving S))
+                 (if (and (< P (if (= Kind 1) (saved.heap S) (saved.roots S)))
+                          (= (vm.load-byte (wrap+ Index K)) Tag))
+                     (wrap+ Base Offset) #value.tag.header))
+             true #value.tag.header)))
+
+(define packed {(ref saved) --> usize --> usize --> usize}
+  S Index X ->
+    (let Kind (shr X 30)
+         Offset (bit-and X #escape)
+      (cases (= Kind 0) (if (value.pointer? Offset) #value.tag.header (value S Index Offset))
+             (value.pointer? Offset)
+               (value S Index (bit-or Offset (shl (wrap- Kind 1) 61)))
+             true #value.tag.header)))
+
+\\ A dead slot stores its free link in place of the hash. A live name
+\\ is always a string, never another symbol.
+(define free? {(handle state) --> usize --> usize --> boolean}
+  _ 0 N -> (= N 0)
+  VM Cell N ->
+    (let Slot (sym.make (storage.symbol-at VM Cell))
+      (and (> N 0) (= (vm.load (sym.base Slot) 0) 0)
+           (free? VM (sym.name Slot) (wrap- N 1)))))
+
+(define symbols {(slice u8) --> (ref saved) --> usize --> usize --> usize --> usize --> boolean}
+  B S Index I Cell Free ->
+    (if (> Cell (shr (storage.used (state.make (saved.vm S)) #space.symbols) 2))
+        (free? (state.make (saved.vm S)) (state.free-symbol (state.make (saved.vm S))) Free)
+        (let VM (state.make (saved.vm S))
+             Wide (= (saved.width S) 8)
+             X (if Wide (read-le64 B I) (read-le32 B I))
+             J (wrap+ I (saved.width S))
+             Hash (read-le64 B J)
+             Bits (read-le64 B (wrap+ J 8))
+             Live (> X 0)
+             Name (if Wide (value S Index X) (packed S Index X))
+             Dest (sym.make (storage.symbol-at VM Cell))
+          (and (if Live
+                   (and (= (value.tag Name) #value.tag.object)
+                        (= (value.type (vm.load (value.ptr Name) 0)) #type.string)
+                        (or (= (bit-and (shr Bits #storage.sym-published) 1) 0)
+                            (storage.permanent? VM (value.ptr Name)))
+                        (< (bit-and (shr Bits #heap.cell-bits) #storage.sym-cell-mask)
+                           (storage.used VM #space.globals))
+                        (= (bit-and Bits #storage.sym-cell-mask) Cell))
+                   (and (= Bits 0) (<= Hash (shr (storage.used VM #space.symbols) 2))))
+               (do (vm.store (sym.base Dest) 0 (if Live (value.header #type.symbol 0) 0))
+                   (sym.name-> Dest (if Live Name Hash))
+                   (sym.hash-> Dest (if Live Hash 0))
+                   (sym.cell-> Dest (bit-xor Bits (bit-and Bits (shl 1 #storage.sym-mark))))
+                   (symbols B S Index (wrap+ J 16) (wrap+ Cell 1)
+                            (if Live Free (wrap+ Free 1))))))))
+
+\\ Each table is a sequence of disjoint runs terminated by (0,0).
+(define run {(slice u8) --> (ref saved) --> usize --> usize --> usize --> usize --> usize}
+  _ _ _ I _ 0 -> I
+  B S Index I Dest N ->
+    (if (<= (wrap+ I 4) (saved.table-end S))
+        (let X (read-le32 B I)
+             Wide (= X #escape)
+             J (wrap+ I (if Wide 12 4))
+          (if (<= J (saved.table-end S))
+              (let V (if Wide (value S Index (read-le64 B (wrap+ I 4)))
+                         (packed S Index X))
+                (if (= V #value.tag.header)
+                    0
+                    (do (vm.store Dest 0 V)
+                        (run B S Index J (wrap+ Dest 8) (wrap- N 1)))))
+              0))
+        0))
+
+(define ranges {(slice u8) --> (ref saved) --> usize --> usize --> usize --> usize --> usize}
+  B S Index I Area At ->
+    (if (> (wrap+ I 8) (saved.table-end S))
+        0
+        (let VM (state.make (saved.vm S))
+             First (read-le32 B I)
+             N (read-le32 B (wrap+ I 4))
+             End (wrap+ First N)
+             P (wrap+ I 8)
+          (cases (= N 0) (if (= First 0) P 0)
+                 (or (< First At) (> End (storage.used VM Area))) 0
+                 true (let Next (run B S Index P (storage.address VM Area First) N)
+                        (if (= Next 0) 0 (ranges B S Index Next Area End)))))))
+
+(define tables {(slice u8) --> (ref saved) --> usize --> usize --> boolean}
+  B S Index Start ->
+    (let Cells (ranges B S Index Start #space.cells 0)
+         Consts (if (= Cells 0) (usize.of 0) (ranges B S Index Cells #space.consts 0))
+      (and (> Consts 0) (= (ranges B S Index Consts #space.globals 0) (saved.table-end S)))))
+
+\\ These edges survive collections without tracing. Even a stable
+\\ symbol address needs a published slot before a program can retain it.
+(define fixed? {(handle state) --> usize --> boolean}
+  VM X -> (or (not (value.pointer? X))
+              (and (storage.permanent? VM (value.ptr X))
+                   (or (not (= (value.tag X) #value.tag.symbol))
+                       (= (symbols.table (sym.make (value.ptr X))) #space.published)))))
+
+(define cells? {(handle state) --> usize --> boolean}
+  VM I ->
+    (or (= I (storage.used VM #space.cells))
+        (let A (storage.address VM #space.cells I)
+             F (vm.load A 0)
+             N (vm.load A 1)
+          (and (or (and (= F #vm.cleared) (= N #vm.cleared))
+                   (and (> I 0) (> (vm.load (storage.symbol-at VM (shr I 1)) 0) 0)
+                        (or (= F #vm.cleared) (and (= (value.tag F) #value.tag.proc) (fixed? VM F)))
+                        (or (= N #vm.cleared) (and (value.fix? N) (= (shr N 63) 0)))))
+               (cells? VM (wrap+ I 2))))))
+
+\\ All code owners are known. An unclaimed restored slot can hold
+\\ a sealed call target. If its value is permanent, include it in
+\\ the program run. Cleared slots must remain visible to storage.holes.
+(define constants? {(handle state) --> usize --> boolean}
+  VM I ->
+    (or (= I (storage.used VM #space.consts))
+        (let Owner (storage.owner VM I) X (vm.load (storage.constant VM I) 0)
+          (and (cases (= Owner #owner.program) (fixed? VM X)
+                      (and (= Owner #owner.root) (not (= X #vm.cleared)) (fixed? VM X))
+                        (do (vm.store (storage.base VM #space.owners) I #storage.owner-fixed) true)
+                      true true)
+               (constants? VM (wrap+ I 1))))))
+
+(define fields {(ref saved) --> usize --> usize --> usize --> usize --> boolean}
+  _ _ _ _ 0 -> true
+  S Index Dest I N ->
+    (let Trusted (trusted? S)
+         X (vm.load Dest I)
+         V (if Trusted (relocate S X) (value S Index X))
+      (and (or Trusted
+               (and (not (= V #value.tag.header))
+                    (or (not (storage.permanent? (state.make (saved.vm S)) Dest))
+                        (fixed? (state.make (saved.vm S)) V))))
+           (do (vm.store Dest I V)
+               (fields S Index Dest (wrap+ I 1) (wrap- N 1))))))
+
+(define code? {usize --> boolean}
+  X -> (and (= (value.tag X) #value.tag.object) (= (value.type (vm.load (value.ptr X) 0)) #type.code)))
+
+(define children? {usize --> usize --> usize --> boolean}
+  _ _ 0 -> true
+  VM I N ->
+    (let X (vm.load (storage.constant (state.make VM) I) 0)
+      (and (or (code? X)
+               (and (= (value.tag X) #value.tag.proc)
+                    (= (vm.load (value.ptr X) 0) (value.header #type.closure 0))))
+           (children? VM (wrap+ I 1) (wrap- N 1)))))
+
+(define check {(span u8) --> i32}
+  Data -> (let B (read-only Data)
+            (if (instructions? B 0 (length B) 1 0 false 0) 0 1)))
+
+(define code {(ref saved) --> (handle value.code) --> usize --> boolean}
+  S Code Owner ->
+    (let VM (state.make (saved.vm S))
+         Bytes (value.code.bytecode Code)
+         N (value.code.nconst Code)
+         Limit (storage.used VM #space.consts)
+         Children (value.code.ncode Code)
+         Start (value.code.cbase Code)
+         \\ Trimming free trailing slots can strand the old cursor of
+         \\ a code object that never owned a constant or a child.
+         Base (if (and (= N 0) (= Children 0) (> Start Limit)) (usize.of 0) Start)
+      (and (= (value.code.native Code) 0)
+           (<= Start #storage.constant-limit) (<= Base Limit) (<= N (wrap- Limit Base))
+           (<= Children (wrap- (wrap- Limit Base) N))
+           (children? (state.base VM) (wrap+ Base N) Children)
+           (= (value.tag Bytes) #value.tag.object)
+           (let H (vm.load (value.ptr Bytes) 0)
+                Total (wrap+ (saved.scanned S) (value.size H))
+             (and (= (value.type H) #type.bytes) (> (value.size H) 0)
+                  (<= Total (saved.size S))
+                  (or (trusted? S)
+                      (= (vm.with-bytes (vm.range.make (wrap+ (value.ptr Bytes) 8)
+                                                       (value.size H)) (fn check)) 0))
+                  (do (saved.scanned-> S Total)
+                      (value.code.cbase-> Code Base)
+                      (heap.track VM Code Owner)
+                      true))))))
+
+(enum stream-kind stdin stdout stderr file)
+(constant stream-open 8)
+
+(define stream {(handle state) --> usize --> boolean}
+  VM A ->
+    (let Flags (vm.load A #value.stream.flags)
+         Kind (bit-and Flags 3)
+         Handle (cases (= Kind #stream-kind.stdin) (state.stdin VM)
+                       (= Kind #stream-kind.stdout) (state.stdout VM)
+                       (= Kind #stream-kind.stderr) (state.stderr VM)
+                       true (usize.of 0))
+      (and (= (vm.load A #value.stream.handle) 0)
+           (do (vm.store A #value.stream.handle Handle)
+               (when (= Handle 0)
+                 (vm.store A #value.stream.flags (bit-xor Flags (bit-and Flags #stream-open))))
+               true))))
+
+(define entry {usize --> usize --> boolean}
+  Dest Stub -> (and (= (vm.load Dest #value.proc.entry) 0) (> Stub 0)
+                    (do (vm.store Dest #value.proc.entry Stub) true)))
+
+(define raw {(ref saved) --> usize --> usize --> usize --> boolean}
+  S Dest H Owner ->
+    (let VM (state.make (saved.vm S))
+         T (value.type H)
+      (cases (not (value.header? H)) true
+             (= T #type.code) (code S (value.code.make Dest) Owner)
+             (= T #type.closure) (and (code? (vm.load Dest #value.clo.code))
+                                      (entry Dest (state.compile-stub VM)))
+             (= T #type.foreign) (and (= (vm.load Dest #value.foreign.address) 0)
+                                      (entry Dest (state.foreign-stub VM)))
+             (= T #type.stream) (stream VM Dest)
+             (= T #type.pointer) (and (= (vm.load Dest #pointer.owner) #vm.nil)
+                                      (= (vm.load Dest #pointer.address) 0)
+                                      (= (vm.load Dest #pointer.length) 0))
+             true true)))
+
+(define objects {(ref saved) --> usize --> usize --> usize --> usize --> boolean}
+  _ _ _ 0 _ -> true
+  S Index Dest Left Owner ->
+    (let H (vm.load Dest 0)
+         Size (shl (value.words H) 3)
+      (and (fields S Index Dest (value.first H) (value.count H))
+           (raw S Dest H Owner)
+           (objects S Index (wrap+ Dest Size) (wrap- Left Size) Owner))))
+
+(define copy {(slice u8) --> usize --> usize --> usize --> i32}
+  _ End End _ -> 0
+  B I End Dest -> (do (vm.store Dest 0 (read-le64 B I))
+                      (copy B (wrap+ I 8) End (wrap+ Dest 8))))
+
+(define reserve {(slice u8) --> (ref saved) --> boolean}
+  B S ->
+    (let P (saved.start S)
+         VM (state.make (saved.vm S))
+         Symbols (read-le64 B (wrap+ P 48))
+         N (read-le64 B (wrap+ P 64))
+         Moving (heap.restore VM N #launch.image-heap-limit)
+      (and (> Moving 0)
+           (storage.ensure VM #space.symbols Symbols)
+           (> (storage.objects VM (read-le64 B (wrap+ P 56))) 0)
+           (storage.roots VM #space.cells (read-le64 B (wrap+ P 72)))
+           (= (storage.constants VM (read-le64 B (wrap+ P 80))) 0)
+           (storage.roots VM #space.globals (read-le64 B (wrap+ P 88)))
+           (do (storage.publish VM #space.symbols Symbols)
+               (state.free-symbol-> VM (read-le64 B (wrap+ P 96)))
+               (saved.moving-> S Moving)
+               true))))
+
+\\ A promoted copy can share the movable original's constant slots.
+\\ The permanent claim must win, so visit the heap first.
+(define restore
+  {(slice u8) --> (slice u8) --> (ref saved) --> usize --> usize --> usize --> boolean}
+  Names B S Index First At ->
+    (let VM (state.make (saved.vm S))
+         Objects (storage.base VM #space.objects)
+         Program (wrap- (saved.heap S) (saved.program S))
+         Heap (wrap- (saved.roots S) (saved.heap S))
+      (and (index Objects S Index (saved.program S) (saved.heap S))
+           (index (saved.moving S) S Index (saved.heap S) (saved.roots S))
+           (symbols Names S Index First 1 0)
+           (tables B S Index At)
+           (objects S Index (saved.moving S) Heap #owner.owned)
+           (objects S Index Objects Program #owner.program)
+           (cells? VM 0)
+           (constants? VM 0)
+           (symbols.rebuild VM)
+           (do (storage.holes VM) true))))
+
+\\ One zero-filled byte per word in the builder's as yet unused
+\\ snapshot reservation. The terminal writer can reuse it afterwards.
+(define metadata {(ref saved) --> usize --> usize --> (slice u8) --> i32}
+  S First At B ->
+    (let VM (state.make (saved.vm S))
+         N (shr (wrap+ 63 (wrap- (saved.roots S) (saved.program S))) 6)
+      (do (saved.table-end-> S (wrap+ At (wrap- (saved.end S) (saved.roots S))))
+          (if (and (storage.ensure VM #space.snapshot N)
+                   (restore B B S (storage.base VM #space.snapshot) First At)) 0 1))))
+
+(define decode {(handle state) --> i32 --> (slice u8) --> i32}
+  VM Trusted B ->
+    (let S (stack-record saved)
+         _ (saved.vm-> S (state.base VM))
+         _ (saved.trusted-> S Trusted)
+      (if (and (header? B S) (reserve B S))
+          (do (copy B (saved.program S) (saved.heap S) (storage.base VM #space.objects))
+              (copy B (saved.heap S) (saved.roots S) (saved.moving S))
+              (metadata S (saved.symbols S) (saved.roots S) B))
+          1)))

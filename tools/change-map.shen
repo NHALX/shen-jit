@@ -762,10 +762,13 @@
 \\ The runtime's C files link together, with include/shen.h; other C links alone, with include/shen.h,
 \\ the runtime's ffi.c, whose table of the C API its calls go through, and the files it includes or
 \\ that include it.
+(define runtime-c?
+  Path -> (or (starts-with? "legacy/runtime/" Path) (starts-with? "src/old-c-runtime/" Path)))
+
 (define c-reach
-  A Areas -> (filter (/. B (or (starts-with? "src/runtime/" B) (= B "include/shen.h"))) Areas)
-    where (starts-with? "src/runtime/" A)
-  A Areas -> (append ["include/shen.h" "src/runtime/ffi.c"]
+  A Areas -> (filter (/. B (or (runtime-c? B) (= B "include/shen.h"))) Areas)
+    where (runtime-c? A)
+  A Areas -> (append ["include/shen.h" "legacy/runtime/ffi.c" "src/old-c-runtime/ffi.c"]
                      (filter (/. B (has? (value *includes*) (make-string "~A|~A" A B))) Areas))
     where (c-file? A)
   _ _ -> [])
@@ -3561,12 +3564,17 @@
 \\ cells at each side, and every cell in the head's order, those removed near where they stood, each with its
 \\ status (same, added, removed or changed) and its detail at each side: an arity, an operand count, a layout,
 \\ a type. Only grids with a cell not the same.
+(define inventory-file
+  Changed Name -> (let Path (cn "legacy/runtime/" Name)
+                    (if (element? Path (map (/. Row (hd (tl Row))) Changed))
+                        Path (cn "src/old-c-runtime/" Name))))
+
 (define inventories
   Dir Changed HeadEntries BaseEntries HeadIx BaseIx ->
     (filter (/. G (any? (/. C (not (= (field C "status") "same"))) (field G "cells")))
-            (append (mapcan (/. K (runtime-inventory Dir (hd K) (hd (tl K))))
-                            [["primitives" "src/runtime/prims.c"] ["instructions" "src/runtime/ops.h"]
-                             ["types" "src/runtime/value.h"] ["vm" "src/runtime/vm.h"]])
+            (append (mapcan (/. K (runtime-inventory Dir (hd K) (inventory-file Changed (hd (tl K)))))
+                            [["primitives" "prims.c"] ["instructions" "ops.h"]
+                             ["types" "value.h"] ["vm" "vm.h"]])
                     (mapcan (/. F (export-grid (hd (tl F)) (entries-at (hd (tl F)) HeadEntries)
                                                (entries-at (hd (tl F)) BaseEntries) HeadIx BaseIx))
                             (filter (/. F (and (shen-file? (hd (tl F))) (not (starts-with? "tests/" (hd (tl F)))))) Changed)))))

@@ -18,17 +18,6 @@ LDLIBS ?= -lm -ldl -lpthread
 AS_EXE = :
 EXE :=
 endif
-# SLJIT without its debug checks and verbose output, which made the runtime a
-# quarter larger at the same speed. Its compiler struct changes with them, so
-# everything that includes its header gets the same flags. test-san and
-# test-x86 compile everything with SLJIT's defaults, so its assertions still
-# run there.
-SLJIT_FLAGS := -DSLJIT_DEBUG=0 -DSLJIT_VERBOSE=0
-# MAP_ANON, which glibc hides under -std=c11: without it SLJIT maps /dev/zero
-# for its code, which fails where /dev is mounted noexec, as on Ubuntu. Empty,
-# as the runtime sources define it, so test-x86, which compiles them
-# in one command, sees no redefinition.
-SLJIT_SRC_FLAGS := -D_DEFAULT_SOURCE=
 BUILD := build
 # The library that C written for Shen is tested with, for test-ffi and test-kernel.
 FFI_TEST_LIB := $(BUILD)/ffi_test$(if $(EXE),.dll,.so)
@@ -44,28 +33,193 @@ TREE_SITTER_ADAPTER := $(BUILD)/shen-tree-sitter$(if $(EXE),.dll,.so)
 # libraries (docs/ffi.md): glibc's static dlopen loads a second libc.
 ifdef STATIC
 LDLIBS := -static -lm -ldl -lpthread
-$(BUILD)/ffi.o: CFLAGS += -DSHEN_JIT_STATIC
 endif
 # The release number: *release* and *port* in the image, and the tarball's
 # name.
 VERSION := $(shell cat VERSION)
 
-RUNTIME_SRC := src/runtime/heap.c src/runtime/objects.c src/runtime/image.c src/runtime/closed.c src/runtime/prims.c \
-               src/runtime/reader.c src/runtime/loader.c src/runtime/jit.c src/runtime/dict.c \
-               src/runtime/profile.c src/runtime/ffi.c src/runtime/win32.c \
-               src/runtime/program.c src/runtime/isolate.c
-RUNTIME_HDR := src/runtime/track.h src/runtime/delta.h src/runtime/value.h src/runtime/vm.h src/runtime/ops.h src/runtime/reader.h src/runtime/jit.h src/runtime/win32.h src/runtime/file.h src/runtime/stage0.h include/shen.h
-SLJIT_OBJ := $(BUILD)/sljitLir.o
-RUNTIME_OBJ := $(patsubst src/runtime/%.c,$(BUILD)/%.o,$(RUNTIME_SRC))
-
 # shasum comes with perl, which a system with only a C compiler may not have.
 SHA256 := $(shell command -v sha256sum 2>/dev/null || echo shasum -a 256)
-# An image loads only into the build that wrote it.
-BUILD_ID := $(shell cat $(RUNTIME_SRC) $(RUNTIME_HDR) | $(SHA256) | cut -c1-16)
 
-.PHONY: test-layout all release install stlib test-stlib test-thorn test-native test-buffer test-json test-io test-net-udp test-net-tcp test-http test-datalog test-datalog-swipl bench-datalog bench-datalog-closed bench-datalog-souffle test-ffi test-differential test-overrides differential-scheme fuzz-native generated update-generated check-generated deps host guide dist test test-san test-x86 test-jit test-ops test-kl test-kl-stress test-kernel test-kernel-stress test-stage1-stress test-lib-stress test-core test-libs test-ctrlc-windows test-linux bench bench-independent bench-numeric stage0 check-lowerer measure load-kernel clean
+.PHONY: test-layout all release install stlib test-stlib test-thorn test-native test-buffer test-json test-io test-net-udp test-net-tcp test-http test-datalog test-datalog-swipl bench-datalog bench-datalog-closed bench-datalog-souffle test-ffi test-differential test-overrides differential-scheme fuzz-native generated update-generated check-generated deps host guide dist test test-jit test-ops test-kl test-kl-stress test-kernel test-kernel-stress test-stage1-stress test-lib-stress test-core test-libs test-ctrlc-windows test-linux bench bench-independent bench-numeric stage0 check-lowerer clean
 
 all: $(BUILD)/shen-jit
+
+.PHONY: bootstrap check-bootstrap
+# Only explicit reference targets read the optional C rules.
+REFERENCE_GOALS := legacy bootstrap-c test-legacy% bench-legacy check-legacy-roots measure load-kernel \
+                   test-san test-x86 build/legacy/% test-differential
+ifneq ($(filter $(REFERENCE_GOALS),$(MAKECMDGOALS)),)
+-include legacy/Makefile
+endif
+
+SHEN_SCHEME ?= .deps/shen-scheme/bin/shen-scheme$(EXE)
+SHEN_COMPOSE ?= .deps/shen-compose/shen-compose$(EXE)
+COMPOSE_SRC ?= .deps/shen-compose-src
+SEED := .deps/shen-jit/shen-jit$(EXE)
+ifdef SCHEME_BOOTSTRAP
+SHEN0_HOST := $(SHEN_SCHEME)
+ifdef SCHEME_OBJECT
+SCHEME_ARGS := --script "$(SCHEME_OBJECT)"
+endif
+SCHEME_TOOLS := $(BUILD)/tools/namespaces.shen $(BUILD)/tools/source-positions.shen tools/shen0/scheme.kl src/port/struct.shen
+HOST_DRIVER := tools/shen0/scheme.shen
+endif
+SHEN0_HOST ?= $(SEED)
+BOOTSTRAP ?= $(SHEN0_HOST)
+
+.PHONY: deps-seed deps-scheme bootstrap-scheme
+deps-seed:
+	sh tools/ci-deps.sh shen-jit .deps/shen-jit > /dev/null
+
+deps-scheme:
+	sh tools/ci-deps.sh kernel .deps/kernel > /dev/null
+	sh tools/ci-deps.sh shen-scheme .deps/shen-scheme > /dev/null
+	sh tools/ci-deps.sh shen-compose-src .deps/shen-compose-src > /dev/null
+
+# The offline kit contains these archives alongside the tracked sources.
+CHEZ ?= $(shell command -v scheme || command -v chez || command -v chezscheme)
+SOURCE_CACHE ?= .deps/sources
+KIT := shen-jit-$(VERSION)-bootstrap
+.PHONY: deps-source bootstrap-kit bootstrap-offline
+deps-source:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	for name in kernel shen-scheme-src shen-compose-src; do \
+	  CI_DOWNLOAD_CACHE="$(SOURCE_CACHE)" sh tools/ci-deps.sh $$name "$$tmp/$$name" >/dev/null; \
+	done
+
+bootstrap-kit: | $(BUILD)
+	rm -rf $(BUILD)/$(KIT)
+	mkdir -p $(BUILD)/$(KIT)
+	git ls-files -z -- . ':(exclude)legacy/**' > $(BUILD)/kit.files
+	tar --null -T $(BUILD)/kit.files -cf $(BUILD)/kit.tar
+	tar -C $(BUILD)/$(KIT) -xf $(BUILD)/kit.tar
+	rm $(BUILD)/kit.files $(BUILD)/kit.tar
+	$(MAKE) CI_ARCHIVE_DIR=$(BUILD)/$(KIT)/.deps/sources deps-source
+	COPYFILE_DISABLE=1 tar -C $(BUILD) --no-xattrs -czf $(BUILD)/$(KIT).tar.gz $(KIT)
+	rm -rf $(BUILD)/$(KIT)
+	$(SHA256) $(BUILD)/$(KIT).tar.gz
+
+# Regenerate stage 0 even in a release tree. Never execute a foreign target.
+CROSS_TARGETS := linux-arm64 linux-x86-64 $(if $(STATIC),,macos-arm64 windows-x86-64)
+ifneq ($(filter bootstrap-scheme bootstrap-offline cross-runtime,$(MAKECMDGOALS)),)
+CROSS_TARGET := $(firstword $(filter $(CROSS_TARGETS),$(TARGET)))
+ifneq ($(CROSS_TARGET),$(TARGET))
+$(error expected one TARGET from $(CROSS_TARGETS))
+endif
+endif
+RECOVER := -B SCHEME_BOOTSTRAP=1 CC=false check-generated $(if $(TARGET),cross-runtime,all)
+bootstrap-scheme:
+	$(MAKE) $(RECOVER) BOOTSTRAP="$(SHEN_SCHEME)" SHEN0_HOST="$(SHEN_SCHEME)"
+
+bootstrap-offline: | $(BUILD)
+	@set -e; chez=$$(command -v "$(CHEZ)") || { echo "set CHEZ to a working Chez Scheme executable" >&2; exit 1; }; \
+	case "$$chez" in /*) ;; *) chez="$$PWD/$$chez";; esac; \
+	tmp=$$(mktemp -d $(BUILD)/recover.XXXXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	sh tools/shen0/recover.sh "$(SOURCE_CACHE)" "$$chez" "$$tmp"; \
+	$(MAKE) $(RECOVER) CHECK_INDEPENDENT=1 SHEN_SCHEME="$$chez" SHEN0_HOST="$$chez" BOOTSTRAP="$$chez" \
+	  KERNEL_KL="$$tmp/kernel/klambda" COMPOSE_SRC="$$tmp/shen-compose-src" \
+	  SCHEME_OBJECT="$$tmp/shen-scheme-src/out/host.so"
+
+.PHONY: check-bootstrap-independent
+check-bootstrap-independent:
+	python3 -B tests/shen0/runtime/independent.py "$(SHEN0_HOST)" "$(SHEN_SCHEME)" "$(SHEN_COMPOSE)" "$(COMPOSE_SRC)" "$(KERNEL_KL)"
+
+SHEN0_SOURCES := $(sort $(wildcard src/runtime/*.shen src/runtime/*.shen0 src/runtime/*/*.shen0 \
+  tools/shen0/compiler/*.shen tools/shen0/lib/*.shen0 tools/shen0/*.shenmod)) \
+  tools/shen0/runtime.shen lib/smt.shenmod lib/smt.shen lib/smt-proof.shen \
+  lib/numbers.shenmod lib/numbers.shen lib/numbers-typed.shen
+
+ifeq ($(OS),Windows_NT)
+SHEN0_TARGET := windows-x86-64
+else ifeq ($(shell uname -s),Darwin)
+SHEN0_TARGET := macos-arm64
+else
+SHEN0_TARGET := linux-$(subst x86_64,x86-64,$(subst aarch64,arm64,$(shell uname -m)))
+endif
+
+# In a checkout the same external host can also regenerate stage 0.
+# Never infer a dependency on the C build from the host's filename.
+bootstrap: $(BUILD)/shen0-jit$(EXE)
+
+# A launcher image records the foreign-library feature. Rebuild it
+# when switching profiles, even if no source file changed.
+.PHONY: shen0-profile
+$(BUILD)/shen0-profile: shen0-profile | $(BUILD)
+	printf '%s' '$(if $(STATIC),static)' > $@.tmp
+	if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+$(BUILD)/shen0-image.id: $(BUILD)/shen0-profile VERSION generated.sha256 src/lowerer/stage0.h $(SHEN0_SOURCES) | $(BUILD)
+	cat $^ | $(SHA256) | cut -c1-16 | tr -d '\r\n' > $@.tmp
+	mv $@.tmp $@
+
+# A cross build stops before signing, stage 1 and packing.
+CROSS := $(BUILD)/cross/$(CROSS_TARGET)$(if $(STATIC),-static)
+.PHONY: cross-runtime
+cross-runtime: $(CROSS)/runtime $(CROSS)/runner
+$(CROSS)/runtime $(CROSS)/runner: SHEN0_TARGET := $(CROSS_TARGET)
+$(CROSS)/runtime $(CROSS)/runner: CROSS_ONLY := 1
+$(BUILD)/shen0-runner$(EXE) $(CROSS)/runner: SHEN0_ROLE := --runner
+$(BUILD)/shen0-runtime$(EXE) $(BUILD)/shen0-runner$(EXE) $(CROSS)/runtime $(CROSS)/runner: $(BUILD)/shen0-image.id $(SCHEME_TOOLS) $(HOST_DRIVER)
+	@mkdir -p $(@D)
+	@command -v "$(SHEN0_HOST)" >/dev/null || { echo "run make deps or set SHEN0_HOST to a current launcher" >&2; exit 1; }
+ifndef SCHEME_BOOTSTRAP
+	@$(HOST_ENV) "$(SHEN0_HOST)" eval -e '(do (shen-jit.function module.load) true)' >/dev/null 2>&1 || \
+	  { echo "compiler host cannot load modules: run make deps or set SHEN0_HOST to a current launcher" >&2; exit 1; }
+endif
+	SHEN_JIT_PATH=lib SHEN_JIT_MAX_HEAP=1G $(HOST_ENV) "$(SHEN0_HOST)" $(SCHEME_ARGS) script $(HOST_DRIVER) tools/shen0/runtime.shen \
+	  --unsafe --smt $(if $(STATIC),--static) $(SHEN0_ROLE) $(SHEN0_TARGET) $< $@.tmp
+	chmod +x $@.tmp
+ifdef CHECK_INDEPENDENT
+	cp $@.tmp $@.unsigned
+endif
+ifeq ($(SHEN0_TARGET),macos-arm64)
+	$(if $(CROSS_ONLY),:,codesign --sign - --identifier shen0.runtime $@.tmp)
+endif
+	mv $@.tmp $@
+
+$(BUILD)/shen0-jit.img: $(BUILD)/shen0-runtime$(EXE) $(BUILD)/stage0/.done
+	$(HOST_ENV) $< --stage1 $(BUILD)/stage0 $@.tmp
+	mv $@.tmp $@
+
+$(BUILD)/shen0-jit$(EXE): $(BUILD)/shen0-runtime$(EXE) $(BUILD)/shen0-jit.img
+	cat $^ > $@.tmp
+	chmod +x $@.tmp
+	mv $@.tmp $@
+
+check-bootstrap: bootstrap $(BUILD)/tools/lower.shen $(BUILD)/tools/namespaces.shen
+	python3 -B tests/shen0/runtime/bootstrap.py --host "$(SHEN0_HOST)" --kernel "$(KERNEL_KL)"
+
+# The installed launcher and release archive use the same closed runner.
+# Only the full builder carries the delta. The runner is never installed separately.
+SHEN0_RELEASE := $(BUILD)/shen0-release
+SHEN0_PLATFORM := $(subst x86-64,x86_64,$(SHEN0_TARGET))$(if $(STATIC),-static)
+SHEN0_ARCHIVE := $(SHEN0_RELEASE)/shen-jit-$(VERSION)-$(SHEN0_PLATFORM).$(if $(EXE),zip,tar.gz)
+.PHONY: shen0-release shen0-package check-shen0-release
+shen0-release: $(SHEN0_RELEASE)/shen-jit-stlib$(EXE)
+
+$(SHEN0_RELEASE)/runner.delta: $(BUILD)/shen0-runtime$(EXE) $(BUILD)/shen0-runner$(EXE) tools/pack-runtime.shen $(BUILD)/shen0-jit$(EXE)
+	mkdir -p $(SHEN0_RELEASE)
+	unset SHEN_JIT_IMAGE && $(HOST_ENV) $(BUILD)/shen0-jit$(EXE) script tools/pack-runtime.shen $< $(BUILD)/shen0-runner$(EXE) $@.tmp
+	mv $@.tmp $@
+
+$(SHEN0_RELEASE)/shen-jit$(EXE): $(BUILD)/shen0-runtime$(EXE) $(SHEN0_RELEASE)/runner.delta $(BUILD)/shen0-jit.img
+	cat $^ > $@.tmp
+	chmod +x $@.tmp
+	mv $@.tmp $@
+
+$(SHEN0_RELEASE)/shen-jit-stlib$(EXE): $(SHEN0_RELEASE)/shen-jit$(EXE) $(BUILD)/stlib/stlib.kl tools/stlib.shen
+	unset SHEN_JIT_IMAGE && $< script tools/stlib.shen $(BUILD)/stlib/stlib.kl $@ > /dev/null
+
+ifeq ($(wildcard guide/index.html),)
+shen0-package: guide
+endif
+shen0-package: shen0-release
+	sh tools/package.sh $(SHEN0_PLATFORM) --shen0
+
+check-shen0-release: shen0-package
+	python3 -B tests/shen0/runtime/release.py
+	unset SHEN_JIT_IMAGE && python3 -B tests/package.py $(SHEN0_ARCHIVE) $(BUILD)
 
 # Optional: the runtime itself has no libcurl dependency.
 .PHONY: curl test-curl
@@ -227,7 +381,7 @@ test-tree-sitter-api: $(BUILD)/shen-jit
 	sh tests/refused.sh $(SHEN_JIT) tests/tree_sitter_options_refused.shen -m tree-sitter
 	CC="$(CC)" sh tests/tree_sitter.sh $(SHEN_JIT)
 
-# Values from the heap held across a call that may collect, in src/runtime's C and in the C over
+# Values held across calls that may collect in the public adapters over
 # include/shen.h: lib/'s adapters and the tests' libraries (tools/check-roots.shen).
 # A new flag fails until it is fixed or listed with its reason in tools/check-roots-known.txt. Needs
 # make deps-tree-sitter once; test-tree-sitter runs it too, after its fixture.
@@ -260,57 +414,18 @@ test-change-map: $(BUILD)/shen-jit
 
 # The runtime alone, and the image stage 1 writes with it from the stage 0
 # output.
-$(BUILD)/runtime: src/runtime/main.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR) VERSION
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) $(MAIN_FLAGS) -DSJ_VERSION='"$(VERSION)"' -o $@ src/runtime/main.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)
+# Install by rename so macOS never reuses a cached signature. Keep the
+# bare executable and its matching image available for tools and stress tests.
+release: all
+$(BUILD)/runtime: $(BUILD)/shen0-runtime$(EXE) Makefile
+$(BUILD)/shen-jit.img: $(BUILD)/shen0-jit.img Makefile
+$(BUILD)/shen-jit: $(SHEN0_RELEASE)/shen-jit$(EXE) $(BUILD)/runtime $(BUILD)/shen-jit.img
 
-$(BUILD)/shen-jit.img: $(BUILD)/runtime $(BUILD)/stage0/.done
-	$(BUILD)/runtime --stage1 $(BUILD)/stage0 $@
-
-# The executable: the runtime with the image appended, which it reads from the
-# end of its own file. On macOS the
-# linker's ad-hoc signature still runs, though strict verification
-# (codesign --verify) rejects the appended data.
-# A new file, not the old one rewritten: macOS caches a signature by file, and kills a
-# binary whose contents changed under it.
-$(BUILD)/shen-jit: $(BUILD)/runtime $(BUILD)/shen-jit.img
-	rm -f $@
-	cat $^ > $@
-	chmod +x $@
-	$(call AS_EXE,$@)
-
-# Link the closed runner in the same order, omitting the closed builder and symbolic loader.
-# Only main, prims, jit and image need recompiling. Section collection drops
-# the unused image writer. Strip before computing offsets.
-ifeq ($(shell uname -s),Darwin)
-RUNNER_LDFLAGS := -Wl,-dead_strip
-else
-RUNNER_LDFLAGS := -Wl,--gc-sections
-endif
-RUNNER_OBJ := $(filter-out $(BUILD)/closed.o $(BUILD)/loader.o,$(RUNTIME_OBJ))
-RUNNER_OBJ := $(subst $(BUILD)/prims.o,$(BUILD)/prims-runner.o,$(RUNNER_OBJ))
-RUNNER_OBJ := $(subst $(BUILD)/jit.o,$(BUILD)/jit-runner.o,$(RUNNER_OBJ))
-RUNNER_OBJ := $(subst $(BUILD)/image.o,$(BUILD)/image-runner.o,$(RUNNER_OBJ))
-
-$(BUILD)/image-runner.o: CFLAGS += -ffunction-sections -fdata-sections
-$(BUILD)/%-runner.o: src/runtime/%.c $(RUNTIME_HDR) Makefile | $(BUILD)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -DSJ_RUNNER=1 -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
-
-$(BUILD)/runner: src/runtime/main.c $(RUNNER_OBJ) $(SLJIT_OBJ) VERSION Makefile
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) $(MAIN_FLAGS) -DSJ_VERSION='"$(VERSION)"' -DSJ_RUNNER=1 \
-	  $(RUNNER_LDFLAGS) -o $@ src/runtime/main.c $(RUNNER_OBJ) $(SLJIT_OBJ) $(LDLIBS)
-
-$(BUILD)/pack-runtime: tools/pack-runtime.c src/runtime/delta.h | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $<
-
-release: $(BUILD)/runtime $(BUILD)/shen-jit.img $(BUILD)/runner $(BUILD)/pack-runtime
-	cp $(BUILD)/runtime$(EXE) $(BUILD)/runtime-stripped$(EXE)
-	cp $(BUILD)/runner$(EXE) $(BUILD)/runner-stripped$(EXE)
-	strip $(BUILD)/runtime-stripped$(EXE) $(BUILD)/runner-stripped$(EXE)
-	$(BUILD)/pack-runtime $(BUILD)/runtime-stripped$(EXE) $(BUILD)/runner-stripped$(EXE) $(BUILD)/runner.delta
-	rm -f $(BUILD)/shen-jit
-	cat $(BUILD)/runtime-stripped$(EXE) $(BUILD)/runner.delta $(BUILD)/shen-jit.img > $(BUILD)/shen-jit
-	chmod +x $(BUILD)/shen-jit
-	$(call AS_EXE,$(BUILD)/shen-jit)
+$(BUILD)/shen-jit-stlib: $(SHEN0_RELEASE)/shen-jit-stlib$(EXE) $(BUILD)/shen-jit
+$(BUILD)/runtime $(BUILD)/shen-jit $(BUILD)/shen-jit.img $(BUILD)/shen-jit-stlib:
+	cp $< $@.tmp
+	mv $@.tmp $@
+	$(if $(filter-out %.img,$@),$(call AS_EXE,$@))
 
 # The executable is all there is to install: it carries its image. Not with
 # install -s, which would drop the image.
@@ -319,47 +434,93 @@ install: $(BUILD)/shen-jit
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(BUILD)/shen-jit $(DESTDIR)$(PREFIX)/bin/shen-jit
 
-$(BUILD)/%.o: src/runtime/%.c $(RUNTIME_HDR) | $(BUILD)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
+# The library is opt-in. It carries its matching image, just like the launcher.
+.PHONY: shared install-shared test-embed
+# Without a library path in the environment, only the runtime's own
+# search can find an adapter beside the library.
+BUILD_RPATH := $(if $(EXE),,-Wl,-rpath,$(abspath $(BUILD)))
+LIBEXT := $(if $(EXE),dll,$(if $(filter macos-arm64,$(SHEN0_TARGET)),dylib,so))
+EMBED := $(BUILD)/libshen-jit.$(LIBEXT)
+ifdef STATIC
+shared install-shared:
+	@echo "shared libraries require a dynamic build" >&2; exit 1
+test-embed:
+	@echo "static build, skipping shared libraries"
+else
+shared: $(EMBED)
+$(EMBED): $(BUILD)/shen-jit $(BUILD)/shen0-image.id $(BUILD)/shen-jit.img Makefile
+	mkdir -p $(BUILD)/embed
+	unset SHEN_JIT_IMAGE && SHEN_JIT_PATH=lib $(HOST_ENV) $< script tools/shen0/runtime.shen \
+	  --unsafe --smt --library $(SHEN0_TARGET) $(BUILD)/shen0-image.id $(BUILD)/shen-jit.img $(BUILD)/embed/$(@F)
+ifeq ($(SHEN0_TARGET),macos-arm64)
+	codesign -s - -f $(BUILD)/embed/$(@F)
+endif
+	mv $(BUILD)/embed/$(@F) $@
 
-# The build identifier covers every runtime source.
-$(BUILD)/image.o $(BUILD)/image-runner.o: $(RUNTIME_SRC)
-$(BUILD)/objects.o: vendor/xxhash/xxhash.h
+install-shared: shared
+	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include
+	install -m 755 $(EMBED) $(DESTDIR)$(PREFIX)/lib/
+	install -m 644 include/shen.h include/shen_embed.h $(DESTDIR)$(PREFIX)/include/
 
-$(SLJIT_OBJ): vendor/sljit/sljit_src/sljitLir.c | $(BUILD)
-	$(CC) -std=c11 -O2 -g -w $(SLJIT_FLAGS) $(SLJIT_SRC_FLAGS) -c $< -o $@
+test-embed: shared $(FFI_TEST_LIB)
+	unset SHEN_JIT_IMAGE && $(BUILD)/shen-jit --seal --save $(BUILD)/embed/foreign.img eval \
+	  -e '(optimise +)' -m tests/typed/foreign.shenmod -e '(tc +)' -l tests/typed/saved-foreign.shen >/dev/null
+	$(CC) -O2 -pthread -Iinclude tests/shen0/runtime/embed.c $(EMBED) $(BUILD_RPATH) -o $(BUILD)/embed-test$(EXE)
+	$(BUILD)/embed-test$(EXE) $(BUILD)/embed/foreign.img tests/shen0/runtime/embed.shen
+endif
 
-$(BUILD)/test_runtime: tests/test_runtime.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -o $@ tests/test_runtime.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)
+# The terminal save and the library writer run in separate processes.
+# Only the header and library in BUILD are distribution artifacts.
+LIBRARY ?= example
+CLOSED_DIR = $(BUILD)/embed/$(LIBRARY)
+CLOSED_LIB = lib$(LIBRARY).$(LIBEXT)
+.PHONY: closed-library test-closed-library
+ifdef STATIC
+closed-library:
+	@echo "closed libraries require a dynamic build" >&2; exit 1
+test-closed-library:
+	@echo "static build, skipping closed libraries"
+else
+closed-library: $(BUILD)/shen-jit
+	@test -n "$(SOURCE)" && test -n "$(EXPORTS)" || { echo "set SOURCE and EXPORTS" >&2; exit 1; }
+	@case "$(LIBRARY)" in ''|[0-9_]*|*[!a-zA-Z0-9_]*) echo "invalid LIBRARY name" >&2; exit 1;; esac
+	mkdir -p $(CLOSED_DIR)
+	unset SHEN_JIT_IMAGE && $< script tools/shen0/save-library.shen $(LIBRARY) "$(SOURCE)" "$(EXPORTS)" \
+	  $(CLOSED_DIR)/program $(CLOSED_DIR)/exports.h $(CLOSED_DIR)/wrappers.shen0
+	unset SHEN_JIT_IMAGE && SHEN_JIT_PATH=lib $(HOST_ENV) $< script tools/shen0/runtime.shen \
+	  --unsafe --smt --closed-library $(SHEN0_TARGET) $(BUILD)/shen0-image.id \
+	  $(CLOSED_DIR)/program $(CLOSED_DIR)/wrappers.shen0 $(CLOSED_DIR)/$(CLOSED_LIB)
+ifeq ($(SHEN0_TARGET),macos-arm64)
+	codesign -s - -f $(CLOSED_DIR)/$(CLOSED_LIB)
+endif
+	mv $(CLOSED_DIR)/$(CLOSED_LIB) $(BUILD)/
+	mv $(CLOSED_DIR)/exports.h $(BUILD)/$(LIBRARY).h
+
+CLOSED_TEST_LIBS = $(BUILD)/libexample.$(LIBEXT) $(BUILD)/libsecond.$(LIBEXT) $(BUILD_RPATH)
+test-closed-library: $(BUILD)/shen-jit $(FFI_TEST_LIB)
+	for name in example second; do \
+	  $(MAKE) closed-library SOURCE=tests/shen0/runtime/library.shen EXPORTS=tests/shen0/runtime/library.exports LIBRARY=$$name || exit 1; \
+	done
+	$(CC) -O2 -I$(BUILD) tests/shen0/runtime/library.c $(CLOSED_TEST_LIBS) -o $(BUILD)/library-test$(EXE)
+	$(BUILD)/library-test$(EXE)
+	$(CXX) -O2 -I$(BUILD) -x c++ tests/shen0/runtime/library.c -x none $(CLOSED_TEST_LIBS) -o $(BUILD)/library-test-cxx$(EXE)
+	$(BUILD)/library-test-cxx$(EXE)
+	python3 -B tests/shen0/runtime/library.py $(BUILD)/shen-jit$(EXE)
+endif
 
 # Generated inputs: what takes a Shen to make, the stage 0 output, the lowerer as
 # KLambda and the lowered test programs. A release tarball carries them in
-# generated/ (make dist) and builds from there with a C compiler alone, whatever
+# generated/ (make dist) and uses them with a supplied compiler host, whatever
 # the files' times; a checkout makes them from the kernel under BOOTSTRAP, the
 # earlier release of Shen/JIT that tools/ci-deps.sh names. Shen/Scheme can take its
 # place, and makes the same files. make deps fetches both and shen-compose
 # into .deps, checked by hash, and generated.sha256 holds the hashes of what they
 # make, which check-generated compares.
-BOOTSTRAP ?= .deps/shen-jit/shen-jit$(EXE)
 KERNEL_KL ?= .deps/kernel/klambda
 KERNEL_ROOT := $(dir $(patsubst %/,%,$(KERNEL_KL)))
 KERNEL_EXTENSIONS := $(KERNEL_ROOT)extensions
 KERNEL_NAMESPACES := $(KERNEL_EXTENSIONS)/namespaces.shen
 GENERATED := stage0/*.sbc stage0/*.forms port/lower.kl port/struct.kl port/module.kl port/overrides.kl port/shen-jit.kl bench/programs.sbc kl/ops.sbc stlib/stlib.kl
-
-ifneq ($(wildcard generated/stage0),)
-$(BUILD)/generated.done:
-	mkdir -p $(BUILD)
-	cp -R generated/. $(BUILD)/
-	touch $(BUILD)/stage0/.done $@
-
-$(BUILD)/stage0/.done $(BUILD)/port/lower.kl $(BUILD)/port/struct.kl $(BUILD)/port/module.kl $(BUILD)/port/overrides.kl $(BUILD)/port/shen-jit.kl $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stlib/stlib.kl: $(BUILD)/generated.done
-	@:
-else
-# The kernel's precompiled standard library, for make stlib.
-$(BUILD)/stlib/stlib.kl: $(KERNEL_KL)/stlib.kl | host
-	mkdir -p $(BUILD)/stlib
-	cp $< $@
 
 # The lowerer's files, which src/lowerer/lower.shen describes.
 LOWERER := $(addprefix src/lowerer/,lower.shen inline.shen normalise.shen builders.shen emit.shen \
@@ -385,40 +546,65 @@ $(BUILD)/tools/%.shen: lib/%.shen
 	sed -e 's/shen-jit\.lower\./stage0.lower./g' \
 	  -e 's/(use shen-jit.lower)/(use stage0.lower)/' $< > $@
 
+ifneq ($(if $(SCHEME_BOOTSTRAP),,$(wildcard generated/stage0)),)
+$(BUILD)/generated.done:
+	mkdir -p $(BUILD)
+	cp -R generated/. $(BUILD)/
+	touch $(BUILD)/stage0/.done $@
+
+$(BUILD)/stage0/.done $(BUILD)/port/lower.kl $(BUILD)/port/struct.kl $(BUILD)/port/module.kl $(BUILD)/port/overrides.kl $(BUILD)/port/shen-jit.kl $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stlib/stlib.kl: $(BUILD)/generated.done
+	@:
+else
+# The kernel's precompiled standard library, for make stlib.
+$(BUILD)/stlib/stlib.kl: $(KERNEL_KL)/stlib.kl | host
+	mkdir -p $(BUILD)/stlib
+	cp $< $@
+
 # The benchmark programs and the opcode tests, lowered by the lowerer.
 $(BUILD)/bench/programs.sbc: tests/bench/programs.kl $(STAGE0_TOOLS) | host
 	mkdir -p $(BUILD)/bench
-	$(BOOTSTRAP) script src/lowerer/stage0.shen tests/bench/ $(BUILD)/bench/ programs > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/stage0.shen tests/bench/ $(BUILD)/bench/ programs > /dev/null
 
 $(BUILD)/kl/ops.sbc: tests/kl/ops.kl $(STAGE0_TOOLS) | host
 	mkdir -p $(BUILD)/kl
-	$(BOOTSTRAP) script src/lowerer/stage0.shen tests/kl/ $(BUILD)/kl/ ops > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/stage0.shen tests/kl/ $(BUILD)/kl/ ops > /dev/null
 
 # Stage 0: the lowerer compiled to KLambda, then the kernel, the port and the
 # lowerer lowered under the host.
 # Only the checkout needs shen-compose. Combine its package fragments in a
 # fixed order so tokl compiles them in one pass, even under parallel make.
-SHEN_COMPOSE ?= .deps/shen-compose/shen-compose$(EXE)
+ifdef SCHEME_BOOTSTRAP
+COMPOSE := "$(SHEN_SCHEME)" $(SCHEME_ARGS) script tools/shen0/compose-port.shen "$(COMPOSE_SRC)"
+COMPOSE_INPUTS := tools/shen0/compose-port.shen $(BUILD)/tools/source-positions.shen $(wildcard $(COMPOSE_SRC)/src/*.shen)
+else
+COMPOSE := "$(SHEN_COMPOSE)"
+COMPOSE_INPUTS := $(wildcard $(SHEN_COMPOSE))
+endif
+ifdef CHECK_INDEPENDENT
+HOST_ENV := PATH=""
+endif
 KERNEL_OVERRIDES := core declarations dict load macros prolog reader sequent sys toplevel track writer yacc
 OVERRIDE_DIR := $(BUILD)/overrides
 OVERRIDE_LAYERS := $(wildcard src/port/launcher/*.shen src/port/kernel/*.shen)
-$(BUILD)/port/overrides.shen: $(OVERRIDE_LAYERS) $(wildcard $(SHEN_COMPOSE)) $(KERNEL_EXTENSIONS)/launcher.shen \
+$(BUILD)/port/overrides.shen: $(OVERRIDE_LAYERS) $(COMPOSE_INPUTS) $(KERNEL_EXTENSIONS)/launcher.shen \
   $(addprefix $(KERNEL_ROOT)sources/,$(addsuffix .shen,$(KERNEL_OVERRIDES))) Makefile | host
+ifndef SCHEME_BOOTSTRAP
 	@command -v "$(SHEN_COMPOSE)" > /dev/null || { echo "run make deps or set SHEN_COMPOSE"; exit 1; }
+endif
 	mkdir -p $(OVERRIDE_DIR) $(BUILD)/port
-	"$(SHEN_COMPOSE)" --source "$(KERNEL_EXTENSIONS)" --file launcher.shen \
+	$(HOST_ENV) $(COMPOSE) --source "$(KERNEL_EXTENSIONS)" --file launcher.shen \
 	  --layer src/port/launcher --output $(OVERRIDE_DIR) --only-changed --reindent
-	"$(SHEN_COMPOSE)" --source "$(KERNEL_ROOT)sources" $(foreach name,$(KERNEL_OVERRIDES),--file $(name).shen) \
+	$(HOST_ENV) $(COMPOSE) --source "$(KERNEL_ROOT)sources" $(foreach name,$(KERNEL_OVERRIDES),--file $(name).shen) \
 	  --layer src/port/kernel --output $(OVERRIDE_DIR) --only-changed --reindent
 	cat $(addprefix $(OVERRIDE_DIR)/,$(addsuffix .shen,launcher $(KERNEL_OVERRIDES))) > $@
 
 $(BUILD)/port/lower.kl $(BUILD)/port/overrides.kl: $(BUILD)/port/%.kl: $(BUILD)/port/%.shen src/lowerer/tokl.shen $(BUILD)/tools/namespaces.shen | host
 	mkdir -p $(BUILD)/port
-	$(BOOTSTRAP) script src/lowerer/tokl.shen $@ $< > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/tokl.shen $@ $< > /dev/null
 
 $(BUILD)/port/%.kl: src/port/%.shen src/lowerer/tokl.shen $(BUILD)/tools/namespaces.shen | host
 	mkdir -p $(BUILD)/port
-	$(BOOTSTRAP) script src/lowerer/tokl.shen $@ $< > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/tokl.shen $@ $< > /dev/null
 
 PORT_SOURCES := struct module overrides
 $(BUILD)/port/shen-jit.kl: src/port/shen-jit.kl $(addprefix $(BUILD)/port/,$(addsuffix .kl,$(PORT_SOURCES)))
@@ -426,19 +612,18 @@ $(BUILD)/port/shen-jit.kl: src/port/shen-jit.kl $(addprefix $(BUILD)/port/,$(add
 
 $(BUILD)/stage0/.done: $(BUILD)/port/lower.kl $(BUILD)/port/shen-jit.kl $(STAGE0_TOOLS) $(wildcard $(KERNEL_KL)/*.kl) | host
 	mkdir -p $(BUILD)/stage0
-	$(BOOTSTRAP) script src/lowerer/stage0.shen $(KERNEL_KL)/ $(BUILD)/stage0/ > /dev/null
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/stage0.shen $(KERNEL_KL)/ $(BUILD)/stage0/ > /dev/null
 	touch $@
 endif
 
 # What a checkout needs to make the generated files.
-deps:
+deps: deps-seed
 	sh tools/ci-deps.sh kernel .deps/kernel > /dev/null
-	sh tools/ci-deps.sh shen-jit .deps/shen-jit > /dev/null
 	sh tools/ci-deps.sh shen-compose .deps/shen-compose > /dev/null
 
 # With a clearer message than the first command would give.
 host:
-	@command -v $(BOOTSTRAP) > /dev/null || { echo "no host at $(BOOTSTRAP): run make deps, or set BOOTSTRAP"; exit 1; }
+	@command -v "$(BOOTSTRAP)" > /dev/null || { echo "no host at $(BOOTSTRAP): run make deps, or set BOOTSTRAP"; exit 1; }
 	@test -d $(KERNEL_KL) || { echo "no kernel at $(KERNEL_KL): run make deps, or set KERNEL_KL"; exit 1; }
 
 generated: $(BUILD)/stage0/.done $(BUILD)/port/lower.kl $(BUILD)/port/shen-jit.kl $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stlib/stlib.kl
@@ -527,49 +712,49 @@ test-markdown: $(BUILD)/shen-jit
 test-guide-native: test-markdown check-docs guide guide-native
 	PANDOC="$(PANDOC)" python3 tests/guide-native.py
 
-# A release tarball: the tracked files, generated/, which builds without a host,
-# and guide/, the rendered guide, which saves each platform from needing pandoc. The
-# generated files must match the manifest first.
+# Source releases carry the checked stage 0 files and rendered guide.
+# Building the runtime still requires the compiler host.
 DIST := shen-jit-$(VERSION)
 dist: check-generated guide
 	rm -rf $(BUILD)/$(DIST) && mkdir -p $(BUILD)/$(DIST)/generated
-	git ls-files -z | tar --null -T - -cf - | tar -C $(BUILD)/$(DIST) -xf -
+	git ls-files -z -- . ':(exclude)legacy/**' | tar --null -T - -cf - | tar -C $(BUILD)/$(DIST) -xf -
+	test ! -e $(BUILD)/$(DIST)/legacy
 	cd $(BUILD) && tar -cf - $(GENERATED) | tar -C $(DIST)/generated -xf -
 	cp -R $(BUILD)/guide $(BUILD)/$(DIST)/guide
 	COPYFILE_DISABLE=1 tar -C $(BUILD) --no-xattrs -czf $(BUILD)/$(DIST).tar.gz $(DIST) # no macOS metadata
 	rm -rf $(BUILD)/$(DIST)
 	@echo "wrote $(BUILD)/$(DIST).tar.gz"
 
-$(BUILD)/test_jit: tests/test_jit.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -o $@ tests/test_jit.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)
+# The cases of tests/kl/ in the launcher, whose runtime the C test programs do not have.
+KL_CASES = ./shen-jit script ../tests/kl_cases.shen $(1) < /dev/null | $(FFI_RESULT)
 
-test-jit: $(BUILD)/test_jit $(BUILD)/bench/programs.sbc
-	cd $(BUILD) && ./test_jit bench/programs.sbc
+test: test-ops test-kl test-jit
 
-$(BUILD)/test_ops: tests/test_ops.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -o $@ tests/test_ops.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)
+test-jit: $(BUILD)/shen-jit
+	cd $(BUILD) && $(call KL_CASES,../tests/bench/programs.kl ../tests/kl/jit-cases.kl)
 
-test-ops: $(BUILD)/test_ops $(BUILD)/kl/ops.sbc
-	cd $(BUILD) && ./test_ops kl/ops.sbc
+test-ops: $(BUILD)/shen-jit
+	cd $(BUILD) && $(call KL_CASES,../tests/kl/ops.kl ../tests/kl/ops-cases.kl)
 
 stage0: $(BUILD)/stage0/.done
+
+$(BUILD)/tools/source-positions.shen: $(KERNEL_EXTENSIONS)/source-positions.shen
+	mkdir -p $(BUILD)/tools
+	cp $< $@
 
 $(BUILD)/tools/namespaces.shen: $(KERNEL_NAMESPACES)
 	mkdir -p $(BUILD)/tools
 	sed 's/shen\.x\.namespaces/stage0.namespaces/g' $< > $@
 
 check-lowerer: $(BUILD)/stage0/.done $(BUILD)/tools/native.shen $(BUILD)/tools/namespaces.shen
-	$(BOOTSTRAP) script src/lowerer/check.shen $(KERNEL_KL)/ $(BUILD)/stage0/ | tail -1 | awk '{ print } END { exit !/^0 failures/ }'
+	$(HOST_ENV) "$(BOOTSTRAP)" $(SCHEME_ARGS) script src/lowerer/check.shen $(KERNEL_KL)/ $(BUILD)/stage0/ | tail -1 | awk '{ print } END { exit !/^0 failures/ }'
 
-$(BUILD)/test_kl: tests/test_kl.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -o $@ tests/test_kl.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)
-
-test-kl: $(BUILD)/test_kl $(BUILD)/stage0/.done $(BUILD)/shen-jit.img
-	cd $(BUILD) && ./test_kl stage0 ../tests/kl/eval-cases.kl
+test-kl: $(BUILD)/shen-jit
+	cd $(BUILD) && $(call KL_CASES,../tests/kl/eval-cases.kl)
 
 # The eval-kl cases with a collection before every allocation (slow).
-test-kl-stress: $(BUILD)/test_kl $(BUILD)/stage0/.done
-	cd $(BUILD) && ./test_kl stage0 ../tests/kl/eval-cases.kl --stress
+test-kl-stress: $(BUILD)/shen-jit
+	cd $(BUILD) && SHEN_JIT_GC_STRESS=1 $(call KL_CASES,../tests/kl/eval-cases.kl)
 
 # The kernel's test suite, the extension tests and the contract
 # examples, run by the executable. The kernel harness asks whether to continue
@@ -624,8 +809,31 @@ test-kernel-stress: test-isolates-stress test-stage1-stress
 	TEST_GC_STRESS=1 $(MAKE) test-closed
 
 # What a change to the runtime, the JIT, the lowerer or the port must pass (about 20 s).
-test-core: test test-jit test-ops test-kl check-lowerer check-generated test-kernel test-stlib test-thorn \
+test-core: test check-lowerer check-generated test-kernel test-stlib test-thorn \
   test-native test-ffi test-overrides test-structs test-isolates test-modules test-type-errors test-closed test-typed
+
+# Standalone compiler and runtime probes use a native, shared-capable host.
+.PHONY: test-shen0
+test-shen0: $(BUILD)/shen-jit $(FFI_TEST_LIB)
+	python3 -B tests/shen0/test.py
+	python3 -B tests/shen0/table.py
+	python3 -B tests/shen0/pe.py
+	python3 -B tests/shen0/shared.py
+	python3 -B tests/shen0/ffi/check.py
+	python3 -B tests/shen0/scale.py
+	python3 -B tests/shen0/runtime/runtime_input.py
+	python3 -B tests/shen0/runtime/invalid_code.py
+	python3 -B tests/shen0/runtime/images.py
+	python3 -B tests/shen0/runtime/heap.py
+	python3 -B tests/shen0/runtime/interrupt.py
+	python3 -B tests/shen0/runtime/outgoing.py
+	python3 -B tests/shen0/runtime/publication.py
+	python3 -B tests/shen0/runtime/profile.py
+	python3 -B tests/shen0/runtime/save_errors.py
+ifeq ($(shell uname -s),Linux)
+	python3 -B tests/shen0/runtime/static_services.py
+endif
+	cd $(BUILD) && ./shen-jit eval -m ffi -l ../tests/shen0/runtime/workers.shen
 
 # Modules (src/port/module.shen), over the descriptors in tests/modules/.
 test-modules: $(BUILD)/shen-jit
@@ -635,7 +843,7 @@ test-modules: $(BUILD)/shen-jit
 test-type-errors: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -e '(set te.dir "$(BUILD)")' -l tests/type-errors.shen | $(FFI_RESULT)
 
-# Executables of what a program can reach alone (src/runtime/closed.c).
+# Executables of what a program can reach alone (src/runtime/program/closed.shen0 and closed-flow.shen0).
 test-closed: $(BUILD)/shen-jit $(FFI_TEST_LIB)
 	sh tests/closed.sh $(SHEN_JIT) $(abspath $(FFI_TEST_LIB))
 
@@ -651,7 +859,7 @@ test-typed: $(BUILD)/shen-jit
 
 .PHONY: test-typed
 
-# Isolates (src/runtime/isolate.c), and the same with a collection at every allocation.
+# Isolates (src/runtime/concurrency/), and the same with a collection at every allocation.
 test-isolates: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit eval -l tests/isolates.shen | $(FFI_RESULT)
 	$(BUILD)/shen-jit eval -l tests/isolate-start.shen -e '(start-test.run)' | $(FFI_RESULT)
@@ -696,10 +904,6 @@ test-lib-stress: $(BUILD)/shen-jit
 # The optional standard library: an executable of its own, with the kernel's
 # precompiled stlib in its image (docs/guide.md, "The standard library").
 stlib: $(BUILD)/shen-jit-stlib
-
-$(BUILD)/shen-jit-stlib: $(BUILD)/shen-jit $(BUILD)/stlib/stlib.kl tools/stlib.shen
-	$(BUILD)/shen-jit script tools/stlib.shen $(BUILD)/stlib/stlib.kl $@ > /dev/null
-	$(call AS_EXE,$@)
 
 test-stlib: $(BUILD)/shen-jit-stlib
 	cd $(BUILD) && SHEN_JIT_GC_STRESS=$(GC_STRESS) ./shen-jit-stlib script ../tests/stlib.shen | \
@@ -816,7 +1020,7 @@ $(BUILD)/shen-tun.so: lib/net/tun.c | $(BUILD)
 	@test "$$(uname -s)" = Linux || { echo "TUN adapter requires Linux"; exit 1; }
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ $<
 
-$(BUILD)/shen-test-tun.so: tests/net_tun_probe.c $(RUNTIME_HDR) | $(BUILD)
+$(BUILD)/shen-test-tun.so: tests/net_tun_probe.c include/shen.h | $(BUILD)
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ $<
 
 test-net-tun test-net-tap: test-net-device-build
@@ -857,7 +1061,7 @@ test-http: $(BUILD)/shen-jit
 fuzz-native: $(BUILD)/shen-jit
 	python3 tests/native_fuzz.py
 
-# Each primitive over generated values, however it is compiled and through C.
+# Compare native lowering with forced helper calls.
 test-differential: $(BUILD)/shen-jit
 	sh tests/differential.sh $(SHEN_JIT) $(BUILD)/differential
 
@@ -938,7 +1142,6 @@ test-linux:
 # and Shen/Scheme and compared (best of BENCH_SAMPLES; run counts divided by
 # 10^BENCH_OFFSET). Shen/Scheme's results are kept, since they do not change.
 # SEAL=1 runs shen-jit with user definitions sealed (shen-jit --seal).
-SHEN_SCHEME ?= .deps/shen-scheme/bin/shen-scheme
 BENCH_DIR ?= .deps/shen-scheme-src
 BENCH_OFFSET ?= 1
 BENCH_SAMPLES ?= 3
@@ -992,85 +1195,13 @@ bench-numeric: $(BUILD)/shen-jit
 	$(BUILD)/shen-jit build tests/bench/trace-typed.shenmod -o $(BUILD)/trace-typed > /dev/null
 	$(BUILD)/trace-typed | $(NUMERIC_RESULT)
 
-measure: $(BUILD)/test_jit $(BUILD)/bench/programs.sbc
-	cd $(BUILD) && ./test_jit bench/programs.sbc --measure
-
 $(BUILD):
 	mkdir -p $(BUILD)
 
-ifeq ($(OS),Windows_NT)
-$(BUILD)/test_win_heap.exe: tests/test_win_heap.c $(BUILD)/win32.o src/runtime/win32.h
-	$(CC) $(CFLAGS) -o $@ tests/test_win_heap.c $(BUILD)/win32.o $(LDLIBS)
-
-.PHONY: test-win-heap
-test-win-heap: $(BUILD)/test_win_heap.exe
-	./$<
-
-test: test-win-heap
-endif
-
-test: $(BUILD)/test_runtime
-	cd $(BUILD) && ./test_runtime
-
-# The same tests under AddressSanitizer and UndefinedBehaviorSanitizer, and as
-# x86-64 code (under Rosetta on Apple silicon).
-SAN_FLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
-TESTS := test_runtime test_jit test_ops test_kl
-TEST_ARGS_test_runtime :=
-TEST_ARGS_test_jit := bench/programs.sbc
-TEST_ARGS_test_ops := kl/ops.sbc
-TEST_ARGS_test_kl := stage0 ../tests/kl/eval-cases.kl
-
-# Share instrumented objects across the four test drivers and the executable.
-# Keep them separate from release objects, including SLJIT with assertions on.
-SAN_OBJ := $(RUNTIME_OBJ:.o=-san.o) $(BUILD)/sljitLir-san.o
-$(BUILD)/%-san.o: src/runtime/%.c $(RUNTIME_HDR) Makefile | $(BUILD)
-	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -c $< -o $@
-
-$(BUILD)/image-san.o: $(RUNTIME_SRC)
-$(BUILD)/objects-san.o: vendor/xxhash/xxhash.h
-$(BUILD)/sljitLir-san.o: vendor/sljit/sljit_src/sljitLir.c Makefile | $(BUILD)
-	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -c $< -o $@
-
-test-san: $(SAN_OBJ) $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stage0/.done $(FFI_TEST_LIB) | $(BUILD)
-	for t in $(TESTS); do \
-	  $(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -o $(BUILD)/$$t-san tests/$$t.c $(SAN_OBJ) $(LDLIBS) || exit 1; done
-	cd $(BUILD) && ./test_runtime-san && ./test_jit-san $(TEST_ARGS_test_jit) && ./test_ops-san $(TEST_ARGS_test_ops) && ./test_kl-san $(TEST_ARGS_test_kl)
-	$(CC) $(SAN_FLAGS) $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -DSJ_VERSION='"$(VERSION)"' -o $(BUILD)/shen-jit-san src/runtime/main.c $(SAN_OBJ) $(LDLIBS)
-	cd $(BUILD) && ./shen-jit-san --stage1 stage0 shen-jit-san.img && \
-	  $(call FFI_SUITES,ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=shen-jit-san.img ./shen-jit-san)
-	cd $(BUILD) && ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=shen-jit-san.img \
-	  ./shen-jit-san eval -l ../tests/isolates.shen | $(FFI_RESULT)
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-san.img) \
-	  $(BUILD)/shen-jit-san eval -l tests/typed.shen | $(FFI_RESULT)
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-san.img) \
-	  sh tests/closed.sh $(abspath $(BUILD)/shen-jit-san$(EXE)) $(abspath $(FFI_TEST_LIB))
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-san.img) \
-	  CC="$(CC)" CFLAGS="$(SAN_FLAGS)" sh tests/curl.sh $(BUILD)/shen-jit-san$(EXE)
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-san.img) \
-	  CC="$(CC)" CFLAGS="$(SAN_FLAGS)" sh tests/fs.sh $(BUILD)/shen-jit-san$(EXE)
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-san.img) \
-	  CC="$(CC)" CFLAGS="$(SAN_FLAGS)" sh tests/process.sh $(BUILD)/shen-jit-san$(EXE)
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-san.img) \
-	  CC="$(CC)" CFLAGS="$(SAN_FLAGS)" sh tests/tree_sitter.sh $(BUILD)/shen-jit-san$(EXE)
-
-test-x86: $(BUILD)/bench/programs.sbc $(BUILD)/kl/ops.sbc $(BUILD)/stage0/.done | $(BUILD)
-	for t in $(TESTS); do \
-	  $(CC) -arch x86_64 -std=c11 -O2 -w $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -o $(BUILD)/$$t-x86 tests/$$t.c $(RUNTIME_SRC) vendor/sljit/sljit_src/sljitLir.c $(LDLIBS) || exit 1; done
-	cd $(BUILD) && ./test_runtime-x86 && ./test_jit-x86 $(TEST_ARGS_test_jit) && ./test_ops-x86 $(TEST_ARGS_test_ops) && ./test_kl-x86 $(TEST_ARGS_test_kl)
-	$(CC) -arch x86_64 -std=c11 -O2 -w $(SLJIT_SRC_FLAGS) -DSJ_BUILD_ID='"$(BUILD_ID)"' -DSJ_VERSION='"$(VERSION)"' -o $(BUILD)/shen-jit-x86 src/runtime/main.c $(RUNTIME_SRC) vendor/sljit/sljit_src/sljitLir.c $(LDLIBS)
-	$(CC) -arch x86_64 -arch arm64 -std=c11 -O1 -w -Iinclude -shared -o $(FFI_TEST_LIB) tests/ffi_lib.c
-	cd $(BUILD) && ./shen-jit-x86 --stage1 stage0 shen-jit-x86.img && \
-	  $(call FFI_SUITES,SHEN_JIT_IMAGE=shen-jit-x86.img ./shen-jit-x86)
-	SHEN_JIT_IMAGE=$(abspath $(BUILD)/shen-jit-x86.img) $(BUILD)/shen-jit-x86 eval -l tests/typed.shen | $(FFI_RESULT)
-
 clean:
-	rm -f $(BUILD)/*.o $(BUILD)/test_* $(BUILD)/load_kernel $(BUILD)/*.img $(BUILD)/runtime $(BUILD)/shen-jit
-
-$(BUILD)/load_kernel: tests/load_kernel.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(RUNTIME_HDR)
-	$(CC) $(CFLAGS) $(SLJIT_FLAGS) -o $@ tests/load_kernel.c $(RUNTIME_OBJ) $(SLJIT_OBJ) $(LDLIBS)
-
-# Loads the lowerer's stage 0 output and checks an image round trip.
-load-kernel: $(BUILD)/load_kernel $(BUILD)/shen-jit.img
-	cd $(BUILD) && ./load_kernel stage0/*.sbc && cmp kernel-code.img kernel-code2.img && echo "image round trip identical"
-	cd $(BUILD) && ./load_kernel --image shen-jit.img && cmp shen-jit.img image2.img && echo "kernel-scale image round trip identical"
+	rm -rf $(BUILD)/legacy $(BUILD)/cross $(BUILD)/embed
+	rm -f $(EMBED) $(BUILD)/embed-test$(EXE) $(BUILD)/library-test$(EXE) $(BUILD)/libexample.$(LIBEXT) $(BUILD)/example.h
+	rm -f $(BUILD)/*.o $(BUILD)/test_* $(BUILD)/*.img
+	rm -f $(addprefix $(BUILD)/,runtime runtime$(EXE) shen-jit shen-jit$(EXE) shen-jit-stlib shen-jit-stlib$(EXE) \
+	  shen0-runtime$(EXE) shen0-runner$(EXE) shen0-jit$(EXE) shen0-native$(EXE))
+	rm -f $(SHEN0_RELEASE)/runner.delta $(SHEN0_RELEASE)/shen-jit$(EXE) $(SHEN0_RELEASE)/shen-jit-stlib$(EXE)

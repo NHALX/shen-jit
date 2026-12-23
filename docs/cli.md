@@ -90,7 +90,7 @@ next one down as it touches released pages again.
 (fn twice)
 
 (1-) (shen-jit.code twice)
-[defun twice [code twice 1 4 [] [[prim 3 + 2 2] [return 3]] [] [[V8] [+ V8 V8]]]]
+[defun twice [code twice 1 4 [] [[prim 3 + 2 2] [return 3]] [] [[V8] [+ V8 V8] contained]]]
 ```
 
 ### Tracing calls
@@ -248,11 +248,11 @@ in which case the filter reports ambiguity.
 | `SHEN_JIT_SEAL=1` | The same as `--seal` |
 | `SHEN_JIT_SEMISPACE=SIZE` | Starts the heap at SIZE bytes (with K, M or G; anything that is not a size is refused) instead of 32 MB, or at what the image needs if that is more: what a collection keeps and the room for new objects add up to this. It still grows with live data, up to 64 GiB, or stays at SIZE if that is more. Less collects more often and uses less memory |
 | `SHEN_JIT_MAX_HEAP=SIZE` | Limits the heap to SIZE bytes (with K, M or G; anything that is not a size is refused). The heap starts no larger than SIZE, unless the image or `SHEN_JIT_SEMISPACE` needs more, which raises SIZE to that. What the heap holds stays below SIZE, and an allocation past that raises `out of memory`. The collector copies, so the process can use two to three times SIZE: vectors and strings of 256 KB or more stay apart, uncopied, and count once |
-| `SHEN_JIT_PROFILE=1` | Samples the program and prints a flat profile to stderr at exit, naming both Shen and C functions. Not on Windows |
+| `SHEN_JIT_PROFILE=1` | Samples the program and prints a flat profile to stderr at exit, naming Shen functions and external C functions (runtime helpers are not named individually). Not on Windows |
 | `SHEN_JIT_CLOSED_REPORT=1` | Show the 20 largest entries and their retention paths in a [closed build](modules.md#closed-builds). Use `all` for the full list |
 | `SHEN_JIT_STATS=1` | Reports [memory use](performance.md#measuring), collections, roots and native code at exit. A worker ending the program reports its own collections and shared native code totals, omitting the builder’s heap and roots |
-| `SHEN_JIT_PERF_MAP=1` | Writes `/tmp/perf-PID.map`, so external profilers can name compiled code |
+| `SHEN_JIT_PERF_MAP=1` | Writes `/tmp/perf-PID.map`, so external profilers can name compiled code. Not on Windows |
 | `SHEN_JIT_GC_STRESS=N` | Collects after every N words allocated and overwrites the old space, for testing |
-| `SHEN_JIT_SLOW_PRIMS=1` | Sends every primitive to C, for testing |
+| `SHEN_JIT_SLOW_PRIMS=1` | Sends every primitive to its runtime helper, for testing |
 
 `SHEN_JIT_PROFILE`, `SHEN_JIT_STATS`, `SHEN_JIT_PERF_MAP` and `SHEN_JIT_SLOW_PRIMS` are on when set to anything, even 0.

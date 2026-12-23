@@ -1,0 +1,565 @@
+(namespace storage
+  (export address allocate base bound box capacity chunk dispose-worker pinned constant constant-limit constants contains? destroy ensure
+          failed forget fill fixed?
+          free-symbol function gib-words hashes header heap-size holes keyword layout lock mark
+          map-heap maximum names names-base objects owner owner-fixed owner-shift pages permanent?
+          program-lock promote pthread publish release reset-check resize roots short-hashes space
+          state sweep sym-cell-mask sym-mark sym-published symbol symbol-at symbol? unlock unmap
+          used with)
+  (import launch (value vm sym)))
+
+\\ Only the program, guest stack and slots addressed directly by
+\\ generated code need their maximum ranges at startup. Most tables
+\\ own a movable mapping. Acquire their address after ensure succeeds.
+(enum space
+  symbols objects cells consts owners stack globals
+  published private area from to large roots natives guards
+  compiler handlers arguments bodies equals io sites api convert paths
+  share mapping snapshot output pending files
+  boxes locals libraries tracks closed nodes props report origins shared-index buffer borrowed count)
+(layout box words api value state next index words)
+(enum owner root owned reached program free)
+\\ Bit three marks a restored root that cannot move. Its owner remains
+\\ root in the low three bits. Run lengths start above both fields.
+(constant owner-fixed 8)
+(constant owner-shift 4)
+(constant sym-published 60)
+(constant sym-mark 61)
+(constant sym-cell-mask 268435455)
+(constant gib-words 134217728)
+(constant constant-limit 4294967296)
+\\ Even a full table permits an empty run at its end.
+(constant failed 4294967297)
+
+\\ Each area has a base, a used length and a writable capacity.
+\\ Only the base of a movable area can change at a growth point.
+(layout state words
+  limit worker-size free-symbol free-constants failed-run published-count
+  hp limit-hp live other next-hp capacity maximum large-words scan-large
+  top args nargs exception fail chars messages invalid-index templates trace dead
+  fp max-frame stress semispace large-raw fault rejection native-sweep collections
+  compile-stub foreign-stub stdin stdout stderr
+  emit adapter primitive bounds alloc arity unwind count
+  raw-fp word-stub stack-max stack-end high compiled native-bytes
+  unsupported raised caught retired unindexed sealing file-sweep
+  private-count floor trace-base site free-site api free-box deleted-box
+  outgoing errno error-slot error-function dl open find root-floor c-limit interrupted repl-depth listening
+  old-handler saved-entry
+  stats-clock gc-time longest peak large-at-peak append-stub equal-stub profile threads mutex
+  group actor program spare-words shared-index globals-end heap-map reserved spare-worker
+  check-limit slow-prims perf-map
+  win-error win-get win-set win-main chunks next-pinned end-pinned bases)
+
+\\ Publish the watermark before rechecking the flag. A signal either
+\\ precedes this acquire or clears the limit itself afterwards.
+(define reset-check {(handle state) --> i32}
+  VM -> (do (state.check-limit-> VM (state.high VM))
+            (if (= (vm.acquire (wrap+ (state.base VM) (shl #state.interrupted 3))) 1)
+                (state.check-limit-> VM 0) 0)))
+
+(define mark {(handle state) --> usize --> i32}
+  VM High -> (do (state.high-> VM High) (reset-check VM)))
+
+(define base {(handle state) --> usize --> usize}
+  VM Area -> (vm.load (state.base VM) (wrap+ #state.bases Area)))
+
+(define used {(handle state) --> usize --> usize}
+  VM Area -> (vm.load (state.base VM) (wrap+ #state.bases #space.count Area)))
+
+(define publish {(handle state) --> usize --> usize --> i32}
+  VM Area End -> (vm.store (state.base VM) (wrap+ #state.bases #space.count Area) End))
+
+(define address {(handle state) --> usize --> usize --> usize}
+  VM Area I -> (wrap+ (base VM Area) (shl I 3)))
+
+\\ Program's 8 GiB splits into 1 GiB for symbols and 7 GiB for objects.
+\\ Initially give each constant slot one word for ownership metadata.
+(define maximum {usize --> usize}
+  \\ An unresolved symbol caches its one pending slot in its header.
+  #space.pending -> (quot #gib-words #sym.words)
+  \\ Root pointers can span nested callbacks. Allow 16 million
+  \\ temporary roots independently of the moving heap.
+  #space.roots -> (shl 1 24)
+  #space.sites -> 8192
+  #space.paths -> 28672
+  #space.io -> 8192
+  #space.api -> 8192
+  #space.shared-index -> 64
+  #space.arguments -> 256
+  #space.output -> 2049
+  \\ At least 32768 words per large allocation, at most 2^33 live words.
+  #space.large -> (shl 1 18)
+  #space.objects -> (wrap* 7 #gib-words)
+  #space.consts -> #constant-limit
+  #space.owners -> #constant-limit
+  #space.globals -> (shl 1 24)
+  Area -> (shl 1 33) where (and (>= Area #space.area) (<= Area #space.to))
+  Area -> (shl 1 30) where (>= Area #space.area)
+  _ -> #gib-words)
+
+\\ The heap mapping holds both survivor spaces and the allocation
+\\ window, staggered by 33 MiB plus 64 KiB as in heap.c.
+(constant stagger 4333568)
+
+(define heap? {usize --> boolean}
+  Area -> (and (>= Area #space.area) (<= Area #space.to)))
+
+(define pages {usize --> usize}
+  Words -> (shl (shr (wrap+ Words 8191) 13) 16))
+
+(define heap-size {usize --> usize}
+  N -> (wrap+ (wrap* 3 (pages N)) (shl #stagger 4)))
+
+(define layout {(handle state) --> usize --> usize --> i32}
+  VM Base Words ->
+    (let Step (wrap+ (pages Words) (shl #stagger 3))
+      (do (state.heap-map-> VM Base)
+          (state.reserved-> VM Words)
+          (vm.store (state.base VM) (wrap+ #state.bases #space.from) Base)
+          (vm.store (state.base VM) (wrap+ #state.bases #space.area) (wrap+ Base Step))
+          (vm.store (state.base VM) (wrap+ #state.bases #space.to) (wrap+ Base Step Step)))))
+
+(define unmap {(handle state) --> i32}
+  VM -> (vm.free-pages (state.heap-map VM) (heap-size (state.reserved VM))))
+
+\\ The image can raise the launcher's initial heap. Wait until its size
+\\ and the environment limits are known before reserving all three ranges.
+(define map-heap {(handle state) --> usize --> usize --> boolean}
+  VM Words Initial ->
+    (let P (vm.reserve-pages (heap-size Words))
+      (cases (> P 0) (= (layout VM P Words) 0)
+             (> Words Initial) (map-heap VM (if (< (shr Words 1) Initial) Initial (shr Words 1)) Initial)
+             true false)))
+
+(define bound {(handle state) --> usize --> usize}
+  VM Area ->
+    (let Limit (state.limit VM) Max (maximum Area)
+      (if (and (> Limit 0) (< Limit Max)) Limit Max)))
+
+(define movable? {usize --> boolean}
+  Area ->
+    (and (> Area #space.consts)
+         (not (or (= Area #space.stack) (= Area #space.globals) (heap? Area)
+                  (= Area #space.roots) (= Area #space.arguments) (= Area #space.output)
+                  (= Area #space.paths) (= Area #space.sites) (= Area #space.io)
+                  (= Area #space.api) (= Area #space.shared-index)))))
+
+(define set-base {(handle state) --> usize --> usize --> i32}
+  VM Area P -> (vm.store (state.base VM) (wrap+ #state.bases Area) P))
+
+(define reserve {(handle state) --> usize --> boolean}
+  VM Area ->
+    (let P (vm.reserve-pages (pages (bound VM Area)))
+      (and (> P 0) (= (set-base VM Area P) 0))))
+
+(define open {(handle state) --> usize --> boolean}
+  VM Area ->
+    (or (= Area #space.count)
+        (and (or (movable? Area) (heap? Area)
+                 (reserve VM Area))
+             (open VM (wrap+ Area 1)))))
+
+\\ Site records, foreign roots and published symbol indices have
+\\ external readers. Link their nonmoving blocks for teardown.
+(define chunk {(handle state) --> usize --> usize}
+  VM Words ->
+    (let Bytes (pages (wrap+ Words 2))
+         P (vm.reserve-pages Bytes)
+      (cases (= P 0) 0
+             (not (vm.commit-pages P Bytes)) (do (vm.free-pages P Bytes) (usize.of 0))
+             true (do (vm.store P 0 (state.chunks VM))
+                      (vm.store P 1 Bytes)
+                      (state.chunks-> VM P)
+                      (wrap+ P 16)))))
+
+\\ Pack small address-taken records into 256 KiB blocks. A larger
+\\ request gets a dedicated mapping and leaves the current block intact.
+(constant block-words 32766)
+
+(define pinned {(handle state) --> usize --> usize}
+  VM Words ->
+    (let Next (state.next-pinned VM)
+         End (wrap+ Next (shl Words 3))
+      (cases (> Words #block-words) (chunk VM Words)
+             (<= End (state.end-pinned VM)) (do (state.next-pinned-> VM End) Next)
+             true (let P (chunk VM #block-words)
+                    (if (= P 0) (usize.of 0)
+                        (do (state.next-pinned-> VM P)
+                            (state.end-pinned-> VM (wrap+ P (shl #block-words 3)))
+                            (pinned VM Words)))))))
+
+(define free-chunks {usize --> i32}
+  0 -> 0
+  P -> (let Next (vm.load P 0)
+         (do (vm.free-pages P (vm.load P 1)) (free-chunks Next))))
+
+(define capacity {(handle state) --> usize --> usize}
+  VM Area -> (vm.load (state.base VM) (wrap+ #state.bases #space.count #space.count Area)))
+
+(define drop {(handle state) --> usize --> i32}
+  VM #space.count -> (free-chunks (state.chunks VM))
+  VM Area ->
+    (let P (base VM Area)
+      (do (when (> P 0)
+            (if (movable? Area)
+                (vm.free-pages P (pages (capacity VM Area)))
+                (if (or (heap? Area) (> (state.program VM) 0)) 0
+                    (vm.free-pages P (pages (bound VM Area))))))
+          (drop VM (wrap+ Area 1)))))
+
+(define cleanup {(handle state) --> i32}
+  VM -> (drop VM 0))
+
+(define dispose-worker {usize --> i32}
+  0 -> 0
+  P -> (let VM (state.make P)
+         (do (cleanup VM)
+             (unmap VM)
+             (vm.free-pages P (state.worker-size VM)))))
+
+(define destroy {(handle state) --> i32}
+  VM ->
+    (do (dispose-worker (state.spare-worker VM))
+        (when (> (state.heap-map VM) 0) (unmap VM))
+        (cleanup VM)
+        (vm.free-pages (state.base VM) (pages (header 0)))))
+
+\\ Each small request size remembers where its previous match ended.
+\\ Smaller holes remain available to smaller requests.
+(constant cursors 64)
+
+(define cursor {usize --> usize}
+  N -> (wrap+ #state.bases (wrap* 3 #space.count) (wrap- N 1)))
+
+\\ Direct-mapped weak cache for the symbolic loader. Each entry
+\\ belongs to a symbol cell until the cell is recycled or renumbered.
+(constant keywords 1024)
+
+(define keyword {usize --> usize}
+  Cell -> (wrap+ (cursor (wrap+ #cursors 1))
+                 (bit-and Cell (wrap- #keywords 1))))
+
+(constant names 1024)
+
+(define names-base {usize --> usize}
+  _ -> (wrap+ (keyword 0) #keywords))
+
+(constant short-hashes 64)
+
+(define hashes {usize --> usize}
+  _ -> (wrap+ #state.bases (wrap* 3 #space.count) #cursors #keywords #names))
+
+(define header {usize --> usize}
+  _ -> (wrap+ (hashes 0) (wrap* 3 #short-hashes)))
+
+\\ On a constrained address space, leave room for the deferred tables
+\\ and a heap before accepting a reduced table size.
+(define room? {usize --> boolean}
+  0 -> true
+  Limit ->
+    (let Bytes (heap-size Limit)
+         P (vm.reserve-pages Bytes)
+      (and (> P 0) (= (vm.free-pages P Bytes) 0))))
+
+\\ The launcher and embedding API own the same mappings. Retry only
+\\ before running any user code. The heap has an independent limit.
+(define allocate {usize --> boolean --> usize}
+  Limit Retry ->
+    (let Bytes (pages (header 0))
+         P (vm.reserve-pages Bytes)
+         VM (state.make P)
+      (cases (= P 0) 0
+             (not (vm.commit-pages P Bytes)) (do (vm.free-pages P Bytes) (usize.of 0))
+             (do (state.limit-> VM Limit)
+                 (and (open VM 0) (or (not Retry) (room? Limit)))) P
+             true (do (destroy VM)
+                      (cases (not Retry) 0
+                             (= Limit 0) (allocate #gib-words true)
+                             (> Limit 524288) (allocate (shr Limit 1) true)
+                             true 0)))))
+
+(define with {usize --> i32}
+  Limit ->
+    (let VM (state.make (allocate Limit (= Limit 0)))
+      (if (= (state.base VM) 0) 110
+          (let Status (launch.storage-run VM)
+            (do (destroy VM) Status)))))
+
+\\ Copy only after the replacement is writable. A failed allocation
+\\ leaves the base, contents and capacity intact.
+(define resize {(handle state) --> usize --> usize --> boolean}
+  VM Area N ->
+    (and (movable? Area) (<= N (bound VM Area))
+         (or (= N (capacity VM Area)) (replace VM Area N))))
+
+(define replace {(handle state) --> usize --> usize --> boolean}
+  VM Area N ->
+    (let Old (capacity VM Area)
+         P (base VM Area)
+         Bytes (pages N)
+         Q (if (= N 0) (usize.of 0) (vm.reserve-pages Bytes))
+      (cases (and (> N 0) (= Q 0)) false
+             (and (> N 0) (not (vm.commit-pages Q Bytes))) (do (vm.free-pages Q Bytes) false)
+             true (do (when (and (> Old 0) (> N 0)) (vm.copy Q P (if (< Old N) Old N)))
+                      (set-base VM Area Q)
+                      (when (> P 0) (vm.free-pages P (pages Old)))
+                      (forget VM Area N)))))
+
+(define grow {(handle state) --> usize --> usize --> usize --> boolean}
+  VM Area Old End ->
+    (let Max (if (heap? Area) (state.reserved VM) (bound VM Area))
+      (and (<= End Max)
+           (if (movable? Area)
+               (let Twice (shl Old 1)
+                    Size (if (> Twice End) Twice (shr (pages End) 3))
+                 (replace VM Area (if (> Size Max) Max Size)))
+               (let A (pages Old) B (pages End)
+                 (and (> (base VM Area) 0)
+                      (or (= A B) (vm.commit-pages (wrap+ (base VM Area) A) (wrap- B A)))
+                      (forget VM Area End)))))))
+
+(define forget {(handle state) --> usize --> usize --> boolean}
+  VM Area Keep ->
+    (do (vm.store (state.base VM) (wrap+ #state.bases #space.count #space.count Area) Keep)
+        true))
+
+(define ensure {(handle state) --> usize --> usize --> boolean}
+  VM Area End ->
+    (let Old (capacity VM Area)
+      (or (<= End Old) (grow VM Area Old End))))
+
+(define fill {usize --> usize --> usize --> usize --> i32}
+  Base I End Value ->
+    (if (>= I End) 0
+        (vm.fill (wrap+ Base (shl I 3)) Value (wrap- End I))))
+
+(define roots {(handle state) --> usize --> usize --> boolean}
+  VM Area End ->
+    (if (<= End (used VM Area)) true
+        (and (ensure VM Area End)
+             (do (fill (base VM Area) (used VM Area) End #vm.cleared)
+                 (publish VM Area End)
+                 true))))
+
+(define function {(handle state) --> usize --> usize}
+  VM Cell -> (address VM #space.cells (shl Cell 1)))
+
+\\ Cell zero is unused. Reserve both the function and its adjacent
+\\ arity before advancing the symbol frontier.
+\\ Free slots use the name word to link to the next one-based cell.
+\\ Only the collector, after proving the private symbol dead, or the
+\\ owner of a failed construction can release a slot.
+(define symbol-at {(handle state) --> usize --> usize}
+  VM Cell -> (address VM #space.symbols (wrap* (wrap- Cell 1) #sym.words)))
+
+(define free-symbol {(handle state) --> (handle sym) --> boolean}
+  VM P ->
+    (and (symbol? VM (sym.base P))
+         (= (bit-and (sym.base P) (wrap- (shl #sym.words 3) 1)) 0)
+         (let Bits (sym.cell P)
+              Cell (bit-and Bits #sym-cell-mask)
+           (and (> Cell 0)
+                (= (symbol-at VM Cell) (sym.base P))
+                (= (bit-and Bits (shl 1 #sym-published)) 0)
+                (do (vm.store (state.base VM) (keyword Cell) 0)
+                    (fill (function VM Cell) 0 2 #vm.cleared)
+                    (vm.store (sym.base P) 0 0)
+                    (sym.name-> P (state.free-symbol VM))
+                    (sym.hash-> P 0)
+                    (sym.cell-> P 0)
+                    (state.free-symbol-> VM Cell)
+                    true)))))
+
+(define symbol {(handle state) --> usize}
+  VM ->
+    (let Cell (state.free-symbol VM)
+         _ (state.unindexed-> VM 1)
+      (if (= Cell 0)
+          (new-symbol VM)
+          (let P (sym.make (symbol-at VM Cell))
+            (do (state.free-symbol-> VM (sym.name P))
+                (sym.name-> P 0)
+                (sym.cell-> P Cell)
+                (sym.base P))))))
+
+(define new-symbol {(handle state) --> usize}
+  VM ->
+    (let I (used VM #space.symbols)
+         Cell (wrap+ (shr I 2) 1)
+         End (wrap+ I #sym.words)
+      (if (and (ensure VM #space.symbols End)
+               (roots VM #space.cells (shl (wrap+ Cell 1) 1)))
+          (let P (sym.make (address VM #space.symbols I))
+            (do (sym.cell-> P Cell)
+                (publish VM #space.symbols End)
+                (sym.base P)))
+          0)))
+
+(define objects {(handle state) --> usize --> usize}
+  VM N ->
+    (let I (used VM #space.objects)
+         End (wrap+ I N)
+      (if (and (>= End I) (ensure VM #space.objects End))
+          (do (publish VM #space.objects End)
+              (address VM #space.objects I))
+          0)))
+
+(define contains? {(handle state) --> usize --> usize --> boolean}
+  VM Area P -> (< (wrap- P (base VM Area)) (shl (used VM Area) 3)))
+
+(define symbol? {(handle state) --> usize --> boolean}
+  VM P -> (contains? VM #space.symbols P))
+
+(define permanent? {(handle state) --> usize --> boolean}
+  VM P -> (or (symbol? VM P) (contains? VM #space.objects P)))
+
+(define constant {(handle state) --> usize --> usize}
+  VM I -> (address VM #space.consts I))
+
+(define owner {(handle state) --> usize --> usize}
+  VM I -> (bit-and (vm.load (base VM #space.owners) I) 7))
+
+\\ New slots are roots while the loader fills them. Ownership changes
+\\ in place, so native code can retain the address across promotion.
+(define extend-constants {(handle state) --> usize --> usize}
+  VM N ->
+    (let Start (used VM #space.consts)
+         End (wrap+ Start N)
+      (if (and (>= End Start)
+               (ensure VM #space.owners End)
+               (roots VM #space.consts End))
+          (do (publish VM #space.owners End)
+              Start)
+          #failed)))
+
+(define promote {(handle state) --> usize --> usize --> i32}
+  VM Start N ->
+    (fill (base VM #space.owners) Start (wrap+ Start N) #owner.program))
+
+(define fixed? {usize --> boolean}
+  Entry -> (or (= (bit-and Entry 15) #owner.program) (= (bit-and Entry 15) #owner-fixed)))
+
+\\ A run is reusable only when every slot is free. Keep a count so
+\\ the common append path needs no scan. Never move a live range.
+(define find-run {usize --> usize --> usize --> usize --> usize --> usize}
+  Owners End N I Run ->
+    (cases (= Run N) (wrap- I Run)
+           (= I End) #failed
+           true (let Entry (vm.load Owners I)
+                     Next (wrap+ I 1)
+                  (cases (= Entry #owner.free)
+                           (find-run Owners End N Next (wrap+ Run 1))
+                         (fixed? Entry)
+                           (find-run Owners End N (wrap+ Next (shr Entry #owner-shift)) 0)
+                         true (find-run Owners End N Next 0)))))
+
+(define release {usize --> usize --> usize --> i32}
+  _ _ 0 -> 0
+  VM Start N ->
+    (let End (wrap+ Start N)
+         Owners (base (state.make VM) #space.owners)
+      (do (fill (base (state.make VM) #space.consts) Start End #vm.cleared)
+          (if (= End (used (state.make VM) #space.consts))
+              (do (fill Owners Start End #owner.root)
+                  (publish (state.make VM) #space.consts Start)
+                  (publish (state.make VM) #space.owners Start))
+              (do (fill Owners Start End #owner.free)
+                  (fill VM (cursor 1) (keyword 0) 0)
+                  (state.failed-run-> (state.make VM) 0)
+                  (state.free-constants-> (state.make VM)
+                                          (wrap+ (state.free-constants (state.make VM)) N)))))))
+
+\\ A failed search rules out
+\\ every request at least that large until slots are released.
+(define constants {(handle state) --> usize --> usize}
+  VM N ->
+    (let Free (state.free-constants VM)
+         Failed (state.failed-run VM)
+      (if (or (= N 0) (> N Free) (and (> Failed 0) (>= N Failed)))
+          (extend-constants VM N)
+          (let Owners (base VM #space.owners)
+               Cursor (cursor N)
+               From (if (<= N #cursors) (vm.load (state.base VM) Cursor) (usize.of 0))
+               Start (find-run Owners (used VM #space.consts) N From 0)
+            (if (= Start #failed)
+                (do (state.failed-run-> VM N)
+                    (extend-constants VM N))
+                (do (when (<= N #cursors) (vm.store (state.base VM) Cursor (wrap+ Start N)))
+                    (fill Owners Start (wrap+ Start N) #owner.root)
+                    (state.free-constants-> VM (wrap- Free N))
+                    Start))))))
+
+\\ Permanent runs never shrink. On each sweep, store the number of
+\\ following permanent slots above the first slot's owner and fixed flag.
+\\ Later promotions leave these skips valid, even when runs join.
+(define skip-program {usize --> usize --> usize --> usize}
+  Owners End I ->
+    (if (>= I End) End
+        (let Entry (vm.load Owners I)
+          (if (fixed? Entry)
+              (skip-program Owners End (wrap+ I 1 (shr Entry #owner-shift)))
+              I))))
+
+\\ On restore only unclaimed empty slots are holes. During collection
+\\ unreached code gives up its slots and a free suffix can be dropped.
+(define scan-owners
+  {(handle state) --> boolean --> usize --> usize --> usize --> usize --> usize --> usize --> i32}
+  VM Image Owners Slots N I End Free ->
+    (cases
+      (= I N)
+        (let Keep (if Image I End)
+          (do (fill (state.base VM) (cursor 1) (keyword 0) 0)
+              (state.failed-run-> VM 0)
+              (publish VM #space.consts Keep)
+              (fill Owners Keep I #owner.root)
+              (publish VM #space.owners Keep)
+              (state.free-constants-> VM (wrap- Free (wrap- I Keep)))))
+      (fixed? (vm.load Owners I))
+        (let Next (skip-program Owners N I)
+             Flags (bit-and (vm.load Owners I) 15)
+          (do (vm.store Owners I (bit-or Flags (shl (wrap- Next (wrap+ I 1)) #owner-shift)))
+              (scan-owners VM Image Owners Slots N Next Next Free)))
+      true
+        (let Owner (bit-and (vm.load Owners I) 7)
+             Slot (wrap+ Slots (shl I 3))
+             Hole (if Image
+                      (or (= Owner #owner.free)
+                          (and (= Owner #owner.root) (= (vm.load Slot 0) #vm.cleared)))
+                      (or (= Owner #owner.owned) (= Owner #owner.free)))
+             Next (wrap+ I 1)
+          (if Hole
+              (do (vm.store Slot 0 #vm.cleared)
+                  (vm.store Owners I #owner.free)
+                  (scan-owners VM Image Owners Slots N Next End (wrap+ Free 1)))
+              (do (when (= Owner #owner.reached)
+                    (vm.store Owners I #owner.owned))
+                  (scan-owners VM Image Owners Slots N Next Next Free))))))
+
+(define reclaim {(handle state) --> boolean --> i32}
+  VM Image ->
+    (scan-owners VM Image (base VM #space.owners) (base VM #space.consts)
+                 (used VM #space.consts) 0 0 0))
+
+(define holes {(handle state) --> i32}
+  VM -> (reclaim VM true))
+
+(define sweep {(handle state) --> i32}
+  VM -> (reclaim VM false))
+
+(layout pthread words
+  library lock unlock create join attr-init stack-size attr-drop mask
+  mutex-init mutex-drop attr-new recursive attr-free
+  condition dispose wake wait timed allocate raw free count)
+
+(define lock {(handle state) --> usize --> usize --> usize}
+  VM Op Offset ->
+    (ffi.call (vm.load (state.threads VM) Op)
+              (wrap+ (state.mutex VM) Offset) 0 0 0 0 0))
+
+\\ The program lock is recursive. Compilation and builder collection
+\\ can reenter symbol lookup. Neither path waits on the actor table.
+(define program-lock {(handle state) --> usize}
+  VM -> (lock VM #pthread.lock 64))
+
+(define unlock {(handle state) --> usize --> usize}
+  VM X -> (do (lock VM #pthread.unlock 64) X))

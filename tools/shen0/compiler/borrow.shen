@@ -1,0 +1,395 @@
+(shen.x.namespace shen0
+  (import struct defstruct)
+  (use shen-jit)
+  (externals [dispatch ref add arena argument array-view at binary bound branch byte bytes eq fixed fl< fl>
+              forward ge gt i32 image into le literal local lt pair pool put-byte put-i32 put-usize
+              read-only result.t scratch separate seq size skip sle slice slt span static sys
+              sys.expect sys.len sys.payload sys.span tagged u8 usize variant whole wide])
+  (export assumptions put? put-type)
+
+(defstruct instances
+  (mutable keys)
+  (mutable bodies)
+  (mutable obligations)
+  (mutable calls))
+
+\\ Program data and the registry live for one compilation. Each function
+\\ and callback instance gets its own trace, including recursive instances.
+(defstruct program definitions slots callbacks values registry)
+(defstruct checker program definitions trace)
+
+(define program-context
+  Definitions Slots Callbacks Values ->
+    (:program definitions <- Definitions
+              slots <- Slots
+              callbacks <- Callbacks
+              values <- Values
+              registry <- (:instances keys <- [] bodies <- [] obligations <- [] calls <- [])))
+
+(define checking
+  Program ->
+    (:checker program <- Program definitions <- (program.definitions Program) trace <- (trace)))
+
+\\ A view has the private two-word representation [base, element count].
+\\ Plain view returns are whole. A tagged success can be a prefix.
+(define data-view?
+  [Kind T] -> (and (element? Kind [slice span]) (element? T [u8 i32 usize]))
+  _ -> false)
+
+(define view?
+  T -> (or (data-view? T) (element? T [[pool u8] [arena u8]])))
+
+\\ Only the success arm can carry this borrow. A tagged result is
+\\ never a view itself and cannot satisfy a whole-view contract.
+(define into-type
+  -> [result.t [i32 * [span u8]]])
+
+(define carries-loan?
+  T -> (or (view? T) (= T (into-type))))
+
+\\ Only these stable operations may occur in a guard. Substitute fresh
+\\ parameters and immutable projections so successive clauses refer to
+\\ the same input, even when their pattern variables differ.
+(define guard
+  X Env _ -> (hd (tl (tl (assoc X Env)))) where (and (variable? X) (cons? (assoc X Env)))
+  \\ Keep boolean literals distinct from names resolved as static arrays.
+  X _ _ -> X where (or (number? X) (element? X [true false]) (name? X))
+  E Env Trace -> (rewrite Trace E (freeze (guard-call E Env Trace))) where (cons? E)
+  E _ _ -> (error "unsupported guard variable ~S" E))
+
+\\ Numeric guards use the same comparison table as expression checking.
+\\ The native checker still validates each operand and its access facts.
+(define comparison?
+  [_ Op T T boolean] -> (element? Op [eq lt le gt ge slt sle])
+  _ -> false)
+
+(define guard-call
+  [F | Args] Env Trace -> [F | (map (/. A (guard A Env Trace)) Args)]
+    where (or (element? F [if = fl< fl> length at read-only])
+              (element? F (relations)) (element? F (unsigned-relations))
+              (comparison? (assoc F (value *ops*))))
+  E _ _ -> (error "unsupported or effectful guard ~S" E))
+
+\\ Names resolve to a parameter or a lexical binding depth. Aliasing
+\\ a local copies its identity. A fresh expression never reuses a proof.
+(define identity
+  [local _ X] Env -> (key (assoc X Env))
+  [wide H L] _ -> [wide H L]
+  _ _ -> [])
+
+(define key
+  [X _] -> X
+  [_ _ Key] -> Key)
+
+(define borrow-type
+  [1] [[arena u8] --> [_ --> [slice u8]]] 2 -> skip
+  [] _ _ -> skip
+  [K] Sig N -> (borrow-input K Sig (result Sig))
+    where (and (shen-jit.fixnum? K) (> K 0) (<= K N))
+  [K] _ _ -> (error "invalid borrow argument ~S" K))
+
+(define borrow-input
+  1 [[span u8] --> _] R -> skip where (= R (into-type))
+  1 [T --> _] T -> skip where (view? T)
+  1 [[span T] --> _] [slice T] -> skip
+  1 _ _ -> (error "borrow argument must supply the result view")
+  K [_ --> More] T -> (borrow-input (- K 1) More T))
+
+\\ A loan is [storage lifetime range], entirely in the checker. A
+\\ parameter identifies one incoming view, not a unique allocation.
+\\ Lifetime 0 covers this invocation. Larger depths expire earlier.
+\\ Range keys identify both base and count. [] means no evidence.
+(define local-loan
+  [X _] -> [[argument X] 0 [whole X]]
+  [_ _ Loan] -> Loan)
+
+(define storage
+  [Storage _ _] -> Storage)
+
+(define extent
+  [_ _ Range] -> Range)
+
+(define outlives?
+  [_ Life _] Depth -> (and (not (= Life [])) (< Life Depth)))
+
+(define shorter
+  [] _ -> []
+  _ [] -> []
+  A B -> (if (> A B) A B))
+
+\\ At a join, lifetime can survive even when the exact range or
+\\ allocation is unknown. Never transfer bounds between alternatives.
+(define join-loans
+  [A L R] [B M S] ->
+    [(if (= A B) A []) (shorter L M) (if (= R S) R [])])
+
+\\ A checked put returns its destination with both identity and extent
+\\ intact. Keep the element type independent of the hosted signatures.
+(define put-type
+  put-byte -> u8
+  put-i32 -> i32
+  put-usize -> usize
+  _ -> [])
+
+(define put?
+  Op -> (not (= (put-type Op) [])))
+
+\\ Follow checked expressions after read-only coercion. Inner bindings
+\\ leave no reusable local keys when replayed outside their scope.
+(define prefix-loan
+  [Storage Life _] -> [Storage Life []])
+
+(define loan
+  [dispatch _ _ _ Body] Env Ds -> (loan Body Env Ds)
+  [local T X] Env _ -> (local-loan (assoc X Env)) where (element? T [pair tagged])
+  [variant 1 pair V] Env Ds -> (loan V Env Ds)
+  [variant 0 _ _] _ _ -> [[] 0 []]
+  [call [into _] [[pair Dest] | _]] Env Ds -> (prefix-loan (loan Dest Env Ds))
+  [bytes _] _ _ -> [image 0 []]
+  [array-view At N] _ _ -> [[static At] 0 [fixed [static At] N]]
+  [Op B _ _] Env Ds -> (loan B Env Ds) where (put? Op)
+  [seq _ E] Env Ds -> (loan E Env Ds)
+  [bind X T V Body] Env Ds ->
+    (let Loan (if (element? T [pair tagged]) (loan V Env Ds) [])
+      (loan Body [[X T Loan] | Env] Ds))
+  [scratch X _ Body] Env Ds -> (loan Body [[X pair [[] [] []]] | Env] Ds)
+  [branch _ A [variant 0 _ _]] Env Ds -> (loan A Env Ds)
+  [branch _ [variant 0 _ _] B] Env Ds -> (loan B Env Ds)
+  [branch _ A B] Env Ds -> (join-loans (loan A Env Ds) (loan B Env Ds))
+  [call F Args] Env Ds -> (call-loan (assoc F Ds) Args Env Ds)
+  _ _ _ -> [[] [] []])
+
+\\ Different handles in one arena share only the mapping lifetime.
+(define arena-loan
+  [_ Life _] -> [[] Life []])
+
+\\ Only a checked whole-view contract forwards all three facts. Calls
+\\ still use logical argument positions before the trailing ABI dummy.
+(define call-loan
+  [_ 2 [[arena u8] --> [_ --> [slice u8]]] _ _ 1] [[pair A] | _] Env Ds ->
+    (arena-loan (loan A Env Ds))
+  [_ _ Sig _ _ K] Args Env Ds ->
+    (let Loan (loan (nth 2 (nth K Args)) Env Ds)
+      (if (= (result Sig) (into-type)) (prefix-loan Loan) Loan))
+    where (shen-jit.fixnum? K)
+  _ _ _ _ -> [[] [] []])
+
+\\ Delegation follows declarations backwards, so even a self call
+\\ cannot provide its own witness. Every chain ends at a checked lookup.
+(define earlier-loan?
+  _ _ [] -> false
+  F _ [[F | _] | _] -> false
+  _ G [[G 2 [[arena u8] --> [_ --> [slice u8]]] _ _ 1] | _] -> true
+  F G [_ | More] -> (earlier-loan? F G More))
+
+(define check-owner
+  \\ Only the checked descriptor of an immutable buffer can lend
+  \\ its initialized payload. No caller can name the sys operations.
+  [_ 2 [[arena u8] --> [usize --> [slice u8]]] _ _ 1]
+  [bind D usize Lookup Result] [[H usize] [A [arena u8]]] _ -> skip
+    where (= [Lookup Result]
+             [[call sys.expect [[pair [local pair A]] [usize [local usize H]] [usize [wide 0 4]]]]
+               [branch [binary usize eq [local usize D] [wide 0 0]] [bytes ""]
+                 [sys sys.span [pair [call sys.payload [[usize [local usize D]]]]
+                                     [call sys.len [[usize [local usize D]]]]]]]])
+  [F 2 [[arena u8] --> [_ --> [slice u8]]] _ _ 1]
+  [call G [[pair [local pair A]] | _]] [_ [A [arena u8]]] Ds -> skip
+    where (earlier-loan? F G Ds)
+  [_ 2 [[arena u8] --> [_ --> [slice u8]]] _ _ 1] _ _ _ ->
+    (error "cannot prove result borrows a sealed buffer")
+  [_ N Sig _ _ K] E Env Ds ->
+    (let Expected (local-loan (nth (+ 1 (- N K)) Env))
+         Actual (loan E Env Ds)
+         Prefix (= (result Sig) (into-type))
+      (if (if Prefix (= (prefix-loan Expected) (prefix-loan Actual)) (= Expected Actual))
+          skip
+          (error "cannot prove result borrows argument ~A on every return" K)))
+  _ _ _ _ -> (error "missing returns-from contract"))
+
+\\ A stable binding can support its own length checks even when its
+\\ origin is unknown. Naming the range grants no extra lifetime.
+(define bind-loan
+  [Storage Life []] Depth -> [Storage Life [bound Depth]]
+  Loan _ -> Loan)
+
+(define binding
+  X T E Env Ds ->
+    [X T (bind-loan (loan E Env Ds) (length Env))] where (carries-loan? T)
+  X T E Env _ ->
+    (let K (identity E Env)
+      [X T (if (= K []) (length Env) K)]))
+
+\\ Facts describe unsigned index < length, never the contents of a byte.
+\\ Only a true conjunction or a false disjunction guarantees both
+\\ tests ran with the same outcome. Share these implications with
+\\ lowering and SMT. Never replay the expressions themselves.
+(define assumptions
+  [branch P Q [literal 0]] true More -> (assumptions Q true (assumptions P true More))
+  [branch P [literal 1] Q] false More -> (assumptions Q false (assumptions P false More))
+  E Truth More -> [[Truth E] | More])
+
+(define facts
+  [] Env _ -> Env
+  [[Truth P] | Rest] Env Ds -> (facts Rest (fact P Truth Env Ds) Ds))
+
+(define fact
+  [binary usize Op I [size B]] Truth Env Ds ->
+    (let Index (identity I Env)
+         Range (extent (loan B Env Ds))
+      (if (or (= Index []) (= Range [])) Env [[[] Index Range] | Env]))
+    where (or (and Truth (= Op lt)) (and (not Truth) (= Op ge)))
+  [binary usize Op [size B] I] Truth Env Ds ->
+    (fact [binary usize (if (= Op gt) lt ge) I [size B]] Truth Env Ds)
+    where (element? Op [gt le])
+  _ _ Env _ -> Env)
+
+(define room?
+  _ [] -> false
+  I [[[] I _] | _] -> true
+  I [_ | Rest] -> (room? I Rest))
+
+(define fixed-index?
+  [wide 0 I] [fixed _ N] -> (< I N)
+  _ _ -> false)
+
+(define checked-index
+  T B I Env Ctx ->
+    (let Index (need usize I Env Ctx)
+         Key (identity Index Env)
+         Range (extent (loan B Env (checker.definitions Ctx)))
+      (if (or (fixed-index? Key Range) (element? [[] Key Range] Env))
+          Index
+          (error "unproved ~A access ~S, need (usize.< index (length view)) for this same index and view"
+                 (if (= T u8) byte T) (active (checker.trace Ctx))))))
+
+(define increment
+  I Env Ctx ->
+    (let E (need usize I Env Ctx)
+      (if (room? (identity E Env) Env)
+          [usize [binary usize add E [wide 0 1]]]
+          (error "unproved usize.inc of ~S, first prove the index is below a view length" I))))
+
+\\ Every possible loan must outlive this scope boundary.
+\\ An unresolved origin might include the new stack allocation.
+(define reference?
+  [ref _] -> true
+  _ -> false)
+
+(define check-record
+  _ [[ref T] N | _] _ _ _ _ -> (error "record ~A exceeds 256 bytes on stack" T) where (> N 256)
+  X [[ref T] Bytes | _] Body Want Env Ctx ->
+    (let Words (shen-jit.shift-right (+ Bytes 3) 2)
+         R (expr Body Want [[X [ref T]] | Env] Ctx)
+      (if (reference? (hd R))
+          (error "a borrow cannot leave a record scope")
+          [(hd R) [scratch X [ref Words] (nth 2 R)]]))
+    where (variable? X)
+  _ _ _ _ _ _ -> (error "expected a variable and a declared mutable record"))
+
+(define check-scratch
+  X T N Body Want Env Ctx ->
+    (let Depth (+ 1 (length Env))
+         Inner [[X [span T] [[scratch Depth] Depth [fixed Depth N]]] | Env]
+         R (expr Body Want Inner Ctx)
+      (if (and (carries-loan? (hd R))
+               (not (outlives? (loan (nth 2 R) Inner (checker.definitions Ctx)) Depth)))
+          (error "a stack view cannot leave its lexical scope")
+          [(hd R) [scratch X [T N] (hd (tl R))]]))
+    where (and (variable? X) (shen-jit.fixnum? N) (<= 0 N) (<= N (if (= T i32) 64 256)))
+  _ i32 _ _ _ _ _ -> (error "stack-i32 requires a literal size in 0..64")
+  _ _ _ _ _ _ _ -> (error "stack-bytes requires a literal size in 0..256"))
+
+\\ Only the closed forward sequence loop accepts an exact alias.
+\\ Equal storage alone says nothing about the lengths. A bound
+\\ prefix has its own range and cannot stand in for its parent.
+(define compatible?
+  forward [A L R] [A L R] -> true where (and (not (= A [])) (not (= R [])))
+  _ A B -> (separate? (storage A) (storage B)))
+
+\\ Only whole incoming ranges can transfer the exact-alias option
+\\ to callers. Derived ranges still permit a proof of separation.
+\\ Include the policy in the key when the same pair feeds two loops.
+(define obligation
+  Mode [[argument X] _ R] [[argument Y] _ S] [F Params] At ->
+    (let Names (map (function hd) Params)
+         Policy (if (and (= R [whole X]) (= S [whole Y])) Mode separate)
+      [[F (+ 1 (index-of X Names)) (+ 1 (index-of Y Names)) Policy] At])
+    where (not (= X Y))
+  _ _ _ _ _ -> [])
+
+(define require-storage
+  Mode A B _ -> skip where (compatible? Mode A B)
+  Mode A B Ctx ->
+    (let M (program.registry (checker.program Ctx))
+         Trace (checker.trace Ctx)
+         Q (obligation Mode A B (trace.caller Trace) (active Trace))
+      (if (= Q [])
+          (error "cannot prove separate input and output storage or safe overlap for into")
+          (instances.obligations-> M [Q | (instances.obligations M)]))))
+
+\\ Retain the checked operands only on direct calls with at least
+\\ two potential loans. Include the context of a partial application.
+(define two-views?
+  [] _ -> false
+  [[T _] | Rest] Seen ->
+    (if (element? T [pair tagged])
+        (or Seen (two-views? Rest true))
+        (two-views? Rest Seen)))
+
+(define record-edge
+  F Args Env Ctx ->
+    (let M (program.registry (checker.program Ctx))
+         Trace (checker.trace Ctx)
+         Edge [F Args Env (trace.caller Trace) (active Trace)]
+      (instances.calls-> M [Edge | (instances.calls M)]))
+    where (two-views? Args false)
+  _ _ _ _ -> skip)
+
+(define edge-error
+  [F _] At Ds ->
+    (let D (assoc (source-name F) Ds)
+         Site (nth 4 D)
+         Form (nth 5 D)
+         T (trace)
+         _ (trace.expression-> T At)
+      (error "~S: in ~A: cannot prove separate input and output storage or safe overlap for into"
+             (blame Site Form T) F)))
+
+(define propagate
+  [F I J Mode] [F Args Env Caller At] Ds ->
+    (let A (loan (nth 2 (nth I Args)) Env Ds)
+         B (loan (nth 2 (nth J Args)) Env Ds)
+      (if (compatible? Mode A B)
+          [local]
+          (let Q (obligation Mode A B Caller At)
+            (if (= Q []) (edge-error Caller At Ds) [Q]))))
+  _ _ _ -> [])
+
+\\ A recursive cycle cannot establish its own premise. Remove pairs
+\\ with a concrete witness, then those supported by a removed pair.
+\\ Propagation has already checked every call, including back edges.
+(define unsupported?
+  [] _ -> true
+  [local | _] _ -> false
+  [[Key _] | More] Pending ->
+    (and (not (= (assoc Key Pending) [])) (unsupported? More Pending)))
+
+(define require-witness
+  [] _ -> skip
+  Pending Ds ->
+    (let Remaining (mapcan (/. Row (if (unsupported? (nth 3 Row) Pending) [Row] [])) Pending)
+         First (hd Pending)
+      (if (= Remaining Pending)
+          (edge-error [(hd (hd First)) []] (nth 2 First) Ds)
+          (require-witness Remaining Ds))))
+
+\\ Each ordered pair and policy at each function is discharged once. Inspect
+\\ recursive calls too, since they can permute or duplicate parameters.
+(define check-separation
+  [] _ Ds Seen -> (require-witness Seen Ds)
+  [local | Rest] Edges Ds Seen -> (check-separation Rest Edges Ds Seen)
+  [[Key At] | Rest] Edges Ds Seen ->
+    (if (not (= (assoc Key Seen) []))
+        (check-separation Rest Edges Ds Seen)
+        (let More (mapcan (/. Edge (propagate Key Edge Ds)) Edges)
+          (check-separation (append More Rest) Edges Ds [[Key At More] | Seen])))))

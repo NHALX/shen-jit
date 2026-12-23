@@ -6,6 +6,7 @@
 #   sh tools/ci-deps.sh shen-jit DIR          the release of Shen/JIT that builds this one, for this
 #                                             platform, in DIR
 #   sh tools/ci-deps.sh shen-compose DIR      compose port overrides from kernel sources
+#   sh tools/ci-deps.sh shen-compose-src DIR   matching sources for independent recovery
 #   sh tools/ci-deps.sh shen-scheme DIR       Shen/Scheme's release for this platform, in DIR: it can
 #                                             build Shen/JIT too, and make bench compares against it
 #   sh tools/ci-deps.sh shen-scheme-src DIR   its sources, whose benchmarks make bench runs
@@ -16,7 +17,7 @@
 set -e
 KERNEL=43.9
 KERNEL_SHA256=c1f15da146c3b32e901925eacfba957dc7a2ba9908e1a4cc258a4d9e7374f63d
-BOOTSTRAP=0.1
+BOOTSTRAP=0.21
 BOOTSTRAP_URL=https://github.com/tizoc/shen-jit/releases/download/v$BOOTSTRAP/shen-jit-$BOOTSTRAP
 COMPOSE=0.3.0
 COMPOSE_URL=https://github.com/tizoc/shen-compose/releases/download/v$COMPOSE/shen-compose-$COMPOSE
@@ -31,10 +32,25 @@ fetch() { # url, hash, directory
     # Cache archives by digest. Verify restored bytes just like a fresh download.
     if [ -n "${CI_DOWNLOAD_CACHE:-}" ] && [ -f "$CI_DOWNLOAD_CACHE/$2" ]; then
         cp "$CI_DOWNLOAD_CACHE/$2" "$3/$name"
+    elif [ -n "${CI_OFFLINE:-}" ]; then
+        echo "missing offline input $name ($2)" >&2
+        exit 1
     else
         curl -fsSL --retry 3 -o "$3/$name" "$1"
     fi
-    echo "$2  $3/$name" | { command -v sha256sum > /dev/null && sha256sum -c - || shasum -a 256 -c -; } > /dev/null
+    if command -v sha256sum >/dev/null; then
+        digest=$(sha256sum "$3/$name")
+    else
+        digest=$(shasum -a 256 "$3/$name")
+    fi
+    if [ "${digest%% *}" != "$2" ]; then
+        echo "checksum mismatch for $name" >&2
+        exit 1
+    fi
+    if [ -n "${CI_ARCHIVE_DIR:-}" ]; then
+        mkdir -p "$CI_ARCHIVE_DIR"
+        cp "$3/$name" "$CI_ARCHIVE_DIR/$2"
+    fi
     case "$name" in
     *.zip)
         unzip -q -o -d "$3" "$3/$name"
@@ -47,7 +63,7 @@ fetch() { # url, hash, directory
         tar -C "$3" --strip-components=1 -xzf "$3/$name"
         ;;
     esac
-    if [ -n "${CI_DOWNLOAD_CACHE:-}" ]; then
+    if [ -n "${CI_DOWNLOAD_CACHE:-}" ] && [ -z "${CI_OFFLINE:-}" ]; then
         mkdir -p "$CI_DOWNLOAD_CACHE"
         mv "$3/$name" "$CI_DOWNLOAD_CACHE/$2"
     else
@@ -65,17 +81,17 @@ shen-jit)
     # On Linux the static builds, which run on any system, as a host needs no libraries.
     case "$(uname -s)-$(uname -m)" in
     Linux-x86_64)
-        fetch "$BOOTSTRAP_URL-linux-x86_64-static.tar.gz" 4e569fe92e24a722afe406807e7ad3271fd2d6cc4b7744c981536f732e2953bd "$2" ;;
+        fetch "$BOOTSTRAP_URL-linux-x86_64-static.tar.gz" 33636d9c3bbf3033a12a2b90e74a437fc1632bc160fe7bd50d360b7ec91c209a "$2" ;;
     Linux-aarch64)
-        fetch "$BOOTSTRAP_URL-linux-arm64-static.tar.gz" 2aad3cce35a39be0d9f8859122a4ad1582564ba6afad597054b2cfb2011f0f9d "$2" ;;
+        fetch "$BOOTSTRAP_URL-linux-arm64-static.tar.gz" 1fd93b16b98b29df3e5da2a11958d0c705df21905142dc10fb5e92c81434c201 "$2" ;;
     Darwin-arm64)
-        fetch "$BOOTSTRAP_URL-macos-arm64.tar.gz" 4c21b9e3b100dec8411ca5a1685fd7acb6afc79d8c304b930af6bde4c5a7fb91 "$2" ;;
+        fetch "$BOOTSTRAP_URL-macos-arm64.tar.gz" 56c33d304b8b105a43663a8c1a6b2df69178b974c78989ac2d2b84bf358f8b81 "$2" ;;
     MINGW*-x86_64 | MSYS*-x86_64)
-        fetch "$BOOTSTRAP_URL-windows-x86_64.zip" 8bd2ddc99791253b134d92d4a03e7c366264aafb5917743590e8382e505ec7aa "$2"
+        fetch "$BOOTSTRAP_URL-windows-x86_64.zip" f134663a9d1617b603a37ebb922cfe352e0592f6dfc46dc246d9f583ecd02b0d "$2"
         echo "$2/shen-jit.exe"
         exit 0 ;;
     *)
-        echo "Shen/JIT $BOOTSTRAP has no release for $(uname -s) $(uname -m): build from a source tarball, or set BOOTSTRAP" >&2
+        echo "Shen/JIT $BOOTSTRAP has no release for $(uname -s) $(uname -m): set SHEN0_HOST to a compatible launcher or use make bootstrap-scheme" >&2
         exit 1 ;;
     esac
     echo "$2/shen-jit"
@@ -97,6 +113,11 @@ shen-compose)
         exit 1 ;;
     esac
     echo "$2/shen-compose"
+    ;;
+shen-compose-src)
+    fetch "https://github.com/tizoc/shen-compose/archive/refs/tags/v$COMPOSE.tar.gz" \
+        24b9a9aa6d74722e3646afcf3373b5659043ca45da69502f3e10e6ec96d91673 "$2"
+    echo "$2"
     ;;
 shen-scheme)
     case "$(uname -s)-$(uname -m)" in
@@ -131,7 +152,7 @@ pandoc)
     echo "$2/bin/pandoc"
     ;;
 *)
-    echo "usage: ci-deps.sh kernel|shen-jit|shen-compose|shen-scheme|shen-scheme-src|pandoc DIR" >&2
+    echo "usage: ci-deps.sh kernel|shen-jit|shen-compose|shen-compose-src|shen-scheme|shen-scheme-src|pandoc DIR" >&2
     exit 2
     ;;
 esac

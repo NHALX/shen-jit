@@ -1,0 +1,272 @@
+(namespace entries
+  (import (storage state) value))
+
+\\ The loader needs stable process addresses before it restores any
+\\ procedure. The restore-only client uses C-entry traps.
+\\ rt.open replaces them with guest stubs before image.load.
+(define uncompiled {usize --> usize}
+  VM -> (do (state.fault-> (state.make VM) 1) #value.vm.cleared))
+
+(define foreign {usize --> usize}
+  VM -> (do (state.fault-> (state.make VM) 2) #value.vm.cleared))
+
+\\ The platform supplies the addresses of libc's three FILE* variables.
+\\ libc remains linked for the entire life of this process.
+(define streams {(handle state) --> usize --> usize --> usize --> boolean}
+  VM In Out Error ->
+    (and (> In 0) (> Out 0) (> Error 0)
+         (do (state.stdin-> VM (vm.load In 0))
+             (state.stdout-> VM (vm.load Out 0))
+             (state.stderr-> VM (vm.load Error 0))
+             (state.compile-stub-> VM (ffi.callback (fn uncompiled)))
+             (state.foreign-stub-> VM (ffi.callback (fn foreign)))
+             (and (> (state.stdin VM) 0)
+                  (> (state.stdout VM) 0)
+                  (> (state.stderr VM) 0)))))
+
+(namespace runtime
+  (export alloc arity bump call close error helper make note open own push quiet? raise
+          raise-root request-bits request-mask request-shift reserve-stack rt-arguments
+          rt-stack-margin unsupported unwind window)
+  (import data emit foreign heap isolates jit message numbers objects outgoing profile sites
+          (storage state space) stubs trace (value vm tag code exc) worker))
+
+\\ Native execution owns one adapter frame. FP and HP are addresses
+\\ while running. Collector boundaries use word indices from stack base.
+(enum helper
+  (push 256) boolean bad-call resolve stack interrupt inline-guard equality-limit
+  not-number not-integer too-big overflow divide shift fit double raw-memory)
+(constant rt-arguments 256)
+
+(define bump {(handle state) --> usize --> i32}
+  VM I -> (vm.store (state.base VM) I (wrap+ (vm.load (state.base VM) I) 1)))
+
+(define note {(handle state) --> usize --> i32}
+  VM Size ->
+    (let Stack (storage.base VM #space.stack)
+         FP (shr (wrap- (state.raw-fp VM) Stack) 3)
+         Top (wrap+ FP Size)
+         End (heap.after Stack Top)
+      (do (when (> End (state.high VM)) (storage.mark VM End))
+          (state.fp-> VM FP)
+          (state.top-> VM Top))))
+
+(define window {(handle state) --> i32}
+  VM -> (do (state.site-> VM 0)
+            (note VM (wrap+ 2 (state.count VM)))))
+
+\\ R1 carries a constant request. Nine bits each cover the helper
+\\ (including raw memory opcodes) and up to 256 primitive arguments.
+\\ The high bits give the frame size or the stack growth request.
+(constant request-bits 9)
+(constant request-mask 511)
+(constant request-shift 18)
+
+(define make {usize --> usize --> usize --> usize}
+  Frame Id Count -> (bit-or (shl Frame #request-shift) (bit-or (shl Count #request-bits) Id)))
+
+\\ A slab can begin before the first instruction. Keep its allocation
+\\ base separately for disposal. Heap code uses the weak native list.
+(define retain {(handle state) --> usize --> i32}
+  VM Base ->
+    (let I (storage.used VM #space.bodies)
+      (do (vm.store (storage.base VM #space.bodies) I Base)
+          (storage.publish VM #space.bodies (wrap+ I 1)))))
+
+\\ Profiled addresses must remain unique until shutdown. Precommit a
+\\ slot per live body so the weak sweep never needs to allocate.
+(define own {(handle state) --> usize --> usize --> usize --> boolean}
+  VM Code Base Bytes ->
+    (let Permanent (storage.permanent? VM (value.ptr Code))
+         Profiling (profile.active? VM)
+      (and (or (not (or Permanent Profiling))
+               (storage.ensure VM #space.bodies
+                 (wrap+ (storage.used VM #space.bodies) 1
+                        (if Profiling (shr (storage.used VM #space.natives) 1) 0))))
+           (if Permanent (do (retain VM Base) true) (heap.native VM Code Base))
+           (do (bump VM #state.compiled)
+               (state.native-bytes-> VM (wrap+ (state.native-bytes VM) Bytes))
+               true))))
+
+(define retire {usize --> usize --> usize}
+  Base Address ->
+    (let VM (state.make Address)
+      (do (sites.release VM (sites.get VM Base) true)
+          (if (profile.active? VM)
+              (retain VM Base)
+              (do (emit.free VM Base) (bump VM #state.retired)))
+          (usize.of 0))))
+
+(define release {(handle state) --> usize --> usize --> usize --> i32}
+  VM Area I Step ->
+    (if (>= I (storage.used VM Area)) 0
+        (do (emit.free VM (vm.load (storage.base VM Area) I))
+            (release VM Area (wrap+ I Step) Step))))
+
+(define close {(handle state) --> i32}
+  VM -> (do (heap.sweep-large VM 0 0 2)
+            (if (isolates.worker? VM) (foreign.close VM) (close-builder VM))))
+
+(define close-builder {(handle state) --> i32}
+  VM -> (do (release VM #space.natives 1 2)
+            (release VM #space.bodies 0 1)
+            (foreign.close VM)
+            (outgoing.close VM)
+            (stubs.close VM)))
+
+\\ The stack never moves. New pages already hold fixnum zero, so open
+\\ does not fill them either. Only publish their addresses once
+\\ commitment succeeds.
+(define grow-stack {(handle state) --> usize --> usize --> boolean}
+  VM Needed Words ->
+    (cases (> Needed (state.stack-max VM)) false
+           (> Needed Words) (grow-stack VM Needed (heap.minimum (shl Words 1) (state.stack-max VM)))
+           true (and (storage.ensure VM #space.stack Words)
+                     (= (storage.publish VM #space.stack Words) 0)
+                     (= (state.stack-end-> VM (storage.address VM #space.stack Words)) 0))))
+
+\\ Compiled code compares the frame end only with high. A slow
+\\ reservation covers several more calls, never beyond commitment.
+\\ The collector clears up to this same address and lowers it.
+(constant rt-stack-margin 1024)
+
+(define reserve-stack {(handle state) --> usize --> boolean}
+  VM End ->
+    (or (<= End (state.high VM))
+        (and (or (<= End (state.stack-end VM))
+                 (grow-stack VM (shr (wrap- End (storage.base VM #space.stack)) 3)
+                             (storage.used VM #space.stack)))
+             (let Mark (heap.minimum (heap.after End #rt-stack-margin) (state.stack-end VM))
+               (= (storage.mark VM Mark) 0)))))
+
+(define open {(handle state) --> usize --> boolean}
+  VM Words ->
+    (and (>= Words #jit.leaf)
+         (storage.ensure VM #space.stack Words)
+         (= (storage.publish VM #space.stack Words) 0)
+         (or (isolates.worker? VM) (sites.open VM))
+         (storage.ensure VM #space.arguments #rt-arguments)
+         (do (state.stack-max-> VM Words)
+             (state.stack-end-> VM (storage.address VM #space.stack Words))
+             (storage.mark VM (storage.address VM #space.stack #jit.leaf))
+             (state.max-frame-> VM #jit.leaf)
+             (state.args-> VM (storage.base VM #space.arguments))
+             (state.native-sweep-> VM (ffi.callback (fn retire)))
+             true)
+         (if (isolates.worker? VM)
+             (and (worker.stubs VM (state.make (isolates.builder VM))) (foreign.open VM))
+             (and (stubs.open VM)
+                  (or (and (if-static true (outgoing.open VM)) (foreign.open VM))
+                      (do (close VM) false))))))
+
+(define unsupported {(handle state) --> usize --> usize}
+  VM Op -> (do (state.unsupported-> VM (wrap+ Op 1)) (usize.of 0)))
+
+\\ Slow push commits the next handler. Unwinding pops directly.
+(define push {(handle state) --> usize --> usize --> usize}
+  VM Catch Quiet ->
+    (let I (storage.used VM #space.handlers)
+         End (wrap+ I 2)
+      (if (storage.ensure VM #space.handlers End)
+          (let H (storage.address VM #space.handlers I)
+            (do (vm.store H 0 (bit-or (shl (state.fp VM) 1) Quiet))
+                (vm.store H 1 Catch)
+                (storage.publish VM #space.handlers End)
+                #vm.nil))
+          (error VM (bytes "out of memory")))))
+
+(define pop {(handle state) --> usize}
+  VM -> (let N (storage.used VM #space.handlers)
+          (if (< N 2) 0
+              (do (storage.publish VM #space.handlers (wrap- N 2))
+                  (storage.address VM #space.handlers (wrap- N 2))))))
+
+(define unwind {usize --> usize}
+  Address ->
+    (let VM (state.make Address)
+         H (pop VM)
+      (if (= H 0) 0
+          (let FP (shr (vm.load H 0) 1)
+            (do (bump VM #state.caught)
+                (state.raw-fp-> VM (storage.address VM #space.stack FP))
+                (vm.load H 1))))))
+
+(define quiet? {(handle state) --> boolean}
+  VM -> (let N (storage.used VM #space.handlers)
+          (and (> N 0) (= (bit-and (vm.load (storage.base VM #space.handlers) (wrap- N 2)) 1) 1))))
+
+(define raise {(handle state) --> usize --> usize}
+  VM Message -> (raise-root VM Message 0))
+
+\\ Slot is zero or points to a published root. Read it after both
+\\ trace collection and allocation, either of which can move the value.
+(define raise-root {(handle state) --> usize --> usize --> usize}
+  VM Message Slot ->
+    (do (bump VM #state.raised)
+        (state.exception-> VM Message)
+        (trace.capture VM)
+        (if (or (= Message #vm.nil) (quiet? VM))
+            (state.exception-> VM #vm.nil)
+            (let A (heap.alloc VM #exc.words)
+              (if (= A 0)
+                  (state.exception-> VM #vm.nil)
+                  (do (vm.store A 0 (value.header #value.type.exception 0))
+                      (vm.store A #exc.message (state.exception VM))
+                      (vm.store A #exc.value (if (= Slot 0) #vm.cleared (vm.load Slot 0)))
+                      (state.exception-> VM (bit-or A #tag.object))))))
+        #vm.cleared))
+
+(define error {(handle state) --> (slice u8) --> usize}
+  VM B -> (if (quiet? VM) (raise VM #vm.nil)
+              (let Message (message.template VM B (bytes "") false)
+                (if (= Message #vm.cleared) Message (raise VM Message)))))
+
+(define arity {usize --> usize}
+  Address ->
+    (let VM (state.make Address)
+         _ (window VM)
+         FP (state.raw-fp VM)
+         Proc (vm.load FP 1)
+         Foreign (= (value.type (vm.load (value.ptr Proc) 0)) #value.type.foreign)
+         Code (code.make (value.ptr (vm.load (value.ptr Proc) #value.clo.code)))
+         Name (if Foreign (foreign.name Proc) (code.name Code))
+         B (stack-bytes 160)
+      (if (or (quiet? VM) (not (= (value.tag Name) #tag.symbol)))
+          (error VM (bytes "wrong number of arguments"))
+          (let N (if Foreign (data.size Proc) (bit-and (code.arity Code) 4294967295))
+               Given (state.count VM)
+               I (heap.minimum (message.string B 0 (value.sym.name (value.sym.make (value.ptr Name))) 0) 64)
+               J (message.text B I (bytes ": expected ") 0)
+               K (message.string B J (numbers.str VM (shl N 2)) 0)
+               L (if (= N 1) (message.text B K (bytes " argument, got ") 0)
+                     (message.text B K (bytes " arguments, got ") 0))
+               End (message.string B L (numbers.str VM (shl Given 2)) 0)
+               S (objects.prefix VM (read-only B) End)
+            (if (= S #vm.cleared) S (raise VM S))))))
+
+(define alloc {usize --> usize --> usize}
+  Address Request ->
+    (let VM (state.make Address)
+         _ (note VM (shr Request #request-shift))
+         P (heap.alloc VM (bit-and Request 262143))
+      (if (= P 0) (objects.oom VM) P)))
+
+\\ The only native call into a guest. The caller has placed the
+\\ arguments in slots 2 onward and must root the result before GC.
+(define call {(handle state) --> usize --> usize --> usize}
+  VM Proc Count ->
+    (let Stack (storage.base VM #space.stack)
+      (if (and (= (value.tag Proc) #tag.proc)
+               (<= Count (wrap- (storage.used VM #space.stack) 2)))
+          (let _ (vm.store Stack 1 Proc)
+               _ (state.raw-fp-> VM Stack)
+               _ (state.count-> VM Count)
+               _ (state.exception-> VM #vm.nil)
+               _ (state.unsupported-> VM 0)
+               _ (window VM)
+               Result (ffi.call (state.adapter VM) (state.base VM) 0 0 0 0 0)
+            (do (storage.publish VM #space.handlers 0)
+                (state.raw-fp-> VM Stack)
+                (note VM 0)
+                Result))
+          #vm.cleared)))

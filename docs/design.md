@@ -1,8 +1,12 @@
 # How Shen/JIT works
 
-Shen/JIT implements Shen in C, with its own runtime. KLambda is lowered to a register bytecode by a
-lowerer written in Shen, every function is compiled to native code by a whole-function baseline JIT built on
-SLJIT, memory is managed by a copying collector, and the system starts from a heap image.
+The Shen lowerer translates KLambda to register bytecode. The Shen/0 runtime
+in `src/runtime/` starts from a heap image, compiles whole functions on demand
+and manages memory with a copying collector. Its native emitters live in
+`src/runtime/jit/arm64.shen0` and `src/runtime/jit/x86-64.shen0`.
+
+The recovery implementation in `legacy/runtime/` uses SLJIT and implements the
+same bytecode.
 
 Small and simple come first, and it must still perform well. A mechanism that makes it noticeably
 larger or harder to follow needs clear evidence that it is worth the cost.
@@ -14,7 +18,7 @@ larger or harder to follow needs clear evidence that it is worth the cost.
 | Frontend | A lowerer written in Shen, run by another Shen at stage 0 and as guest code afterwards |
 | Boot artifact | A heap image written at build time, holding no native code |
 | Collector | A Cheney copying collector with inline bump allocation into one reused area, and no write barriers |
-| Native emitters | Handwritten C. Only what dominates execution is inline; the rest calls C helpers |
+| Native emitters | Shen/0 encoders for ARM64 and x86-64, with shared stubs for runtime calls |
 | Runtime organisation | One contiguous guest stack per isolate, and a handler stack |
 
 [bytecode.md](bytecode.md) defines the instructions and the lowering rules, and [semantics.md](semantics.md)
@@ -26,13 +30,22 @@ Loading Shen source does more than install definitions: it sets globals, registe
 and types, and records arities and lambda forms. Shen/JIT avoids recording those effects by running them in
 itself and saving the result.
 
+The [default build](building.md#bootstrap-the-shen0-runtime) runs the hosted
+Shen/0 compiler on a pinned previous release. For independent recovery,
+Shen/Scheme runs the composer sources, lowerer and the same compiler.
+The [offline kit](building.md#offline-recovery-from-source) builds this host
+from Scheme sources with Chez and regenerates stage 0. The ordinary
+source archive carries stage 0 and uses a supplied host. Both runtimes
+use the order and sealing boundary in `src/lowerer/stage0.h`. Each runs
+stage 1 itself and appends the resulting image to its own runtime.
+
 **Stage 0,** under a host, lowers the kernel's KLambda, leaving out what the port overrides, then the port
 (`build/port/shen-jit.kl`), the lowerer itself and seven kernel extensions. `tokl.shen` compiles the lowerer, its files
 joined into one, and the port's Shen sources to KLambda first. The build appends the compiled
 `struct.shen`, `module.shen` and the [composed overrides](building.md#updating-composed-overrides)
 to `src/port/shen-jit.kl` to form the port. The output is
-files of definitions as text, in `build/stage0`, so no state of the host reaches the target. Release tarballs carry this
-output, so they build with a C compiler alone, and `generated.sha256` holds its hashes.
+files of definitions as text, in `build/stage0`, so no state of the host reaches the target. The ordinary source archive carries this
+output. The host only needs to compile the runtime. `generated.sha256` holds the hashes of the stage 0 files.
 
 `tools/ci-deps.sh` pins a kernel release and checks its archive's hash. Stage 0 uses the release's
 precompiled KLambda directly. The same archive supplies sources and tests for every CI platform.
@@ -52,7 +65,7 @@ The lowerer checker reads `lib/native.shen` through a copy of the pinned namespa
 3. Call `shen.initialise`, which sets the kernel's globals, then the selected extensions' initialisers, then the port's `shen-jit.initialise`.
 4. Write the image, in which file streams are recorded as closed.
 
-Stage 1 and new isolates use `sj_set_host_global` to install host values. Interning a name
+Stage 1 uses `stage.set` (`src/runtime/program/stage.shen0`) to install host values. Interning a name
 can collect, so the value stays rooted until its slot is ready. The slot gets its value before
 another allocation can drop the new symbol. At startup, the runtime builds the module search
 path and argument list in rooted slots, reading the current list after allocating each string.
@@ -61,14 +74,30 @@ The build appends the image to the runtime to make `build/shen-jit`, a single fi
 stays out: `make stlib` loads the kernel's precompiled `stlib.kl` into a running image and writes a binary with
 `shen-jit.save-executable`.
 
-For `make release`, the linker also produces a smaller runtime for closed programs. It keeps
-the primitive numbering and omits the bootstrap, image writer, closed builder and symbolic loader.
-Closed analysis rejects reachable calls to install definitions. The runner reads installed bytecode
-using the instruction table in the JIT and can call installed foreign functions. After stripping
-both runtimes, `tools/pack-runtime.c` encodes the smaller one as literal bytes and ranges copied
-from the builder, then checks that decoding reproduces every byte. The delta and its footer go
-between the native builder and its image. The footer holds the two native sizes, delta length,
-checksum of the smaller runtime and `SJRT-END`.
+The default build and `make release` compile both roles from
+the same manifest. An explicit macro selects the builder or runner arm
+before checking. Pruning then drops the unreachable functions, including
+the stage reader, installer, tracking machinery and image writer in the
+runner. Both roles share the same image ID and primitive table. The runner
+accepts only an embedded program and leaves its arguments to that program.
+The development launcher runs `tools/pack-runtime.shen` to write literal bytes and
+copy ranges that reproduce the smaller runtime, including its macOS signature.
+The delta sits between the builder and its image. Its footer holds the two
+native sizes, delta length, runner checksum and `SJRT-END`.
+
+The static Linux builder and runner select Shen/0 implementations of
+the system services at compile time. The same POSIX driver calls those
+functions through the runtime's service table. Streams buffer file I/O,
+the sampler sorts in place and the allocator recycles mapped blocks
+across isolates. Trimming the heap drops the cached blocks.
+
+Each static worker starts with a guarded stack and a thread pointer to
+its control block. This holds its error number, entry point and argument.
+The kernel clears a word there on exit. Join waits on that word before
+unmapping the worker. A separate futex sequence per actor lets a sender
+wake just the waiting receiver. The JIT still uses the Linux code
+publication path on both architectures.
+
 
 Only saving a closed program reconstructs the smaller runtime. The writer skips all appended
 images, checks the footer and copy ranges, then verifies the checksum before writing the result.
@@ -92,16 +121,25 @@ ownership of those slots. Loading also applies these rules:
 - **Pointers from C** keep their kind and load dead, with no owner and zero address and length.
 
 The loader checks the image format version, word size, build identifier and the
-count and name checksum of the ordinary primitives. The Makefile derives the
-identifier from the first 16 hexadecimal digits of the SHA-256 hash of the
-concatenated runtime sources and headers in `RUNTIME_SRC` and `RUNTIME_HDR`.
-It does not hash the executable or its compiler flags.
+count and name checksum of the ordinary primitives. The Makefile hashes the
+version, generated file manifest, stage order and Shen/0 build sources in
+`SHEN0_SOURCES` to derive the first 16 hexadecimal digits of the build
+identifier (the optional C reference in `legacy/` hashes its C sources and
+headers instead). Neither build copies an identifier from the executable that
+hosts the compiler. Shen/0 computes the primitive checksum from the ordered
+names in its own inventory. These checks detect incompatible inputs. They do
+not authenticate an image.
+
+An image named by `--image` or `SHEN_JIT_IMAGE`, read from a pipe or supplied by an
+embedding host also has every object field and bytecode instruction checked as it
+loads. The image inside the running executable or library is as trusted as the code
+beside it, so its objects are only relocated. Damage there can crash the process.
 
 A root array is stored as the ranges of its slots that are in use, and the loader clears the others. An image
 of a program, one with an entry point, is marked in its trailer, so that the executable that ends with it starts
 from it and no other.
 
-**A closed program's image** (`closed.c`, [Closed builds](modules.md#closed-builds)) holds what its entry point can
+**A closed program's image** (`src/runtime/program/closed.shen0`, `closed-flow.shen0`, [Closed builds](modules.md#closed-builds)) holds what its entry point can
 reach, found after the collection that any image starts with:
 
 - **Nodes** are function cells, arities, constant slots, global slots and objects. Marking goes from the entry point
@@ -267,15 +305,15 @@ loads each source: a `tc-` one form by form, as `load` does but without printing
 with `load`, typechecked, silenced when the module was only required. It records the module as loaded only
 after its last source. The list of modules loaded is a global, so an image keeps it. While a module's sources load, the kernel's
 `shen.*datatypes*` is set, at each source, to the entries of `shen.*alldatatypes*` the module may see: those the
-image started with, recorded by `main.c` at each start, but for any a module defined, the public rules of its transitive
+image started with, recorded by `launch.shen0` at each start, but for any a module defined, the public rules of its transitive
 dependencies, and its own active rules from earlier sources.
 The port's `shen.rules->prolog` records each successfully compiled datatype under the module currently loading,
 including redefinitions on retry or after a plain `load`; `include` changes scope without transferring ownership.
 A filter over `shen.*alldatatypes*` keeps the kernel's order of rules. The caller's list comes back afterwards,
 with public rules from the successfully loaded modules added. The executable sets
-the default path at each start (`main.c`), as it may have moved since the image was saved: `SHEN_JIT_PATH`'s
+the default path at each start (`launch.shen0`), as it may have moved since the image was saved: `SHEN_JIT_PATH`'s
 directories, then `lib/` beside it and `../lib`. The image's features include `shen-jit/ffi` when its runtime
-loads C libraries (`ffi_loads_libraries`), which a static build does not. `eval`'s `-m` is a clause the port
+loads C libraries (`stage.features` in `src/runtime/program/stage.shen0`), which a static build does not. `eval`'s `-m` is a clause the port
 adds to the kernel launcher's `eval-command-h`, and `build` one it adds to `launch-shen`: it loads the module with
 sealing on and `*hush*` set, puts both back, and calls `shen-jit.save-executable` with the descriptor's `main`.
 The build refuses a module in its dependency graph that was already loaded in the starting image, since a
@@ -284,7 +322,7 @@ In `build`, a descriptor's `(typed)` loads the program under `(optimise +)` too,
 typed module loads, what it requires loads sealed, then its sources sealed and under `(optimise +)`, and the
 caller's modes come back after (`load-module`, `load-sources`). A library that comes with Shen/JIT (`library?`)
 loads its sources sealed wherever it loads, so that typed code over it inlines its calls whichever module loaded
-it first. While sealing is on, `program_install` in `program.c` records each name in
+it first. While sealing is on, `install.publish` in `src/runtime/program/install.shen0` records each name in
 the innermost module's `shen-jit.module.*defined*` list before publication.
 If the load fails, `unsealed-unless-loaded` unseals those names so a retry
 can redefine them. A dependency that loaded successfully keeps its own bindings.
@@ -398,7 +436,7 @@ the file's name, and the REPL's `shen.read-evaluate-print` the text of each inpu
 leaves in `shen.*it*`; `evaluating` hides both while the form evaluates. The kernel calls the hook only as it
 checks a failed definition or expression a second time: with each goal it tries, then the failure. The port keeps
 the last failure, with `shen.*sigf*`, `shen.*datatypes*` and the file, else `[input Text]`, as they were then. The REPL's
-`shen.toplevel-display-exception`, and `main.c` after it reports an uncaught error from the launcher, give the
+`shen.toplevel-display-exception`, and `launch.shen0` after it reports an uncaught error from the launcher, give the
 error's message to `report-failure`. If it is the kept failure's message, that loads `lib/type-errors.shen`, which
 checks each goal again on its own under what the checker had, places those that fail in the source, read again
 with the kernel's source-positions extension that the image bundles, and prints the smallest place: a line and a
@@ -414,8 +452,9 @@ which is also its closure environment, and the arguments follow in slots 2 to n+
 derivable: the slot span is fixed per function, the caller's frame is recovered by subtracting the window
 offset known at the return label, and no frame stores a pointer into the stack.
 
-The loader, JIT and closed-program builder read the six call instructions through
-`call_at` in `ops.h`. Only a returning call has a destination before the window
+The loader, JIT and closed-program builder share the opcode roles and layouts
+defined in `src/runtime/inventory.shen` and decoded by `src/runtime/jit/decode.shen0`.
+Only a returning call has a destination before the window
 offset `A`. The next operand names a function cell or a sealed constant slot
 for a named call. An indirect call omits the target operand and reads its
 procedure from slot `A+1`, even with no arguments. The count always comes last.
@@ -442,10 +481,9 @@ partial-application object.
 
 ### Native calling convention
 
-One SLJIT context is shared by every compiled function and the C entry adapter. Compiled functions have no host
-frames: a return is an indirect jump through the frame's return address, and C is called only through
-`sljit_emit_icall`. SLJIT's own guest calls would put every non-tail call on the C stack, which rules out
-unwinding many frames without `longjmp`.
+All guest functions share one native adapter frame. A return jumps
+through the saved return address. Only calls out to helpers use the host
+calling convention, so guest recursion and unwinding use the guest stack.
 
 S0 holds the frame pointer, S1 the VM, S2 CACHE and S3 the heap pointer, which is written back around any call to C
 that may allocate. S4 and up hold what the refinements below keep, and the argument count travels in R2.
@@ -513,7 +551,7 @@ slots. This lets it emit the body once. Explicit loop heads also start
 empty. Closed builds need to discover dependencies on every path and
 iterate instead.
 
-SLJIT's compiler owns the pending jumps, return sites,
+The compiler owns the pending jumps, return sites,
 patches and slow paths. Each slow path collects its incoming jumps.
 The JIT emits the paths in creation order so a pointer access can fall
 back to an earlier primitive path and an exit test can reach its return.
@@ -568,16 +606,20 @@ tagged indices. For word indices a store checks write permission first.
   slots leave them alone. A run of conses, as a chain
   with constant heads lowers to, checks room once and passes each pair on in CACHE.
 - **Leaves skip the stack check:** code that makes no call, with a frame of at most 64 words. Every check
-  reserves 64 words beyond its own frame, and `jit_call` reserves as much, so a leaf's frame is always in checked space.
+  reserves 64 words beyond its own frame, and `runtime.call` reserves as much, so a leaf's frame is always in checked space.
   Tail calls do not count against a leaf, except in code compiled once something needs interrupts seen, since
   functions that call each other in tail position loop, and only their entry checks see an interrupt.
-- **Loops keep their slots in registers.** The JIT considers a self tail loop with no returning
-  calls, or a function with an explicit `loop`. Handlers, alternate entries and dynamic tail calls
-  rule this out. Slots from 2 up must fit in six registers on arm64 or four on x86-64.
+- **Loops and small tail-calling functions keep their slots in registers.** In
+  `src/runtime/jit/scalar.shen0` (`homes`), the JIT considers a self tail loop
+  with no returning calls, a function with an explicit `loop`, or a small
+  non-calling leaf function whose only calls are tail calls to other functions.
+  Handlers, alternate entries and dynamic tail calls rule this out. Slots from 2
+  up (or just the parameters when a function has only external tail calls and no
+  loop) must fit in six registers on arm64 or four on x86-64.
   The JIT can ignore trailing slots used only for fused tests. It uses saved registers except for two
-  of the four on x86-64 outside Windows, which are scratch registers, unless code written by hand uses them, and wait in the frame around any call to C. Code written by hand
-  with more raw values than scratch registers gives them the saved ones instead ([bytecode.md](bytecode.md), "Float and word registers"). It stores them back before any call
-  into C that may collect or raise, or call of a function, and loads them again after a collection or the call, so the frame's words
+  of the four on x86-64 outside Windows, which are scratch registers, unless code written by hand uses them, and wait in the frame around any runtime helper call. Code written by hand
+  with more raw values than scratch registers gives them the saved ones instead ([bytecode.md](bytecode.md), "Float and word registers"). It stores them back before any runtime
+  helper that may collect or raise, or call of a function, and loads them again after a collection or the call, so the frame's words
   are always valid and the collector never sees a stale pointer.
 - **Two more registers hold results read again soon.** Code with no slots in registers and no raw values keeps up to two
   slots besides CACHE's when an instruction a little further on reads them: a result that CACHE need not hold, or what CACHE held when it is about to change. Each is still
@@ -590,8 +632,8 @@ tagged indices. For word indices a store checks write permission first.
   sealed small body whose own code calls nothing but on its way to a raise, which is no level either,
   or a sealed typed body inlined into code that keeps registers, each not inside itself. An error's message
   inlines only bodies of primitives. An open one sits behind a test that the name's
-  definition still has that body, which on arm64 and x86-64 is a nop that a redefinition patches into a branch to the ordinary
-  call, and elsewhere a test each time. Bodies inlined after stage 0 are marked in the bytecode, so a backtrace names them as if
+  definition still has that body, which is a nop that a redefinition patches into a branch to the ordinary
+  call. Bodies inlined after stage 0 are marked in the bytecode, so a backtrace names them as if
   they were not inlined. A lambda passed to a sealed one that only applies it makes no closure: it runs where it is applied.
 - **Open self tail calls are patched too:** they jump straight back to the body, and a `defun` of the name rewrites
   that branch, so the next turn reaches the new definition.
@@ -599,7 +641,7 @@ tagged indices. For word indices a store checks write permission first.
 ### Tracking open functions
 
 A tracked procedure points at the shared compile stub even if its
-body has already compiled. Under the compile lock, `h_compile` checks
+body has already compiled. Under the compile lock, `jit.compile` (`src/runtime/jit/jit.shen0`) checks
 the procedure's identity. The builder enters a temporary wrapper that
 prints the call and invokes the original code through a private closure.
 That closure shares the code but bypasses tracking. Workers enter the
@@ -612,17 +654,16 @@ publishing a compiled body. Untracking reverses the exchanges and
 restores the procedure's native entry if available. The closed runner
 omits the tracking checks.
 
-Before publishing a definition, `program_define` calls `jit_redefine`
-if a JIT is attached. Replacing a tracked procedure ends tracking even
+Before publishing a definition, `install.publish` calls `patch.redefine`.
+Replacing a tracked procedure ends tracking even
 when the new procedure shares the old code. In that case the JIT keeps
 the patches linked. A later change of code can still redirect existing
 callers to their fallback branches.
 
-Both operations use `write_patch` to update native code, manage write
-protection on Apple Silicon and synchronize the instruction cache.
-Tracking requests a reversible write, saving the live bytes for the
-reverse exchange. Permanent invalidation skips both copies that save
-the old instruction.
+Both operations use `slab.redirect` (`src/runtime/jit/emit.shen0`) to update native code,
+manage write protection on Apple Silicon, synchronize the instruction cache and
+retrigger translation on x86-64 Linux when needed.
+Tracking requests a reversible update, swapping between the live jump and the nop.
 
 The wrapper restores the previous nesting depth on failure. On entry
 it checks whether the surrounding handlers would allow backtrace capture.
@@ -689,10 +730,10 @@ output buffer.
 
 Of the helpers, only `shen-jit.apply` calls guest code, for `fn`'s templates past four arguments and for
 `shen-jit.call-target` with arguments: `eval-kl` is guest code, and dictionary folds iterate in guest code over snapshots
-that C produces. C written for Shen does call in, through `jit_call_nested`, which pushes a handler with no catch address, so an
-error stops at the boundary and comes back to C by value, and which checks a bound on the native stack.
+that the runtime produces. C written for Shen does call in, through `runtime.call` (`src/runtime/core/runtime.shen0`), which pushes a handler with no catch address, so an
+error stops at the boundary and comes back to C by value.
 
-Each VM reserves 1 GiB of address space for its guest stack after the global slots.
+By default each VM reserves up to 1 GiB of address space for its guest stack.
 The stack grows in place, so a nested call leaves the caller's frame address valid.
 The limit frames check is the mark of how far the stack has been dirtied (see Collection).
 Passing it raises the mark with a margin. When a frame needs more space, the runtime
@@ -718,7 +759,7 @@ the access, since the name already lasts for the life of the program.
 
 A temporary expression can read an unbound private name or contain a `set` that never runs. For
 such a name the JIT loads the number from the symbol, which the code's constants keep alive.
-Zero means unnumbered. A read then raises and a first assignment goes to C to allocate the number.
+Zero means unnumbered. A read then raises and a first assignment goes to a runtime helper to allocate the number.
 The same compiled code sees the number on its next access. Only a failed read can go straight to a
 handler that ignores the exception, since a first assignment can succeed.
 
@@ -726,11 +767,20 @@ Function cells and constants live outside the heap in two contiguous arrays shar
 isolates. Each has a fixed base, so emitted code can embed a slot address or index from the base
 to read a symbol's current binding. A collection can change what a constant slot holds.
 
-After reserving the heap, the builder requests 1 GiB of address space for function cells and
-arities and 32 GiB for constants with 32-bit indices. If a reservation fails,
-it tries successively smaller ranges. Only the pages needed are committed, in 64 KiB increments.
-Growth clears new slots before publishing the count. A request beyond the reserved range or a
-failed commit leaves the existing slots in place and reports allocation failure.
+The builder requests 1 GiB of address space for function cells and arities and 32 GiB for
+constants with 32-bit indices. The program reserves another 8 GiB for symbols and objects.
+If startup reservations fail, the builder tries smaller tables. Each VM keeps a stable
+1 GiB stack, 128 MiB of global slots and 128 MiB for temporary roots, whose addresses
+can survive nested callbacks. A worker borrows the program and packs its fixed private
+ranges beside its VM header. Its three heap regions each reserve up to 8 GiB, compared
+with 64 GiB for the builder. A lower heap limit reduces both reservations.
+
+Ownership tags, handler stacks and scratch tables grow on demand. The VM tracks each
+table's base, live length and writable capacity separately. Growth allocates a replacement
+in 64 KiB units and copies the old contents before releasing the original mapping.
+Callers take addresses after growth succeeds. A failed allocation leaves the old table
+intact. Records with retained addresses, including foreign root boxes and native code
+sites, live in nonmoving blocks that the VM releases at teardown.
 
 Each constant slot has an ownership tag. A range starts as roots, even while
 the loader is still filling it. The finished code takes ownership. Promotion
@@ -747,11 +797,12 @@ claimed its slots, can the loader treat unclaimed cleared slots as free.
 Each native body owns a block of backtrace sites, patches and inlining chains.
 Return addresses index the sites and function cells index the patches. Redefining
 a name rewrites and unlinks its patches. During a builder collection,
-`jit_sweep_native` takes the compile lock while forwarding pointers are
+the collector (`src/runtime/core/heap.shen0`) invokes the registered native
+sweep (`runtime.retire`) under the compile lock while forwarding pointers are
 still available. It updates the weak references to surviving code objects.
 Worker collections leave this list alone. When a weak code object dies, the JIT
 unlinks the remaining records in its block and frees both the block and the
-SLJIT executable memory. Installed bodies stay in the program. The profiler
+executable memory. Installed bodies stay in the program. The profiler
 and perf map can also keep code addresses alive. Enabling interrupt checks
 keeps the old bodies because active frames can still be running them.
 
@@ -772,7 +823,14 @@ kept data leaves of a semispace's size, so collections come as often as with two
 touched. The three lie in one reserved block of address space, with the area between the spaces, so that one range holds what a
 collection may move and not where it copies to. The three regions grow in place.
 
-The heap, the VM block and program space use the same operations in `heap.c` to reserve address space,
+The launcher waits for the environment settings and the image header before reserving the
+heap. Each region can grow to the effective heap limit, up to 64 GiB. Two gaps of 33 MiB
+plus 64 KiB separate the regions. A worker uses the smaller of the builder's limit and
+8 GiB per region. These reservations consume virtual address space. Physical memory depends
+on the pages touched. A smaller heap leaves the capacities of unrelated tables unchanged.
+
+The heap, the VM block and program space use the same virtual-memory operations
+in `src/runtime/core/storage.shen0` and `heap.shen0` to reserve address space,
 commit a range and release a whole mapping. All three operations take sizes in bytes. Each caller chooses
 how much to reserve and when to grow. Trimming part of a mapping and rolling back a failed heap expansion
 depend on the platform and the layout of the regions.
@@ -913,24 +971,29 @@ that `shen-jit.initialise` evaluates as the image is built, since the tool that 
 port's Shen source takes definitions only; what the datatypes define is left off
 `shen.*userdefs*`.
 
-**Spawning** (`isolate.c`). `isolate.spawn` takes the name of a function of one argument
+**Spawning** (`src/runtime/concurrency/isolates.shen0`). `isolate.spawn` takes the name of a function of one argument
 whose procedure is in the program space, and a value, which it copies into a fragment: 32 words
 of its own, then blocks outside every heap. The new thread makes a context
-(`vm_create_context`), with a heap that
-reserves 8 GiB for each region rather than the builder's 64, as reserving and releasing that
-much took most of a spawn, a small stack that grows, and a slot for each global number. It
+(`worker.open` in `src/runtime/concurrency/worker.shen0`), with a heap that
+reserves up to 8 GiB for each region, a small stack that grows, and a slot for each global
+number. Reserving and releasing 64 GiB per region took most of a spawn. It
 starts as above and copies the fragment into its heap.
 
-On Windows the worker inherits the executable's 8 MiB C stack reservation.
-Windows commits pages as the stack grows. Asking winpthreads for the same
-size explicitly would commit the whole stack at thread creation.
+On Windows, `threads.create` (`src/runtime/platform/windows.shen0`) passes an
+8 MiB stack size with `STACK_SIZE_PARAM_IS_A_RESERVATION` to `_beginthreadex`,
+so Windows reserves 8 MiB and commits pages on demand as the stack grows.
 
-On macOS, a program can keep one empty isolate heap reservation. Only a
-worker that never collected and got the full reservation can leave it.
-It clears the entire 128 KiB allocation area first. Neither copying space
-has been used. An atomic exchange gives the reservation to one new worker,
-which still starts with a fresh VM, stack and globals on a new thread.
-Trimming the builder's heap or destroying the program releases any spare.
+Workers copy the builder's immutable I/O and loader entry points. Each thread
+calls the shared errno accessor to obtain its own slot. Input cursors, scratch
+buffers and stack limits are private.
+
+On macOS the builder can retain one worker's mappings. A worker qualifies
+only if it never collected, still has the initial 128 KiB allocation area,
+owns no pinned blocks and has at most 1 MiB of tracked private capacity.
+The isolate lock gives the mappings to at most one new thread. Before use it
+clears the header, private tables, stack, globals and allocation area. It
+retains the mapped bases and capacities. Neither survivor space has been
+used. Trimming the builder's heap or destroying it releases the spare.
 
 **Copying.** Arguments and messages go through one copier. A table maps each object in
 the sender's heap to its copy in a fragment, preserving sharing and cycles. The copier visits
@@ -946,7 +1009,10 @@ fragment without collecting again. It frees the fragment afterward. Both copy a 
 A collection follows pairs inside the old space. A receive follows pairs outside program space.
 A byte buffer or string whose object size reaches 256 KiB has its own block in the fragment. It
 is not copied in: the block becomes one of the receiver's large objects as it is, so a big
-message costs one copy, in the sender, and the receiver's collections never copy it. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
+message costs one copy, in the sender, and the receiver's collections never copy it.
+On Windows the sender allocates this block with the same `VirtualAlloc` path
+as a large heap object. Failed delivery and eventual collection both use
+`VirtualFree`. Closures in a heap, streams, pointers, code and the end of a stream are refused. A receive endpoint moves only in a spawn's argument, marked by
 `channel.give`, which hands its channel to the child.
 
 **Channels.** A table outside every heap, under the isolates' lock, holds each channel's
@@ -1196,7 +1262,7 @@ Each merge has a number, larger than any before it, and a relation keeps the num
 
 ## Left out on purpose
 
-- **An interpreter.** A target without an SLJIT backend could add one: the slot layout and instructions do not depend on the JIT. It would be
+- **An interpreter.** A target without a native emitter could add one: the slot layout and instructions do not depend on the JIT. It would be
   selected for the whole VM, never mixed with native code.
 - **A generational collector.** The C API is written so that one stays possible: see [ffi.md](ffi.md).
 - **Bignums.** An integer result outside the 62-bit range raises an error.

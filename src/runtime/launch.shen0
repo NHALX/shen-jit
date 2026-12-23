@@ -175,6 +175,7 @@
          H (buffer.new A)
          S (stack-record saved)
          _ (saved.fd-> S Fd)
+         _ (saved.trusted-> S (launch.file.self F))
          _ (saved.vm-> S (launch.file.vm F))
       (cases (or (< Size 136)
                  (not (= (seek F End 0) End))
@@ -199,7 +200,7 @@
              true 1)))
 
 (define decode {(handle state) --> (span u8) --> i32}
-  VM B -> (image.decode VM (read-only B)))
+  VM B -> (image.decode VM 0 (read-only B)))
 
 \\ Pipes have no trailer to seek to. Commit one more chunk on demand.
 (define fill {(ref launch.file) --> (pool u8) --> usize --> usize --> i32}

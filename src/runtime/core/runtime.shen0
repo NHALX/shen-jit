@@ -114,8 +114,9 @@
             (outgoing.close VM)
             (stubs.close VM)))
 
-\\ The stack never moves. New pages already hold fixnum zero. Only
-\\ publish their addresses once commitment succeeds.
+\\ The stack never moves. New pages already hold fixnum zero, so open
+\\ does not fill them either. Only publish their addresses once
+\\ commitment succeeds.
 (define grow-stack {(handle state) --> usize --> usize --> boolean}
   VM Needed Words ->
     (cases (> Needed (state.stack-max VM)) false
@@ -141,7 +142,8 @@
 (define open {(handle state) --> usize --> boolean}
   VM Words ->
     (and (>= Words #jit.leaf)
-         (storage.roots VM #space.stack Words)
+         (storage.ensure VM #space.stack Words)
+         (= (storage.publish VM #space.stack Words) 0)
          (or (isolates.worker? VM) (sites.open VM))
          (storage.ensure VM #space.arguments #rt-arguments)
          (do (state.stack-max-> VM Words)

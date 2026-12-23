@@ -692,3 +692,24 @@ address of one of their functions, as the launcher looks beside itself.
 Fixed entry names kept two closed libraries out of one process, as the
 second reached the first one's session. The library's name now prefixes
 every entry point, and the header compiles as C++.
+
+## Trusting the bundled image at startup (2026-12-23)
+
+Shen/0 started in 7.25 ms against 4.45 ms for C (median of 201 runs of
+`eval -e '(+ 1 2)'`, M3 Max, macOS ARM64). Compiling and running took the
+same time in both. The difference was in loading the image. Decoding all
+its bytecode to check it took about 1.4 ms and checking each object field
+about 0.5 ms. The C loader does neither. The launcher, closed programs and
+embedded libraries now skip both for the image they carry, and startup
+takes 5.49 ms. Images from outside are still checked.
+
+`runtime.open` also filled 512 KiB of stack, although fresh pages already
+hold fixnum zero and growing the stack relies on that. Opening no longer
+fills it.
+
+Also tried on top, each worth 0.15 ms or less: skipping the object index
+and the cell checks, a checksum computed at build time, and building the
+foreign-call bridge on first use. A faster loop for the bytecode check
+saved 0.25 ms. Merging the small tables into one mapping and caching
+`getenv` were not built, as 20 mapping cycles take 0.05 ms in C and 26
+symbol lookups 0.02 ms. About 1 ms over C is left, unexplained.

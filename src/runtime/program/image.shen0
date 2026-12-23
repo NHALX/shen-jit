@@ -18,6 +18,8 @@
 
 \\ The last trailer locates the saved image, even after a launcher or
 \\ an earlier image. All section offsets are relative to the header input.
+\\ An image that ships inside the running file is trusted like the code
+\\ around it. Relocate its objects without checking them again.
 (constant magic (hex "49484a53"))
 (constant program-end (hex "50484a53"))
 (constant suffix (hex "444e452d"))
@@ -28,7 +30,7 @@
 (defstruct saved
   (vm : usize) (start : usize) (symbols : usize) (program : usize)
   (heap : usize) (roots : usize) (end : usize) (moving : usize)
-  (fd : i32) (width : usize) (scanned : usize) (size : usize) (table-end : usize))
+  (fd : i32) (trusted : i32) (width : usize) (scanned : usize) (size : usize) (table-end : usize))
 (mutable saved)
 
 (define compatible? {(slice u8) --> usize --> boolean}
@@ -152,6 +154,19 @@
 (define position {(ref saved) --> usize --> usize}
   S X -> (wrap+ (if (= (shr X 61) 1) (saved.program S) (saved.heap S))
                 (value.ptr (bit-and X #offset))))
+
+(define trusted? {(ref saved) --> boolean}
+  S -> (= (saved.trusted S) 1))
+
+(define relocate {(ref saved) --> usize --> usize}
+  S X ->
+    (let VM (state.make (saved.vm S))
+         Kind (shr X 61)
+         Offset (bit-and X #offset)
+      (cases (not (value.pointer? X)) X
+             (= Kind 0) (wrap+ (saved.moving S) Offset)
+             (= Kind 1) (wrap+ (storage.base VM #space.objects) Offset)
+             true (wrap+ (storage.base VM #space.symbols) Offset))))
 
 (define value {(ref saved) --> usize --> usize --> usize}
   S Index X ->
@@ -297,10 +312,13 @@
 (define fields {(ref saved) --> usize --> usize --> usize --> usize --> boolean}
   _ _ _ _ 0 -> true
   S Index Dest I N ->
-    (let V (value S Index (vm.load Dest I))
-      (and (not (= V #value.tag.header))
-           (or (not (storage.permanent? (state.make (saved.vm S)) Dest))
-               (fixed? (state.make (saved.vm S)) V))
+    (let Trusted (trusted? S)
+         X (vm.load Dest I)
+         V (if Trusted (relocate S X) (value S Index X))
+      (and (or Trusted
+               (and (not (= V #value.tag.header))
+                    (or (not (storage.permanent? (state.make (saved.vm S)) Dest))
+                        (fixed? (state.make (saved.vm S)) V))))
            (do (vm.store Dest I V)
                (fields S Index Dest (wrap+ I 1) (wrap- N 1))))))
 
@@ -340,8 +358,9 @@
                 Total (wrap+ (saved.scanned S) (value.size H))
              (and (= (value.type H) #type.bytes) (> (value.size H) 0)
                   (<= Total (saved.size S))
-                  (= (vm.with-bytes (vm.range.make (wrap+ (value.ptr Bytes) 8)
-                                                   (value.size H)) (fn check)) 0)
+                  (or (trusted? S)
+                      (= (vm.with-bytes (vm.range.make (wrap+ (value.ptr Bytes) 8)
+                                                       (value.size H)) (fn check)) 0))
                   (do (saved.scanned-> S Total)
                       (value.code.cbase-> Code Base)
                       (heap.track VM Code Owner)
@@ -446,10 +465,11 @@
           (if (and (storage.ensure VM #space.snapshot N)
                    (restore B B S (storage.base VM #space.snapshot) First At)) 0 1))))
 
-(define decode {(handle state) --> (slice u8) --> i32}
-  VM B ->
+(define decode {(handle state) --> i32 --> (slice u8) --> i32}
+  VM Trusted B ->
     (let S (stack-record saved)
          _ (saved.vm-> S (state.base VM))
+         _ (saved.trusted-> S Trusted)
       (if (and (header? B S) (reserve B S))
           (do (copy B (saved.program S) (saved.heap S) (storage.base VM #space.objects))
               (copy B (saved.heap S) (saved.roots S) (saved.moving S))

@@ -85,7 +85,7 @@ name resolution, typechecking and borrowing checks.
 | [core/value.shen0](core/value.shen0) | Decode tagged words, headerless pairs and object layouts. |
 | [core/storage.shen0](core/storage.shen0) | Reserve the VM, permanent program space, root arrays, stack and heap ranges. |
 | [core/objects.shen0](core/objects.shen0) | Intern symbols and allocate objects. [Promotion](core/promote.shen0) preserves sharing and cycles. |
-| [program/image.shen0](program/image.shen0) | Check and relocate image records. [save.shen0](program/save.shen0) writes snapshots and executables. |
+| [program/image.shen0](program/image.shen0) | Relocate image records, and check those of an image from outside the executable. [save.shen0](program/save.shen0) writes snapshots and executables. |
 | [program/install.shen0](program/install.shen0) | Install symbolic definitions. [closed.shen0](program/closed.shen0) and [closed-flow.shen0](program/closed-flow.shen0) analyze reachability for closed programs. |
 | [program/stage.shen0](program/stage.shen0) | Read the stage inputs and build a new image. |
 | [primitives/](primitives/) | Implement numeric, dictionary, byte, I/O and other primitive operations. |

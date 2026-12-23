@@ -6,7 +6,7 @@
   VM A ->
     (let H (buffer.new A)
          Status (buffer.read A H 0 4194304)
-      (if (= Status 0) (image.decode (storage.state.make VM) (buffer.sealed A H)) Status)))
+      (if (= Status 0) (image.decode (storage.state.make VM) 0 (buffer.sealed A H)) Status)))
 
 (define launch.storage-run {(handle storage.state) --> i32}
   VM ->

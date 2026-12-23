@@ -150,6 +150,11 @@ bytes; source text and files pass through as UTF-8 bytes without decoding.
 - `(absvector N)`: N must be a fixnum from 0 to below 2^48. Every element starts as the
   symbol `shen.fail!`, as in Shen/Scheme, so the `vector` override need not
   fill elements again.
+- `(shen-jit.absvector-length V)` gives the physical number of slots in an
+  absvector, including a shared one. It reads the header in constant time and
+  raises an error for any other type. `(absvector 3)` has three slots, numbered
+  0 through 2. A Shen `(vector 3)` has four slots because slot 0 stores the
+  logical length. Use `(limit V)` for that logical length.
 - `(<-address V N)` and `(address-> V N X)`: N must be within 0 to length-1;
   `address->` returns V. Out-of-range indices and non-vectors raise errors, and so does
   `address->` on a shared absvector, one that `isolate.share` made, which never changes.

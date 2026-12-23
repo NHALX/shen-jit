@@ -377,6 +377,10 @@ function Shen calls, which Windows' toolchains then need, as they export only wh
 `shen_memory` gives what the byte primitives read, for C to read and never write: a buffer's bytes, a
 string's, or the memory of a pointer given a length, as a mapped file is.
 
+`shen_vector_length(vm, v)` and `(shen-jit.absvector-length V)` both give the
+physical slot count. For a Shen `(vector N)` this is `N + 1`. For an invalid
+type the C read returns −1 and the KLambda primitive raises an error.
+
 | Area | Functions in `include/shen.h` |
 | --- | --- |
 | Constants | `SHEN_NIL`, `SHEN_FALSE`, `SHEN_TRUE`, `SHEN_ERROR`, `SHEN_NONE`, `SHEN_API_VERSION`, `SHEN_ADAPTER`, `SHEN_EXPORT` |

@@ -330,6 +330,7 @@ enum Prim {
     P_TRACK, P_TRACK_BODY, P_TRACK_DEPTH, P_TRACK_EXIT,
     P_TRACE_THROUGH, P_TRACE_RESTORE, /* shen-jit.finally's handler lets a backtrace through (prims.c) */
     P_INTERRUPTP, P_INTERRUPT_ID, P_RETHROW_WITH, /* classify and propagate exceptions */
+    P_ABSVECTOR_LENGTH, /* number of elements, including slot 0 */
     /* Only the lowerer emits these. The native checker refuses unchecked
        field reads (docs/bytecode.md). A dynamic index uses <-address. */
     PRIM_RAISE_COND, PRIM_FIELD,

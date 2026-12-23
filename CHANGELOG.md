@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. The format is b
   errors and `shen-jit.trap-all` handles both. `shen-jit.rethrow` preserves
   the exception and ID. `shen-jit.finally` and `shen-jit.on-error` defer
   further interrupts while cleaning up.
+- `(shen-jit.absvector-length V)` reads the physical slot count in constant
+  time. The JIT inlines the read, including for shared and empty vectors.
 
 ## [0.21] - 2026-12-17
 

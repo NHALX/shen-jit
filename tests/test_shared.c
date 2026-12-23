@@ -46,6 +46,9 @@ int main(int argc, char **argv)
     shen_value input = shen_make_fixnum(7);
     CHECK(call(b, "from-image", 1, &input) == shen_make_fixnum(42));
     CHECK(call(a, "from-image", 1, &input) == SHEN_ERROR);
+    shen_value vector = shen_make_vector(a, 5, input);
+    CHECK(vector != SHEN_ERROR && shen_vector_length(a, vector) == 5);
+    CHECK(call(a, "shen-jit.absvector-length", 1, &vector) == shen_make_fixnum(5));
     CHECK(eval(a, "(define wrap X S -> [(* X 2) S]) (head (wrap 3 ok))") == shen_make_fixnum(6));
     CHECK(eval(b, "(define wrap X S -> X) (wrap 3 ok)") == shen_make_fixnum(3));
     CHECK(eval(b, "(isolate.spawn from-image 7)") == SHEN_ERROR);

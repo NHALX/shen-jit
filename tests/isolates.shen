@@ -639,9 +639,10 @@
     [(shen-jit.same? S (isolate.share S)) (shen-jit.same? S (hd (isolate.share [S]))) (isolate.share 5)
      (isolate.share a)]))
 
-(pt.check "a shared vector reads as any" [true true 3 x true]
+(pt.check "a shared vector reads as any" [true true 3 4 x true]
   (let S (isolate.share (@v x y z <>))
-    [(absvector? S) (vector? S) (limit S) (<-address S 1) (= (map (/. I (<-address S I)) [1 2 3]) [x y z])]))
+    [(absvector? S) (vector? S) (limit S) (shen-jit.absvector-length S)
+     (<-address S 1) (= (map (/. I (<-address S I)) [1 2 3]) [x y z])]))
 
 (pt.check "stores into a shared vector raise"
   ["address->: <1 2> is shared, and cannot change" "address->: <1 2> is shared, and cannot change"

@@ -18,7 +18,7 @@
        shen-jit.install shen-jit.fixnum? shen-jit.symbol? shen-jit.exit
        shen-jit.symbol-kind shen-jit.dict-entries
        shen-jit.sealed? shen-jit.sealing shen-jit.inline-body
-       shen-jit.vector? shen-jit.trace-text shen-jit.integer?
+       shen-jit.vector? shen-jit.absvector-length shen-jit.trace-text shen-jit.integer?
        shen-jit.bytes shen-jit.bytes? shen-jit.bytes-length shen-jit.string->bytes
        shen-jit.bit-not shen-jit.bswap32 shen-jit.popcount shen-jit.clz shen-jit.ctz
        shen-jit.pvar shen-jit.pvar? shen-jit.pvar-offset

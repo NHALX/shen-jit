@@ -47,6 +47,7 @@ const Primitive primitive_table[] = {
     [P_INTERN] = {"intern", 1},
     [P_ABSVECTOR] = {"absvector", 1},
     [P_ABSVECTORP] = {"absvector?", 1},
+    [P_ABSVECTOR_LENGTH] = {"shen-jit.absvector-length", 1},
     [P_GET_ADDRESS] = {"<-address", 2},
     [P_SET_ADDRESS] = {"address->", 3},
     [P_SET] = {"set", 2},
@@ -1958,6 +1959,9 @@ static V run_primitive(VM *vm, size_t index)
             return made(vm, v);
         }
     case P_ABSVECTORP: return boolean(is_type(a, T_VECTOR));
+    case P_ABSVECTOR_LENGTH:
+        return is_type(a, T_VECTOR) ? fix(hdr_size(ptr(a)[0]))
+                                    : sj_raise_value(vm, "shen-jit.absvector-length: ~S is not an absvector", a);
     case P_GET_ADDRESS: case PRIM_FIELD: case P_STRUCT_REF:
         if (!vector_index(a, b))
             return is_type(a, T_VECTOR) ? sj_raise_value(vm, "<-address: ~S is not a valid index", b)

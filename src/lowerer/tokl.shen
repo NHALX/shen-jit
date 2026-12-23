@@ -45,6 +45,7 @@
 (put shen-jit.module.note-datatype arity 1)
 \\ Runtime helpers and primitives used by the kernel layer.
 (put shen-jit.absvector3 arity 3)
+(put shen-jit.absvector-length arity 1)
 (put shen-jit.append arity 2)
 (put shen-jit.arity arity 1)
 (put shen-jit.beta-parts arity 4)

@@ -479,6 +479,20 @@ Lowering rules, the collector and the kernel port have their own sections.
   comparator (33-byte buffers 1.5 to 2 times as slow), outlining every case but pairs (numbers 1.13), and
   calling the comparator from the JIT without its Boolean wrapper (1.72 at another placement).
 
+- **Raw vector length** (2026-12-23, Apple M4, macOS arm64, based on
+  `1edb371`). A backend using zero-based absvectors can use slot 0 for data.
+  Direct calls to `shen-jit.absvector-length` compile to a header read and
+  shifts, with tag and type checks unless a vector is already known.
+  The median elapsed time per iteration was **0.95 ns** versus **0.94 ns**
+  for the inlined `limit` on a normal Shen vector. Routing just the new
+  primitive through the C dispatcher took **2.74 ns**. A foreign procedure
+  calling `shen_vector_length` took **6.78 ns**. Passing the length to the
+  loop once took **0.69 ns** per iteration.
+  Each loop summed 64 once per iteration, with 100,000 warm-up iterations
+  and 10 million timed iterations per run. Ten rounds rotated and reversed
+  the order. The counts include loop control and addition. The results
+  apply to repeated reads of one hot vector.
+
 ## Allocation, lists, vectors and strings
 
 - **Primitive boundaries** (2026-12-16, Apple M3 Max, macOS arm64,

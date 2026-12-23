@@ -831,9 +831,9 @@
 
 \\ Reads whose value register code takes into a register of its kind from the slot the read leaves
 \\ it in, checked as any read from a slot is: a typed struct's fixnum or float field, which
-\\ shen-jit.field reads, and the length of bytes.
+\\ shen-jit.field reads, and the length of bytes or an absvector.
 (define read-into-register?
-  Op -> (element? Op [shen-jit.field-word shen-jit.field-float shen-jit.bytes-length]))
+  Op -> (element? Op [shen-jit.field-word shen-jit.field-float shen-jit.bytes-length shen-jit.absvector-length]))
 
 (define emitted-prim
   shen-jit.field-word -> shen-jit.field
@@ -927,7 +927,7 @@
                    (if (register-binding? Binding) (hd (tl Binding)) slot))
   Env [prim shen-jit.word-op [[const Op] X Y]] -> (word-op-kind Env Op X Y)
   _ [prim Op [_ _]] -> word where (not (= none (word-load Op)))
-  _ [prim Op _] -> word where (element? Op [shen-jit.field-word shen-jit.bytes-length])
+  _ [prim Op _] -> word where (element? Op [shen-jit.field-word shen-jit.bytes-length shen-jit.absvector-length])
   _ [prim shen-jit.field-float _] -> float
   Env [prim Op [X [const K]]] -> (if (= word (kind Env X)) word slot) where (shift? Op K)
   Env [prim Op [X Y]] -> word where (word-shift? Env Op X Y)
@@ -1146,7 +1146,7 @@
        (do (emit B [fix-from-float W F]) W))
       where (= float (kind Env X))
   B Env [prim Op Args] Top -> (load-register B word (read-slot B Env Op Args Top))
-      where (element? Op [shen-jit.field-word shen-jit.bytes-length])
+      where (element? Op [shen-jit.field-word shen-jit.bytes-length shen-jit.absvector-length])
   B Env X Top -> (in-register B (if (= bits (kind Env X)) bits word) Env X Top))
 
 \\ A word operation in word registers, its result into register To, or a new one when To is new:

@@ -200,6 +200,9 @@ raises an error if invoked directly. Additional primitives are listed below.
 - `shen-jit.vector?`: arity 1, the kernel's `vector?` without its
   `trap-error`: true for an absvector with at least one element whose element
   0 is a number at least 0. The port's `vector?` and `shen.+vector?` use it.
+- `shen-jit.absvector-length` (arity 1) returns the exact number of slots in
+  an absvector as a fixnum. The result can feed word-register arithmetic.
+  It counts slot zero even when that slot stores a Shen vector's logical length.
 - `shen-jit.absvector3`: arity 3, a new absvector of the three values. The
   port's `@p` uses it.
 - `shen-jit.quiet?`: arity 0, whether the innermost handler is quiet, so

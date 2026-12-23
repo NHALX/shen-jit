@@ -365,7 +365,7 @@
 \\ Primitives whose normal return value is never a Boolean.
 (define non-bool-prim?
   Op -> (element? Op [+ - * / cons cn pos tlstr str n->string string->n absvector
-                      shen-jit.absvector3 shen-jit.filled-vector shen-jit.symbol-kind
+                      shen-jit.absvector3 shen-jit.absvector-length shen-jit.filled-vector shen-jit.symbol-kind
                       shen-jit.errno shen-jit.c-errno shen-jit.bytes shen-jit.string->bytes
                       shen-jit.bytes-length shen-jit.u8 shen-jit.u16 shen-jit.u32
                       shen-jit.s32 shen-jit.s64 shen-jit.f32 shen-jit.f64 shen-jit.interrupt-id]))

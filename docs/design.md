@@ -511,6 +511,13 @@ separate bit on a vector means a store is known to be allowed. A join takes the
 smaller length and keeps the bit only if both paths have it. Register
 locations are tracked separately.
 
+`shen-jit.absvector-length` reads a vector header inline and converts its
+size field to a fixnum without allocating. A positive minimum length proves
+the operand is a vector, so the JIT can omit the type checks. The actual
+length still comes from the header. With no such proof the JIT uses the
+same checks as a dynamically indexed vector read, accepting shared and
+empty vectors. A type mismatch raises an ordinary error.
+
 The JIT records a fused test's false edge once, before learning anything
 from success, even when only C can take that edge. The later emission of
 slow paths uses the label's register assignments without changing them.

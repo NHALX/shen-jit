@@ -2994,6 +2994,20 @@ static void emit_string_alloc(struct sljit_compiler *c, Slow *slow)
     sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R4), 0, R2);
 }
 
+/* R0 holds the vector, R2 its untagged length. Shared vectors are readable. */
+static Slow *emit_absvector_base(Emit *e, uint32_t vector, bool store)
+{
+    struct sljit_compiler *c = e->c;
+    sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, vector));
+    Slow *slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R0, TAG_OBJECT));
+    slow->catch_label = quiet_catch(e); /* C raises wherever these checks fail */
+    sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
+    sljit_emit_op2(c, SLJIT_AND, R3, R2, IMM(store ? 0xFF : 0xFF & ~SHARED_BIT));
+    slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER)));
+    sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
+    return slow;
+}
+
 /* Primitives with inline fast paths; everything else, and every slow path,
    goes through sj_primitive. */
 static void emit_prim(Emit *e, const uint32_t *p)
@@ -3377,14 +3391,7 @@ static void emit_prim(Emit *e, const uint32_t *p)
         }
         /* A dynamic fixnum index, i << 2, compares unsigned with
            length << 2 and addresses element i at offset (i << 2) << 1. */
-        sljit_emit_op1(c, SLJIT_MOV, R0, OPND(e, arg[0]));
-        slow = slow_path(e, SLOW_PRIM, tag_cmp(c, SLJIT_NOT_EQUAL, R2, R0, TAG_OBJECT));
-        slow->catch_label = quiet_catch(e); /* C raises wherever these checks fail */
-        sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(SLJIT_R0), -TAG_OBJECT);
-        /* A read takes a shared vector too; a store sends one to C, which refuses it. */
-        sljit_emit_op2(c, SLJIT_AND, R3, R2, IMM(prim == P_GET_ADDRESS ? 0xFF & ~SHARED_BIT : 0xFF));
-        slow_jump(c, slow, sljit_emit_cmp(c, SLJIT_NOT_EQUAL, R3, IMM(T_VECTOR << 3 | TAG_HEADER)));
-        sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
+        slow = emit_absvector_base(e, arg[0], prim == P_SET_ADDRESS);
         sljit_emit_op1(c, SLJIT_MOV, R1, OPND(e, arg[1]));
         sljit_emit_op2u(c, SLJIT_AND | SLJIT_SET_Z, R1, IMM(3));
         slow_jump(c, slow, sljit_emit_jump(c, SLJIT_NOT_ZERO));
@@ -3398,6 +3405,18 @@ static void emit_prim(Emit *e, const uint32_t *p)
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 1, R2);
             sljit_emit_op1(c, SLJIT_MOV, HOME(e, dst), OPND(e, arg[0]));
         }
+        break;
+    case P_ABSVECTOR_LENGTH:
+        /* A known minimum proves the type. Only the header gives the exact size. */
+        if (slot_fact(e, arg[0]) & LENGTH_MASK) {
+            sljit_s32 r = operand_reg(e, arg[0]);
+            sljit_emit_op1(c, SLJIT_MOV, R2, SLJIT_MEM1(r), -TAG_OBJECT);
+            sljit_emit_op2(c, SLJIT_LSHR, R2, R2, IMM(8));
+        } else {
+            slow = emit_absvector_base(e, arg[0], false);
+        }
+        sljit_emit_op2(c, SLJIT_SHL, R0, R2, IMM(2));
+        store_result(e, dst);
         break;
     case P_BYTES_LENGTH:
         slow = emit_memory_base(e, arg[0], SLOW_PRIM, false, false);

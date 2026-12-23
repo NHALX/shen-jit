@@ -18,7 +18,7 @@ SELF = runpy.run_path(str(HERE / "self.py"))
 REFERENCE = ROOT / SELF["REFERENCE"]
 IMAGE = REFERENCE.with_suffix(".img")
 HOSTS = [[REFERENCE], [ROOT / "build/shen0-native", "--image", IMAGE]]
-LIMITS = {"suite": 1.05, "stage1": 1.10, "datalog": 1.05, "gc": 1.20}
+LIMITS = {"suite": 1.05, "stage1": 1.10, "datalog": 1.05, "gc": 1.05}
 
 
 def run(cmd, **options):

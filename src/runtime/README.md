@@ -184,7 +184,7 @@ python3 -B tests/shen0/runtime/native_bench.py
 ```
 
 The limits for elapsed time divided by C time are 1.05 for the suite,
-1.10 for stage 1, 1.05 for Datalog and 1.20 for collection. The other
+1.10 for stage 1, 1.05 for Datalog and 1.05 for collection. The other
 drivers report one-, two- and four-worker results and SIMD reads from
 strings, shared bytes and external pointers. The compiler enforces a
 512 KiB budget for machine code and literals on each target.

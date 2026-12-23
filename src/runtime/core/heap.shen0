@@ -39,20 +39,21 @@
 
 (define init {(handle state) --> usize --> usize --> boolean}
   VM Initial Maximum ->
-    (let Base (storage.base VM #space.area)
-      (and (> Maximum 0) (<= Maximum (storage.maximum #space.area))
-           (<= Initial Maximum)
-           (grow VM Initial)
-           (do (state.live-> VM #space.from)
-               (state.other-> VM #space.to)
-               (state.maximum-> VM Maximum)
-               (state.hp-> VM Base)
-               (first-window VM (minimum Initial (usable VM)))
-               (storage.fill (state.base VM) #state.exception #state.dead #vm.cleared)
-               (state.chars-> VM #vm.nil)
-               (state.templates-> VM #vm.nil)
-               (state.dead-> VM #vm.nil)
-               true))))
+    (and (> Maximum 0) (<= Maximum (storage.maximum #space.area))
+         (<= Initial Maximum)
+         (or (> (state.heap-map VM) 0) (storage.map-heap VM Maximum Initial))
+         (<= Initial (state.reserved VM))
+         (grow VM Initial)
+         (do (state.live-> VM #space.from)
+             (state.other-> VM #space.to)
+             (state.maximum-> VM (minimum Maximum (state.reserved VM)))
+             (state.hp-> VM (storage.base VM #space.area))
+             (first-window VM (minimum Initial (usable VM)))
+             (storage.fill (state.base VM) #state.exception #state.dead #vm.cleared)
+             (state.chars-> VM #vm.nil)
+             (state.templates-> VM #vm.nil)
+             (state.dead-> VM #vm.nil)
+             true)))
 
 (define restore {(handle state) --> usize --> usize --> usize}
   VM Words Fallback ->
@@ -387,10 +388,10 @@
 
 (define boxes {(handle state) --> usize --> i32}
   VM I -> (if (= I (storage.used VM #space.boxes)) 0
-              (let P (storage.address VM #space.boxes I)
+              (let P (vm.load (storage.base VM #space.boxes) I)
                 (do (when (= (vm.acquire (after P #box.state)) 0)
                       (scan VM P #box.value #box.state))
-                    (boxes VM (wrap+ I #box.words))))))
+                    (boxes VM (wrap+ I 1))))))
 
 \\ A worker can be given more globals during collection. The newly
 \\ committed suffix contains only cleared slots until this VM uses it.
@@ -416,13 +417,13 @@
 (define guard {(handle state) --> usize --> usize --> boolean}
   VM Pointer Value ->
     (let I (storage.used VM #space.guards)
-         A (storage.address VM #space.guards I)
          End (wrap+ I 2)
       (and (storage.ensure VM #space.guards End)
-           (do (vm.store A 0 Pointer)
-               (vm.store A 1 Value)
-               (storage.publish VM #space.guards End)
-               true))))
+           (let A (storage.address VM #space.guards I)
+             (do (vm.store A 0 Pointer)
+                 (vm.store A 1 Value)
+                 (storage.publish VM #space.guards End)
+                 true)))))
 
 (define guard-roots {(handle state) --> usize --> i32}
   VM I ->
@@ -530,15 +531,15 @@
 (define native {(handle state) --> usize --> usize --> boolean}
   VM Code Body ->
     (let I (storage.used VM #space.natives)
-         A (storage.address VM #space.natives I)
          End (wrap+ I 2)
       (and (> (state.native-sweep VM) 0)
            (not (storage.permanent? VM (value.ptr Code)))
            (storage.ensure VM #space.natives End)
-           (do (vm.store A 0 Code)
-               (vm.store A 1 Body)
-               (storage.publish VM #space.natives End)
-               true))))
+           (let A (storage.address VM #space.natives I)
+             (do (vm.store A 0 Code)
+                 (vm.store A 1 Body)
+                 (storage.publish VM #space.natives End)
+                 true)))))
 
 (define natives {(handle state) --> usize --> usize --> i32}
   VM I Kept ->

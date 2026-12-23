@@ -728,7 +728,7 @@ Of the helpers, only `shen-jit.apply` calls guest code, for `fn`'s templates pas
 that the runtime produces. C written for Shen does call in, through `runtime.call` (`src/runtime/core/runtime.shen0`), which pushes a handler with no catch address, so an
 error stops at the boundary and comes back to C by value.
 
-Each VM reserves 1 GiB of address space for its guest stack after the global slots.
+By default each VM reserves up to 1 GiB of address space for its guest stack.
 The stack grows in place, so a nested call leaves the caller's frame address valid.
 The limit frames check is the mark of how far the stack has been dirtied (see Collection).
 Passing it raises the mark with a margin. When a frame needs more space, the runtime
@@ -762,11 +762,20 @@ Function cells and constants live outside the heap in two contiguous arrays shar
 isolates. Each has a fixed base, so emitted code can embed a slot address or index from the base
 to read a symbol's current binding. A collection can change what a constant slot holds.
 
-After reserving the heap, the builder requests 1 GiB of address space for function cells and
-arities and 32 GiB for constants with 32-bit indices. If a reservation fails,
-it tries successively smaller ranges. Only the pages needed are committed, in 64 KiB increments.
-Growth clears new slots before publishing the count. A request beyond the reserved range or a
-failed commit leaves the existing slots in place and reports allocation failure.
+The builder requests 1 GiB of address space for function cells and arities and 32 GiB for
+constants with 32-bit indices. The program reserves another 8 GiB for symbols and objects.
+If startup reservations fail, the builder tries smaller tables. Each VM keeps a stable
+1 GiB stack, 128 MiB of global slots and 128 MiB for temporary roots, whose addresses
+can survive nested callbacks. A worker borrows the program and packs its fixed private
+ranges beside its VM header. Its three heap regions each reserve up to 8 GiB, compared
+with 64 GiB for the builder. A lower heap limit reduces both reservations.
+
+Ownership tags, handler stacks and scratch tables grow on demand. The VM tracks each
+table's base, live length and writable capacity separately. Growth allocates a replacement
+in 64 KiB units and copies the old contents before releasing the original mapping.
+Callers take addresses after growth succeeds. A failed allocation leaves the old table
+intact. Records with retained addresses, including foreign root boxes and native code
+sites, live in nonmoving blocks that the VM releases at teardown.
 
 Each constant slot has an ownership tag. A range starts as roots, even while
 the loader is still filling it. The finished code takes ownership. Promotion
@@ -808,6 +817,12 @@ would be twice as much. Each collection copies all live objects in these regions
 kept data leaves of a semispace's size, so collections come as often as with two semispaces, and at worst as much memory is
 touched. The three lie in one reserved block of address space, with the area between the spaces, so that one range holds what a
 collection may move and not where it copies to. The three regions grow in place.
+
+The launcher waits for the environment settings and the image header before reserving the
+heap. Each region can grow to the effective heap limit, up to 64 GiB. Two gaps of 33 MiB
+plus 64 KiB separate the regions. A worker uses the smaller of the builder's limit and
+8 GiB per region. These reservations consume virtual address space. Physical memory depends
+on the pages touched. A smaller heap leaves the capacities of unrelated tables unchanged.
 
 The heap, the VM block and program space use the same virtual-memory operations
 in `src/runtime/core/storage.shen0` and `heap.shen0` to reserve address space,
@@ -955,8 +970,8 @@ port's Shen source takes definitions only; what the datatypes define is left off
 whose procedure is in the program space, and a value, which it copies into a fragment: 32 words
 of its own, then blocks outside every heap. The new thread makes a context
 (`worker.open` in `src/runtime/concurrency/worker.shen0`), with a heap that
-reserves 8 GiB for each region rather than the builder's 64, as reserving and releasing that
-much took most of a spawn, a small stack that grows, and a slot for each global number. It
+reserves up to 8 GiB for each region, a small stack that grows, and a slot for each global
+number. Reserving and releasing 64 GiB per region took most of a spawn. It
 starts as above and copies the fragment into its heap.
 
 On Windows, `threads.create` (`src/runtime/platform/windows.shen0`) passes an

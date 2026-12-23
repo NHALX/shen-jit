@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 static void handler(int sig) { (void)sig; }
 
@@ -22,6 +25,30 @@ int main(int argc, char **argv)
     cfg.image_size = 0;
     assert(shen_open(&api, &cfg, &rt) == SHEN_INVALID);
     cfg.image = NULL;
+    cfg.flags = 2;
+    assert(shen_open(&api, &cfg, &rt) == SHEN_INVALID && !rt);
+    cfg.flags = 0;
+#ifdef __linux__
+    /* Fail partway through reservation, then reopen under a real VA cap. */
+    struct rlimit saved, cap;
+    assert(!getrlimit(RLIMIT_AS, &saved));
+    cap = saved;
+    if (saved.rlim_cur >= (UINT64_C(8) << 30)) {
+        cap.rlim_cur = UINT64_C(64) << 20;
+        assert(!setrlimit(RLIMIT_AS, &cap));
+        assert(shen_open(&api, &cfg, &rt) == SHEN_NO_MEMORY && !rt);
+        cap.rlim_cur = UINT64_C(8) << 30;
+        assert(!setrlimit(RLIMIT_AS, &cap));
+    }
+#endif
+    assert(shen_open(&api, &cfg, &rt) == SHEN_OK);
+    shen_vm *session = shen_enter(&api, rt);
+    assert(session && shen_eval(&api, session, "(+ 1 2)") == shen_make_fixnum(3));
+    shen_leave(&api, session);
+    assert(shen_close(&api, rt) == SHEN_OK);
+#ifdef __linux__
+    assert(!setrlimit(RLIMIT_AS, &saved));
+#endif
     cfg.max_heap_words = 1;
     assert(shen_open(&api, &cfg, &rt) != SHEN_OK && !rt);
     cfg.max_heap_words = 1048576;
@@ -52,7 +79,7 @@ int main(int argc, char **argv)
                 shen_value fn = shen_function(vm, names[j]);
                 assert(fn != SHEN_NONE);
                 shen_value x = shen_call(vm, fn, 1, &arg);
-                if (!cfg.flags) assert(x == SHEN_ERROR);
+                if (!(cfg.flags & SHEN_ALLOW_FOREIGN)) assert(x == SHEN_ERROR);
                 else assert(shen_is_float(vm, x));
             }
         }
@@ -64,12 +91,25 @@ int main(int argc, char **argv)
             assert(shen_load(&api, vm, argv[2]) != SHEN_ERROR);
             shen_root_box *root = shen_root_new(vm, shen_make_string(vm, "abc", 3));
             assert(root);
+            /* Force the directory and its backing blocks to grow while
+               an earlier root and its address remain live. */
+            shen_root_box **many = calloc(9000, sizeof *many);
+            assert(many);
+            for (int j = 0; j < 9000; ++j) {
+                many[j] = shen_root_new(vm, shen_make_fixnum(j));
+                assert(many[j]);
+            }
             shen_leave(&api, vm);
             vm = shen_enter(&api, rt);
             assert(shen_eval(&api, vm, "(shen-jit.collect)") != SHEN_ERROR);
             size_t n;
             const char *p = shen_string_bytes(vm, shen_root_get(root), &n);
             assert(n == 3 && !memcmp(p, "abc", n));
+            for (int j = 0; j < 9000; ++j) {
+                assert(shen_root_get(many[j]) == shen_make_fixnum(j));
+                shen_root_delete(many[j]);
+            }
+            free(many);
             shen_root_delete(root);
             assert(shen_eval(&api, vm, "(simple-error \"oops\")") == SHEN_ERROR);
             assert(shen_is_string(vm, shen_exception_message(vm)));

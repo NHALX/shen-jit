@@ -386,8 +386,9 @@
 
 (define attempt {(handle state) --> (handle code) --> usize}
   VM Code ->
-    (let E (build.make (storage.base VM #storage.space.compiler))
-      (if (and (decode.decode VM Code) (emit.start E))
+    (let Ready (decode.decode VM Code)
+         E (build.make (storage.base VM #storage.space.compiler))
+      (if (and Ready (emit.start E))
           (let _ (sites.start E)
                Label (emit.label E)
                \\ A collection in the caller must leave room for a leaf

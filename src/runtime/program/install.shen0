@@ -423,12 +423,13 @@
 (define flow {(ref loader) --> boolean}
   L ->
     (let VM (state.make (loader.vm L))
+         Base (storage.base VM #space.compiler)
+         N (decode.label-count Base (heap.after Base (loader.used L)) 0)
+         Ready (storage.ensure VM #space.compiler (wrap+ (shl (loader.used L) 1) N))
          Start (storage.base VM #space.compiler)
          End (heap.after Start (loader.used L))
-         N (decode.label-count Start End 0)
          Offset (shl (wrap+ (loader.used L) N) 3)
-      (and (> (loader.used L) 0)
-           (storage.ensure VM #space.compiler (wrap+ (shl (loader.used L) 1) N))
+      (and Ready (> (loader.used L) 0)
            (do (storage.fill End 0 N 0)
                (labels Start End Offset 0))
            (jumps Start End N Offset)

@@ -215,8 +215,8 @@
 (define source {(handle state) --> usize --> usize --> usize}
   VM P N ->
     (cases (not (borrowed? VM P)) P
-           (storage.ensure VM #space.api (wrap+ #table.scratch (shr (wrap+ N 7) 3)))
-             (io.copy VM (storage.address VM #space.api #table.scratch) P N)
+           (storage.ensure VM #space.borrowed (shr (wrap+ N 7) 3))
+             (io.copy VM (storage.base VM #space.borrowed) P N)
            true 0))
 
 (define make {(handle state) --> usize --> usize --> usize --> usize}
@@ -294,18 +294,27 @@
 \\ then publishes its predecessor plus one in the box state. Only
 \\ the owner drains the stack. If a producer is still publishing,
 \\ save the rest of the chain for the next drain without waiting.
+\\ The directory can move. C receives the address of a box in a
+\\ nonmoving block and deletion publishes its immutable directory index.
 (define fresh-box {(handle state) --> usize}
   VM ->
     (let I (storage.used VM #space.boxes)
-         End (wrap+ I #storage.box.words)
+         End (wrap+ I 1)
       (if (storage.ensure VM #space.boxes End)
-          (do (storage.publish VM #space.boxes End) (storage.address VM #space.boxes I))
+          (let Table (storage.base VM #space.boxes)
+               Shared (> (state.group VM) 0)
+               P (with-lock VM Shared (storage.pinned VM #storage.box.words))
+            (if (= P 0) (usize.of 0)
+                (do (storage.box.index-> (storage.box.make P) End)
+                    (vm.store Table I P)
+                    (storage.publish VM #space.boxes End)
+                    P)))
           0)))
 
 (define drain {(handle state) --> usize --> usize}
   _ 0 -> 0
   VM I ->
-    (let P (storage.box.make (storage.address VM #space.boxes (wrap- I 1)))
+    (let P (storage.box.make (vm.load (storage.base VM #space.boxes) (wrap- I 1)))
          State (vm.acquire (storage.box.state-address P))
       (if (= State 0) I
           (do (storage.box.next-> P (state.free-box VM))
@@ -347,7 +356,7 @@
 (define root-delete {usize --> usize}
   P ->
     (let VM (state.make (storage.box.next (storage.box.make P)))
-         I (wrap+ (shr (wrap- P (storage.base VM #space.boxes)) 3) 1)
+         I (storage.box.index (storage.box.make P))
          Prev (vm.exchange (state.deleted-box-address VM) (i32.truncate-usize I))
       (do (vm.release (storage.box.state-address (storage.box.make P)) (wrap+ Prev 1))
           (usize.of 0))))

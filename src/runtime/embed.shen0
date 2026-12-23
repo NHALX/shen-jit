@@ -1,6 +1,5 @@
-\\ The embedding API owns the builder across calls. It uses the same
-\\ region headers and commitment policy as storage.with, but releases
-\\ the mappings explicitly after the last host entry has returned.
+\\ The embedding API owns the same mappings as storage.with, but keeps
+\\ them across calls until the last host entry has returned.
 (namespace embed
   (export get-api open close enter leave status)
   (import api entries foreign heap image io isolates launch objects paths primitives
@@ -23,52 +22,6 @@
   Base -> (do (pre.put session lo (i32.truncate-usize Base))
               (pre.put session hi (i32.truncate-usize (shr Base 32)))))
 
-(define mapping {usize --> usize}
-  Words ->
-    (let Size (wrap+ 65536 (storage.pages Words))
-         P (vm.reserve-pages Size)
-      (cases (= P 0) 0
-             (vm.commit-pages P 65536)
-               (do (vm.store P 1 Words) (wrap+ P 65536))
-             true (do (vm.free-pages P Size) (usize.of 0)))))
-
-(define drop {usize --> i32}
-  0 -> 0
-  Base -> (let P (wrap- Base 65536)
-            (vm.free-pages P (wrap+ 65536 (storage.pages (vm.load P 1))))))
-
-(define reserve {(handle state) --> usize --> usize --> boolean}
-  VM Area Limit ->
-    (let Words (heap.minimum Limit (storage.maximum Area))
-      (cases (= Area #space.count) true
-             (= Area #space.area)
-               (let P (vm.reserve-pages (storage.heap-size Words))
-                 (and (> P 0) (= (storage.layout VM P Words) 0)
-                      (reserve VM #space.large Limit)))
-             true
-               (let P (mapping Words)
-                 (and (> P 0) (= (vm.store (state.base VM) (wrap+ #state.bases Area) P) 0)
-                      (reserve VM (wrap+ Area 1) Limit))))))
-
-(define release {(handle state) --> usize --> i32}
-  VM Area ->
-    (cases (= Area #space.count) (drop (state.base VM))
-           (= Area #space.area)
-             (do (when (> (state.heap-map VM) 0) (storage.unmap VM))
-                 (release VM #space.large))
-           true (do (drop (storage.base VM Area)) (release VM (wrap+ Area 1)))))
-
-(define allocate {usize --> usize}
-  Limit ->
-    (let P (mapping (storage.header 0))
-         VM (state.make P)
-      (cases (= P 0) 0
-             (not (vm.grow P (storage.header 0))) (do (drop P) (usize.of 0))
-             (reserve VM 0 Limit)
-               (do (state.limit-> VM Limit) P)
-             true (do (release VM 0)
-                      (if (> Limit 524288) (allocate (shr Limit 1)) 0)))))
-
 (define snapshot {(handle config) --> vm.range}
   C ->
     (if (> (config.image C) 0)
@@ -86,8 +39,9 @@
            (= (vm.store R 0 #vm.nil) 0)
            (or (= P 0)
                (let N (api.get-length VM P)
-                    Copy (storage.address VM #space.paths 1537)
-                 (and (storage.ensure VM #space.paths (wrap+ 1538 (shr N 3)))
+                    Ready (storage.ensure VM #space.borrowed (wrap+ 2 (shr N 3)))
+                    Copy (storage.address VM #space.borrowed 1)
+                 (and Ready
                       (= (io.copy VM Copy P N) Copy)
                       (paths.split (state.base VM) (wrap- Copy 8) N))))
            (let X (objects.string (state.base VM) (bytes "shen-jit.*module-roots*"))
@@ -99,14 +53,10 @@
 
 (define initialize {(handle state) --> (handle config) --> usize}
   VM C ->
-    (do (state.maximum-> VM (if (= (config.maximum C) 0) (state.limit VM)
-                                (heap.minimum (state.limit VM) (config.maximum C))))
-        (state.stack-max-> VM (shl 1 27))
+    (do (state.maximum-> VM (state.reserved VM))
+        (state.stack-max-> VM (storage.bound VM #space.stack))
         (cases (not (and (storage.ensure VM #space.paths 1537) (settings.heap VM))) #status.memory
                (not (= (vm.with-input (snapshot C) (restore VM)) 0)) #status.image-error
-               (or (> (state.maximum VM) (state.limit VM))
-                   (and (> (config.maximum C) 0) (> (state.maximum VM) (config.maximum C))))
-                 #status.memory
                true
                  (do (state.raw-fp-> VM (storage.base VM #space.stack))
                      (state.exception-> VM #vm.nil)
@@ -122,11 +72,11 @@
         (io.close VM)
         (runtime.close VM)
         (entries.dispose 0)
-        (release VM 0)
+        (storage.destroy VM)
         (remember 0)))
 
 (define failed {(handle state) --> usize}
-  VM -> (do (entries.dispose 0) (release VM 0) (remember 0) (usize.of #status.memory)))
+  VM -> (do (entries.dispose 0) (storage.destroy VM) (remember 0) (usize.of #status.memory)))
 
 (define start {(handle state) --> (handle config) --> usize --> usize}
   VM C Out ->
@@ -147,10 +97,14 @@
              (> (config.flags C) 1) #status.invalid
              (> (owner 0) 0) #status.busy
              true (let _ (pre.put session ffi (i32.truncate-usize (config.flags C)))
-                       Base (allocate (storage.maximum #space.area))
-                    (if (= Base 0)
-                        (do (remember 0) (usize.of #status.memory))
-                        (do (remember Base) (start (state.make Base) C Out)))))))
+                       Base (storage.allocate 0 true)
+                       VM (state.make Base)
+                       Words (if (> (config.maximum C) 0) (config.maximum C)
+                                 (storage.maximum #space.area))
+                    (cases (= Base 0) #status.memory
+                           (not (storage.map-heap VM Words (heap.minimum Words 524288)))
+                             (do (storage.destroy VM) (usize.of #status.memory))
+                           true (do (remember Base) (start VM C Out)))))))
 
 (define close {usize --> usize}
   Base ->

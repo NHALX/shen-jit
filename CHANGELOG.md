@@ -7,6 +7,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The launcher and embedded runtime reserve less virtual address space.
+  Heap limits now size the collector’s reservation. Auxiliary tables grow
+  on demand in both the main VM and worker isolates.
 - Shen/0 now powers the default launcher and releases on all six targets.
   Rebuild saved images with the new launcher. `make bootstrap-c` keeps the
   C reference available in a checkout as `build/legacy/c-shen-jit`.

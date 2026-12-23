@@ -261,13 +261,30 @@
       (do (vm.store To I (if (= X 0) 0 (cell X)))
           (index-copy From To I))))
 
+\\ Publish one immutable directory entry per doubling. Readers that
+\\ already acquired the previous generation can finish on its old table.
+(define generation {(handle state) --> usize}
+  B -> (storage.address B #space.shared-index
+                        (usize.from-u32 (u32.bits-i32 (vm.acquire (state.shared-index-address B))))))
+
+(define prepare-index {(handle state) --> usize --> boolean}
+  B N ->
+    (let I (storage.used B #space.shared-index)
+      (and (storage.ensure B #space.shared-index (wrap+ I 2))
+           (let P (storage.address B #space.shared-index I)
+             (or (= (vm.load P 0) N)
+                 (let Table (storage.chunk B N)
+                   (and (> Table 0) (do (vm.store P 0 N) (vm.store P 1 Table) true))))))))
+
 (define index {(handle state) --> boolean}
   B ->
     (let N (storage.used B #space.published)
-      (and (storage.ensure B #space.shared-index (shl N 1))
+         I (storage.used B #space.shared-index)
+      (and (prepare-index B N)
            (do (index-copy (storage.base B #space.published)
-                           (storage.address B #space.shared-index N) N)
-               (vm.release (state.shared-index-address B) (i32.truncate-usize N))
+                           (vm.load (storage.base B #space.shared-index) (wrap+ I 1)) N)
+               (storage.publish B #space.shared-index (wrap+ I 2))
+               (vm.release (state.shared-index-address B) (i32.truncate-usize I))
                true))))
 
 (define slot {usize --> usize --> usize --> usize}
@@ -280,7 +297,7 @@
     (let Base (storage.base B #space.published)
          I (slot Base (wrap- Cap 1) Hash)
       (do (vm.store Base I X)
-          (vm.release (storage.address B #space.shared-index (wrap+ Cap I))
+          (vm.release (heap.after (vm.load (generation B) 1) I)
                       (i32.truncate-usize (cell X))))))
 
 (define probe {(handle state) --> usize --> usize --> (slice u8) --> usize --> usize}
@@ -293,8 +310,8 @@
 
 (define lookup {(handle state) --> (slice u8) --> usize}
   B Text ->
-    (let N (usize.from-u32 (u32.bits-i32 (vm.acquire (state.shared-index-address B))))
-      (probe B (storage.address B #space.shared-index N) (wrap- N 1) Text (xxhash.hash3 Text))))
+    (let G (generation B)
+      (probe B (vm.load G 1) (wrap- (vm.load G 0) 1) Text (xxhash.hash3 Text))))
 
 \\ Compare complete payload words on the intern path. The last word
 \\ of every runtime string has zero padding. Ignore the shared bit.
@@ -357,12 +374,12 @@
 (define intern {(handle state) --> usize --> usize}
   VM Name ->
     (let B (state.make (builder VM))
-         Cap (usize.from-u32 (u32.bits-i32 (vm.acquire (state.shared-index-address B))))
+         G (generation B)
          P (value.ptr Name)
          N (value.size (vm.load P 0))
          Hash (if (and (> N 0) (<= N 8)) (xxhash.one-word N (vm.load P 1))
                   (objects.hash-bytes (state.base VM) (wrap+ P 8) N))
-         Hit (find-name B (storage.address B #space.shared-index Cap) (wrap- Cap 1) P N Hash)
+         Hit (find-name B (vm.load G 1) (wrap- (vm.load G 0) 1) P N Hash)
       (if (= Hit #vm.cleared) (miss VM Name) Hit)))
 
 (define remember {(handle state) --> usize --> usize}
@@ -387,7 +404,7 @@
          Cap (storage.used B #space.published)
          Grow (> Count (shr Cap 1))
          P (if (or (> Old 0) (and Grow (not (and (storage.ensure B #space.published (shl Cap 1))
-                                                 (storage.ensure B #space.shared-index (shl Cap 2))))))
+                                                 (prepare-index B (shl Cap 1))))))
                0 (storage.symbol B))
          X (bit-or P #value.tag.symbol)
          Value (cases (> Old 0) Old

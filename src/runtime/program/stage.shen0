@@ -287,7 +287,7 @@
 (define run-main {(handle state) --> i32}
   VM ->
     (cases (not (heap.init VM 4194304 (storage.maximum #space.area))) 1
-           (not (storage.roots VM #space.globals 1)) 1
+           (not (do (io.huge-pages VM) (storage.roots VM #space.globals 1))) 1
            (not (storage.roots VM #space.roots 1)) 1
            (not (= (io.with-arg (i32.of 2) (directory VM)) 0)) 1
            (not (stage.files (state.base VM)))

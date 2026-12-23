@@ -305,6 +305,7 @@
         (let Result (if (io.open VM)
                         (let _ (interrupt.install VM 13 (ffi.callback (fn pipe)) 0)
                              Status (if (settings.start VM) (image VM) (i32.of 1))
+                             _ (if (> (state.heap-map VM) 0) (io.huge-pages VM) (usize.of 0))
                              Code (cases (= Status #stage) (if-builder (do (profile.configure VM) (stage.run-main VM)) 1)
                                          (= Status 0) (run VM)
                                          true Status)

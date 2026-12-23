@@ -292,8 +292,17 @@ caller-owned table cast to `uintptr_t`. Check for `SHEN_OK` before use.
    pass its address. An optional compatible image and its byte count, and
    a NUL-terminated module search path (colon-separated, semicolons on
    Windows), are borrowed during open. A nonzero `max_heap_words` limits
-   the moving heap in eight-byte words. Open reports a status without
-   requiring a VM. A failed open leaves the output null.
+   the moving heap in eight-byte words. The runtime reserves three regions of
+   that size, rounded to 64 KiB, plus about 66 MiB between them. A failed
+   open leaves the output null.
+
+   The default on a 64-bit host with ample address space reserves about
+   234 GiB of virtual space, including three 64 GiB heap regions. A
+   256 MiB heap limit reduces this to about 43 GiB. Pages become writable
+   as needed. The runtime retries with smaller reservations if address
+   space is scarce. Allow extra room for native code, large objects,
+   shared libraries and the host itself. Leave `flags` zero unless the
+   program needs `SHEN_ALLOW_FOREIGN`.
 2. Call `shen_enter(&api, rt)`. A null result means entry failed. With the
    returned VM, use `shen_eval(&api, vm, "(+ 40 2)")`, `shen_load(&api, vm,
    path)`, or `shen_function` and `shen_call` from `shen.h`. Input strings

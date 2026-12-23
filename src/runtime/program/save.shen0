@@ -237,7 +237,7 @@
 (define path {(handle storage.state) --> (slice u8) --> usize --> usize}
   VM B Mode ->
     (if (and (> (length B) 0)
-             (storage.ensure VM #space.io (wrap+ (io.scratch-index 0) 1 (shr (length B) 3))))
+             (storage.ensure VM #space.buffer (wrap+ 1 (shr (length B) 3))))
         (do (objects.byte-data B (wrap- (io.scratch VM) 8) 0)
             (ffi.call (io.service VM #stdio.fopen) (io.scratch VM)
                       (storage.address VM #space.io Mode) 0 0 0 0))
@@ -334,15 +334,16 @@
 (define runner {(handle storage.state) --> usize --> usize --> usize --> usize --> boolean}
   VM In Out Bytes Footer ->
     (let D (stack-record delta)
-         P (storage.base VM #space.snapshot)
          N (bit-and (vm.load Footer 1) 4294967295)
+         Ready (storage.ensure VM #space.snapshot (shr (wrap+ Bytes N 7) 3))
+         P (storage.base VM #space.snapshot)
          Runner (wrap+ P Bytes)
       (do (delta.vm-> D (storage.state.base VM))
           (delta.base-> D (bit-and (vm.load Footer 0) 4294967295))
           (delta.cursor-> D (wrap+ P (delta.base D)))
           (delta.end-> D Runner)
           (delta.size-> D N)
-          (and (storage.ensure VM #space.snapshot (shr (wrap+ Bytes N 7) 3))
+          (and Ready
                (= (ffi.call (io.service VM #stdio.fread) P 1 Bytes In 0 0) Bytes)
                (expand D 0 0)
                (= (hash Runner N 2166136261) (shr (vm.load Footer 1) 32))
@@ -384,7 +385,7 @@
   VM Out Program Closed ->
     (let P (paths.self VM)
       (and (> P 0)
-           (storage.ensure VM #space.io (wrap+ (io.scratch-index 0) 8192))
+           (storage.ensure VM #space.buffer 8192)
            (let In (ffi.call (io.service VM #stdio.fopen) P
                              (storage.address VM #space.io #stdio.rb) 0 0 0 0)
              (and (> In 0)

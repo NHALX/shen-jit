@@ -34,7 +34,8 @@
   VM N ->
     (or (< N (storage.used VM #space.share))
         (let Size (if (= N 0) (usize.of 64) (shl N 1))
-          (and (storage.ensure VM #space.share Size)
+          (and (storage.ensure VM #space.mapping Size)
+               (storage.ensure VM #space.share Size)
                (= (symbols.reset VM #space.share Size) 0)
                (= (index VM 0 N) 0)))))
 

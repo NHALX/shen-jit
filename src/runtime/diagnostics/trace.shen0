@@ -24,15 +24,13 @@
                  (storage.fill (storage.base VM #space.sites) 0 #buckets 0)
                  true)))
 
+\\ Existing sites contain direct links. Add a block without moving
+\\ those links and reuse retired records before taking a fresh one.
 (define new {(handle state) --> usize}
   VM ->
     (let P (state.free-site VM)
-         N (storage.used VM #space.sites)
-         End (wrap+ N (words-of site))
-      (cases (> P 0) (do (state.free-site-> VM (site.next (site.make P))) P)
-             (storage.ensure VM #space.sites End)
-               (do (storage.publish VM #space.sites End) (storage.address VM #space.sites N))
-             true 0)))
+      (if (= P 0) (storage.pinned VM (words-of site))
+          (do (state.free-site-> VM (site.next (site.make P))) P))))
 
 (define record {(handle build) --> usize --> usize --> usize --> usize}
   E Key Window End ->
@@ -212,18 +210,15 @@
           (let File (vm.load (value.ptr Pair) 1)
                N (value.size (vm.load (value.ptr File) 0))
                Words (value.extent #type.string N)
-               End (wrap+ I 2 Words)
-            (if (and (> N 0) (<= N 512) (valid? File N)
-                     (storage.ensure VM #space.origins End))
+               P (if (and (> N 0) (<= N 512) (valid? File N))
+                     (storage.pinned VM (wrap+ 2 Words)) (usize.of 0))
+            (if (= P 0) 0
                 (let Code (track.code Proc)
                      Bucket (bucket VM Code)
-                     P (storage.address VM #space.origins I)
                   (do (vm.store P 0 (vm.load Bucket 0))
                       (vm.store P 1 Code)
                       (vm.copy (heap.after P 2) (value.ptr File) Words)
-                      (storage.publish VM #space.origins End)
-                      (vm.store Bucket 0 P)))
-                0))
+                      (vm.store Bucket 0 P)))))
           0)))
 
 (define name {(handle state) --> usize --> usize}

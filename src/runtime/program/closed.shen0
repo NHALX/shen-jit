@@ -28,23 +28,22 @@
 
 (define prepare {(handle storage.state) --> boolean}
   VM ->
-    (let S (state.make (current-state VM))
-         N (wrap+ (usize.of #state.count) #space.count)
-      (and (storage.ensure VM #space.closed N)
-           (do (storage.fill (state.base S) 0 N 0)
-               (state.vm-> S (storage.state.base VM))
-               (state.tags-> S #vm.nil)
-               (let A (range S #space.cells N)
-                    B (range S #space.consts A)
-                    C (range S #space.globals B)
-                    D (range S #space.symbols C)
-                    E (range S #space.objects D)
-                    End (range S (storage.state.live VM) E)
-                 (and (<= End (storage.maximum #space.closed))
-                      (storage.ensure VM #space.closed End)
-                      (do (storage.fill (state.base S) N End 0)
-                          (storage.publish VM #space.closed End)
-                          true)))))))
+    (let N (wrap+ (usize.of #state.count) #space.count)
+         End (wrap+ N (storage.used VM #space.cells) (storage.used VM #space.consts)
+                    (storage.used VM #space.globals) (storage.used VM #space.symbols)
+                    (storage.used VM #space.objects) (storage.used VM (storage.state.live VM)))
+      (and (storage.ensure VM #space.closed End)
+           (let S (state.make (current-state VM))
+                _ (storage.fill (state.base S) 0 End 0)
+                _ (state.vm-> S (storage.state.base VM))
+                _ (state.tags-> S #vm.nil)
+                A (range S #space.cells N)
+                B (range S #space.consts A)
+                C (range S #space.globals B)
+                D (range S #space.symbols C)
+                E (range S #space.objects D)
+             (and (= End (range S (storage.state.live VM) E))
+                  (= (storage.publish VM #space.closed End) 0))))))
 
 (define area {(handle storage.state) --> usize --> usize}
   VM X ->
@@ -82,15 +81,16 @@
             (or (> (vm.load Index 0) 0)
                 (let VM (storage.state.make (state.vm S))
                      I (storage.used VM #space.nodes)
-                     P (node.make (storage.address VM #space.nodes I))
-                  (and (storage.ensure VM #space.nodes (wrap+ I #node.words))
-                       (do (storage.fill (node.base P) 0 #node.words 0)
+                     P (node.make (storage.pinned VM #node.words))
+                  (and (> (node.base P) 0)
+                       (storage.ensure VM #space.nodes (wrap+ I 1))
+                       (do (vm.store (storage.base VM #space.nodes) I (node.base P))
                            (state.changed-> S 1)
                            (vm.store Index 0 (node.base P))
                            (node.subject-> P #vm.cleared)
                            (node.value-> P X)
                            (node.parent-> P (state.current S))
-                           (storage.publish VM #space.nodes (wrap+ I #node.words))
+                           (storage.publish VM #space.nodes (wrap+ I 1))
                            true))))))))
 
 (define slot {(handle state) --> usize --> usize --> boolean}
@@ -262,7 +262,7 @@
   S I ->
     (let VM (storage.state.make (state.vm S))
       (or (= I (storage.used VM #space.nodes))
-          (let Node (node.make (storage.address VM #space.nodes I))
+          (let Node (node.make (vm.load (storage.base VM #space.nodes) I))
                _ (state.current-> S (node.base Node))
                X (node.value Node)
                P (code.make (value.ptr X))
@@ -283,7 +283,7 @@
                         (primitives.is? X #type.pointer)
                           (keep S (vm.load (code.base P) #value.pointer.kind))
                         true (fields (state.base S) (code.base P) (value.first H) (value.count H)))
-                 (visit S (wrap+ I #node.words)))))))
+                 (visit S (wrap+ I 1)))))))
 
 
 \\ Number surviving cells and constants in old order. This preserves
@@ -380,15 +380,15 @@
 (define rewrite {(handle state) --> usize --> usize --> boolean}
   _ End End -> true
   S Node End ->
-    (let X (node.value (node.make Node))
-      (and (or (not (image.code? X)) (pack S (node.make Node)))
-           (rewrite S (heap.after Node #node.words) End))))
+    (let X (node.value (node.make (vm.load Node 0)))
+      (and (or (not (image.code? X)) (pack S (node.make (vm.load Node 0))))
+           (rewrite S (wrap+ Node 8) End))))
 
 (define place {(handle state) --> usize --> usize --> i32}
   _ End End -> 0
   S Node End ->
     (let VM (storage.state.make (state.vm S))
-         X (node.value (node.make Node))
+         X (node.value (node.make (vm.load Node 0)))
          Program (= (area VM X) #space.objects)
          Field (if Program (usize.of #state.objects) #state.heap)
          Offset (vm.load (state.base S) Field)
@@ -396,7 +396,7 @@
       (do (unless (= (value.tag X) #value.tag.symbol)
             (do (vm.store (index S X) 0 (bit-or Tag (shl Offset 3)))
                 (vm.store (state.base S) Field (wrap+ Offset (value.words (vm.load (value.ptr X) 0))))))
-          (place S (heap.after Node #node.words) End))))
+          (place S (wrap+ Node 8) End))))
 
 (define compact {(handle state) --> boolean}
   S ->
@@ -412,12 +412,12 @@
 (define objects {(ref writer) --> usize --> usize --> boolean --> i32}
   _ End End _ -> 0
   W Node End Program ->
-    (let X (node.value (node.make Node))
+    (let X (node.value (node.make (vm.load Node 0)))
          P (value.ptr X)
       (do (when (and (not (= (value.tag X) #value.tag.symbol))
                      (= Program (= (area (storage.state.make (writer.vm W)) X) #space.objects)))
             (save.objects W P (heap.after P (value.words (vm.load P 0)))))
-          (objects W (heap.after Node #node.words) End Program))))
+          (objects W (wrap+ Node 8) End Program))))
 
 (define write {(ref writer) --> i32}
   W ->
@@ -488,8 +488,8 @@
                (refuse S (bytes "a computed property of *property-vector*") #vm.nil))
            (or (wants? P I Key Y)
                (and (storage.ensure VM #space.props (wrap+ I 2))
-                    (do (vm.store P I Key)
-                        (vm.store P (wrap+ I 1) Y)
+                    (do (vm.store (storage.base VM #space.props) I Key)
+                        (vm.store (storage.base VM #space.props) (wrap+ I 1) Y)
                         (storage.publish VM #space.props (wrap+ I 2))
                         (state.changed-> S 1)
                         true))))))
@@ -725,9 +725,9 @@
 (define names {usize --> usize --> usize --> i32}
   _ End End -> 0
   Base Node End ->
-    (let X (node.value (node.make Node))
+    (let X (node.value (node.make (vm.load Node 0)))
       (do (when (= (value.tag X) #tag.symbol) (vm.store Base (objects.global-index X) (text X)))
-          (names Base (heap.after Node #node.words) End))))
+          (names Base (wrap+ Node 8) End))))
 
 (define owner {(handle node) --> usize}
   Node -> (if (= (node.base Node) 0) 0 (node.owner Node)))
@@ -735,10 +735,10 @@
 (define nodes {(handle storage.state) --> usize --> usize --> i32}
   _ End End -> 0
   VM Node End ->
-    (let X (node.value (node.make Node))
-         Subject (node.subject (node.make Node))
-         Parent (owner (node.make (node.parent (node.make Node))))
-         Assigned (owner (node.make Node))
+    (let X (node.value (node.make (vm.load Node 0)))
+         Subject (node.subject (node.make (vm.load Node 0)))
+         Parent (owner (node.make (node.parent (node.make (vm.load Node 0)))))
+         Assigned (owner (node.make (vm.load Node 0)))
          Owner (cases (not (= Subject #vm.cleared))
                         (render-row VM #kind.property (text (vm.load (value.ptr X) 0)) (text Subject) 0)
                       (image.code? X)
@@ -747,9 +747,9 @@
                       (> Assigned 0) (row.make Assigned)
                       (> Parent 0) (row.make Parent)
                       true (render-row VM #kind.data (text X) #vm.nil 0))
-      (do (node.owner-> (node.make Node) (row.base Owner))
+      (do (node.owner-> (node.make (vm.load Node 0)) (row.base Owner))
           (when (image.code? X) (row.parent-> Owner Parent))
-          (nodes VM (heap.after Node #node.words) End))))
+          (nodes VM (wrap+ Node 8) End))))
 
 (define parents {usize --> usize --> i32}
   End End -> 0
@@ -775,10 +775,11 @@
          N (storage.used VM #space.nodes)
          Start (storage.base VM #space.nodes)
          End (storage.address VM #space.nodes N)
-         Size (wrap* (wrap+ (usize.of (words-of row)) 1) (wrap+ G C K (quot N #node.words)))
+         Size (wrap* (wrap+ (usize.of (words-of row)) 1) (wrap+ G C K N))
+         Ready (or (= Env 0) (storage.ensure VM #space.report (wrap+ Size G)))
          Names (storage.address VM #space.report Size)
       (or (= Env 0)
-          (and (storage.ensure VM #space.report (wrap+ Size G))
+          (and Ready
                (do (state.names-> S Names)
                    (state.all-> S (if (all? VM Env) 1 0))
                    (storage.fill Names 0 G #vm.nil)
@@ -796,11 +797,11 @@
 (define charge {usize --> usize --> usize --> usize --> usize --> usize}
   _ End End _ Table -> Table
   VM Node End Tail Table ->
-    (let Row (row.make (owner (node.make Node)))
-         X (node.value (node.make Node))
+    (let Row (row.make (owner (node.make (vm.load Node 0))))
+         X (node.value (node.make (vm.load Node 0)))
          Bytes (if (= (value.tag X) #tag.symbol) (usize.of 20)
                    (shl (value.words (vm.load (value.ptr X) 0)) 3))
-         Next (heap.after Node #node.words)
+         Next (wrap+ Node 8)
       (if (and (>= Node Tail) (= (closed.area (storage.state.make VM) X)
                                  (storage.state.live (storage.state.make VM))))
           (charge VM Next End Tail (wrap+ Table Bytes))

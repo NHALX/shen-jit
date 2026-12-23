@@ -1,6 +1,6 @@
 (namespace convert
   (export call clean?)
-  (import api binary data (foreign ctype) (inventory prim) io message numbers objects outgoing
+  (import api binary data heap (foreign ctype) (inventory prim) io message numbers objects outgoing
           pointer primitives runtime (storage state space) (value vm type)))
 
 \\ Ordinary calls cannot reenter Shen. The per-VM scratch holds six
@@ -35,7 +35,7 @@
                  (do (vm.store P (shr N 3) 0)
                      (io.copy VM P (pointer.base X) N)
                      (storage.publish VM #space.convert End)
-                     (put VM I P)))
+                     (put VM I Start)))
              true (oom VM))))
 
 (define word {(handle state) --> usize --> usize --> usize --> boolean}
@@ -76,8 +76,15 @@
                        (usize.bits-float (numbers.value X)))
                   (args VM D (wrap+ I 1) N Words (wrap+ Doubles 1)))
               (reject (state.make VM) X (bytes " is not a number")))
-          (and (word (state.make VM) (if (= (usize.of #outgoing.windows) 1) I Words) T X)
-               (args VM D (wrap+ I 1) N (wrap+ Words 1) Doubles)))))
+          \\ A later string may move the conversion buffer. Resolve
+          \\ string offsets only after all argument copies are complete.
+          (let Slot (if (= (usize.of #outgoing.windows) 1) I Words)
+               V (state.make VM)
+            (and (word V Slot T X)
+                 (args VM D (wrap+ I 1) N (wrap+ Words 1) Doubles)
+                 (or (not (= T #ctype.string))
+                     (let Base (storage.base V #space.convert)
+                       (put V Slot (heap.after Base (vm.load Base Slot))))))))))
 
 (define overflow {(handle state) --> usize --> usize}
   VM Bits ->
@@ -114,12 +121,11 @@
     (let D (foreign.desc.make (foreign.descriptor F))
          T (shr (foreign.desc.result D) 2)
          Fixed (shr (foreign.desc.flags D) 3)
-         Args (storage.base VM #space.convert)
       (if (storage.ensure VM #space.convert #slots)
-          (do (storage.fill Args 0 #slots 0)
+          (do (storage.fill (storage.base VM #space.convert) 0 #slots 0)
               (storage.publish VM #space.convert #slots)
               (if (args (state.base VM) (foreign.desc.base D) 0 N 0 0)
-                  (let Bits (outgoing.call VM Address Args (= T #ctype.double) Fixed)
+                  (let Bits (outgoing.call VM Address (storage.base VM #space.convert) (= T #ctype.double) Fixed)
                        _ (when (= (usize.of #outgoing.windows) 1)
                            (state.win-error-> VM (ffi.call (state.win-get VM) 0 0 0 0 0 0)))
                        _ (state.errno-> VM (foreign.errno VM))
@@ -211,8 +217,9 @@
            (let Env (env VM (bytes "SHEN_JIT_PATHc#0;"))
              (or (= Env 0)
                  (let N (api.get-length VM Env)
-                      Copy (storage.address VM #space.paths 1537)
-                   (and (storage.ensure VM #space.paths (wrap+ 1538 (shr N 3)))
+                      Ready (storage.ensure VM #space.borrowed (wrap+ 2 (shr N 3)))
+                      Copy (storage.address VM #space.borrowed 1)
+                   (and Ready
                         (= (io.copy VM Copy Env N) Copy)
                         (split (state.base VM) (wrap- Copy 8) N)))))
            (let Key (objects.intern VM (objects.string (state.base VM) (bytes "shen-jit.*module-roots*")))

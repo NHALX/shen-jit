@@ -216,7 +216,7 @@
             (do (state.nargs-> VM 0) Result)))))
 
 \\ An explicit trim is a guest primitive boundary. No loader or graph
-\\ plan is active, and the I/O and C API tables occupy the first pages.
+\\ plan is active. Service tables are separate from temporary buffers.
 (define tail {(handle state) --> usize --> usize --> usize --> boolean}
   VM Advise Area Keep ->
     (let Committed (vm.load (state.base VM) (wrap+ #state.bases #space.count #space.count Area))
@@ -229,15 +229,16 @@
                             (wrap- End Start) Advice 0 0 0) 0)
                (if (= (usize.of #outgoing.windows) 1) (storage.forget VM Area Keep) true)))))
 
-(define scratch {(handle state) --> usize --> boolean}
-  VM Advise ->
-    (and (tail VM Advise #space.private (storage.used VM #space.private))
-         (tail VM Advise #space.io (wrap+ (io.scratch-index 0) 18))
-         (tail VM Advise #space.api #api.table.scratch)
-         (tail VM Advise #space.equals 0)
-         (tail VM Advise #space.convert 512)
-         (tail VM Advise #space.share 0)
-         (tail VM Advise #space.mapping 0)))
+(define scratch {(handle state) --> boolean}
+  VM ->
+    (and (storage.resize VM #space.private (storage.used VM #space.private))
+         (storage.resize VM #space.buffer 18)
+         (storage.resize VM #space.borrowed 0)
+         (storage.resize VM #space.equals 0)
+         \\ Keep the DLL name and its UTF-16 copy together across trim.
+         (storage.resize VM #space.convert 1536)
+         (storage.resize VM #space.share 0)
+         (storage.resize VM #space.mapping 0)))
 
 (define capacity {usize --> usize --> usize}
   Words Minimum ->
@@ -311,12 +312,12 @@
          Spare (if (and (= (usize.of #outgoing.apple) 1)
                         (> (isolates.group-of VM) 0) (not (isolates.worker? VM)))
                    (worker.take VM) (usize.of 0))
-         _ (when (> Spare 0) (vm.free-pages Spare (storage.heap-size #worker.words)))
+         _ (when (> Spare 0) (vm.free-pages Spare (storage.heap-size (state.spare-size VM))))
          Ok (heap VM Advise)
       (do (heap.evict VM)
           (if-static (trim-blocks 0) (i32.of 0))
           (and Ok (stack VM Advise)
-               (if (= (usize.of #outgoing.windows) 1) true (scratch VM Advise))))))
+               (scratch VM)))))
 
 (namespace bindings
   (export arity-cell binding global-op variables)

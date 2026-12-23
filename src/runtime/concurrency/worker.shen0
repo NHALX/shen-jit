@@ -26,24 +26,14 @@
     (do (vm.store (state.base VM) (wrap+ #state.bases Area) (storage.base B Area))
         (storage.publish VM Area
           (if (or (= Area #space.symbols) (= Area #space.objects) (= Area #space.cells))
-              (bound B Area) 0))))
+              (storage.bound B Area) 0))))
 
-(define bound {(handle state) --> usize --> usize}
-  B Area ->
-    (let Limit (state.limit B) Max (storage.maximum Area)
-      (if (= Limit 0) Max (heap.minimum Max Limit))))
-
-\\ Workers need two reservations. Pack their header and independently
-\\ committed private ranges into one. Only the builder owns compiler,
-\\ publication, snapshot, origin and closed-program workspaces.
+\\ Pack only the fixed private ranges with the header. Movable
+\\ scratch mappings belong to this worker and grow on first use.
 (define private? {usize --> boolean}
-  Area ->
-    (jump-table Area
-      A -> true where (one-of A #space.stack #space.globals #space.large #space.roots
-                              #space.guards #space.handlers #space.arguments #space.equals
-                              #space.io #space.files #space.api #space.boxes #space.convert
-                              #space.locals #space.libraries #space.paths #space.share #space.mapping)
-      _ -> false))
+  Area -> (or (= Area #space.stack) (= Area #space.globals) (= Area #space.roots)
+              (= Area #space.arguments) (= Area #space.io) (= Area #space.api)
+              (= Area #space.paths)))
 
 (define layout {(handle state) --> usize --> usize --> usize}
   _ #space.count End -> End
@@ -52,7 +42,7 @@
          Next (if Own (wrap+ Base (storage.pages (storage.maximum Area))) Base)
       (do (cases (= (state.base VM) 0) 0
                  Own (vm.store (state.base VM) (wrap+ #state.bases Area) Base)
-                 (or (<= Area #space.owners) (or (= Area #space.sites) (= Area #space.shared-index)))
+                 (or (<= Area #space.consts) (= Area #space.sites))
                    (borrow VM (state.make (isolates.builder VM)) Area)
                  true 0)
           (layout VM (wrap+ Area 1) Next))))
@@ -75,7 +65,9 @@
               _ (vm.fill (storage.base VM #space.area) 0 16384)
               _ (isolates.lock B)
               Empty (= (state.spare-heap B) 0)
-           (do (when Empty (state.spare-heap-> B (state.heap-map VM)))
+           (do (when Empty
+                 (do (state.spare-size-> B (state.reserved VM))
+                     (state.spare-heap-> B (state.heap-map VM))))
                (isolates.unlock B 0)
                Empty))))
 
@@ -83,7 +75,8 @@
   P VM ->
     (let B (state.make (actor.builder P))
          Spare (if (= #outgoing.apple (usize.of 1)) (take B) (usize.of 0))
-         Heap (if (> Spare 0) Spare (vm.reserve-pages (storage.heap-size #words)))
+         Words (heap.minimum #words (state.maximum B))
+         Heap (if (> Spare 0) Spare (vm.reserve-pages (storage.heap-size Words)))
       (if (= Heap 0) 1
           (let _ (state.actor-> VM (actor.base P))
                _ (state.program-> VM (state.base B))
@@ -94,9 +87,10 @@
                _ (state.stats-clock-> VM (state.stats-clock B))
                _ (state.stress-> VM (state.stress B))
                _ (layout VM 0 (wrap+ (state.base VM) (storage.pages (storage.header 0))))
-               _ (storage.layout VM Heap #words)
+               _ (storage.layout VM Heap Words)
                Status (run VM)
-            (do (unless (keep? VM) (storage.unmap VM)) Status)))))
+            (do (storage.cleanup VM)
+                (unless (keep? VM) (storage.unmap VM)) Status)))))
 
 (define open {(handle actor) --> i32}
   P ->
@@ -216,7 +210,7 @@
 (define run {(handle state) --> i32}
   VM ->
     (let B (state.make (isolates.builder VM)) P (actor.make (isolates.self VM))
-         Limit (heap.minimum #words (state.maximum B))
+         Limit (state.reserved VM)
       (if (and (entries.prepare VM) (heap.init VM (heap.minimum 16384 Limit) Limit)
                (runtime.open VM 4096))
           (let Ready (io.open VM)

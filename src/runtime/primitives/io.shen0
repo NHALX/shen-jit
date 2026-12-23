@@ -1,5 +1,5 @@
 (namespace io
-  (export close copy exit invoke link one open path scratch scratch-index service slurp stdio
+  (export close huge-pages copy exit invoke link one open path scratch scratch-index service slurp stdio
           stream-kind-mask stream-output suffix worker-stack)
   (import api binary entries foreign heap image interrupt (inventory prim) isolates message
           numbers objects paths pointer primitives runtime stats (storage state space)
@@ -79,14 +79,15 @@
 
 (define open {(handle state) --> boolean}
   VM ->
-    (and (storage.ensure VM #space.io (wrap+ (scratch-index 0) 18))
+    (and (storage.ensure VM #space.io (scratch-index 0))
+         (storage.ensure VM #space.buffer 18)
          (let Table (stdio.make (storage.base VM #space.io))
               H (if-static (usize.of 1) (io.libc 0))
            (and (> H 0)
                 (do (stdio.library-> Table H)
                     (if (setup VM Table)
                         (do (stack-limit VM Table)
-                            (huge-pages VM)
+                            (if (> (state.heap-map VM) 0) (huge-pages VM) (usize.of 0))
                             (state.file-sweep-> VM (ffi.callback (fn sweep)))
                             true)
                         (if-static false (do (ffi.close H) false))))))))
@@ -101,7 +102,7 @@
   VM Dest Source N -> (ffi.call (service VM #stdio.memcpy) Dest Source N 0 0 0))
 
 (define scratch {(handle state) --> usize}
-  VM -> (storage.address VM #space.io (scratch-index 0)))
+  VM -> (storage.base VM #space.buffer))
 
 \\ Each entry is the raw address of a movable stream. Closing a file
 \\ clears its open bit. Only dead objects still open need an fclose.
@@ -225,8 +226,9 @@
          H (if (primitives.is? Home #type.string) (value.size (vm.load (value.ptr Home) 0)) 0)
          N (value.size (vm.load (value.ptr Path) 0))
          Size (wrap+ H N)
+         Ready (storage.ensure VM #space.buffer (wrap+ 1 (shr Size 3)))
          P (scratch VM)
-      (if (storage.ensure VM #space.io (wrap+ (scratch-index 0) 1 (shr Size 3)))
+      (if Ready
           (do (vm.store P (shr Size 3) 0)
               (if (> H 0) (copy VM P (wrap+ (value.ptr Home) 8) H) (usize.of 0))
               (copy VM (wrap+ P H) (wrap+ (value.ptr Path) 8) N)
@@ -261,7 +263,7 @@
 
 (define slurp {(handle state) --> usize --> usize --> usize}
   VM F N ->
-    (if (storage.ensure VM #space.io (wrap+ (scratch-index 0) (shr (wrap+ N 7) 3) 8192))
+    (if (storage.ensure VM #space.buffer (wrap+ (shr (wrap+ N 7) 3) 8192))
         (let Got (ffi.call (service VM #stdio.fread) (wrap+ (scratch VM) N) 1 65536 F 0 0)
              End (wrap+ N Got)
           (cases (> (one VM #stdio.ferror F) 0) (wrap- (usize.of 0) 1)

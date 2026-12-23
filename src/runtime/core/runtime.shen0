@@ -165,12 +165,12 @@
   VM Catch Quiet ->
     (let I (storage.used VM #space.handlers)
          End (wrap+ I 2)
-         H (storage.address VM #space.handlers I)
       (if (storage.ensure VM #space.handlers End)
-          (do (vm.store H 0 (bit-or (shl (state.fp VM) 1) Quiet))
-              (vm.store H 1 Catch)
-              (storage.publish VM #space.handlers End)
-              #vm.nil)
+          (let H (storage.address VM #space.handlers I)
+            (do (vm.store H 0 (bit-or (shl (state.fp VM) 1) Quiet))
+                (vm.store H 1 Catch)
+                (storage.publish VM #space.handlers End)
+                #vm.nil))
           (error VM (bytes "out of memory")))))
 
 (define pop {(handle state) --> usize}

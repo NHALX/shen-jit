@@ -173,7 +173,7 @@ in main: cannot prove separate input and output storage or safe overlap for into
 Without a garbage collector, Shen/0 relies on lexical scopes and compile-time proofs to rule out
 dangling views, leaked descriptors and silent out-of-bounds reads:
 
-- **No escaping borrows and scoped cleanup.** Views (`(slice T)`, `(span T)`) and references
+- **Scoped borrows and cleanup.** Views (`(slice T)`, `(span T)`) and references
   (`(ref T)`) stay confined to the scope of the stack buffer, record or arena that owns them.
   Resources follow the same lexical pattern: `io.with-input`, `io.with-output`, `arena.with` and
   `region.with` lend handles to a callback and release them on every exit path (see
@@ -340,7 +340,8 @@ build/shen-jit script tools/shen0/shared.shen linux-x86-64 answer.shen0 libanswe
 
 The same driver targets `linux-arm64`, `linux-x86-64`, `macos-arm64` (sign with `codesign -s -`
 locally) and `windows-x86-64`. Exported functions take one to six `usize` (`uintptr_t`) arguments
-and return `usize`.
+and return `usize`. A trap ends the whole host process, so here a sum that overflows would stop the
+C program. Check inputs first, or use `wrap+` where wrapping is right.
 
 This is what powers both [embedding Shen/JIT in a C or C++ host](ffi.md#embedding-shenjit-in-a-native-application)
 and [delivering a closed Shen program as a native library](ffi.md#delivering-a-closed-shen-library).

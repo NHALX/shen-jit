@@ -810,9 +810,10 @@ A failed query, unsupported expression or exhausted budget preserves the
 check. For wrapping `usize` arithmetic the current translation only
 equates a computed value with its mathematical result between 0 and
 4294967295 inclusive; outside that range it supplies no equality. Checked
-subexpressions stay exact, and 64-bit overflow goals prove bounds within
-±(2⁶¹ − 1) (signed) or 0 through 2⁶¹ − 1 (unsigned). It cannot rescue
-source rejected earlier for a missing borrow or bound.
+subexpressions stay exact. To drop a 64-bit overflow check, the pass must
+prove the result within ±(2⁶¹ − 1) if signed, or 0 through 2⁶¹ − 1 if
+unsigned. Unsigned subtraction only needs a result of at least 0. The
+pass cannot rescue source rejected earlier for a missing borrow or bound.
 See [borrow checking](compiler/borrow.shen) and [proofs](compiler/proofs.shen).
 
 ## Byte construction

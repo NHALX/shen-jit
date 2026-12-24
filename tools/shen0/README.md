@@ -62,6 +62,8 @@ Declare `uintptr_t answer(uintptr_t, uintptr_t);` in a C consumer.
 The same driver writes libraries for `linux-arm64`, `windows-x86-64`
 and `macos-arm64`. On macOS sign the dylib before loading it, for
 example with `codesign -s - libanswer.dylib` for local testing.
+A trap ends the whole host process, so a sum that overflows here stops
+the C program. Check inputs first, or use `wrap+` where wrapping is right.
 See [shared libraries](spec.md#shared-libraries) for the ABI and
 [the native consumer](../../tests/shen0/shared.c) for both linking modes.
 

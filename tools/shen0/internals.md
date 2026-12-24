@@ -34,6 +34,7 @@ The [specification](spec.md) defines the guest language.
    Replay sends physical operations to [ARM64](compiler/arm64.shen) or
    [x86-64](compiler/x86-64.shen). After patching calls, the driver
    builds [ELF](compiler/elf.shen) or [Mach-O](compiler/macos.shen).
+   [Names](compiler/names.shen) go after the finished image.
    [Checking](compiler/check.shen) also drops unreachable functions.
    [Reporting](compiler/report.shen) loads on request.
 

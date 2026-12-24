@@ -937,7 +937,7 @@ with the live slots in one word. The lowerer's jumps only go forward, so a label
 jump that goes back, which only code written by hand has, takes every slot as live. An error in a call can reach a
 handler of the same function, whose label comes after the code it protects. So the pass also collects what the handlers
 it has gone past read, and every earlier call keeps those slots, protected or not. If a handler's label comes first,
-the function clears nothing. Nor does code with float, word or vector registers.
+the function clears nothing. Nor does code with float, word or vector registers, nor a call that `shen-jit.apply` makes.
 
 Under `SHEN_JIT_GC_STRESS` the collector also overwrites where objects were, and new objects go past those words for as long as they
 fit, so that a stale pointer fails at once. `SHEN_JIT_SLOW_PRIMS` sends primitive operations to C for

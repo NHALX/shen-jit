@@ -2461,10 +2461,15 @@ The baseline below is c14255e9, with the runs in alternation.
   and 32% under 100,000. In eight isolates it takes 11% longer under 100
   frames and 75% under 2,000 (25% in the C runtime). Clearing only when
   the heap is about to grow was not tried.
+  Stepping from frame to frame by address, as the C runtime does, and not
+  by index then took 6% off the loop under 100,000 frames and 9% off the
+  eight isolates under 2,000.
 
 A count over the kernel, port and lowerer found about 65% of the slots
 it checked dead. Code with float, word or vector registers clears
-nothing.
+nothing. Nor does a call that `shen-jit.apply` makes, as its mask is
+always empty: a recursion through it over 20,000 characters still runs
+out of memory with a 64 MB heap limit.
 
 At first code with a handler cleared nothing either, as 155 of the 4,294
 calls counted are in such code. A recursion through `trap-error` then

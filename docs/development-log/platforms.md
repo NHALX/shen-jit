@@ -2,6 +2,25 @@
 
 [Development log](../development-log.md) · [Terms and machines](../development-log.md#terms-used-throughout)
 
+## Function names in Shen/0 shared libraries (2026-12-23)
+
+Shared libraries listed only their exports, so a macOS crash report gave
+a trap in a private function to whichever export came before it in the
+file, even one that never ran and could not trap. The pass below now
+runs on libraries too, and the same crash names the private function and
+its caller.
+
+An ELF library already ends with a section table, for its exports. The
+pass moves it after the names with two sections more, and builds the
+table of an executable the same way, which adds 24 bytes there. The test
+library of `shared.py` grows by 328 to 720 bytes. With `--strip` its four
+images are the same as before. The embedding and closed-program libraries
+are built with `--strip` and do not change.
+
+Naming functions had also stopped Shen/Scheme from compiling executables
+without `--strip`, for want of one primitive in `scheme.kl`. Recovery
+builds pass `--strip` and never showed it. `host.shen` now checks it.
+
 ## Function names in Shen/0 executables (2026-12-23)
 
 A trap printed nothing, and a macOS crash report blamed `main`, the only

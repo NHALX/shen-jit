@@ -92,7 +92,7 @@
 (define library
   Target Forms Snapshot Out ->
     (let _ (core.load-module "shared.shenmod")
-         Flags ["--unsafe" "--smt" [payload Snapshot]]
+         Flags ["--unsafe" "--smt" "--strip" [payload Snapshot]]
          Name (core.basename (reverse (explode Out)) "")
       (core.write-image Out (core.shared-build Target Forms Flags Name))))
 

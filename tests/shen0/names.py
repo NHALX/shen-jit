@@ -1,4 +1,4 @@
-"""Read the function names of each executable format back and compare them with --report."""
+"""Read the function names of each executable and library format back."""
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -9,6 +9,15 @@ EXAMPLES = NEW / "examples" / "lines"
 SOURCE = """
 (define grow {i32 --> i32 --> i32} 0 Acc -> Acc N Acc -> (grow (wrap- N 1) (wrap* Acc 3)))
 (define main {i32 --> i32} Argc -> (wrap+ (grow Argc 1) (grow 2 Argc)))"""
+LIBRARY = """({platform} arena)
+(c-export "second" twice)
+(c-export "first" entry)
+(define grow {{usize --> usize --> usize}} 0 Acc -> Acc N Acc -> (grow (wrap- N 1) (* Acc 3)))
+(define twice {{usize --> usize}} N -> (+ (grow N 1) (grow N 2)))
+(define use {{(arena u8) --> i32}} A -> (if (> (arena.alloc A 64) 0) 42 1))
+(define entry {{usize --> usize}}
+  N -> (+ (twice N) (usize.from-u32 (u32.bits-i32 (arena.with (type 4096 usize) (fn use))))))"""
+DYNAMIC = [".dynsym", ".dynstr", ".dynamic"]
 
 
 def text(image, at):
@@ -20,16 +29,20 @@ def elf(image):
     table, size, count, titles = *struct.unpack_from("<Q", image, 40), *struct.unpack_from("<3H", image, 58)
     if not table:
         return None
-    assert (size, count, titles) == (64, 5, 4) and table + size * count == len(image)
+    assert size == 64 and table + size * count == len(image)
     rows = [struct.unpack_from("<2I4Q2I2Q", image, table + size * i) for i in range(count)]
-    assert [text(image, rows[4][4] + r[0]) for r in rows] == ["", ".text", ".symtab", ".strtab", ".shstrtab"]
-    code, symbols, strings = rows[1:4]
+    names = [text(image, rows[titles][4] + r[0]) for r in rows]
+    dynamic = DYNAMIC if ".dynsym" in names else []
+    if names == ["", ".text", *dynamic, ".shstrtab"]:
+        return None
+    assert names == ["", ".text", *dynamic, ".shstrtab", ".symtab", ".strtab"]
+    code, symbols, strings = rows[1], *rows[-2:]
     # No loaded segment reaches the names.
     first, entries = struct.unpack_from("<Q", image, 32)[0], struct.unpack_from("<H", image, 56)[0]
     for i in range(entries):
         kind, _, offset, _, _, length = struct.unpack_from("<2I4Q", image, first + 56 * i)
         assert kind != 1 or offset + length <= symbols[4]
-    assert code[3] == code[4] and symbols[6:8] == (3, symbols[5] // 24)
+    assert code[3] == code[4] and symbols[6:8] == (count - 1, symbols[5] // 24)
     found = []
     for i in range(1, symbols[5] // 24):
         name, info, _, section, at, length = struct.unpack_from("<I2BH2Q", image, symbols[4] + 24 * i)
@@ -50,16 +63,19 @@ def macho(image):
     mapped, start, size = struct.unpack_from("<3Q", image, commands["__LINKEDIT"] + 32)
     assert start + size == strings + room == len(image) and size <= mapped and mapped % 16384 == 0
     assert symbols + 16 * count == strings
-    assert parts[0] == 0 and parts[2:5] == (parts[1], 1, parts[1] + 1) and sum(parts[1::2]) == count
+    # An executable defines _main, and a library its exports.
+    library = struct.unpack_from("<I", image, 12)[0] == 6
+    defined = parts[1] + parts[3]
+    assert parts[0] == 0 and parts[2] == parts[1] and parts[4] == defined and sum(parts[1::2]) == count
     found = []
-    for i in range(parts[1] + 1):
+    for i in range(defined):
         name, kind, section, _, value = struct.unpack_from("<I2BHQ", image, symbols + 16 * i)
-        assert (kind, section) == (14 + (i == parts[1]), 1)
+        assert (kind, section) == (14 + (i >= parts[1]), 1)
         spelled = text(image, strings + name)
         assert spelled[0] == "_"
-        found.append((value - (1 << 32), None, spelled[1:]))
-    assert found[-1][2] == "main"
-    for i in range(parts[1] + 1, count):
+        found.append((value - (0 if library else 1 << 32), None, spelled[1:]))
+    assert library or [row[2] for row in found[parts[1]:]] == ["main"]
+    for i in range(defined, count):
         name, kind = struct.unpack_from("<IB", image, symbols + 16 * i)
         assert kind == 1 and text(image, strings + name).startswith("_")
     return found if parts[1] else None
@@ -114,6 +130,27 @@ def check(root, target, source, *flags):
     return [name for _, _, name in found], image, bare
 
 
+def check_library(root, target, source):
+    """Names add to a library's file and leave what is loaded alone."""
+    system = target.split("-")[0]
+    dest = root / "library"
+    images = []
+    for flags in ([], ["--strip"]):
+        host(NEW, "shared.shen", *flags, target, source, dest)
+        images.append(dest.read_bytes())
+    image, bare = images
+    assert READERS[system](bare) is None and len(image) > len(bare)
+    found = sorted(READERS[system](image))
+    names = [row[2] for row in found]
+    assert names[:2] == ["first", "second"] and len(set(names)) == len(names), names
+    assert {"grow", "twice", "entry"} < set(names), names
+    assert any(name.startswith("(arena.with ") for name in names), names
+    # The code starts at the first export. Every function has the same code in both.
+    start, end = found[0][0], found[-1][0]
+    assert image[start:end] == bare[start:end]
+    assert names[2:] == [n for n in names if n not in ("first", "second")]
+
+
 def main():
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -147,6 +184,8 @@ def main():
                         run(launch(root, f"argv-{i}", image), 47)
             names, *_ = check(root, target, EXAMPLES / f"lines-{system}.program", "--program")
             assert any(name.startswith("lines.") for name in names), names
+            source.write_text(LIBRARY.format(platform=system))
+            check_library(root, target, source)
     print("function names passed")
 
 

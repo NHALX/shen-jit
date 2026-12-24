@@ -934,8 +934,10 @@ return address follows a zero word, which ends the walk, so frames below a call 
 
 The JIT finds the dead slots (`src/runtime/jit/liveness.shen0`) in one pass over the instructions, from last to first,
 with the live slots in one word. The lowerer's jumps only go forward, so a label's set is ready before any jump to it. A
-jump that goes back, which only code written by hand has, takes every slot as live. Code with a handler clears nothing,
-since an error could reach the handler with any slot live. Nor does code with float, word or vector registers.
+jump that goes back, which only code written by hand has, takes every slot as live. An error in a call can reach a
+handler of the same function, whose label comes after the code it protects. So the pass also collects what the handlers
+it has gone past read, and every earlier call keeps those slots, protected or not. If a handler's label comes first,
+the function clears nothing. Nor does code with float, word or vector registers.
 
 Under `SHEN_JIT_GC_STRESS` the collector also overwrites where objects were, and new objects go past those words for as long as they
 fit, so that a stale pointer fails at once. `SHEN_JIT_SLOW_PRIMS` sends primitive operations to C for

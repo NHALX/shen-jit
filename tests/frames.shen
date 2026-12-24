@@ -87,6 +87,11 @@
   N -> (let S (fr.string N "")
          (= S (fr.copy S))))
 
+\\ The same with a handler in each frame, which reads another slot.
+(define fr.caught
+  "" _ -> (simple-error "raised")
+  (@s _ Xs) N -> (+ N (trap-error (fr.caught Xs N) (/. E N))))
+
 (define fr.worker
   [N Out] -> (channel.send Out (fr.copies? N)))
 
@@ -106,6 +111,17 @@
   [code fr.back 1 8 [5] [[jump 1] [label 0] [return 2]
                          [label 1] [const 6 0] [call 3 4 fr.deep 1] [jump 0]] []]))
 
+\\ A handler before the code it protects, the only reader of slot 2.
+(set fr.before (shen-jit.install
+  [code fr.before 1 8 [5] [[jump 1] [label 0] [return 2]
+                           [label 1] [push-handler 0] [const 6 0] [call 3 4 fr.raise 1]
+                           [pop-handler] [return 3]] []]))
+
+\\ A handler that reads the slot the call would have written.
+(set fr.result (shen-jit.install
+  [code fr.result 1 8 [5] [[prim 3 cons 2 2] [push-handler 0] [const 6 0] [call 3 4 fr.raise 1]
+                           [pop-handler] [return 3] [label 0] [return 3]] []]))
+
 (fr.check handler [7 [2] 7 z] (fr.handler [1 [2] z]))
 (fr.check handler-inside [[7 a] 4 [7 8 "7"]] (fr.inner [a]))
 (fr.check handler-outside [caught q] (fr.outer [q]))
@@ -116,7 +132,10 @@
 (fr.check two-arguments [[a | b] 4 a b] (fr.apply (/. X Y (do (fr.deep 1) [X | Y])) a b))
 (fr.check many-slots [1 [2] "3" [4] 5 [6] "7" [8] 4 [4 5 "4"] 3] (fr.many 1 [2] "3" [4] 5 [6] "7" [8]))
 (fr.check backward-jump [a b [c]] ((value fr.back) [a b [c]]))
+(fr.check backward-handler [a b [c]] ((value fr.before) [a b [c]]))
+(fr.check handler-reads-result [[a] a] ((value fr.result) [a]))
 (fr.check deep-copy true (fr.copies? (value *fr.n*)))
+(fr.check deep-handlers (+ (value *fr.n*) 1) (fr.caught (fr.string (value *fr.n*) "") 1))
 (fr.check isolates [true true true true] (fr.receive (fr.spawn 4 (value *fr.n*))))
 
 (output "~A passed, ~A failed (frames)~%" (value fr.passed) (value fr.failed))

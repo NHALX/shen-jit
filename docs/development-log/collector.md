@@ -2462,9 +2462,23 @@ The baseline below is c14255e9, with the runs in alternation.
   frames and 75% under 2,000 (25% in the C runtime). Clearing only when
   the heap is about to grow was not tried.
 
-Code with a handler or its own registers still clears nothing. A count
-over the kernel, port and lowerer found 155 of 4,294 calls in code with
-a handler, and about 65% of the slots it checked dead.
+A count over the kernel, port and lowerer found about 65% of the slots
+it checked dead. Code with float, word or vector registers clears
+nothing.
+
+At first code with a handler cleared nothing either, as 155 of the 4,294
+calls counted are in such code. A recursion through `trap-error` then
+kept its values as before, and its handlers could catch the resulting
+out-of-memory error: over 20,000 characters with a 64 MB heap limit, a
+sum came out as 3,271. Now each call also keeps what the later handlers
+of its function read, and the sum is right with a 4 MB limit. With 1 GB
+it peaks at 38 MB, down from 318 MB.
+
+One set of slots serves all of a function's handlers. In the C runtime
+over the kernel suite it missed 92 of 36,467 dead slots, against an
+exact walk that follows the active handlers. No mask was wrong there or
+in the 23 suites of a Shen/0 build with the same check. The kernel
+suite, stage 1 and THORN take the same time as before (8b0b9f6c).
 
 ## Out-of-memory errors lost at the limit (2026-12-24, Apple M3 Max, macOS arm64)
 

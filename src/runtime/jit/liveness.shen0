@@ -50,7 +50,7 @@
                M (wrap- (build.masks E) 16)
                Slots (bit-and (below T N A) (wrap- (shl (vm.load T (wrap- N 1)) 1) 1))
             (do (vm.store M 0 P)
-                (vm.store M 1 (shr (without Slots After) 2))
+                (vm.store M 1 (shr (without Slots (bit-or After (build.handlers E))) 2))
                 (build.masks-> E M)
                 (bit-or After Args))))))
 
@@ -66,12 +66,16 @@
              (and (>= Op #op.call) (<= Op #op.tail-call-value)) (call E T N P Op Set)
              (= Op #op.label)
                (let L (decode.label E (vm.load P 1))
-                 (do (when (> (vm.load L 3) 0) (vm.store L 4 Set)) Set))
+                 (do (when (> (vm.load L 3) 0) (vm.store L 4 Set))
+                     (when (= (vm.load L 5) 1) (build.handlers-> E (bit-or (build.handlers E) Set)))
+                     Set))
              (= Op #op.jump) (target E P (vm.load P 1))
              (= Op #op.jump-if-false)
                (bit-or (bit-or Set (target E P (vm.load P 2))) (bit T N (vm.load P 1)))
              (= Op #op.return) (bit T N (vm.load P 1))
-             (= Op #op.inline) Set
+             (= Op #op.push-handler) (bit-or Set (target E P (vm.load P 1)))
+             (= Op #op.exception) (without Set (bit T N (vm.load P 1)))
+             (or (= Op #op.pop-handler) (= Op #op.inline)) Set
              true (wrap- 0 1))))
 
 (define starts {usize --> usize --> usize --> usize}
@@ -83,9 +87,10 @@
     (if (= P (build.fixes E)) 0
         (back E T N (wrap- P 8) (before E T N (vm.load (wrap- P 8) 0) Set))))
 
-\\ An error can reach a handler of this body with any slot live, and
-\\ the register allocator has its own view of a typed one. Those clear
-\\ nothing, nor does a body that makes no call.
+\\ An error in a call can reach a handler of this body, whose label is
+\\ later. The pass collects in handlers what those read, so an earlier
+\\ call keeps it, protected or not. The register allocator has its own
+\\ view of a typed body. That clears nothing, nor does one without calls.
 (define run {(handle build) --> usize --> boolean}
   E Top ->
     (let N (heap.minimum (decode.field E #code.frame) 64)
@@ -93,7 +98,7 @@
          M (wrap- Top 16)
       (do (vm.store M 0 (wrap- 0 1))
           (build.masks-> E M)
-          (when (and (> (build.caller E) 0) (= (build.handlers E) 0) (= (build.raw E) 0) (> N 2))
+          (when (and (> (build.caller E) 0) (= (build.raw E) 0) (> N 2))
             (do (powers T N 1)
                 (back E T N (starts (decode.words E) (build.end E) (build.fixes E)) (wrap- 0 1))))
           true)))

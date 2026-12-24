@@ -660,6 +660,7 @@ typedef struct {
 typedef struct {
     const uint32_t *insn;
     uint64_t live; /* for dead_slots: the slots live here */
+    bool catches;  /* and whether a handler starts here */
     struct sljit_label *native;
     bool seen;
     SlotCache cache;
@@ -3835,16 +3836,24 @@ static uint64_t slot_bit(uint32_t s)
 }
 
 /* The slots each suspended call leaves dead, by the offset of the instruction after it, in one pass
-   from the last instruction, as jumps go forward. Bit s is slot s. An error could reach a handler
-   of this code with any slot live, and loops go back, so code with either clears nothing. */
+   from the last instruction, as jumps go forward. Bit s is slot s. An error in a call can reach a
+   handler of this code, whose label is later, so every earlier call keeps what the handler reads.
+   Loops go back, so code with one clears nothing. */
 static uint64_t *dead_slots(Emit *e)
 {
     const uint32_t *w = e->words;
     size_t count = 0;
     bool calls = false;
+    uint64_t caught = 0; /* what the handlers read */
     for (size_t i = 0; i < e->nwords; i += insn_length(w + i)) {
-        if (w[i] >= OP_LOOP || w[i] == OP_PUSH_HANDLER)
+        if (w[i] >= OP_LOOP)
             return NULL;
+        if (w[i] == OP_PUSH_HANDLER) {
+            Label *l = &e->at_label[w[i + 1]];
+            l->catches = true;
+            if (l->insn < w + i)
+                caught = UINT64_MAX;
+        }
         calls |= is_call(w[i]) && op_info[w[i]].flow != FLOW_STOP;
         e->todo[count++] = i;
     }
@@ -3859,14 +3868,18 @@ static uint64_t *dead_slots(Emit *e)
             const Label *l = &e->at_label[p[info->fixed]];
             live |= l->insn > p ? l->live : UINT64_MAX;
         }
-        if (*p == OP_LABEL)
-            e->at_label[p[1]].live = live;
+        if (*p == OP_LABEL) {
+            Label *l = &e->at_label[p[1]];
+            l->live = live;
+            if (l->catches)
+                caught |= live;
+        }
         if (info->roles[0] == 'd')
             live &= ~slot_bit(p[1]);
         if (is_call(*p)) {
             CallSite site = call_at(p);
             if (info->flow != FLOW_STOP)
-                dead[p + insn_length(p) - w] = ~live & (slot_bit(site.window) - 1);
+                dead[p + insn_length(p) - w] = ~(live | caught) & (slot_bit(site.window) - 1);
             for (uint32_t i = site.kind == 'n' ? 0 : 1; i <= site.count; i++)
                 live |= slot_bit(site.window + 1 + i);
         } else if (counted_operands(*p)) {

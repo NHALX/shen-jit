@@ -56,6 +56,7 @@
 \\ Count every incoming jump. The emitter separately counts
 \\ edges with a known register map, so even one missing predecessor
 \\ (such as a loop backedge or handler) disables the whole map.
+\\ Mark a handler's label for liveness, which needs it later on.
 (define edge {(handle build) --> usize --> usize --> usize --> i32}
   E P Op Next ->
     (if (or (= Op #op.jump-if-false) (= Op #op.jump) (= Op #op.push-handler)
@@ -63,6 +64,8 @@
         (let L (label E (vm.load (wrap- Next 8) 0))
           (if (< L (build.fixes E))
               (do (when (= Op #op.again) (vm.store L 2 P))
+                  (when (= Op #op.push-handler)
+                    (if (= (vm.load L 0) 0) (vm.store L 5 1) (build.handlers-> E (wrap- 0 1))))
                   (vm.store L 3 (wrap+ (vm.load L 3) 1))) 0))
         0))
 
@@ -92,8 +95,7 @@
                        (when (> (vm.load P 1) 0) (build.resident-> E 0))
                        (index E Next))
                  (or (= Op #op.push-handler) (= Op #op.entry))
-                   (do (when (= Op #op.push-handler) (build.handlers-> E 1))
-                       (build.resident-> E 0) (index E Next))
+                   (do (build.resident-> E 0) (index E Next))
                  (scalar.label? Op)
                    (let _ (when (= Op #op.loop)
                             (build.homes-> E (heap.minimum 6 (wrap- (field E #code.frame) 2))))

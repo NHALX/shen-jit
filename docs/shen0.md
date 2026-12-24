@@ -193,9 +193,9 @@ dangling views, leaked descriptors and silent out-of-bounds reads:
   wrapping silently, with traps elided automatically when flow facts or bounds prove them safe
   (such as `(+ I 1)` under `I < (length Bytes)` or `(- (length Bytes) I)` under
   `I <= (length Bytes)`). A trap ends the process with a signal and no message, so input that can
-  legitimately be too large needs its own check. `(at View I)` requires a compile-time bounds proof
-  from enclosing guards, and `(quot N K)` / `(rem N K)` require a nonzero literal divisor and proof
-  that signed division cannot overflow.
+  legitimately be too large needs its own check ([an example](#shared-libraries)). `(at View I)`
+  requires a compile-time bounds proof from enclosing guards, and `(quot N K)` / `(rem N K)` require
+  a nonzero literal divisor and proof that signed division cannot overflow.
 - **Proof-checked SMT elimination.** Passing `--smt` asks Shen/JIT's own SMT solver
   ([Integer formulas](smt.md)) to prove additional bounds and overflow checks during lowering. For
   example, under `--smt` both overflow checks in `offset` below are proved unreachable and dropped:
@@ -340,8 +340,19 @@ build/shen-jit script tools/shen0/shared.shen linux-x86-64 answer.shen0 libanswe
 
 The same driver targets `linux-arm64`, `linux-x86-64`, `macos-arm64` (sign with `codesign -s -`
 locally) and `windows-x86-64`. Exported functions take one to six `usize` (`uintptr_t`) arguments
-and return `usize`. A trap ends the whole host process, so here a sum that overflows would stop the
-C program. Check inputs first, or use `wrap+` where wrapping is right.
+and return `usize`.
+
+A trap ends the whole host process, so here a sum that overflows would stop the C program. To handle
+overflow instead, add with `wrap+` and look at the result: an unsigned sum smaller than one of its
+operands has wrapped. This `add` never traps, and returns the largest `usize` when the sum does not
+fit:
+
+```shen
+(define add {usize --> usize --> usize}
+  A B ->
+    (let Sum (wrap+ A B)
+      (if (< Sum A) (wrap- 0 1) Sum)))
+```
 
 This is what powers both [embedding Shen/JIT in a C or C++ host](ffi.md#embedding-shenjit-in-a-native-application)
 and [delivering a closed Shen program as a native library](ffi.md#delivering-a-closed-shen-library).

@@ -468,6 +468,12 @@
                               H))))
           0)))
 
+\\ Running out of memory for the text has raised its own error.
+(define refuse {(handle state) --> (slice u8) --> usize --> usize}
+  VM B N ->
+    (let Text (objects.prefix VM B (heap.minimum N 256))
+      (do (unless (= Text #vm.cleared) (runtime.raise VM Text)) (usize.of 0))))
+
 (define missing {(handle state) --> (handle desc) --> usize}
   VM D ->
     (let B (stack-bytes 256)
@@ -475,7 +481,7 @@
          J (message.string B I (desc.symbol D) 0)
          K (message.text B J (bytes " in ") 0)
          N (message.string B K (data.get (desc.library D) #value.sym.name) 0)
-      (do (runtime.raise VM (objects.prefix VM (read-only B) (heap.minimum N 256))) (usize.of 0))))
+      (refuse VM (read-only B) N)))
 
 (define version {(handle state) --> (handle desc) --> i32 --> usize}
   VM D Version ->
@@ -487,7 +493,7 @@
          M (message.text B L (bytes ", and this runtime's is ") 0)
          N (message.string B M (numbers.str VM (shl #api.version 2)) 0)
          End (message.text B N (bytes ": build it again") 0)
-      (do (runtime.raise VM (objects.prefix VM (read-only B) (heap.minimum End 256))) (usize.of 0))))
+      (refuse VM (read-only B) End)))
 
 \\ The address is cached on a program object. The builder owns its
 \\ dlopen reference even when a worker first resolves the function.

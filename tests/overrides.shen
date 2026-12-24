@@ -44,7 +44,7 @@
            (/. File (o.for-each
                       (/. Form (shen.dict-> (value o.*kernel*) (hd (tl Form)) Form))
                       (o.defuns (cn Dir (cn "/klambda/" (cn File ".kl"))))))
-           \\ Every kernel file stage 0 loads (src/runtime/stage0.h), so that no override goes unseen.
+           \\ Every kernel file stage 0 loads (src/lowerer/stage0.h), so that no override goes unseen.
            ["toplevel" "core" "sys" "dict" "sequent" "yacc" "reader" "prolog" "track" "load"
             "writer" "macros" "declarations" "types" "t-star" "init"
             "extension-features" "extension-launcher" "extension-programmable-pattern-matching"

@@ -48,7 +48,7 @@
 \\ where Files holds [Physical Path Full] for each file, read at Physical and named Path; Static is true for a
 \\ static function; Arity counts its parameters; Signature is its type and declarator; Calls is ((Callee
 \\ Count) ...) for each call it makes, a callee a .c file defines static written Path#Name, one the C API's
-\\ table gives, static in src/runtime/ffi.c, written src/runtime/ffi.c#Name, and a macro that the file defines
+\\ table gives, static in legacy/runtime/ffi.c, written legacy/runtime/ffi.c#Name, and a macro that the file defines
 \\ as a function's name, as #define library_open win_library_open, giving that function too; and, where Full
 \\ is true, Tokens are its body's tokens past comments and Text its source, each in short strings.
 \\ Both fields are empty for false. For names, the file writes nothing and is read only for the
@@ -226,7 +226,8 @@
                         (element? Name (value *api-functions*))))
 
 (define linked-with
-  Path -> "src/runtime/" where (starts-with? "src/runtime/" Path)
+  Path -> "src/old-c-runtime/" where (starts-with? "src/old-c-runtime/" Path)
+  Path -> "legacy/runtime/" where (starts-with? "legacy/runtime/" Path)
   Path -> Path)
 
 \\ The C API's table: for each field of struct shen_api, the function its designated initializer gives.
@@ -235,6 +236,8 @@
                 Pairs (mapcan (fn api-pairs) Trees)
              (do (map (/. P (shen.dict-> Api (hd P) (hd (tl P)))) Pairs)
                  (set *api* Api)
+                 (set *api-file* (if (element? "src/old-c-runtime/ffi.c" (map (fn hd) Trees))
+                                    "src/old-c-runtime/ffi.c" "legacy/runtime/ffi.c"))
                  (set *api-functions* (map (/. P (hd (tl P))) Pairs)))))
 
 (define api-pairs
@@ -262,6 +265,13 @@
   _ "vm_collect" -> true
   Path Name -> (any? (/. R (dict-get (value *collects*) (dict-key (hd R) (hd (tl R))) false)) (resolve Path Name)))
 
+\\ Seed the public wrappers directly when checking adapters without
+\\ the reference runtime. These operations may collect per include/shen.h.
+(define allocating-api
+  -> ["shen_make_float" "shen_make_string" "shen_make_bytes" "shen_cons"
+      "shen_make_vector" "shen_intern" "shen_make_pointer" "shen_call"
+      "shen_exception_message"])
+
 (define find-collecting
   Trees -> (let Defined (shen.dict 4096)
                 _ (set *defined* Defined)
@@ -269,7 +279,9 @@
                 Callers (shen.dict 4096)
                 _ (map (/. B (add-callers Callers B)) Bodies)
                 Seen (shen.dict 4096)
-                Start (resolve none "vm_collect")
+                Start (if (= (resolve none "vm_collect") [])
+                          (mapcan (/. Name (resolve none Name)) (allocating-api))
+                          (resolve none "vm_collect"))
                 _ (map (/. R (shen.dict-> Seen (dict-key (hd R) (hd (tl R))) true)) Start)
              (do (set *collect-count* (length Start)) (spread Callers Seen Start) (set *collects* Seen))))
 
@@ -1490,7 +1502,7 @@
 
 (define fact-name
   C Path Statics -> (cases (element? C Statics) (make-string "~A#~A" Path C)
-                           (element? C (value *api-functions*)) (make-string "src/runtime/ffi.c#~A" C)
+                           (element? C (value *api-functions*)) (make-string "~A#~A" (value *api-file*) C)
                            true C))
 
 (define leaves

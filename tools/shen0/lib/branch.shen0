@@ -1,0 +1,55 @@
+(shen.x.namespace shen0.machine
+
+\\ Physical condition field C, byte delta D from the instruction start.
+\\ Return the next cursor or 1 (capacity), 2 (condition), 3 (alignment),
+\\ 4 (displacement). The caller owns the span and retains I on error.
+
+\\ Check the entire remaining range before storing even the first byte.
+\\ I < length makes both subtraction and increment safe.
+(define branch-le
+  {(span u8) --> usize --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N W ->
+    (cases (= N 0) (ok I)
+           (usize.>= I (length (read-only B))) (err 1)
+           (usize.> N (usize.wrap- (length (read-only B)) I)) (err 1)
+           true (branch-le (put-byte B I (u8.truncate-i64 W))
+                           (usize.inc I) (usize.wrap- N 1) (i64.shr W 8))))
+
+\\ B.cond, CBZ and CBNZ share the scaled imm19 field.
+\\ For aligned code targets it is also ADR's high field.
+(define arm-imm19 {i64 --> i64}
+  D -> (i64.shl (i64.bit-and (i64.shr D 2) 524287) 5))
+
+(define arm-imm26 {i64 --> i64}
+  D -> (i64.bit-and (i64.shr D 2) 67108863))
+
+\\ B.cond = 0x54000000 | imm19 << 5 | cond. Exclude AL and NV.
+(define arm-bcond
+  {(span u8) --> usize --> u8 --> i64 --> (result.t (i32 * usize))}
+  B I C D ->
+    (if (u8.> C 13)
+        (err 2)
+        (if (= (usize.bit-and I 3) 0)
+            (if (= (i64.bit-and D 3) 0)
+                (cases (i64.< D -1048576) (err 4)
+                       (i64.> D 1048572) (err 4)
+                       true (let Field (arm-imm19 D)
+                              (branch-le B I 4 (i64.bit-or 1409286144
+                                                 (i64.bit-or Field (i64.from-u8 C))))))
+                (err 3))
+            (err 3))))
+
+(define x86-jcc-prefix {i64 --> i64}
+  C -> (i64.bit-or 32783 (i64.shl C 8)))
+
+\\ Near Jcc = 0F 8x rel32. The displacement is relative to the next PC.
+\\ Check D before subtracting six, then retain only the low 32 bits.
+(define x86-jcc
+  {(span u8) --> usize --> u8 --> i64 --> (result.t (i32 * usize))}
+  B I C D ->
+    (cases (u8.> C 15) (err 2)
+           (i64.< D -2147483642) (err 4)
+           (i64.> D 2147483653) (err 4)
+           true (let Field (i64.shl (i64.bit-and (i64.wrap- D 6) 4294967295) 16)
+                  (branch-le B I 6 (i64.bit-or Field
+                                     (x86-jcc-prefix (i64.from-u8 C))))))))

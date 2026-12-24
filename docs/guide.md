@@ -13,7 +13,7 @@ shen-jit eval -e '(map (+ 1) [1 2 3])'
 The result is `[2 3 4]`.
 
 In the [illustrated architecture guide](architecture.html), follow a list function from
-Shen through KLambda and bytecode to the machine instructions that run its loop.
+Shen through KLambda and bytecode to machine instructions.
 
 ## Getting started
 
@@ -150,6 +150,7 @@ Shen through KLambda and bytecode to the machine instructions that run its loop.
 
 - [How Shen/JIT works](design.md) — Follow a program through lowering, compilation and garbage collection.
   <a id="more"></a>
+- [Shen/0](shen0.md) — The statically checked Shen subset that builds Shen/JIT's runtime.
 - [Bytecode and frames](bytecode.md)
 
 ## Contributing

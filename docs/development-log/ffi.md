@@ -393,3 +393,52 @@ under GC stress cost 12.9% on empty calls and missed ordinary misuse. Kept the u
 check. The C adapter, plain FFI and memory suites showed no slowdown. Peak occupied heap
 for the two loops together stayed at 9,949 KB. All 91 C adapter checks also passed with
 collection on every allocation.
+
+## An error raised over another (2026-12-24, macOS arm64)
+
+Typed code that called a missing C function of doubles in registers
+reported `cannot resolve foreign function`. The C reference names the
+function and its library. `foreign.double` returned 0 both after
+`foreign.address` had raised that error and where nothing had been
+raised, so its caller raised a second error over the first.
+
+Now every failure in `foreign.double` raises its own error and the caller
+raises none. Successful calls keep their path.
+
+The errors for a missing C function and for a library built for another
+version of the C API had a related fault. If memory ran out while
+`foreign.missing` or `foreign.version` made the error's text, it raised a
+second error whose text was the internal cleared word. Asking that error
+for its text failed as well, so a handler could not report it and the
+program ended with an empty `uncaught error:`. The out-of-memory error now
+stands. A test in `tests/cli.sh` calls a missing function with the heap
+full to within 40 pairs of its limit. Found while checking which values
+the runtime holds across a collection.
+
+The version error could still lose its number: "was built for Shen C API
+, and this runtime's is 2". It made a string of each number for the
+message, and an out-of-memory error from that was replaced by the one
+being built. The error for a wrong number of arguments did the same
+("freeze: expected  arguments, got 1"). Now `message.number` writes the
+digits into the message and allocates nothing. The test covers all three
+errors. The C reference formats them with `snprintf`.
+
+Nine more kinds of error with the heap nearly full showed one other lost
+part. A program that asked for the text of `(hd 123456789)` then could get
+"hd:  is not a pair". The text of an offending value is a string of its own,
+and `message.string` skipped one that could not be made. At first the
+rendering stopped there and passed the failure up.
+
+Now, as in the C reference, `message.value` writes the value straight into
+the message's buffer and allocates nothing, and no longer needs a root for
+each level of the value. Only the message itself can run out of memory, and
+asked again with room the error gives its whole text. `str` shares
+`message.atom`, so each kind of value is spelled in one place. 613 lines of
+output over all kinds, cut at every length, are the same as before. The
+macOS runtime keeps its size. `str` of `true` takes 34 ns instead of 25 and
+of a function 57 instead of 35 (2026-12-24, Apple M3 Max, best of three runs
+of 3 million). Numbers and symbols take the same time.
+
+An isolate that ended with the heap full printed "isolate failed" when its
+message did not fit, and now prints "out of memory". One whose backtrace
+did not fit printed "?" after the message, and now leaves the backtrace out.

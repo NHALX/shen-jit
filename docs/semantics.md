@@ -12,7 +12,7 @@ running KLambda through `eval-kl`, not inferred from its source.
 | Kernel | The pinned release's `klambda/`, `sources/`, `extensions/` and tests |
 | shen-compose | The pinned release that applies the port layers to the kernel sources |
 | Stage 0 host | The release of Shen/JIT that `tools/ci-deps.sh` names, or the release of Shen/Scheme it names, which make the same files |
-| SLJIT | Upstream commit `a0020dd49a21`: see `vendor/sljit/UPSTREAM.md` |
+| SLJIT (C recovery only) | Upstream commit `a0020dd49a21`: see `legacy/vendor/sljit/UPSTREAM.md` |
 
 `tools/ci-deps.sh` fetches the kernel, shen-compose and the bootstrap hosts by hash, and `generated.sha256` holds the hashes of what they make.
 
@@ -59,7 +59,7 @@ states which fields hold values:
 | Closure | Code object and captured values; a `defun` is a closure with no captures. Raw native entry. |
 | Foreign function | A C function, its description and arity. Raw native entry and address. |
 | Code object | Bytecode, constant slot base, frame size, arity, name. Raw native code pointer. |
-| Exception | Message string, and a value that goes before it, or none. An error raised from C keeps the offending value apart; `error-to-string` builds the full message the first time it is asked. |
+| Exception | Message string, and a value that goes before it, or none. An error raised by a runtime helper keeps the offending value apart; `error-to-string` builds the full message the first time it is asked. |
 | Stream | Kind, direction, open flag; raw OS handle. |
 | Pointer | Kind and what keeps it alive; raw address and length. Its header says whether it is read only. |
 
@@ -84,7 +84,7 @@ and constant slots live in root arrays outside the heap. The arrays grow in plac
 by committing pages in reserved address ranges. The heap refers to cells
 by index. Emitted code can embed their addresses. A code object
 owns its range of constant slots: the collector copies them with it, and reuses
-them once it is dead (heap.c).
+them once it is dead (`src/runtime/core/heap.shen0`, `storage.shen0`).
 
 A global has one number for the life of the program and a separate value slot in
 each VM. An unnumbered symbol reads as unbound. Its first `set` assigns a number
@@ -177,11 +177,10 @@ gives the same closure, as in Shen/Scheme; one that captures is new each time.
 copy of its lambdas, so the same lambda reached through two callers may give
 two closures where Shen/Scheme gives one.
 
-`=` follows a term as deep as it goes, without overflowing the C stack, and it
-cannot raise. On two absvectors that contain themselves, which have no end, it
-ends the process with the message `shen-jit: =: the term is cyclic or too large`.
-So does a term that, below its first 256 levels of nesting, needs about 1 GB of
-comparisons waiting or 2^31 steps.
+`=` uses its own explicit work stack, so it follows a term as deep as it goes
+without overflowing the native stack. On cyclic terms (such as two absvectors
+that contain themselves) or a term that needs about 1 GB of pending comparisons
+or 2^31 steps, it raises the catchable error `=: cyclic or oversized term`.
 
 `(hash X N)`, for a positive N, returns an integer within the bound of 0 to N that the
 kernel's port performance guide states, in fact from 1 to N-1, or 1 when N is 1, and
@@ -312,7 +311,7 @@ error; a non-symbol raises an error.
 
 `(eval-kl X)` lowers X in guest code and installs the result. A `defun` returns
 its name; any other form returns its value. Malformed forms raise an error.
-`eval-kl` never enters C recursively. X that is not a list is its own value,
+`eval-kl` never re-enters the runtime recursively. X that is not a list is its own value,
 returned without lowering.
 
 A definition's lambda form, which `fn` returns, is made the first time `fn`
@@ -339,7 +338,7 @@ another isolate `eval`, `eval-kl` and installing raise an error ([design.md](des
   working directory, as in Shen/Scheme. Startup does not change it, and
   `shen-jit.save-executable` saves it as "".
 - `(read-file-as-bytelist Path)` and `(read-file-as-string Path)` read the
-  whole file in C, as Shen/Scheme's overrides do, with the path resolved as for
+  whole file in a runtime helper, as Shen/Scheme's overrides do, with the path resolved as for
   `open`. An open failure raises; a read failure raises with the system's message
   instead of returning partial data. The kernel's read one byte at a time.
 - `(read-byte S)`: a byte from 0 to 255, or -1 at end of file. A file read error
@@ -388,7 +387,7 @@ shows the definition as `define` produced it, and `shen.*factorise?*` stays
 false, as in Shen/Scheme. The command line is the
 kernel's launcher extension: `main` passes the process arguments to
 `shen.x.launcher.main`, which provides the `repl`, `script` and `eval` commands
-Shen/Scheme also uses, so Shen/JIT needs none in C beyond `--seal` and `--save`, which
+Shen/Scheme also uses, so Shen/JIT needs none in the launcher beyond `--seal` and `--save`, which
 come before those arguments.
 
 ## 14. Memory, stack and compilation failures
@@ -409,7 +408,7 @@ come before those arguments.
   up to 1 GiB. Exceeding the maximum raises a catchable "stack overflow"
   error. Fresh slots contain fixnum zero. `shen-jit.trim-heap` can release
   unused stack pages without moving frames.
-- **Compilation.** If SLJIT cannot allocate executable memory or compilation
+- **Compilation.** If the JIT cannot allocate executable memory or compilation
   fails, the process terminates with a diagnostic; there is no fallback. The
   loader raises an error on code of the wrong shape.
 

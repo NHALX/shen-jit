@@ -13,7 +13,7 @@ shen-jit eval -m smt -l program.shen
 #<smt.sat model: [[i 0] [n 1]]>
 
 (1-) (smt.check [[<= 0 i] [< i n] [< n 1]])
-#<smt.unsat proof: #<smt.refutation steps: [(@p 1 [(@p 2 1) (@p 1 1)]) (@p 1 [(@p 3 1) (@p -1 1)])]>>
+#<smt.unsat proof: #<smt.refutation steps: [(@p 1 [(@p 2 1) (@p 1 1)]) (@p 1 [(@p -1 1) (@p 3 1)])]>>
 
 (2-) (smt.valid? [[<= [+ start count] length] [<= 0 count]] [<= start length])
 true

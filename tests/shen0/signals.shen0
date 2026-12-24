@@ -1,0 +1,22 @@
+(linux signals files)
+
+(define spin {i32 --> i32}
+  0 -> 91
+  N -> (if (> (linux.signals 27) 9)
+           (do (linux.profile 0)
+               (if (> (linux.sample-offset 0) 0) 42 92))
+           (spin (i32.wrap- N 1))))
+
+(define receive {(span u8) --> i32}
+  B -> (do (write-bytes 1 "ready")
+           (if (= (linux.read (bytes "/proc/self/fd/0c#0;") B) 1)
+               (linux.signals 2)
+               93)))
+
+(define main {i32 --> usize --> i32}
+  1 _ -> (if (= (linux.listen 27) 0)
+             (if (= (linux.profile 1000) 0) (spin 100000000) 94)
+             95)
+  _ _ -> (if (= (linux.listen 2) 0)
+             (let B (stack-bytes 1) (receive B))
+             96))

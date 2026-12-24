@@ -20,7 +20,8 @@ against another (see [C written for Shen](#c-written-for-shen)).
 
 ## Calling Shen from C
 
-On macOS or Linux, build the dynamic library and a separate kernel image. Run `make deps`
+In a full checkout on macOS or Linux, build the C runtime as a dynamic library
+and the Shen/0 launcher’s kernel image separately. Run `make deps`
 first in a fresh checkout. These commands save an image with a two-argument function,
 compile [a C host](../example-apps/call-shen.c), and print `42`.
 
@@ -203,7 +204,7 @@ For timings of the original checks see the [interrupt benchmarks](performance.md
 ```
 
 A library is named once, by a symbol, with the file names to try in order. `[]` means the executable and what it links, which on Windows
-reaches nothing, as the executable is static. The library is opened at the first call of one of its functions. When no
+reaches nothing, as the executable exports no symbols. The library is opened at the first call of one of its functions. When no
 name opens as written, from the current directory or the system's search, each that is not absolute is tried again from
 the executable's directory, so a built program finds a library shipped beside it, or in its `lib/`, wherever it runs. A definition's C name and types are expressions, which lets one definition suit each system:
 `lib/socket.shen` has `(socket.type)`, which is `int64` on Windows and `int32` elsewhere.
@@ -413,29 +414,155 @@ static int walk_callback(void *data, int i)
 
 ## How it works
 
-A foreign function is a `T_FOREIGN` object with a procedure's tag. Its header holds the arity, so the JIT can check the type and argument count in one comparison. The three words after the header are `[entry][desc][address]`. Every foreign function enters through the same SLJIT stub, beside
+A foreign function is a `T_FOREIGN` object with a procedure's tag. Its header holds the arity, so the JIT can check the type and argument count in one comparison. The three words after the header are `[entry][desc][address]`. Every foreign function enters through the same native stub, beside
 the arity and compile stubs. So no instruction is new and there is no code per signature. `desc` is an absvector that `lib/ffi.shen` builds, of the name, the library, its file names, the C name, the result, the flags, the kind of a
 pointer returned, and the argument types.
 
-The stub publishes the window, calls `h_foreign`, jumps to the unwinder on `V_CLEARED`, and returns through slot 0.
+The stub publishes the window and calls `foreign.foreign` in `src/runtime/ffi/foreign.shen0`.
+It jumps to the unwinder on `V_CLEARED` and returns through slot 0 on success.
 
-`h_foreign` (`src/runtime/ffi.c`) reads the procedure and the arguments from the window. It shares the cached address check and first-call lookup with the slow path for calls in float registers. It converts the arguments into words and doubles and calls through a cast:
+`foreign.foreign` reads the procedure and the arguments from the window, sharing the cached address check and
+first-call lookup with the slow path for calls in float registers. On a static Linux build it refuses library
+loading directly. For a plain C function, `convert.call` validates and converts the arguments into a 14-word
+per-VM bank (plus zero-terminated string copies in `#space.convert`) and invokes a single native outgoing ABI
+bridge generated once per VM (`outgoing.call`):
 
-- **POSIX:** integers and doubles take their registers independently, so two casts, for an integer and a double result, fill all of them, and a function reads those it has.
-- **Win64:** the first four arguments each take a register by position, so there are 16 casts, by which of them are doubles, for each kind of result, with later arguments as raw stack words.
-- **Variadic:** a cast for each number of fixed arguments, as functions of their own and not inlined. As cases of one `switch`, Apple clang made one call of the three, with the last's type.
+- **Linux x86-64 and ARM64:** loads up to six integer registers and eight floating-point registers from the bank
+  and calls the target address.
+- **macOS ARM64:** loads the same registers and, for variadic calls, copies the variable arguments past the fixed
+  count onto a 16-byte aligned stack area before calling.
+- **Windows x64:** loads the first four slots into both the integer (`rcx`, `rdx`, `r8`, `r9`) and floating-point
+  (`xmm0`–`xmm3`) registers by position, and pushes any remaining arguments onto the stack.
 
-C for Shen is given the address of `vm->api`, whose first word is the table, and the runtime finds its `VM *` by offset. So the extension links against nothing, on any target. Exporting symbols from the executable would have worked on one of the release configurations: a static glibc executable gives
-`undefined symbol` to a library calling into it, and a stripped macOS executable exports nothing.
+C written for Shen is given the address of the VM's `api` slot (`src/runtime/ffi/api.shen0`), whose first word is
+the function table, and the runtime finds the VM state by a fixed offset. The extension therefore links against
+nothing on any target, without requiring exported symbols from the executable.
 
-`shen_call` wraps `jit_call_nested`, which pushes a handler with no catch address. `h_unwind` pops it and returns NULL, so the adapter returns `V_CLEARED`, and an error never jumps across C frames. The handler is not quiet, so the message is built for C to read.
+`shen_call` enters Shen through `runtime.call` (`src/runtime/core/runtime.shen0`), which pushes a boundary handler
+with no catch address. Unwinding stops at that boundary and returns `V_CLEARED` (`SHEN_ERROR`), so an error never
+jumps across C frames. The handler is not quiet, so the exception message is built for C to read.
 
-A root that outlives a call is four words that never move: its table, its value, a link and the VM that made it. `shen_root_delete` takes no `shen_vm`, so the wrapper finds the table in the root itself. It pushes the root on its VM's lock-free list, which that VM drains at the next
-`shen_root_new`, collection or its end. The link is apart from the value because a collection may be writing the value while another thread deletes it.
-The VM allocates boxes in chunks of 256. A collection visits only boxes handed out at least once. The VM clears deleted boxes before reusing them.
+A root box that outlives a call (`shen_root_new`) is four words in the VM's non-moving `#space.boxes` range: its
+table pointer, its value, an atomic state word (zero while live, or a deleted-list link once freed) and the VM
+pointer (or free-list link). `shen_root_delete` takes no `shen_vm`, finding the table and VM from the box itself
+and atomically pushing the box onto the VM's deleted list, which that VM drains before reusing boxes. During a
+collection, `heap.boxes` traces only live boxes.
 
 Isolates call foreign functions from several threads at once, so those must be safe to call so. Loading a library
 takes a lock around the cache of those loaded.
 
 **A later collector.** C reads through calls, allocates through calls, and writes only through `shen_vector_set` and `shen_root_set`, which is where a write barrier would go, and holds nothing across an allocation except in roots. The header names no tag, header bit or layout but
 the fixnum encoding and a few constants. The one assumption left is that the heap does not move while C makes no API call, which `shen_bytes_data`, `shen_string_bytes` and `shen_memory` need and any stop-the-world collector gives.
+
+## Embedding Shen/JIT in a native application
+
+Run `make shared-embed` to build the Shen/0 library with the standard image
+inside. A full checkout on dynamic Linux or macOS produces `build/libshen-embed.so`
+or `build/libshen-embed.dylib`. Windows and source archives without `legacy/`
+use `libshen-jit` with the platform extension. This API is separate from
+[the external-image API](#calling-shen-from-c).
+`make install-embed PREFIX=...` installs it under `lib` and installs both
+headers under `include`. The ordinary launcher needs no shared library.
+`make test-embed` builds and runs [a C consumer](../tests/shen0/runtime/embed.c).
+
+Include [shen_embed.h](../include/shen_embed.h) and link the library, or
+resolve its only public entry point `shen_get_api` as a `shen_api_getter`.
+Pass `SHEN_EMBED_VERSION`, `sizeof(shen_embed_api)` and the address of a
+caller-owned table cast to `uintptr_t`. Check for `SHEN_OK` before use.
+
+1. Call `shen_open(&api, NULL, &rt)` for the default image. For a custom
+   configuration, zero a `shen_config`, set `size` to its size in bytes and
+   pass its address. An optional compatible image and its byte count, and
+   a NUL-terminated module search path (colon-separated, semicolons on
+   Windows), are borrowed during open. A nonzero `max_heap_words` limits
+   the moving heap in eight-byte words. The runtime reserves three regions of
+   that size, rounded to 64 KiB, plus about 66 MiB between them. A failed
+   open leaves the output null.
+
+   The default on a 64-bit host with ample address space reserves about
+   234 GiB of virtual space, including three 64 GiB heap regions. A
+   256 MiB heap limit reduces this to about 43 GiB. Pages become writable
+   as needed. The runtime retries with smaller reservations if address
+   space is scarce. Allow extra room for native code, large objects,
+   shared libraries and the host itself. Leave `flags` zero unless the
+   program needs `SHEN_ALLOW_FOREIGN`.
+2. Call `shen_enter(&api, rt)`. A null result means entry failed. With the
+   returned VM, use `shen_eval(&api, vm, "(+ 40 2)")`, `shen_load(&api, vm,
+   path)`, or `shen_function` and `shen_call` from `shen.h`. Input strings
+   are borrowed for the call. On `SHEN_ERROR`, inspect `shen_exception` or
+   `shen_exception_message` before another call. Guest exit requests and
+   attempts to save executables or spawn isolates raise exceptions.
+3. Follow the rooting rules in `shen.h`. A local value can move at the
+   next allocation. Keep a persistent root for values that must survive
+   `shen_leave(&api, vm)`. Leaving clears temporary roots and the exception.
+   Definitions and globals persist until close.
+4. Delete persistent roots, leave, then call `shen_close(&api, rt)`.
+   All handles become invalid. Unload only after close and discard the table.
+
+Version 1 supports one open runtime per library. Any thread can own it, but
+make every call on the thread that opened it, from `shen_open` to `shen_close`.
+Opening records the bounds of that thread's stack, so recursion between C and
+Shen raises `stack overflow` before it reaches the end. It keeps 256 KiB in
+reserve: on a smaller stack every call raises. Allow at least 1 MiB. On a
+fiber the bounds are unknown, so give it as much stack as the process's own
+limit, or 8 MiB on Windows. A second open or a close during entry returns
+`SHEN_BUSY`. The library uses the host's standard streams and leaves its
+signal dispositions in place. Use trusted code and images. File I/O remains
+available, and `SHEN_ALLOW_FOREIGN` in `flags` enables native calls. A C
+library named without a directory is looked for where the system looks, then
+beside the Shen/JIT library.
+This API provides no sandbox. Native misuse of `shen.h`, including passing
+`SHEN_ERROR` as a value, remains fatal.
+
+## Delivering a closed Shen library
+
+Use `make closed-library` to expose a fixed set of integer functions without
+shipping the compiler or a separate image. For example, from a checkout run
+
+```sh
+make closed-library LIBRARY=example \
+  SOURCE=tests/shen0/runtime/library.shen \
+  EXPORTS=tests/shen0/runtime/library.exports
+```
+
+Ship `build/example.h` and `build/libexample.so` (or `.dylib` or `.dll`).
+The header works from C and C++. Every public name starts with the library's,
+so a process can use several such libraries, each with its own session.
+[The consumer](../tests/shen0/runtime/library.c) only needs these two files.
+`make test-closed-library` runs it. The source runs once at build time.
+Every function named in the export file is a root for the same analysis
+as a closed executable. Dynamic calls must be resolvable at build time.
+
+The program can call C, as a closed executable can. If it needs an adapter
+of its own, ship that beside the library.
+
+Each form names a public suffix, a Shen function, the argument types and
+the result type. For example, `("add" demo.plus (fixnum fixnum) fixnum)`
+declares a two-argument function. Use `()` for zero arguments. Suffixes
+contain only ASCII letters, digits and underscores, starting with a letter,
+and so does `LIBRARY`. `open` and `close` are taken.
+The initial interface accepts zero to four signed 62-bit integers, passed
+in `int64_t`, and returns one through the final pointer. It checks the
+declared arity at build time and the returned value at run time.
+
+```c
+#include "example.h"
+
+int main(void)
+{
+    void *rt;
+    int64_t result;
+    if (example_open(&rt)) return 1;
+    uintptr_t status = example_add(rt, 20, 22, &result);
+    if (example_close(rt)) return 1;
+    return status || result != 42;
+}
+```
+
+Use one session per library, on the thread that opened it, with the stack
+the embedding API needs. Globals persist until close. The output is written only on success. Status 0 means success,
+1 incompatible configuration, 2 busy, 3 insufficient memory, 4 invalid
+image or missing function, 5 invalid input, 6 a Shen exception and 7 a
+result outside the declared type. No Shen value, borrowed pointer or
+callback crosses this interface. Use the embedding API for general values,
+persistent roots or exception details.

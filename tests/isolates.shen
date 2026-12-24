@@ -229,6 +229,11 @@
 (set *pt.global* builder)
 (put pt.twice pt.note builder)
 
+\\ This must be the first use of isolates here: starting them collects, which would move the list.
+(pt.check "the first operation is refused by its own value"
+  "shen-jit.isolate: [alpha beta gamma] is not an operation"
+  (pt.message (freeze (shen-jit.isolate [alpha beta gamma] 1 2))))
+
 \\ ---------------------------------------------------------------------------------------------
 \\ What a definition's code may hold: what the reader makes, and nothing a form has to be built
 \\ around.

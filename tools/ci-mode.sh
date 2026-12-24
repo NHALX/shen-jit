@@ -7,7 +7,7 @@ case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE" in
 esac
 base=${1:-}
 # Pages whose examples a suite runs: a change to them is not documentation alone.
-examples='docs/refine.md docs/processes.md docs/fs.md docs/tree-sitter.md docs/curl.md'
+examples='docs/refine.md docs/processes.md docs/fs.md docs/tree-sitter.md docs/curl.md docs/shen0.md'
 if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ]; then
     if git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$base"; then
         if git diff --quiet --no-renames "$base" HEAD -- . \

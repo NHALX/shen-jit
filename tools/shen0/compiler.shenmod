@@ -1,0 +1,28 @@
+(shen.module
+  (version 1)
+  (name shen0-compiler)
+  (sources tc-
+    "compiler/diagnostic.shen"
+    "compiler/storage.shen"
+    "compiler/integer.shen"
+    "compiler/borrow.shen"
+    "compiler/pattern.shen"
+    "compiler/special.shen"
+    "compiler/table.shen"
+    "compiler/typed.shen"
+    "compiler/check.shen"
+    "compiler/code.shen"
+    "compiler/host.shen"
+    "lib/branch.shen0"
+    "compiler/layout.shen"
+    "compiler/modules.shen"
+    "compiler/macros.shen"
+    "compiler/compose.shen"
+    "compiler/linux.shen"
+    "compiler/allocate.shen"
+    "compiler/inline.shen"
+    "compiler/lower.shen"
+    "lib/image.shen0"
+    "lib/write-elf.shen0"
+    "compiler/names.shen"
+    "compiler/elf.shen"))

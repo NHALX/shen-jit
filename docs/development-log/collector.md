@@ -6,6 +6,167 @@ Cheney semispace copying with inline bump allocation and no write barrier; a gue
 maps; an image is the live heap after a collection, with relative pointers. Ratios are new time over old. "Kernel suite"
 is the Shen kernel's own test suite, which mostly loads and typechecks code, and "`tak`" is Prolog `tak`.
 
+## Checking values held across a collection (2026-12-24)
+
+`make check-values` reports Shen values in `src/runtime` that are used
+after a call that may collect, or that are where the collector does not
+look. About 940 parameters, results and fields are named for what they
+hold, and the build turns the names into `usize`.
+
+The first version followed each function alone, with names for values,
+fixed values and root slots. It needed a list of 61 reports with reasons,
+because what makes most of them right is known only at the call: a word is
+no pointer there, the call collects only to raise an error, or work memory
+is empty. A list hides the next mistake in the same function, so it was
+dropped.
+
+A type that the compiler enforces was tried next, in a copy: an abstract
+word with loads, casts and roots of its own. It moved the collector's
+rules into Shen/0, or needed a conversion wherever a test shows that a
+value cannot move.
+
+The check now walks the whole program from its entry points. It walks a
+call once for each set of words and state that it is given and remembers
+what came out, about 9,500 times for the 2,037 functions of the Linux
+ARM64 runtime. So it knows inside a call what the caller knew: the tags of
+a word, whether it has moved, how many roots there are, whether a failure
+waits and which work memory holds values. Three more names, for tables of
+fixed values, work memory and raw bits, say where values may not go. There
+are no reports and no list. What the check knows by name, such as the areas
+of memory and the few functions that collect or publish roots, is in its
+own source.
+
+At first it covered nine runtimes and left out the runner, the embedded
+runtime and the Linux x86-64 closed library. It now covers all 20 that the
+build makes. The embedded one gave a report, for an error left set when
+`embed.initialize` returned its status. That did no harm, as the runtime
+was then destroyed.
+
+The runtime was changed first, so that its source says what it relied on, as
+described below.
+
+In 20 places the source still says what the check cannot find out, and is
+believed: `storage.promoted` (8), for what the loader has moved out of the
+collected space, `storage.word` (9), for numbers in slots that also hold
+values, `closed.unscanned` (2) and `heap.mapped` (1). Each only returns
+its argument under another name.
+
+Of 97 planted mistakes, such as reading an argument before an allocation,
+closing a root's window early or ignoring a failed allocation, 6 turned
+out to do no harm. The check reports 84 and misses 7: two values made from
+numbers, two wrong tag tests before a load, a number stored in an object,
+the address of a string's text given out as if it were outside the heap,
+and a value that nothing keeps alive. `tests/check_values.py` keeps 27, at
+least one for each kind of report. It checks the 20 runtimes and the copies
+with mistakes side by side, 12 at a time, in 13 s on the M3 Max while a
+backup ran. Nine runtimes and 24 copies, 8 at a time, then took 14 s, and
+7 s on a quiet machine.
+
+A value stored in the second word of a permanent object was let through at
+first, wherever it was, for the names of new symbols. A symbol's cell is now
+`slots`, as the collector updates its name, and the link that a free one
+keeps there is a `storage.word`. A store through an address that still has
+its tag is reported too, where the tag is known: in 3 of the 28 places that
+could forget `value.ptr`.
+
+A name for each function that only returns its argument was considered for
+the check, so that only those would be believed. It would be a list to keep,
+and there are only the four functions above.
+
+## Reading values from their roots (2026-12-24)
+
+Found while checking which words in `src/runtime` hold values across a call
+that may collect. None of these is known to have failed, but each relied on
+something that its source did not say:
+
+- Helpers for errors, shifts, calls and inline guards took a value from a
+  register and used it after code that may collect. They now read their
+  arguments from the roots.
+- An error stayed set after an isolate had printed it, after a function run
+  at its end had raised one, and after the embedded runtime had returned it
+  as a status. It is now cleared at each.
+- `isolates` checks each name as it is made. It checked them all at the
+  end, after nine calls that could each fail. `stage` checks `shen.fail!`
+  before keeping it.
+- An address in C is read by `pointer.address`, apart from `pointer.base`,
+  which may also give an address inside an object.
+
+The macOS runtime keeps its size. With primitive helpers forced, 5 million
+vector reads and additions take 0.76 s instead of 0.83 s (Apple M3 Max).
+Compiled list and string loops are unchanged.
+
+## Finding words held across a collection (2026-12-23)
+
+A probe over the Shen/0 compiler's checked code flagged each local word
+read after a call with a path to `heap.collect`, `runtime.call` or
+`foreign.foreign`. In the Linux ARM64 runtime 292 of 2,005 functions have
+such a path and 116 hold a word across one. About 30 were read. Nearly
+all held sizes, indexes, root slots, C addresses or permanent objects.
+
+One was a bug. `isolates.invoke` kept its operation across the start of
+isolates, which always collects, then showed it in an error. As the first
+use of isolates, `(shen-jit.isolate [alpha beta gamma] 1 2)` reported
+`[#<value> alpha beta gamma]` and crashed when every allocation collects.
+The C reference was right. Other values are now refused before the start.
+
+That probe could not tell Shen values from sizes, as both are `usize`.
+The check described above replaced it.
+
+## Reusing worker mappings on macOS (2026-12-23)
+
+Sampling short-lived workers on the M3 Max showed repeated dynamic
+loader lookups, page protection changes and unmapping. Workers now
+reuse the builder's resolved functions and obtain their own errno
+slot. On macOS the builder retains one small worker's mappings and
+clears private state before reuse.
+
+With a 256 MiB heap limit, nine batches of 1,200 spawn, monitor and
+receive cycles measured 23.23 µs per cycle, down from 70.13 µs with
+the heap-only cache. The C reference took 24.75 µs. The idle spare
+retains about 1.25 GiB more virtual space. After 40 spawns at default
+limits the launcher's RSS was 6,672 KiB versus 6,384 KiB before.
+Trimming returned it to 5,792 KiB.
+
+## Transferring large messages on Windows (2026-12-23)
+
+On Windows x86-64 the sender allocates standalone fragments through
+the heap's VirtualAlloc path. It copies the payload once. The receiver
+adopts the block, and both failed delivery and collection release it
+through VirtualFree.
+
+Across seven runs of 1,024 half-MiB messages, replacing malloc reduced
+the median from 194 to 117 ms with one worker and from 93 to 74 ms with
+four. The C reference took 170 and 89 ms respectively.
+
+## Sizing VM reservations and growing tables (2026-12-23)
+
+The launcher and embedded libraries size the collector's three regions
+after reading the heap limit. If the full program tables do not fit,
+the builder retries with smaller tables and checks that there is room
+for the heap and deferred allocations before accepting a reservation.
+
+Generated code can retain constant slot addresses while the ownership
+table grows independently. Foreign root boxes live in nonmoving blocks
+behind a growable directory. Each VM reserves 128 MiB for temporary roots
+so nested callbacks can retain pointers. Workers borrow the program ranges
+and allocate private scratch tables on demand.
+
+On Linux ARM64 in Docker on the M3 Max, the launcher waiting for input
+used 234.46 GiB of virtual space (8.8 MiB resident), down from 516.33 GiB
+at 270af476. The C launcher used 234.19 GiB (6.2 MiB resident). One
+blocked worker added 25.39 GiB, down from 153.26 GiB, against 25.26 GiB
+for C. With a 256 MiB heap limit the launcher used 43.21 GiB and a worker
+added 2.14 GiB. The embedded host returned to 64 mappings after 51 open
+and close cycles. On macOS the launcher's virtual size fell from 907.4
+to 625.5 GiB including system mappings.
+
+Linux showed 56 writable mappings for the launcher versus 22–23 for C.
+Of these, 28 were shared 256 KiB writable aliases for JIT slabs. The
+emitter's 128 MiB workspace holds instructions and relocations growing
+from opposite ends. A 16 MiB test build saved 112 MiB of writable address
+space but left the workspace's resident size unchanged at about 4 MiB.
+Keep the full capacity and separate writable and executable aliases.
+
 ## Design choices (2026-11-01)
 
 - **Semispace copying.** The earlier prototype's generational collector had a `heap.c` of about 2,900 lines, with
@@ -2330,3 +2491,119 @@ the ten workloads. With 5,000 closures still live, fifty collections took
 16.04 ms with the bit. Extra constants added 7.4% and scanning added 14.4%.
 Kept the bit. Revisit if a long-running application repeatedly compiles
 fresh unresolved targets and retention becomes material.
+
+## A failed assignment to a global was ignored (2026-12-24, Apple M3 Max, macOS arm64)
+
+`objects.set` returned the value it stored, or the cleared word after an
+error. `save.global` dropped that result and always returned 0, so
+startup, saving and the closed build went on after running out of memory.
+Numbering a global for the first time can collect before it fails, and
+some of them could then use addresses read before the collection. Found while
+checking by types which values the runtime holds across a collection.
+
+Forced a collection and an error at each assignment. Before, saving with
+a failed entry point reported success and wrote an executable that ran
+the launcher. A closed build that failed to set `shen-jit.*isolate*` also
+reported success. Now both exit with 1 and leave no file, and a failure at
+startup prints that the launcher cannot start.
+
+`objects.set` now returns a boolean. Only the `set` primitive needs the
+value, which it already has. Returning a status from `save.global` alone
+left two problems: unbinding stores the cleared word, which looks like the
+error, and comparing the result with the stored value reads that value
+after a possible collection. Reading everything before the assignment, or
+in another order, would only have hidden the stale addresses.
+
+In six alternating runs, 20 million compiled assignments took 11.2 ms
+before and after, and 1,094 / 1,060 ms through the primitive's helper.
+Numbering 100,000 new globals took 23.1 / 23.0 ms. The macOS runtime kept
+its size.
+
+## Dead slots of suspended calls (2026-12-24, M3 Max)
+
+A user reported that a non-tail recursion over a string took quadratic
+memory. Each suspended frame kept its suffix, which it never read again,
+since the collector scans the whole stack. Copying 97,000 characters
+peaked at 7.7 GB. Both runtimes now clear such slots before a collection
+(design.md, where it describes the stack scan), and it finishes
+with a 4 MB heap limit.
+
+The baseline below is c14255e9, with the runs in alternation.
+
+- **Rejected: the mask in the site table.** The walk then needs the
+  program lock. Eight isolates that each allocate under 2,000 frames took
+  15 times as long, and 25% longer with shallow stacks. The mask now
+  sits in a word before the return address, which needs no lock.
+- **Rejected: one liveness walk per slot and call,** with the JIT's
+  `dead?`. The kernel suite took 4% longer, loading THORN 9% and THORN's
+  `set` 11 to 13%. Discarding the masks cost the same, so all of it was
+  the analysis. Over the kernel, port and lowerer it took 5.6 steps per
+  instruction.
+- **Kept: one backward pass per function.** The kernel suite, stage 1 and
+  THORN are within about 1%, and the 65 benchmark rows over 2 ms did not
+  move. A build that compared each mask with an exact walk found no
+  difference in 46 suites. The C runtime has the same pass, and is level
+  to 2% slower on the kernel suite and THORN.
+- **The cost of deep stacks.** Each collection walks every suspended
+  frame. A loop that only allocates takes 2% longer under 2,000 frames
+  and 32% under 100,000. In eight isolates it takes 11% longer under 100
+  frames and 75% under 2,000 (25% in the C runtime). Clearing only when
+  the heap is about to grow was not tried.
+  Stepping from frame to frame by address, as the C runtime does, and not
+  by index then took 6% off the loop under 100,000 frames and 9% off the
+  eight isolates under 2,000.
+
+A count over the kernel, port and lowerer found about 65% of the slots
+it checked dead. Code with float, word or vector registers clears
+nothing. Nor does a call that `shen-jit.apply` makes, as its mask is
+always empty: a recursion through it over 20,000 characters still runs
+out of memory with a 64 MB heap limit.
+
+At first code with a handler cleared nothing either, as 155 of the 4,294
+calls counted are in such code. A recursion through `trap-error` then
+kept its values as before, and its handlers could catch the resulting
+out-of-memory error: over 20,000 characters with a 64 MB heap limit, a
+sum came out as 3,271. Now each call also keeps what the later handlers
+of its function read, and the sum is right with a 4 MB limit. With 1 GB
+it peaks at 38 MB, down from 318 MB.
+
+One set of slots serves all of a function's handlers. In the C runtime
+over the kernel suite it missed 92 of 36,467 dead slots, against an
+exact walk that follows the active handlers. No mask was wrong there or
+in the 23 suites of a Shen/0 build with the same check. The kernel
+suite, stage 1 and THORN take the same time as before (8b0b9f6c).
+
+The Shen/0 pass at first took `jump-unless-entry` as reading every slot,
+so a call before a dynamic call with several arguments cleared nothing.
+The exact walk did the same and could not show it. A right fold over
+20,000 characters peaked at 316 MB, against 37 MB in the C runtime and
+in both now. With the walk corrected, 23 suites and THORN found no wrong
+mask, and times did not change (from dabce28c).
+
+**Not done: reading a string's head early.** The kernel puts `(hdstr S)`
+where a pattern's `X` is used. If that is after the recursion, as in
+`(let R (fold F Xs) (F X R))`, each frame still needs its string and
+memory is quadratic. The lowerer could read the head before the call, at
+the cost of a slot and of reads on paths that never use it. No program
+that needs it is known. `(F X (fold F Xs))` reads it first, and so does
+naming it in a `let`, which [performance.md](../performance.md#data)
+now advises. Lists share their tails and stay linear.
+
+## Out-of-memory errors lost at the limit (2026-12-24, Apple M3 Max, macOS arm64)
+
+A large allocation refused at `SHEN_JIT_MAX_HEAP` collected with a request
+of 0 small words. That fits any room, so the reserve for the error stayed
+closed. With fewer than about 6 words left below it, the message or its
+exception could not be made. A handler received `[]`, and an uncaught
+error lost its text. It was rare on a heap filled once, but repeatable in a
+program that caught one such error, kept 2 more pairs and then asked for
+a large vector. Reported from outside against the C runtime, and present
+in both.
+
+Both runtimes now open the reserve when they refuse a large object, up to
+what the limit leaves after live large blocks, and making the exception
+can use it even under GC stress. In C, `raise_with` tries once more after
+a failure, which also covers errors raised with no refused object.
+
+`test.large-reserve` and `test_error_reserve` leave one word below the
+reserve. The C test fails in all four of its cases without the fix.

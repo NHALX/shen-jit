@@ -1,0 +1,293 @@
+(shen.x.namespace shen0.machine
+
+\\ x86-64 physical forms. Spell bytes in instruction order.
+(define x-two {i64 --> i64 --> i64}
+  A B -> (i64.bit-or A (i64.shl B 8)))
+
+(define x-three {i64 --> i64 --> i64 --> i64}
+  A B C -> (x-two A (x-two B C)))
+
+(define x-four {i64 --> i64 --> i64 --> i64 --> i64}
+  A B C D -> (x-two A (x-three B C D)))
+
+(define x-five {i64 --> i64 --> i64 --> i64 --> i64 --> i64}
+  A B C D E -> (x-two A (x-four B C D E)))
+
+(define x-sized {(span u8) --> usize --> boolean --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Wide N Op ->
+    (if Wide
+        (branch-le B I (usize.wrap+ N 1) (x-two 72 Op))
+        (branch-le B I N Op)))
+
+\\ Preflight the prefix and trailing word together. Keep both parts
+\\ in fixnum range on the host, including disp32 and imm64 high bits.
+(define x-tail {(span u8) --> usize --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I N Prefix Word ->
+    (if (usize.> N 6)
+        (err 2)
+        (if (usize.>= I (length (read-only B)))
+            (err 1)
+            (if (usize.> (usize.wrap+ N 4) (usize.wrap- (length (read-only B)) I))
+                (err 1)
+                (let _ (branch-le B I N Prefix)
+                  (branch-le B (usize.wrap+ I N) 4 Word))))))
+
+(define x-wide {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I Hi Lo -> (x-tail B I 6 (x-three 72 184 Lo) Hi))
+
+(define x-set {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Cond -> (branch-le B I 3 (x-three 15 (i64.bit-or 144 Cond) 192)))
+
+\\ Op ends with ModR/M (mod=10) and SIB for [rsp+disp32].
+\\ Reduce the mode by one for disp8 and by two for [rsp].
+(define x-stack {(span u8) --> usize --> usize --> i64 --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I N Op Slot Offset ->
+    (cases (or (usize.> 3 N) (usize.> N 4)) (err 2)
+           (i64.< Slot 0) (err 2)
+           (i64.> Slot 134217727) (err 4)
+           true
+             (let D (i64.bit-or (i64.shl Slot 4) Offset)
+                  Step (if (= N 4) (i64.shl 64 16) (i64.shl 64 8))
+               (cases (= D 0) (branch-le B I N (i64.wrap- Op (i64.shl Step 1)))
+                      (i64.< D 128)
+                        (let High (if (= N 4) (i64.shl D 32) (i64.shl D 24))
+                          (branch-le B I (usize.wrap+ N 1) (i64.bit-or (i64.wrap- Op Step) High)))
+                      true (x-tail B I N Op D)))))
+
+\\ D is measured from the first opcode byte. N counts the prefix.
+(define x-relative {(span u8) --> usize --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I N Op D ->
+    (let Size (i64.wrap+ 4 (i64.bits-usize N))
+    (if (i64.< D (i64.wrap+ -2147483648 Size))
+        (err 4)
+        (if (i64.> D (i64.wrap+ 2147483647 Size))
+            (err 4)
+            (x-tail B I N Op (i64.wrap- D Size))))))
+
+(define x-sxtb {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 15 190 192)))
+
+(define x-uxtb {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 15 182 192)))
+
+(define x-sxth {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 15 191 192)))
+
+(define x-uxth {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 15 183 192)))
+
+(define x-sxtw {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 99 192)))
+
+(define x-truncate {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 137 192)))
+
+(define x-clear {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 49 210)))
+
+(define x-to-xmm0 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 5 (x-five 102 72 15 110 193)))
+
+(define x-to-xmm1 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 5 (x-five 102 72 15 110 200)))
+
+(define x-fmul {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 242 15 89 193)))
+
+(define x-fadd {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 242 15 88 193)))
+
+(define x-from-xmm0 {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 5 (x-five 102 72 15 126 192)))
+
+(define x-flt {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 102 15 46 200)))
+
+(define x-fgt {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 102 15 46 193)))
+
+(define x-tag {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 68 137 192)))
+
+(define x-push-tag {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 65 80)))
+
+(define x-view {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 240)))
+
+(define x-zero {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 106 0)))
+
+(define x-sp {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 224)))
+
+(define x-load-byte {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 15 182 4 1)))
+
+(define x-to-esi {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 137 198)))
+
+(define x-store-byte {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 64 136 52 8)))
+
+(define x-to-rdx {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 194)))
+
+(define x-from-rcx {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 200)))
+
+(define x-second {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 208)))
+
+(define x-save-pair {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 82 80)))
+
+(define x-restore-pair {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 88 90)))
+
+(define x-wide-argument {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 199)))
+
+(define x-fetch {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 139 6)))
+
+(define x-store {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 137 6)))
+
+(define x-store-pointer {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 137 6)))
+
+(define x-indirect {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 255 22)))
+
+(define x-argc {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 139 60 36)))
+
+(define x-argument {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 137 199)))
+
+(define x-syscall {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 15 5)))
+
+(define x-enter {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 1 87))
+
+(define x-leave {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 95 195)))
+
+(define x-save {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 80 80)))
+
+(define x-pop {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 89 89)))
+
+(define x-restore {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 88 88)))
+
+(define x-advance {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 1 198)))
+
+(define x-remaining {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 41 194)))
+
+(define x-test {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 2 (x-two 133 192)))
+
+(define x-eintr {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 (x-four 72 131 248 252)))
+
+(define x-failed {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 3 (x-three 72 133 192)))
+
+(define x-cmp {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 57 193)))
+
+(define x-exchange {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 1 145))
+
+(define x-extend {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 1 153))
+
+(define x-sdiv {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 247 249)))
+
+(define x-udiv {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 247 241)))
+
+(define x-remainder {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 137 208)))
+
+(define x-shl {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 211 224)))
+
+(define x-sar {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 211 248)))
+
+(define x-shr {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 211 232)))
+
+(define x-rotl {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 211 192)))
+
+(define x-rotr {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 211 200)))
+
+(define x-sub {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 41 200)))
+
+(define x-add {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 1 200)))
+
+(define x-mul {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 3 (x-three 15 175 193)))
+
+(define x-band {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 33 200)))
+
+(define x-bor {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 9 200)))
+
+(define x-bxor {(span u8) --> usize --> boolean --> (result.t (i32 * usize))}
+  B I W -> (x-sized B I W 2 (x-two 49 200)))
+
+(define x-load {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (x-stack B I 4 (x-four 72 139 132 36) Slot 0))
+
+(define x-load-low {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (x-stack B I 3 (x-three 139 132 36) Slot 0))
+
+(define x-load-second {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (x-stack B I 4 (x-four 72 139 148 36) Slot 8))
+
+(define x-load-tag {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (x-stack B I 4 (x-four 76 139 132 36) Slot 0))
+
+(define x-replace {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (x-stack B I 4 (x-four 72 137 132 36) Slot 0))
+
+(define x-replace-second {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I Slot -> (x-stack B I 4 (x-four 72 137 148 36) Slot 8))
+
+(define x-literal {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N -> (branch-le B I 5 (x-two 184 N)))
+
+(define x-status {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N -> (branch-le B I 5 (x-two 191 N)))
+
+(define x-count {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N -> (branch-le B I 5 (x-two 186 N)))
+
+(define x-variant {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N -> (branch-le B I 6 (x-three 65 184 N)))
+
+(define x-call {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I D -> (x-relative B I 1 232 D))
+
+(define x-jump {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I D -> (x-relative B I 1 233 D))
+
+(define x-pointer {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I D -> (x-relative B I 3 (x-three 72 141 5) D))
+
+(define x-data {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I D -> (x-relative B I 3 (x-three 72 141 53) D)))

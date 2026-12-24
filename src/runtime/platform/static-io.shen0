@@ -1,0 +1,254 @@
+(namespace streams
+  (export standard flush fopen fdopen fclose fflush fgetc fputc ferror feof
+          fread fwrite fseek ftell mkstemp)
+  (import raw))
+
+\\ The runtime opens binary streams for reading or writing, never both.
+\\ On input [next,end) holds unread bytes. On output [0,end) awaits write.
+(layout file words fd output next end error eof lock line)
+(constant capacity 8192)
+
+(define data {(handle file) --> usize}
+  F -> (wrap+ (file.base F) (shl #file.words 3)))
+
+(define size {usize --> usize}
+  _ -> (wrap+ (shl #file.words 3) #capacity))
+
+(define initialize {usize --> usize --> usize --> usize}
+  P Fd Out ->
+    (let F (file.make P)
+      (do (file.fd-> F Fd)
+          (file.output-> F Out)
+          (file.next-> F 0)
+          (file.end-> F 0)
+          (file.error-> F 0)
+          (file.eof-> F 0)
+          (file.lock-> F 0)
+          (file.line-> F 0)
+          P)))
+
+\\ The builder creates these three FILE* slots before starting any worker.
+\\ Only the pointers are shared. The records and buffers stay put until exit.
+(pre.record standard-files (lo i32 0) (hi i32 0))
+
+(define table {usize --> usize}
+  _ -> (bit-or (usize.from-u32 (u32.bits-i32 (pre.get standard-files lo)))
+               (shl (usize.from-u32 (u32.bits-i32 (pre.get standard-files hi))) 32)))
+
+(define create {usize --> usize}
+  _ ->
+    (let P (raw.alloc (wrap+ 24 (wrap* 3 (size 0))))
+      (if (= P 0) 0
+          (let In (wrap+ P 24)
+               Out (wrap+ In (size 0))
+               Err (wrap+ Out (size 0))
+            (do (vm.store P 0 (initialize In 0 0))
+                (vm.store P 1 (initialize Out 1 1))
+                (vm.store P 2 (initialize Err 2 1))
+                \\ TCGETS identifies a terminal. Borrow the empty output buffer.
+                (when (= (raw.call (raw.number 29 16) 1 21505 (data (file.make Out)) 0 0 0) 0)
+                  (file.line-> (file.make Out) 1))
+                (pre.put standard-files lo (i32.truncate-usize P))
+                (pre.put standard-files hi (i32.truncate-usize (shr P 32)))
+                P)))))
+
+(define standard {usize --> usize}
+  I -> (let T (table 0)
+            P (if (= T 0) (create 0) T)
+         (if (= P 0) 0 (wrap+ P (shl I 3)))))
+
+(define lock {(handle file) --> usize}
+  F -> (if (= (vm.exchange (file.lock-address F) 1) 0) 0
+           (do (raw.call (raw.number 124 24) 0 0 0 0 0 0)
+               (lock F))))
+
+(define unlock {(handle file) --> usize --> usize}
+  F X -> (do (vm.release (file.lock-address F) 0) X))
+
+(define minus-one {usize --> usize}
+  _ -> (wrap- (usize.of 0) 1))
+
+(define openat {usize --> usize --> usize --> usize}
+  Path Flags Mode ->
+    (raw.call (raw.number 56 257) (wrap- (usize.of 0) 100) Path Flags Mode 0 0))
+
+(define close-fd {usize --> usize}
+  Fd -> (raw.checked (raw.call (raw.number 57 3) Fd 0 0 0 0 0)))
+
+(define fdopen {usize --> usize --> usize}
+  Fd Mode ->
+    (let P (raw.alloc (size 0))
+      (if (= P 0) (do (raw.checked (wrap- (usize.of 0) 12)) 0)
+          (initialize P Fd (if (= (vm.load-byte Mode) 114) 0 1)))))
+
+\\ O_CLOEXEC on every open. The perf map requests exclusive creation.
+(define fopen {usize --> usize --> usize}
+  Path Mode ->
+    (let Flags (cases (= (vm.load-byte Mode) 114) (usize.of 0)
+                      (= (vm.load-byte (wrap+ Mode 2)) 120) 193
+                      true 577)
+         Fd (raw.checked (openat Path (bit-or Flags 524288) 438))
+      (if (= Fd (minus-one 0)) 0
+          (let File (fdopen Fd Mode)
+            (do (when (= File 0) (close-fd Fd)) File)))))
+
+(define ferror {usize --> usize}
+  P -> (file.error (file.make P)))
+
+(define feof {usize --> usize}
+  P -> (file.eof (file.make P)))
+
+\\ Retry EINTR, preserve the first failure for the caller, and let EOF
+\\ remain sticky until the next successful seek.
+(define transfer {(handle file) --> usize --> usize --> usize --> usize}
+  F Op P N ->
+    (let R (raw.call Op (file.fd F) P N 0 0 0)
+      (cases (= R (wrap- (usize.of 0) 4)) (transfer F Op P N)
+             (> R N) (do (file.error-> F 1) (raw.checked R) (usize.of 0))
+             true R)))
+
+(define send {(handle file) --> usize --> usize --> usize --> usize}
+  F P N Done ->
+    (if (= Done N) Done
+        (let Sent (transfer F (raw.number 64 1) (wrap+ P Done) (wrap- N Done))
+          (if (= Sent 0) Done (send F P N (wrap+ Done Sent))))))
+
+(define drain {(handle file) --> usize}
+  F ->
+    (let N (file.end F)
+      (if (or (= (file.output F) 0) (= N 0)) 0
+          (do (file.end-> F 0)
+              (if (= (send F (data F) N 0) N) 0 (minus-one 0))))))
+
+(define fflush {usize --> usize}
+  P -> (let F (file.make P)
+         (do (lock F) (unlock F (drain F)))))
+
+(define flush {usize --> usize}
+  _ -> (let P (table 0)
+         (if (= P 0) 0
+             (bit-or (fflush (vm.load P 1)) (fflush (vm.load P 2))))))
+
+(define fclose {usize --> usize}
+  P -> (let F (file.make P)
+            Result (bit-or (drain F) (close-fd (file.fd F)))
+         (do (raw.free P) Result)))
+
+(define fetch {(handle file) --> usize --> usize --> usize}
+  F P N ->
+    (let Count (transfer F (raw.number 63 0) P N)
+      (do (when (and (= Count 0) (= (file.error F) 0)) (file.eof-> F 1))
+          Count)))
+
+(define refill {(handle file) --> usize}
+  F ->
+    (let N (fetch F (data F) #capacity)
+      (do (file.next-> F 0) (file.end-> F N) N)))
+
+(define fgetc {usize --> usize}
+  P ->
+    (let F (file.make P)
+      (if (or (< (file.next F) (file.end F))
+              (and (= (file.eof F) 0) (> (refill F) 0)))
+          (let I (file.next F)
+            (do (file.next-> F (wrap+ I 1)) (vm.load-byte (wrap+ (data F) I))))
+          (minus-one 0))))
+
+(define receive {(handle file) --> usize --> usize --> usize --> usize}
+  F P N Done ->
+    (let Room (wrap- N Done)
+         Dest (wrap+ P Done)
+         Available (wrap- (file.end F) (file.next F))
+      (cases (or (= Room 0) (> (file.eof F) 0)) Done
+             (> Available 0)
+               (let K (if (< Room Available) Room Available)
+                 (do (raw.copy Dest (wrap+ (data F) (file.next F)) K)
+                     (file.next-> F (wrap+ (file.next F) K))
+                     (receive F P N (wrap+ Done K))))
+             (>= Room #capacity)
+               (let K (fetch F Dest Room)
+                 (if (= K 0) Done (receive F P N (wrap+ Done K))))
+             (= (refill F) 0) Done
+             true (receive F P N Done))))
+
+\\ All runtime fread and fwrite calls transfer one-byte elements.
+(define fread {usize --> usize --> usize --> usize --> usize}
+  Dest 1 Count P -> (receive (file.make P) Dest Count 0)
+  _ _ _ _ -> 0)
+
+(define put {(handle file) --> usize --> usize}
+  F C ->
+    (let I (file.end F)
+         N (wrap+ I 1)
+      (do (vm.store-byte (wrap+ (data F) I) C)
+          (file.end-> F N)
+          (if (and (or (= N #capacity) (= (file.fd F) 2)
+                       (and (= (file.line F) 1) (= C 10)))
+                   (> (drain F) 0))
+              (minus-one 0) C))))
+
+(define fputc {usize --> usize --> usize}
+  C P -> (let F (file.make P)
+           (do (lock F) (unlock F (put F (bit-and C 255))))))
+
+(define append {(handle file) --> usize --> usize --> usize}
+  F Src N ->
+    (let I (file.end F)
+      (cases (= N 0) (usize.of 0)
+             (or (>= N (wrap- #capacity I)) (= (file.fd F) 2) (> (file.line F) 0))
+               (if (= (drain F) 0) (send F Src N 0) 0)
+             true (do (raw.copy (wrap+ (data F) I) Src N)
+                      (file.end-> F (wrap+ I N)) N))))
+
+(define fwrite {usize --> usize --> usize --> usize --> usize}
+  Src 1 Count P ->
+    (let F (file.make P)
+      (do (lock F) (unlock F (append F Src Count))))
+  _ _ _ _ -> 0)
+
+(define position {(handle file) --> usize}
+  F -> (if (> (file.output F) 0) (file.end F) (wrap- (file.next F) (file.end F))))
+
+(define seek {(handle file) --> usize --> usize --> usize}
+  F Offset Origin ->
+    (raw.checked (raw.call (raw.number 62 8) (file.fd F) Offset Origin 0 0 0)))
+
+(define ftell {usize --> usize}
+  P -> (let F (file.make P)
+            At (seek F 0 1)
+         (if (= At (minus-one 0)) At (wrap+ At (position F)))))
+
+(define fseek {usize --> usize --> usize --> usize}
+  P Offset Origin ->
+    (let F (file.make P)
+      (if (> (drain F) 0) (minus-one 0)
+          (let By (if (= Origin 1) (wrap+ Offset (position F)) Offset)
+            (if (= (seek F By Origin) (minus-one 0)) (minus-one 0)
+                (do (file.next-> F 0) (file.end-> F 0) (file.eof-> F 0) (usize.of 0)))))))
+
+\\ Replace the six trailing Xs using 30 random bits. O_EXCL ensures the
+\\ chosen path cannot replace an existing file, even across processes.
+(define suffix {usize --> usize --> i32}
+  P 6 -> 0
+  P I ->
+    (let Digit (bit-and (vm.load-byte (wrap+ P I)) 31)
+      (do (vm.store-byte (wrap+ P I) (wrap+ Digit (if (< Digit 10) 48 87)))
+          (suffix P (wrap+ I 1)))))
+
+(define temporary {usize --> usize --> usize --> usize}
+  Path Tail Left ->
+    (let Got (raw.call (raw.number 278 318) Tail 6 0 0 0 0)
+      (cases (= Got (wrap- (usize.of 0) 4)) (temporary Path Tail Left)
+             (> Got 6) (raw.checked Got)
+             (< Got 6) (raw.checked (wrap- (usize.of 0) 5))
+             true
+               (do (suffix Tail 0)
+                   (let R (openat Path 524481 384)
+                     (if (and (= R (wrap- (usize.of 0) 17)) (> Left 1))
+                         (temporary Path Tail (wrap- Left 1))
+                         (raw.checked R)))))))
+
+(define mkstemp {usize --> usize}
+  Path -> (let N (raw.length Path)
+           (if (< N 6) (raw.checked (wrap- (usize.of 0) 22))
+               (temporary Path (wrap+ Path (wrap- N 6)) 64))))

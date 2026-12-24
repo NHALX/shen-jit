@@ -1,0 +1,7 @@
+(shen.module
+  (version 1)
+  (name shen0-macos)
+  (sources tc-
+    "compiler/mac-front.shen"
+    "lib/write-macho.shen0"
+    "compiler/macos.shen"))

@@ -839,6 +839,26 @@ cat > "$dir/failed-load.shen" <<'EOF'
 EOF
 SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" script "$dir/failed-load.shen" > "$dir/failed-load.out" 2>&1
 check failed-install-gives-back-constants "$dir/failed-load.out" "done"
+# A collection while a function without constants is installed may drop the free end of the constant
+# slots, where its own empty range starts. The dropped code is made well above keep's frame, so that no
+# stale stack slot holds it, and has more constants than any hole takes. keep's frame size alternates,
+# as an identical definition would share the old code.
+cat > "$dir/no-constants.shen" <<'EOF'
+(define many 0 -> [] N -> [N | (many (- N 1))])
+(define drop
+  0 Constants -> (do (shen-jit.install [code dropped 0 2 Constants [[return [const 0]]] []]) 0)
+  N Constants -> (+ 0 (drop (- N 1) Constants)))
+(define keep
+  Frame -> (do (shen-jit.install [defun kept [code kept 1 Frame [] [[return 2]] []]]) 0))
+(define strand
+  0 _ -> done
+  N Constants -> (do (drop 9 Constants) (keep (+ 3 (shen-jit.bit-and N 1))) (strand (- N 1) Constants)))
+(output "~A~%" (trap-error (strand 100 (many 2000)) (/. E (error-to-string E))))
+EOF
+for stress in 20 50 100; do
+    SHEN_JIT_GC_STRESS=$stress "$SHEN" script "$dir/no-constants.shen" > "$dir/no-constants.out" 2>&1
+    check "install-without-constants-$stress" "$dir/no-constants.out" "done"
+done
 # Size settings: less than a word is a word, raised to what the image needs, not no limit, and what
 # is not a size is refused.
 SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=1 "$SHEN" eval -e '(trap-error (do (absvector 1000000) allocated) (/. E (error-to-string E)))' \
@@ -1706,6 +1726,71 @@ EOF
     "$SHEN" eval -m ffi -l "$dir/ffi3.shen" > "$dir/ffi3.out" 2>&1 < /dev/null
     check ffi-backtrace "$dir/ffi3.out" "  in ffi.strlen"
     check ffi-backtrace-caller "$dir/ffi3.out" "  in ffi.outer"
+    # The test library is made by the Makefile, and is named in full: a program finds what it names
+    # from wherever it runs.
+    ffi_test=$PWD/build/ffi_test.so
+    if [ "$posix" = no ]; then ffi_test=$(cygpath -w "$PWD/build/ffi_test.dll"); fi
+    # Calls that fail with the heap full to within some 110 pairs of the most that fits, so that some
+    # find no room for the error's text: they run out of memory, and any other text is whole.
+    printf '(shen-jit.library absent.old ["%s"])\n' "$ffi_test" > "$dir/absent.shen"
+    cat >> "$dir/absent.shen" <<'EOF'
+(define-foreign-procedure absent.set-version absent.old "set_api_version" 1)
+(define-foreign-procedure absent.g absent.old "forty_two" 0)
+(absent.set-version 1000)
+(shen-jit.library absent.none ["./no-such-library.so" "no-such-library.dll"])
+(define-foreign absent.f absent.none "a_function_with_a_name_long_enough_to_need_more_room_than_a_few_pairs" () --> void)
+(define absent.pairs 0 L -> L
+                     N L -> (absent.pairs (- N 1) [N | L]))
+(define absent.beside
+  N F -> (let Why (trap-error (do (set absent.kept (absent.pairs N [])) (thaw F))
+                              (/. E (do (set absent.kept []) (error-to-string E))))
+              _ (set absent.kept [])
+           Why))
+(define absent.most
+  N 0 -> N
+  N Step -> (absent.most (if (= (absent.beside (+ N Step) (freeze fits)) fits) (+ N Step) N)
+                         (if (= Step 1) 0 (/ Step 2))))
+(define absent.reasons
+  _ _ 0 Whys -> Whys
+  F N K Whys -> (absent.reasons F (- N 1) (- K 1) (adjoin (absent.beside N F) Whys)))
+(define absent.show
+  F -> (map (/. Why (output "~A~%" Why)) (absent.reasons F (+ 10 (absent.most 0 262144)) 120 [])))
+(define absent.wrong F -> (F 1))
+(define absent.hd X -> (trap-error (hd X) (/. E (simple-error (error-to-string E)))))
+(absent.show (freeze (absent.f)))
+(absent.show (freeze (absent.g)))
+(absent.show (freeze (absent.wrong (freeze 1))))
+(absent.show (freeze (absent.hd 123456789)))
+EOF
+    SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" eval -m ffi -l "$dir/absent.shen" > "$dir/absent.out" 2>&1 < /dev/null
+    check ffi-absent-no-room "$dir/absent.out" "out of memory"
+    check ffi-absent "$dir/absent.out" \
+        "foreign: cannot find a_function_with_a_name_long_enough_to_need_more_room_than_a_few_pairs in absent.none"
+    contains ffi-old-library "$dir/absent.out" "foreign: absent.old was built for Shen C API 1000, and this"
+    absent ffi-old-library-whole "$dir/absent.out" "C API ,"
+    check arity-no-room "$dir/absent.out" "freeze: expected 0 arguments, got 1"
+    absent arity-no-room-whole "$dir/absent.out" "expected  arguments"
+    check value-no-room "$dir/absent.out" "hd: 123456789 is not a pair"
+    absent value-no-room-whole "$dir/absent.out" "hd:  is"
+    # An isolate that ends so says why, and a backtrace that finds no room is left out.
+    sed -n '/^(define absent.pairs/,/^(define absent.reasons/p' "$dir/absent.shen" | sed '$d' > "$dir/dying.shen"
+    cat >> "$dir/dying.shen" <<'EOF'
+(define dying.run
+  N -> (let Most (absent.most 0 262144)
+         (do (set absent.kept (absent.pairs (+ N Most) []))
+             (hd 123456789))))
+(define dying.each
+  0 -> done
+  K -> (let Monitor (isolate.monitor (isolate.spawn dying.run (- -20 K)))
+            _ (channel.receive Monitor)
+         (dying.each (- K 1))))
+(dying.each 40)
+EOF
+    SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" eval -l "$dir/dying.shen" > "$dir/dying.out" 2>&1 < /dev/null
+    check isolate-no-room "$dir/dying.out" "shen-jit: isolate: out of memory"
+    check isolate-value-no-room "$dir/dying.out" "shen-jit: isolate: hd: 123456789 is not a pair"
+    absent isolate-no-room-reason "$dir/dying.out" "isolate failed"
+    absent isolate-no-room-trace "$dir/dying.out" "not a pair?"
 
     # Ctrl-C at a REPL that runs an HTTP server returns to the prompt, as the program's handlers
     # cannot hold it back, and leaves the server as it was: listening, until a stop and a run
@@ -1744,24 +1829,25 @@ EOF
     fi
 
     # Shen called from C without end stops before the C stack does, as an error any code can
-    # catch, on the main thread and in an isolate. The test library is made for this by the Makefile,
-    # and is named in full: a program finds what it names from wherever it runs.
-    ffi_test=$PWD/build/ffi_test.so
-    if [ "$posix" = no ]; then ffi_test=$(cygpath -w "$PWD/build/ffi_test.dll"); fi
+    # catch, on the main thread and in an isolate.
     cat > "$dir/nest-lib.shen" <<EOF
 (shen-jit.library c.lib ["$ffi_test"])
 (define-foreign-procedure c.call c.lib "call_in_c" 2)
 (define-foreign-procedure c.worker-stack c.lib "worker_stack" 0)
 (define c.deep N -> (c.call (/. X (c.deep (+ X 1))) N))
 EOF
+    # The reply can arrive before the worker exits. Wait for its monitor before defining c.down.
     cat > "$dir/nest.shen" <<'EOF'
 (output "main: ~A~%" (trap-error (c.deep 0) (/. E (error-to-string E))))
 (define c.in-isolate Out ->
   (channel.send Out (trap-error (if (c.worker-stack) (c.deep 0) "invalid worker stack")
                                 (/. E (error-to-string E)))))
-(set c.out (channel.new 1))
-(isolate.spawn c.in-isolate (channel.sender (value c.out)))
-(output "isolate: ~A~%" (channel.receive (value c.out)))
+(let Out (channel.new 1)
+     Worker (isolate.spawn c.in-isolate (channel.sender Out))
+     Done (isolate.monitor Worker)
+     Reply (channel.receive Out)
+     _ (channel.receive Done)
+  (output "isolate: ~A~%" Reply))
 (output "goes on: ~A~%" (c.call (/. X (+ X 1)) 1))
 (define c.down N -> (if (= N 0) 0 (+ 1 (c.down (- N 1)))))
 (output "stack moved: ~S~%" (let A (cn "a" "b") (cons A (c.call (/. X (c.down 300000)) 1))))
@@ -1935,6 +2021,10 @@ check deep-equal-heads "$dir/deep.out" "heads true false"
 check deep-equal-vectors "$dir/deep.out" "vectors true false"
 check deep-equal-both "$dir/deep.out" "both true false"
 check deep-equal-wide "$dir/deep.out" "wide true false"
+# Cyclic terms raise a catchable error instead of overflowing or terminating the process.
+"$SHEN" eval -e '(let A (absvector 2) B (absvector 2) _ (address-> A 0 A) _ (address-> A 1 A) _ (address-> B 0 B) _ (address-> B 1 B) (output "~A~%" (trap-error (= A B) (/. E (error-to-string E)))))' \
+    > "$dir/cyclic-equal.out" 2>&1
+check cyclic-equal "$dir/cyclic-equal.out" "=: cyclic or oversized term"
 fi
 
 # Names outside ASCII, which Windows takes only as UTF-16: a file that open writes and reads, a source

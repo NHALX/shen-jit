@@ -120,7 +120,7 @@ function of that name."
       (let X (intern (cn (str (hd Call)) (cn "/" (str N))))
         (cons lambda (cons X (cons (shen-jit.curried (append Call (cons X ())) (- N 1)) ()))))))
 
-"Native dictionaries (src/runtime/dict.c). A dictionary is an absvector
+"Native dictionaries (legacy/runtime/dict.c). A dictionary is an absvector
 [shen.dictionary Count Buckets], with the kernel's tag at index 0 so that its
 dict? and printer still apply. The buckets start at 8 whatever size is asked
 for, since a large request such as the property vector's 20000 would leave

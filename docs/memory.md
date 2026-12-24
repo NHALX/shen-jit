@@ -41,7 +41,7 @@ shen-jit eval -m memory -l program.shen
 - **Each sized pointer stands alone.** Killing one kills no other, nor the pointer it came from.
 - **A saved image holds it dead,** and the memory itself is not saved: a byte buffer is what lasts in an image.
 - **The same code works on both.** `u8`, `u16`, `u32`, `s32` and `f64`, and the stores `u8!`, `u16!`, `u32!` and `f64!`,
-  compile inline for a buffer and for a pointer. The others call C for both.
+  compile inline for a buffer and for a pointer. The others call a runtime helper for both.
 
 ## Files as memory
 

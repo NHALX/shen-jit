@@ -5,9 +5,25 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- The launcher and embedded runtime reserve less virtual address space.
+  Heap limits now size the collector’s reservation. Auxiliary tables grow
+  on demand in both the main VM and worker isolates.
+- Shen/0 now powers the default launcher and releases on all six targets.
+  Rebuild saved images with the new launcher. `make bootstrap-c` keeps the
+  C reference available in a checkout as `build/legacy/c-shen-jit`.
+- Source archives now use `make deps-seed` or an explicit `SHEN0_HOST`.
+  The C runtime, SLJIT and xxHash sources remain in the checkout under `legacy/`.
+- In Shen/0, `do` rejects a `boolean` or `result.t` before its last expression, as it can
+  report a failure. Bind it to `_` in a `let` to ignore it.
+- `=` on cyclic or oversized terms now raises the catchable error
+  `=: cyclic or oversized term` instead of terminating the process.
+
 ### Added
 
-- `make shared` builds a macOS or Linux dynamic library. C hosts can open a separate
+- In a full macOS or Linux checkout, `make shared` keeps the `shen_jit_*` API.
+  C hosts can open a separate
   image, call a Shen function by name with Shen values, evaluate forms and close the VM.
 - A C host can opt in with `shen_jit_enable_interrupts(vm)` and request
   Ctrl-C with `shen_jit_raise_keyboard_interrupt(vm)` or a numbered interrupt
@@ -19,6 +35,43 @@ All notable changes to this project are documented in this file. The format is b
   further interrupts while cleaning up.
 - `(shen-jit.absvector-length V)` reads the physical slot count in constant
   time. The JIT inlines the read, including for shared and empty vectors.
+
+- `let-ok` in Shen/0 binds the payloads of successful results and returns the first error.
+- Shen/0 executables and shared libraries name their functions, so that a debugger or a crash
+  report shows which one trapped. `--strip` leaves the names out.
+- Export integer functions from a closed Shen program with `make closed-library`.
+  The program can call C, and a process can load several such libraries.
+- Build native shared libraries from Shen/0 and embed Shen/JIT in a C host
+  with `make shared-embed` and `include/shen_embed.h` on dynamic targets.
+- Shen/0 can emit shared libraries for Linux, macOS and Windows directly.
+  Declare C entry points with `c-export` and use `tools/shen0/shared.shen`.
+- A separate offline bootstrap kit builds Shen/JIT from source with Chez
+  Scheme. Both Scheme bootstrap paths can also emit the unsigned runtime
+  and closed runner for another supported target.
+- Build from a checkout without a C compiler using the pinned Shen/JIT
+  release. For independent recovery, `make deps-scheme` followed by
+  `make bootstrap-scheme` builds from Shen/Scheme and the composer sources.
+
+### Fixed
+
+- A deep recursion no longer keeps values that its suspended calls never read
+  again. Walking a string with `(@s X Xs)` patterns took memory quadratic in
+  its length.
+- Saving an executable now reports an allocation failure while preparing
+  the entry point as out of memory and leaves the destination intact.
+- Startup, saving an executable and a closed build now stop if memory runs
+  out while they set a global. A saved executable could run the launcher
+  instead of its program.
+- A failed large or oversized allocation near `SHEN_JIT_MAX_HEAP` now reopens
+  the out-of-memory reserve so the runtime constructs the `out of memory`
+  exception instead of raising `[]`.
+- Calling a missing C function when no memory is left for the error's text
+  now raises `out of memory`. The program could end with an empty error.
+- Errors for a wrong number of arguments, for a library built for another
+  version of the C API, or that show an offending value no longer lose a
+  number or the value when memory runs out.
+- An isolate that ends with its heap full always prints a reason. It could
+  print only "isolate failed", or a stray "?" after the error.
 
 ## [0.21] - 2026-12-17
 

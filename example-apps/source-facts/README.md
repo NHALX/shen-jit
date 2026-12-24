@@ -13,7 +13,7 @@ and the C grammar from the pinned sources. It prints their paths in that order.
 ```sh
 make deps-tree-sitter fs
 sh tools/tree-sitter-c.sh build
-build/shen-jit script example-apps/source-facts/main.shen ./build/tree-sitter-c.so src/runtime facts.ndjson
+build/shen-jit script example-apps/source-facts/main.shen ./build/tree-sitter-c.so tests/bench facts.ndjson
 ```
 
 On Windows use `tree-sitter-c.dll`. To find callers and callees, pass `facts.ndjson` to
@@ -149,9 +149,9 @@ export is therefore not a promise of compiler-level semantic coverage.
 input preserving the destination, Unicode paths, malformed source and repeated files under a heap cap.
 Configured tests compare both build modes with independent compiler preprocessing, run compiled
 programs, verify declaration guards, annotation profiles and bounded diagnostics, and check that
-extraction leaves object/dependency files intact. Runtime-source checks cover three representative
+extraction leaves object/dependency files intact. Source checks cover three representative
 translation units and compare exported definitions with compiler-emitted global function symbols.
-With a source checkout/tarball, `make fs process tree-sitter` and a compiled C grammar, check all
+In a checkout with `legacy/`, `make fs process tree-sitter` and a compiled C grammar, check all
 runtime object-compilation units with:
 
 ```sh
@@ -159,9 +159,10 @@ python3 tests/source_reference.py build/shen-jit build/shen-tree-sitter.so \
   build/tree-sitter-c.so build/shen-fs.so build/shen-process.so --all
 ```
 
-The reference driver reads actual commands from `make -Bn build/runtime` and requires `nm` from
-the platform's C toolchain. It checks graph results with an independent Python oracle, requires
+The driver checks three shipped C sources. On Windows it uses small fixtures and the path tracer
+to avoid the SDK's assembly syntax. With `--all` it also reads commands from
+`make -Bn build/legacy/c-runtime`. Both modes require `nm` from
+the platform's C toolchain. The driver checks graph results with an independent Python oracle, requires
 the three representative units to have no syntax exclusions, rejects unexpected unscoped captures,
 and checks every compiled global function symbol in usable units against exported definitions.
-The full audit prints diagnostics for any additional excluded units. A binary package skips this
-source-only reference check.
+The full audit prints diagnostics for any additional excluded units.

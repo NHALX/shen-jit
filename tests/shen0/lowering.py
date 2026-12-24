@@ -1,0 +1,466 @@
+"""Check simultaneous tail updates, argument order and values live across writes."""
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from support import NATIVE, NEW, TARGETS, build, host, launch, run as execute
+
+
+def run():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / "updates.shen"
+        source.write_text("""(pre.record state (count i32 0))
+
+(define tick {i32 --> u32}
+  X -> (do (pre.put state count (wrap+ (pre.get state count) 1))
+           (u32.bits-i32 X)))
+
+(define mix {u32 --> u32}
+  X -> (bit-xor (rotr X 7) (rotr X 18) (shr X 3)))
+
+(define update {i32 --> i32 --> i32 --> i32 --> i32}
+  A B C 0 -> (wrap+ (wrap* A 10) B C)
+  A B C N -> (update B A (wrap+ A C) (wrap- N 1)))
+
+(define main {i32 --> i32}
+  N ->
+    (if (and (= (mix (tick N)) 33570816)
+             (= (pre.get state count) 1))
+        (update 1 3 10 1)
+        (update 1 3 10 2)))
+""")
+        for target in TARGETS:
+            image = build(root, target, source)
+            if target == NATIVE:
+                exe = launch(root, "updates", image)
+                # (A, B, C) passes through (3, 1, 11) and (1, 3, 14).
+                execute(exe, 42)
+                execute(exe, 27, "extra")
+
+        platform_choice(root)
+        stack_returns(root)
+        literal_arguments(root)
+        literal_index(root)
+        span_argument(root)
+        adjustments(root)
+        conditions(root)
+        effects(root)
+        pressure(root)
+        stack_slots(root)
+        leaves(root)
+        register_calls(root)
+        wrappers(root)
+        frequent(root)
+        guest(root)
+
+
+def platform_choice(root):
+    source = root / "platform.shen0"
+    for target in TARGETS:
+        args = ("macos.shen",) if target == "macos-arm64" else ("compile.shen", target)
+        def program(body):
+            source.write_text(f"(constant os 0)\n(define main {{i32 --> i32}} N -> {body})\n")
+            out = root / "choice"
+            host(NEW, *args, source, out)
+            return out.read_bytes()
+
+        assert program("(if (= (usize.of #os) 1) (wrap+ N 3) N)") == program("N")
+        assert program("(if (= (usize.of #os) 0) N (wrap+ N 3))") == program("N")
+
+
+def compile_native(root, source, *flags):
+    driver = ("macos.shen",) if NATIVE == "macos-arm64" else ("compile.shen", *flags, NATIVE)
+    image = root / "image"
+    host(NEW, *driver, source, image)
+    return launch(root, source.stem, image.read_bytes())
+
+
+def stack_returns(root):
+    # ARM64 post-index LDP reaches 31 aligned slots including the frame.
+    # Alternate that convention with caller cleanup and a final slice.
+    source = root / "stack-returns.shen0"
+    definitions = []
+    calls = []
+    for n in (31, 32):
+        signature = "i32 --> " * n + "i32"
+        names = " ".join(f"A{i}" for i in range(n))
+        definitions.append(f"(define sum{n} {{{signature}}} {names} -> (wrap+ A0 A{n-1}))")
+        calls.append(f"(sum{n} 9 {'0 ' * (n-2)}10)")
+    source.write_text("\n".join(definitions) + f"""
+(define size-of {{(slice u8) --> i32}}
+  S -> (if (= (length S) 4) 4 0))
+
+(define main {{i32 --> i32}}
+  _ -> (let A {calls[0]} B {calls[1]}
+         (wrap+ A B (size-of (bytes "abcd")))))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def literal_arguments(root):
+    # The length pushed on x86-64 must not sign extend at 128.
+    source = root / "slices.shen"
+    source.write_text(f"""(define check {{(slice u8) --> (slice u8) --> i32 --> i32}}
+  A B N -> (if (and (= (length A) 127) (= (length B) 128)
+                    (< 0 (length A)) (= (at A 0) 97)
+                    (< 127 (length B)) (= (at B 127) 98)) N 0))
+
+(define main {{i32 --> i32}}
+  _ -> (check (bytes "{'a' * 127}") (bytes "{'b' * 128}") 42))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def literal_index(root):
+    # The address relocation must preserve the full unsigned index.
+    source = root / "lookup.shen"
+    source.write_text("""(define lookup {usize --> usize}
+  I -> (let Map (bytes "Ac#0;c#255;")
+         (if (< I (length Map)) (usize.from-u8 (at Map I)) 0)))
+
+(define main {i32 --> i32}
+  _ -> (if (and (= (lookup 0) 65) (= (lookup 1) 0) (= (lookup 2) 255)
+                (= (lookup 3) 0) (= (lookup (usize.of-halves 1 0)) 0))
+           42 1))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def span_argument(root):
+    # A proved store can discard its descriptor result. It still needs
+    # the original base, even when the callee receives the index last.
+    source = root / "stamp.shen"
+    source.write_text("""(define stamp {(span u8) --> usize --> i32}
+  B I -> (if (< I (length B)) (do (put-byte B I 42) 0) 1))
+
+(define main {i32 --> i32}
+  _ -> (let B (stack-bytes 2)
+         (if (and (= (stamp B 0) 0) (= (stamp B 1) 0) (= (stamp B 2) 1)
+                  (= (at B 0) 42) (= (at B 1) 42))
+             42 1)))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def conditions(root):
+    source = root / "conditions.shen"
+    source.write_text("""(pre.record log (digits i32 0))
+(define mark {i32 --> boolean}
+  D -> (do (pre.put log digits (wrap+ (wrap* (pre.get log digits) 10) D))
+           (= D 2)))
+(define main {i32 --> i32}
+  N -> (if (and (or (mark 1) (mark 2) (mark 3))
+                (not (and (mark 4) (mark 5)))
+                (= false (not (= N 1))))
+           (pre.get log digits)
+           7))
+""")
+    for target in TARGETS:
+        image = root / "conditions"
+        args = (["macos.shen"] if target == "macos-arm64" else ["compile.shen", target])
+        host(NEW, *args, source, image)
+        if target == NATIVE:
+            exe = launch(root, "condition-run", image.read_bytes())
+            execute(exe, 124)
+            execute(exe, 7, "extra")
+        negative = root / "negation.shen"
+        negative.write_text(source.read_text().replace("(= false (not", "(not (not"))
+        reference = image.read_bytes()
+        host(NEW, *args, negative, image)
+        assert image.read_bytes() == reference, target
+
+
+def adjustments(root):
+    # The cursor and the accumulated value survive an occasional call.
+    # Exercise narrowing, a high half and both sides of the imm8 limit.
+    source = root / "adjustments.shen"
+    source.write_text("""(define rare {usize --> usize --> usize}
+  X 0 -> X
+  X N -> (rare (wrap+ X 127) (wrap- N 1)))
+
+(define rotate {usize --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  A B C D E F 0 -> (wrap+ (wrap* A 10) B C D E F)
+  A B C D E F N ->
+    (let R (if (= N 2) (rare C 1) C)
+      (rotate B A R D E F (wrap- N 1))))
+
+(define scan {usize --> usize --> usize}
+  Sum I ->
+    (if (= I 257)
+        Sum
+        (let Next (if (= I 128) (rare Sum 2) Sum)
+          (scan (wrap+ Next 1) (wrap+ I 1)))))
+
+(define main {i32 --> i32}
+  _ ->
+    (let X (usize.of-halves 1 5)
+      (if (and (= (rotate 1 2 3 4 5 6 3) 166)
+               (= (scan X 0) (usize.of-halves 1 516))
+               (= (wrap+ X 0) X)
+               (= (shl (shr X 3) 3) (usize.of-halves 1 0))
+               (= (shl (shr X 31) 31) (usize.of-halves 1 0))
+               (= (shl (usize.of 1) 61) (usize.of-halves 536870912 0))
+               (= (wrap+ (usize.of-halves 4294967295 4294967295) 1) 0)
+               (= (wrap* (usize.of-halves 1 1) (usize.of-halves 1 1))
+                  (usize.of-halves 2 1))
+               (= (shr (wrap+ (i8.of 127) 1) 3) -16)
+               (= (rotr (usize.of 1) 1) (usize.of-halves 2147483648 0))
+               (= (wrap- (wrap+ X 4095) 4095) X)
+               (= (wrap+ X 4096) (usize.of-halves 1 4101))
+               (= (bit-or X 3840) (usize.of-halves 1 3845))
+               (= (bit-xor X 127) (usize.of-halves 1 122))
+               (= (bit-and (u32.of 4095) 3840) 3840)
+               (= (bit-or (u8.of 5) 128) 133)
+               (= (bit-xor (i16.of -1) 255) -256)
+               (= (bit-or (u16.of 1) 1290) 1291)
+               (= (< (i32.of -1) 128) true)
+               (> X 4095)
+               (< (i16.of -1) 127)
+               (>= (u16.of 4095) 4095)
+               (= (wrap+ (i32.of -1) -1) -2)
+               (= (wrap- X 127) (usize.of 4294967174))
+               (= (wrap+ X 128) (usize.of-halves 1 133))
+               (= (wrap+ (u8.of 250) 127) 121)
+               (= (wrap- (i16.of -32768) 1) 32767)
+               (= (wrap+ (i32.of 2147483647) 1) -2147483648))
+          42 1)))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def pressure(root):
+    # Eight distinct words survive a call and three nested scratch scopes.
+    # The tagged argument and original slice must survive every back edge.
+    source = root / "pressure.shen"
+    source.write_text("""(defstruct cell (x : i32))
+(mutable cell)
+
+(define rotate {i32 --> i32 --> i32}
+  X 0 -> X
+  X K -> (rotate (wrap+ X K) (wrap- K 1)))
+
+(define finish {(result.t (i32 * i32)) --> i32}
+  (:ok N) -> N
+  (:err E) -> (wrap- 0 E))
+
+(define again {i32 --> (slice u8) --> (result.t (i32 * i32)) --> i32 --> i32}
+  X Input Tag K ->
+    (if (= K 0)
+        (wrap+ X (finish Tag))
+        (let A (wrap+ X 1) B (wrap+ X 2) C (wrap+ X 3) D (wrap+ X 4)
+             E (wrap+ X 5) F (wrap+ X 6) G (wrap+ X 7) H (wrap+ X 8)
+             Y (let S (stack-bytes 17)
+                    W (stack-i32 9)
+                    P (stack-record cell)
+                    _ (put-byte S 16 (u8.of 13))
+                    _ (put-i32 W 8 (rotate X 3))
+                    _ (cell.x-> P (at W 8))
+                 (if (< 1 (length Input))
+                     (wrap+ (cell.x P) (i32.from-u8 (at S 16))
+                            (i32.from-u8 (at Input 1)))
+                     0))
+             Z (wrap+ Y A (wrap* B 2) (wrap* C 3) (wrap* D 4)
+                        (wrap* E 5) (wrap* F 6) (wrap* G 7) (wrap* H 8))
+          (again Z Input Tag (wrap- K 1)))))
+
+(define main {i32 --> i32}
+  N -> (again N (bytes "AZ") (if (= N 1) (ok 17) (err 29)) 100001))
+""")
+    exe = compile_native(root, source)
+    for n, offset in ((1, 17), (2, -29)):
+        x = n
+        # 37 = 1 + sum(1..8), 204 = sum of their squares.
+        for _ in range(100001):
+            x = (37 * x + 204 + 6 + 13 + ord("Z")) & 255
+        execute(exe, (x + offset) & 255, *(["extra"] * (n - 1)))
+
+
+def stack_slots(root):
+    # Final aggregate padding and two live scratch bindings place the
+    # incoming slice at slots 31 and 32, across ARM64's paired load limit.
+    source = root / "slots.shen"
+    source.write_text("""(define first-byte {(slice u8) --> i32}
+  B -> (if (< 0 (length B)) (i32.from-u8 (at B 0)) 0))
+
+(define nested {i32 --> (slice u8) --> i32}
+  N B -> (let A (stack-bytes 256)
+           (if (= N 1)
+               (let W (stack-i32 48) (first-byte B))
+               (let W (stack-i32 52) (first-byte B)))))
+
+(define main {i32 --> i32}
+  N -> (wrap+ (nested N (bytes "A")) (nested N (bytes "B"))))
+""")
+    exe = compile_native(root, source)
+    execute(exe, 131)
+    execute(exe, 131, "extra")
+
+
+def frequent(root):
+    # More than sixteen calls to a tiny wrapper. Each operand runs
+    # once even though the nested leaf reverses them.
+    source = root / "frequent.shen"
+    calls = " ".join(["(reverse-diff (tick N) (tick N))"] * 20)
+    source.write_text("""(pre.record state (count i32 0))
+(define tick {i32 --> i32}
+  N -> (do (pre.put state count (wrap+ (pre.get state count) N))
+           (pre.get state count)))
+(define diff {i32 --> i32 --> i32}
+  X Y -> (wrap- X Y))
+(define reverse-diff {i32 --> i32 --> i32}
+  X Y -> (diff Y X))
+(define main {i32 --> i32}
+  N -> (wrap+ """ + calls + """ (pre.get state count)))
+""")
+    execute(compile_native(root, source), 60)
+
+
+def wrappers(root):
+    # A composed leaf may reorder, repeat or drop formals. Actuals
+    # with effects still run once each, in written order.
+    source = root / "wrappers.shen"
+    source.write_text("""(pre.record state (digits i32 0))
+(define mark {i32 --> i32}
+  X -> (do (pre.put state digits (wrap+ (wrap* (pre.get state digits) 10) X)) X))
+(define diff {i32 --> i32 --> i32}
+  X Y -> (wrap- X Y))
+(define swap {i32 --> i32 --> i32}
+  X Y -> (diff Y X))
+(define twice {i32 --> i32 --> i32}
+  X Y -> (diff X X))
+(define again {i32 --> i32 --> i32}
+  X Y -> (swap Y X))
+(define main {i32 --> i32}
+  N -> (if (and (= (swap (mark 1) (mark 2)) 1)
+                (= (twice (mark 3) (mark 4)) 0)
+                (= (pre.get state digits) 1234)
+                (= (again 45 3) 42)
+                (= (twice N N) 0)
+                (= (swap N 43) 42))
+           42 1))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def register_calls(root):
+    # Stage the earlier words across a nested call. The base arm uses
+    # an inline helper and must return instead of taking the back edge.
+    source = root / "registers.shen"
+    source.write_text("""(define score {usize --> usize --> usize}
+  X Y -> (wrap+ (wrap* X 10) Y))
+(define rotate {usize --> usize --> usize --> usize --> usize}
+  X Y Z N -> (if (= N 0) (score X Y)
+                 (rotate Y Z X (wrap- N 1))))
+(define across {usize --> usize --> usize --> usize --> usize}
+  X Y Z N ->
+    (let R (rotate X Y Z N)
+      (if (= N 0) (wrap+ R Z) (across Y Z X (wrap- N 1)))))
+(define five {usize --> usize --> usize --> usize --> usize --> usize}
+  A B C D E -> (wrap+ A (across B C D E) E))
+(define main {i32 --> i32}
+  _ -> (if (and (= (five 3 1 4 2 (rotate 0 1 0 0)) 47)
+                (= (five 1 1 4 2 2) 28)
+                (= (across 1 4 2 (rotate 0 1 0 0)) 43)
+                (= (across 1 4 2 2) 25)
+                (= (rotate 1 4 2 (rotate 0 1 0 0)) 42)
+                (= (rotate 1 4 2 2) 21)) 42 0))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def leaves(root):
+    # 65535 fits the direct tag projection. 65536 requires the full body.
+    source = root / "leaves.shen"
+    source.write_text("""(closed result.t ok err)
+(define between {i32 --> i32 --> i32 --> boolean}
+  X Lo Hi -> (if (< X Lo) false (<= X Hi)))
+
+(define lim {(result.t (i32 * usize)) --> usize}
+  (:ok P) -> P
+  (:err _) -> 65535)
+(define excess {(result.t (i32 * usize)) --> usize}
+  (:ok P) -> P
+  (:err _) -> 65536)
+(define bump {usize --> usize}
+  N -> (usize.wrap+ N 1))
+(define main {i32 --> i32}
+  N -> (if (between N 2 1) 2
+           (if (and (between N 1 1)
+                    (= (lim (err 42)) (usize.of 65535))
+                    (= (excess (err 42)) (usize.of 65536))
+                    (= (lim (ok (bump 2))) (usize.of 3))
+                    (= (excess (ok (bump 3))) (usize.of 4)))
+              42 1)))
+""")
+    execute(compile_native(root, source), 42)
+
+
+def guest(root):
+    if NATIVE == "macos-arm64":
+        return
+    # linux.jit must still release its mapping if the guest overwrites
+    # the first preserved register (x19 or r12) before returning 42.
+    code = bytes.fromhex("330080d2 400580d2 c0035fd6" if NATIVE == "linux-arm64"
+                         else "41bc01000000 b82a000000 c3")
+    body = f"(usize.of {len(code)})"
+    for i, value in reversed(list(enumerate(code))):
+        body = f"(if (< {i} (length B)) (do (put-byte B {i} {value}) {body}) 0)"
+    source = root / "guest.shen"
+    source.write_text(f"""(linux jit)
+(define answer {{(span u8) --> usize}}
+  B -> {body})
+
+(define main {{i32 --> usize --> i32}}
+  Count Page -> (linux.jit Page (fn answer)))
+""")
+    execute(compile_native(root, source, "--unsafe"), 42)
+
+
+def effects(root):
+    source = root / "effects.shen"
+    # The actual must write before the callee reads the same slot.
+    # Keep three computed words live across the output operation.
+    source.write_text("""(pre.array slots i32 4)
+
+(define combine {i32 --> i32 --> i32}
+  X Y -> (let X (wrap+ X Y) (wrap* X 2)))
+
+(define low {i32 --> i32}
+  X -> (bit-and (wrap+ X 1) 15))
+
+(define bump {i32 --> i32}
+  N -> (pre.put slots 2 (wrap+ (pre.get slots 2) N)))
+
+(define pick {i32 --> i32 --> i32}
+  X Y -> (if (= X 1) (wrap+ X X) Y))
+
+(define read-after {i32 --> i32}
+  X -> (wrap+ (pre.get slots (bit-and (usize.of 1) 3)) X))
+
+(define main {i32 --> i32}
+  N -> (let First (pick (bump 1) (bump 2))
+            Second (pick (bump 4) (bump 8))
+            Total (pre.get slots 2)
+            _ (pre.put slots 2 0)
+         (if (and (= First 2) (= Second 15) (= Total 15)
+                  (= (read-after (pre.put slots 1 21)) 42)
+                  (= (low (bump N)) (wrap+ N 1))
+                  (= (pre.get slots 2) N)
+                  (let X (i32.of 11)
+                    (= (combine (bump 1) (wrap+ X (pre.get slots 2)))
+                       (wrap+ 26 (wrap* N 4)))))
+             (let A (wrap+ N 10)
+                  B (wrap+ N 13)
+                  C (wrap+ N 16)
+               (do (write-bytes 1 "ok") (wrap+ A (wrap+ B C))))
+             0)))
+""")
+    exe = compile_native(root, source)
+    for args, expected in (([], 42), (["extra"], 45)):
+        result = subprocess.run([exe, *args], capture_output=True, timeout=5)
+        assert (result.returncode, result.stdout, result.stderr) == (expected, b"ok", b""), result
+
+
+if __name__ == "__main__":
+    run()

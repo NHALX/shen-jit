@@ -1,0 +1,203 @@
+(namespace pointer
+  (export address base buffer byte invoke live? make make-pointer memory memory? move pointer read-only?
+          size text)
+  (import api binary data heap (inventory prim) io message objects primitives runtime
+          (storage state space) (value vm type)))
+
+\\ Kind and owner move with the heap. The address and length are raw.
+\\ Treat foreign memory as borrowed for exactly the operation requested.
+(define live? {value --> boolean}
+  X -> (and (primitives.is? X #type.pointer) (> (data.get X #value.pointer.address) 0)))
+
+(define memory? {value --> boolean}
+  X -> (or (data.buffer? X) (primitives.is? X #type.pointer)))
+
+\\ The address in C that a pointer object holds.
+(define address {value --> raw}
+  X -> (vm.load (value.ptr X) #value.pointer.address))
+
+(define base {value --> value}
+  X -> (if (primitives.is? X #type.pointer) (data.get X #value.pointer.address)
+           (wrap+ (value.ptr X) 8)))
+
+(define size {value --> raw}
+  X -> (if (primitives.is? X #type.pointer) (vm.load (value.ptr X) #value.pointer.length) (data.size X)))
+
+(define read-only? {value --> boolean}
+  X -> (or (primitives.is? X #type.string) (data.shared? X)
+           (and (primitives.is? X #type.pointer) (> (data.size X) 0))))
+
+\\ A byte at either end of the allocation may be unaligned. Never round
+\\ down to a word or read beyond the supplied length.
+(define byte {usize --> usize}
+  P -> (vm.load-byte P))
+
+(define buffer {(handle state) --> usize --> raw --> usize --> value}
+  VM Type Address N ->
+    (let X (objects.new VM Type N)
+      (do (if (or (= X #vm.cleared) (= N 0)) (usize.of 0)
+              (ffi.call (io.service VM #io.stdio.memcpy) (base X) Address N 0 0 0))
+          X)))
+
+(define make {usize --> usize --> usize --> value}
+  _ 0 _ -> #vm.nil
+  VM Address Kind ->
+    (let I (storage.used (state.make VM) #space.roots)
+      (if (storage.roots (state.make VM) #space.roots (wrap+ I 1))
+          (let Slot (storage.address (state.make VM) #space.roots I)
+               _ (vm.store Slot 0 Kind)
+               X (objects.new (state.make VM) #type.pointer 0)
+            (do (unless (= X #vm.cleared)
+                  (do (vm.store (value.ptr X) #value.pointer.kind (vm.load Slot 0))
+                      (vm.store (value.ptr X) #value.pointer.owner #vm.nil)
+                      (vm.store (value.ptr X) #value.pointer.address Address)))
+                (storage.publish (state.make VM) #space.roots I)
+                X))
+          (runtime.error (state.make VM) (bytes "out of memory")))))
+
+\\ Every guard weakly tracks a fresh object. The collector traces its
+\\ associated value strongly, then queues it exactly once on death.
+(define copy {(handle state) --> usize --> value}
+  VM Id ->
+    (let X (objects.new VM #type.pointer 0)
+      (if (= X #vm.cleared) X
+          (let A (primitives.arg VM 0)
+               B (primitives.arg VM 1)
+               Guard (= Id #prim.pointer-guard)
+               Header (if (= Id #prim.pointer-read-only) (value.header #type.pointer 1) (data.get A 0))
+               N (if (= Id #prim.pointer-sized) (shr B 2) (size A))
+               P (value.ptr X)
+            (do (vm.store P 0 Header)
+                (vm.store P #value.pointer.kind (data.get A #value.pointer.kind))
+                (vm.store P #value.pointer.owner (if Guard B A))
+                (vm.store P #value.pointer.address (base A))
+                (vm.store P #value.pointer.length N)
+                (if (or (not Guard) (heap.guard VM X B)) X
+                    (runtime.error VM (bytes "out of memory"))))))))
+
+(define field {(handle state) --> boolean --> value --> value --> value --> value}
+  VM Write A B K ->
+    (let Prefix (if Write (bytes "shen-jit.pointer!: ") (bytes "shen-jit.bytes->pointer: "))
+         I (shr B 2)
+      (cases (not (memory? A))
+               (message.message VM Prefix A (bytes " is not a byte buffer"))
+             (and Write (read-only? A))
+               (message.message VM Prefix A (bytes " is read only"))
+             (not (binary.range? A B 8))
+               (message.message VM Prefix B (bytes " is not a valid offset"))
+             Write
+               (cases (= K #vm.nil) (binary.write A I 8 0)
+                      (live? K) (binary.write A I 8 (base K))
+                      true (message.message VM Prefix K (bytes " is not a live pointer or []")))
+             (= (value.tag K) #value.tag.symbol) (make (state.base VM) (binary.read A I 8 0) K)
+             true (message.message VM Prefix K (bytes " is not a symbol")))))
+
+(define invalid {(handle state) --> usize --> usize}
+  VM Id ->
+    (let A (primitives.arg VM 0)
+         Prefix (cases (= Id #prim.pointer-kind) (bytes "shen-jit.pointer-kind: ")
+                       (= Id #prim.pointer-address) (bytes "shen-jit.pointer-address: ")
+                       (= Id #prim.pointer-kill) (bytes "shen-jit.pointer-kill: ")
+                       (= Id #prim.pointer-owner) (bytes "shen-jit.pointer-owner: ")
+                       (= Id #prim.pointer-string) (bytes "shen-jit.pointer->string: ")
+                       (= Id #prim.pointer-bytes) (bytes "shen-jit.pointer->bytes: ")
+                       (= Id #prim.pointer-guard) (bytes "shen-jit.pointer-guard: ")
+                       (= Id #prim.pointer-sized) (bytes "shen-jit.pointer-sized: ")
+                       true (bytes "shen-jit.pointer-read-only: "))
+         Live (or (= Id #prim.pointer-string) (= Id #prim.pointer-bytes) (= Id #prim.pointer-guard)
+                  (= Id #prim.pointer-sized) (= Id #prim.pointer-read-only))
+      (message.message VM Prefix A (if Live (bytes " is not a live pointer") (bytes " is not a pointer")))))
+
+(define natural? {value --> boolean}
+  X -> (and (value.fix? X) (= (shr X 63) 0)))
+
+(define byte-data {(handle state) --> value --> value --> value --> value}
+  VM A B N ->
+    (let Prefix (bytes "shen-jit.pointer->bytes: ")
+      (cases (not (natural? B))
+               (message.message VM Prefix B (bytes " is not a valid offset"))
+             (not (natural? N))
+               (message.message VM Prefix N (bytes " is not a valid length"))
+             true (buffer VM #type.bytes (wrap+ (address A) (shr B 2)) (shr N 2)))))
+
+(define invoke {(handle state) --> usize --> value --> value --> value}
+  VM Id A B ->
+    (cases (= Id #prim.pointerp) (primitives.bool (primitives.is? A #type.pointer))
+           (= Id #prim.pointers-dead)
+             (let Dead (state.dead VM)
+               (do (state.dead-> VM #vm.nil) Dead))
+           (or (= Id #prim.set-pointer) (= Id #prim.bytes-pointer))
+             (field VM (= Id #prim.set-pointer) A B (primitives.arg VM 2))
+           (not (primitives.is? A #type.pointer)) (invalid VM Id)
+           (= Id #prim.pointer-kind) (data.get A #value.pointer.kind)
+           (= Id #prim.pointer-owner) (data.get A #value.pointer.owner)
+           (= Id #prim.pointer-address)
+             (let Address (address A)
+                  Fix (shl Address 2)
+               (if (= Address (usize.bits-i64 (value.fixval Fix))) Fix
+                   (message.message VM (bytes "shen-jit.pointer-address: ") A (bytes " is out of range"))))
+           (= Id #prim.pointer-kill)
+             (do (vm.store (value.ptr A) #value.pointer.address 0)
+                 (vm.store (value.ptr A) #value.pointer.length 0) A)
+           (= (address A) 0) (invalid VM Id)
+           (= Id #prim.pointer-string) (api.text VM (address A))
+           (= Id #prim.pointer-bytes) (byte-data VM A B (primitives.arg VM 2))
+           (and (= Id #prim.pointer-sized) (not (natural? B)))
+             (message.message VM (bytes "shen-jit.pointer-sized: ") B (bytes " is not a valid length"))
+           true (copy VM Id)))
+
+\\ C API accessors must not allocate. A null kind accepts any pointer.
+(define matches? {value --> usize --> usize --> boolean}
+  Name Kind I ->
+    (let C (byte (wrap+ Kind I))
+      (if (= C 0) (= I (data.size Name))
+          (and (< I (data.size Name)) (= C (objects.byte Name I))
+               (matches? Name Kind (wrap+ I 1))))))
+
+(define pointer {usize --> value --> usize --> value}
+  _ X Kind ->
+    (if (and (primitives.is? X #type.pointer)
+             (or (= Kind 0) (matches? (data.get (data.get X #value.pointer.kind) #value.sym.name) Kind 0)))
+        (base X) 0))
+
+(define memory {usize --> value --> usize --> value}
+  _ X Length ->
+    (if (and (memory? X) (or (data.buffer? X) (> (size X) 0)))
+        (do (when (> Length 0) (vm.store Length 0 (size X)))
+            (base X)) 0))
+
+(define make-pointer {usize --> usize --> usize --> value}
+  _ 0 _ -> #vm.nil
+  VM Address Kind ->
+    (let Text (api.text (state.make VM) Kind)
+         Symbol (if (= Text #vm.cleared) Text (objects.symbol (state.make VM) Text))
+      (if (= Symbol #vm.cleared) Symbol (make VM Address Symbol))))
+
+(define move {(handle state) --> value --> usize --> value --> usize --> usize --> i32}
+  VM A I B J N ->
+    (do (if (= N 0) (usize.of 0)
+            (ffi.call (io.service VM #io.stdio.memmove)
+                      (wrap+ (base A) I) (wrap+ (base B) J) N 0 0 0))
+        0))
+
+(define name {(span u8) --> usize --> value --> usize --> usize}
+  B K S I ->
+    (if (or (= I 40) (= I (data.size S)) (= (objects.byte S I) 0) (>= K (length B))) K
+        (do (put-byte B K (u8.truncate-usize (objects.byte S I)))
+            (name B (wrap+ K 1) S (wrap+ I 1)))))
+
+(define hex-digit {(span u8) --> usize --> raw --> usize}
+  B I X ->
+    (let K (if (< X 16) I (hex-digit B I (shr X 4)))
+         Digit (bit-and X 15)
+      (if (< K (length B))
+          (do (put-byte B K (u8.truncate-usize (wrap+ Digit (if (< Digit 10) 48 87)))) (wrap+ K 1))
+          K)))
+
+(define text {(span u8) --> usize --> value --> usize}
+  B P A ->
+    (let N (name B (message.text B P (bytes "#<pointer ") 0)
+                 (data.get (data.get A #value.pointer.kind) #value.sym.name) 0)
+         K (message.text B N (bytes " 0x") 0)
+         End (hex-digit B K (address A))
+      (message.text B End (bytes ">") 0)))

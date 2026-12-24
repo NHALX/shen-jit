@@ -1,0 +1,7 @@
+(shen.module
+  (version 1)
+  (name shen0-analysis)
+  (requires datalog)
+  (sources tc-
+    "compiler/mac-front.shen"
+    "compiler/analysis.shen"))

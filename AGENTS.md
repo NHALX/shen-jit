@@ -7,26 +7,29 @@ checkout's own workflow, and git ignores it.
 ## Names
 
 - This project is Shen/JIT: `shen-jit` in code, commands and file names.
-- Bare "JIT" means this project's compiler, `src/runtime/jit.c`.
+- Bare "JIT" means the Shen/0 machine-code compiler in `src/runtime/jit/`.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/runtime/` | The C runtime: values and objects, collector, image, primitives, reader, loader, closed programs, JIT, profiler, and the executable (`main.c`) |
+| `src/runtime/` | The Shen/0 runtime and native emitters. See [its guide](src/runtime/README.md) for building and validation. |
+| `tools/shen0/` | [The hosted Shen/0 compiler](tools/shen0/README.md), system services and examples. Compiler and runtime tests live under `tests/shen0/`. |
+| `legacy/vendor/` | Frozen SLJIT and xxHash sources and licenses for the optional C implementation |
+| `legacy/runtime/` | The C recovery runtime and differential reference: values and objects, collector, image, primitives, reader, loader, closed programs, JIT, profiler, and the executable (`main.c`) |
 | `src/lowerer/` | The lowerer, `lower.shen` and the files its header lists, and the stage 0 tools; see [src/lowerer/README.md](src/lowerer/README.md) |
 | `src/port/` | Port code: overrides, the `shen-jit.*` functions, the `defstruct` source extension and the module loader |
 | `docs/` | The guide's source, and how it works |
 | `site/` | What renders the guide: pandoc's template and a filter, and the Performance history page's script |
 | `include/` | `shen.h`, for C written for Shen |
 | `lib/` | Libraries that are not in the default image, loaded on request as modules, each described by a `.shenmod` file beside it ([docs/modules.md](docs/modules.md)): `native.shen`, native code written by hand and the rules bytecode is checked against, `ffi.shen`, calling C, and `memory.shen`, `mmap.shen`, `sqlite.shen` and `socket.shen` over it, `handle.shen`, which releases memory once nothing reaches it, `datalog.shen`, relations and recursive rules, and `bytes.shen`, scans and conversions of byte ranges, over `native.shen`, `buffer.shen`, with `buffer-view.shen`, its struct, `buffer-typed.shen`, its typed checks, and `buffer/contracts.shen`, conditions on it for `refine`, and `cursor.shen`, views over bytes, `layout.shen`, binary layouts over those, `codec/`, binary records over those, which `refine` checks where buffer's contracts are asked for, `grammar.shen`, parsers over those, I/O over those (`io/`, `frame.shen`, `deadline.shen` and `clock.shen`), with its results from `result.shen` and optional values from `option.shen`, networking over `layout.shen` and `grammar.shen` (`net/`), HTTP/1.1 over I/O (`http/`), `json.shen`, `parallel.shen`, a map over isolates, `numbers.shen`, fixnum and float types for typed code, `floats.shen`, arrays of doubles over it, `word.shen`, 64-bit words for it, `words.shen`, arrays of them, `bignum.shen`, bignums over GMP, `smt.shen`, formulas over the integers, with `smt-proof.shen`, the check of its proofs, `refine.shen`, conditions on what typed code is given, with `refine-walk.shen`, its walk of the code, and `refine-prove.shen`, what it asks of `smt`, `prop.shen`, property tests that shrink by their choices, with `prop/smt.shen`, inputs drawn from formulas, `egraph.shen`, e-graphs and equality saturation, with `egraph/smt.shen`, rules checked over `smt`, `regex/`, linear-time regular expressions (SRE, RE2-style strings, typed constructors, immutable bounded DFA + PikeVM), `hyperloglog/`, distinct counts over those, `git/`, local Git repositories over `fs.shen` and `layout.shen`, `markdown.shen`, an experimental Markdown subset, and `type-errors.shen`, where a type error is in its file, which the REPL and the launcher load after one |
-| `tools/` | Scripts: `stlib.shen` writes the executable of `make stlib`, `ci-deps.sh` fetches the kernel, the earlier release that builds this one, shen-compose, Shen/Scheme and CI's pandoc, `package.sh` makes a release archive, `release-notes.sh` prints a version's section of the changelog, `tree-sitter-deps.sh` fetches the pinned Tree-sitter runtime and C grammar, `tree-sitter-c.sh` builds them once into `build/tree-sitter-c` for `check-roots` and `change-map`, `hyperloglog-calibrate.c` generates the HyperLogLog++ bias table, `check-docs.py` checks documentation links, anchors and page registration, `guide-index.py` builds the guide's search index, `perf_history.py` writes the sections and charts that the guide's `docs/performance-history.md` includes from `perf-history/` into `build/perf-history/`, first thing in `make guide`, and `tests/bench/history.py` fills `perf-history/` on request, `guide.shen` renders the guide as a closed program over `markdown`, an experimental alternative to pandoc that `make test-guide-native` compares with it, `scan-bytecode.shen` scans bytecode CFG loop cycles and calls over Datalog, `check-opt.shen` checks raise- and overflow-aware rewrites and bounds over `smt`, `check-roots.shen`, with `check-roots.sh` and `check-roots-known.txt`, flags values from the heap held across a call that may collect in `src/runtime`'s C and in the C over `include/shen.h`, `change-map.shen`, with `change-map-gather.shen`, which gathers what it reads, `change-map-typed.shen`, which lowers a side's typed code for it, and the page `change-map.html`, shows what a change did to the Shen code and the C, and how it connects: each definition it adds, removes or changes, what that calls, the data it touches and what calls it, and the links between areas it makes or breaks, `change-history.shen` serves the repository's history with the change map of what is picked, and `buffer-parsers.shen`, `frame-echo.shen`, `http-echo.shen`, `http-head-capture.shen`, `fs-copy.shen`, `process-filter.shen`, `curl-fetch.shen`, `udp-echo.shen` and `tcp-echo.shen` are small examples over the libraries |
+| `tools/` | Scripts: `stlib.shen` writes the executable of `make stlib`, `ci-deps.sh` fetches the kernel, the earlier release that builds this one, shen-compose, Shen/Scheme and CI's pandoc, `package.sh` makes a release archive, `release-notes.sh` prints a version's section of the changelog, `tree-sitter-deps.sh` fetches the pinned Tree-sitter runtime and C grammar, `tree-sitter-c.sh` builds them once into `build/tree-sitter-c` for `check-roots` and `change-map`, `hyperloglog-calibrate.c` generates the HyperLogLog++ bias table, `check-docs.py` checks documentation links, anchors and page registration, `guide-index.py` builds the guide's search index, `perf_history.py` writes the sections and charts that the guide's `docs/performance-history.md` includes from `perf-history/` into `build/perf-history/`, first thing in `make guide`, and `tests/bench/history.py` fills `perf-history/` on request, `guide.shen` renders the guide as a closed program over `markdown`, an experimental alternative to pandoc that `make test-guide-native` compares with it, `scan-bytecode.shen` scans bytecode CFG loop cycles and calls over Datalog, `check-opt.shen` checks raise- and overflow-aware rewrites and bounds over `smt`, `check-roots.shen`, with `check-roots.sh` and `check-roots-known.txt`, flags values from the heap held across a call that may collect in `legacy/runtime`'s C and in the C over `include/shen.h`, `check-values.shen` does so for the Shen/0 in `src/runtime`, `change-map.shen`, with `change-map-gather.shen`, which gathers what it reads, `change-map-typed.shen`, which lowers a side's typed code for it, and the page `change-map.html`, shows what a change did to the Shen code and the C, and how it connects: each definition it adds, removes or changes, what that calls, the data it touches and what calls it, and the links between areas it makes or breaks, `change-history.shen` serves the repository's history with the change map of what is picked, and `buffer-parsers.shen`, `frame-echo.shen`, `http-echo.shen`, `http-head-capture.shen`, `fs-copy.shen`, `process-filter.shen`, `curl-fetch.shen`, `udp-echo.shen` and `tcp-echo.shen` are small examples over the libraries |
 | `example-apps/` | Runnable applications built over the public libraries, each with its own README and independent test: `sqlite-http` over HTTP and SQLite, `depends` over Datalog, `source-facts`, C source facts from Tree-sitter, `source-deps`, those facts in Datalog, `shen-git`, a Git client over `git`, and `fault-proxy`, a programmable fault-injection proxy over `socket` |
 | `assets/` | The logos and icons |
 | `tests/` | Unit tests, `eval-kl` cases, CLI tests and benchmark drivers |
 | `perf-history/` | The performance history's data, described in its README: release sizes and each machine's runs |
 | `contract/` | The contract examples, and Shen/Scheme's results for them |
-| `vendor/` | SLJIT, xxHash and the optional Shen Tree-sitter grammar, each with its license and an `UPSTREAM.md` naming the imported revision |
+| `vendor/` | The optional Shen Tree-sitter grammar, with its license and an `UPSTREAM.md` naming the imported revision |
 
 `lib/curl.shen` is another optional library, with `lib/curl.c` as its callback adapter over the public
 C API. `make curl` builds it; `lib/build-curl.sh` also builds it from a binary release's sources.
@@ -72,7 +75,8 @@ A commit message says what changed and what it measured.
 - `make deps` fetches the kernel, shen-compose and the earlier release of Shen/JIT that builds this one into `.deps/`,
   checked by hash. The kernel archive includes precompiled KLambda. A file `local.mk`, which git ignores, can
   set other paths: the guide lists the variables.
-- Shen/Scheme can be the host too, with `BOOTSTRAP`, and must keep making the same generated files, which CI's `shen-scheme-host` job checks. The host need not move with each release: move it in `tools/ci-deps.sh` only when the lowerer needs what a newer one has.
+- To recover from sources with Chez Scheme, run `make deps-source` while online, then `make bootstrap-offline`. Nightly, manual and release CI checks the separate `make bootstrap-kit` archive against all six release builds.
+- For independent recovery run `make deps-scheme` and `make bootstrap-scheme`. Shen/Scheme runs the composer sources, lowerer and compiler. Update the seed in `tools/ci-deps.sh` when the lowerer or Shen/0 compiler needs a newer host.
 - `make guide` needs pandoc, and so do `make dist` and `make test-linux`, as a source tarball carries the guide rendered.
 - `make` misses an edit made in the same second as the last build, since their times tie: any source file, not only
   the lowerer's. After scripted edits, `sleep 1; touch FILE` before rebuilding.
@@ -83,11 +87,17 @@ Run what the change can break. CI selects checks as described below.
 
 | What changed | What to run |
 | --- | --- |
+| Offline recovery, kit packaging or dependency pins | `make bootstrap-kit`, unpack it separately, then `CHEZ=/path/to/scheme sh tests/shen0/runtime/offline.sh /path/to/unpacked-kit` from a normal build |
+| `tools/shen0/compiler/`, `tools/shen0/scheme.shen`, `scheme.kl`, `compose-port.shen` or Makefile bootstrap rules | `make check-bootstrap-independent` (about 30 s on macOS ARM64, after `make deps deps-scheme` once) |
+| `tools/shen0/`, `src/runtime/` or `tests/shen0/` | Run `make test-shen0` for [compiler checks](tools/shen0/README.md#validation) and the affected [runtime checks](src/runtime/README.md#verification). For comparisons in a full checkout run `make test-legacy-shen0`. |
 | The runtime, the JIT, the lowerer, the port, `vendor/` or the generated files | `make test-core` (about 20 s) |
 | `lib/type-errors.shen`, or how the port records a type failure or shows an uncaught error | `make test-type-errors` (in `test-core`) and `tests/cli.sh` |
-| C in `src/runtime` that allocates, or holds a heap value or a new symbol across a call, or C over `include/shen.h` that holds a `shen_value` across one | Also `make check-roots` (seconds; needs `make deps-tree-sitter` once; `test-tree-sitter` runs it too): a new flag is a value read after a call that may collect without a root; root it, or list it with its reason in `tools/check-roots-known.txt` |
-| `src/runtime/closed.c`, or what it reads: the instructions, or a primitive that takes a name | `make test-closed` |
-| The C API (`include/shen.h`, `src/runtime/ffi.c`), images or isolates, which libraries and their adapters use too | `make test-core test-libs` |
+| `legacy/runtime/` | `make test-legacy test-legacy-shen0 test-san` |
+| Shen/0 in `src/runtime/` that takes, keeps or returns a Shen value, or `tools/check-values*` | `make check-values` (about 10 s; `test-shen0` runs it too): name the words that hold values, or memory that the collector does not look at, in signatures and fields as [the runtime's guide](src/runtime/README.md#collection-and-publication) says. There is no list of exceptions: a report is a mistake, a missing name, or a rule that the check lacks, whose header says what it knows |
+| C in `legacy/runtime` that allocates, or holds a heap value or a new symbol across a call, or C over `include/shen.h` that holds a `shen_value` across one | Use `make check-legacy-roots` for the C reference and `make check-roots` for adapters (seconds; needs `make deps-tree-sitter` once; `test-tree-sitter` runs it too): a new flag is a value read after a call that may collect without a root; root it, or list it with its reason in `tools/check-roots-known.txt` or its `legacy/tools/` counterpart |
+| `src/runtime/program/closed.shen0`, `closed-flow.shen0`, the instructions or a primitive that takes a name | `make test-closed` |
+| The C API (`include/shen.h`, `src/runtime/ffi/`), images or isolates, which libraries and their adapters use too | `make test-core test-libs test-embed test-closed-library` |
+| Embedding (`include/shen_embed.h`, `src/runtime/embed.shen0`, `src/runtime/library.shen0`), the shared-library writers or `tools/shen0/save-library.shen` | `make test-embed test-closed-library` (needs C and C++ compilers) |
 | `lib/native.shen` | `make test-native test-datalog test-bytes test-hyperloglog test-prop`, whose oracles run `bytes`' native routines |
 | `lib/numbers.shen`, which `buffer`, `memory` and `socket` require | `make test-typed test-libs` |
 | `lib/floats.shen`, `lib/word.shen`, `lib/words.shen` | `make test-typed`, and `make test-prop` for `word` |
@@ -119,8 +129,8 @@ Run what the change can break. CI selects checks as described below.
 
 `make change-history` serves this repository's history at `http://127.0.0.1:PORT/`, at `PORT` or a free port, which it prints: main's first-parent history, newest first, with its tags, the branch HEAD is on and the other local branches main does not reach, each from where it leaves main, and the work not yet committed. A commit's subject opens its map, a merge's with the branch it brought in, and ticking two commits maps the run between them. A map is made by `change-map-gather.shen` as `HTML=FILE` makes it, one at a time, each a program of its own with a 4 GB heap limit and 15 minutes, while the page waits, reloading, with the steps the map has begun, and kept in `build/change-history` under the commits and a hash of the tools that make it and the libraries they load, so that it is made once until they change; that of the work not yet committed is made again each time the list asks for it.
 
-`make test-core` is `test test-jit test-ops test-kl check-lowerer check-generated test-kernel test-stlib test-thorn
-test-native test-ffi test-overrides test-structs test-isolates test-modules test-type-errors test-closed test-typed`, and `make test-libs` is `test-buffer test-bytes test-layout test-hyperloglog test-json test-io test-net-udp test-net-tcp test-net-interface test-net-clients test-net-ipv6 test-net-multicast test-fs test-process
+`make test-core` is `test check-lowerer check-generated test-kernel test-stlib test-thorn
+test-native test-ffi test-overrides test-structs test-frames test-isolates test-modules test-type-errors test-closed test-typed`, and `make test-libs` is `test-buffer test-bytes test-layout test-hyperloglog test-json test-io test-net-udp test-net-tcp test-net-interface test-net-clients test-net-ipv6 test-net-multicast test-fs test-process
 test-tree-sitter test-http test-datalog test-curl test-namespaces test-parallel test-shen-git test-fault-proxy test-bignum test-smt test-prop test-egraph test-regex test-codec test-markdown`.
 
 Keep each suite fast. A check that needs a collection at every allocation, a long wait or a large input goes in a
@@ -144,7 +154,7 @@ runtime/grammar source roots. Static builds run pure validation and skip before 
 build, and a saved executable, independent graph/BFS oracles, I/O and image/GC on shared-capable
 builds (C compiler and Python 3). The Tree-sitter suite checks the complete extraction/analysis path.
 
-`make test-overrides` (a second) runs each kernel function that the port replaces beside the kernel's own definition, taken from the KLambda, over generated values, as compiled and through C. They must agree exactly: 1 and 1.0 differ, and a value and an error, but not the text of two errors. What differs on purpose is listed in `o.known` in `tests/overrides.shen`, with its reason, as narrowly as it can be. A difference that no longer shows fails, and so does a new override that the test does not name, so a new one joins it there or `o.left-out`.
+`make test-overrides` (a second) runs each kernel function that the port replaces beside the kernel's own definition, taken from the KLambda, over generated values, as compiled and through primitive helpers. They must agree exactly: 1 and 1.0 differ, and a value and an error, but not the text of two errors. What differs on purpose is listed in `o.known` in `tests/overrides.shen`, with its reason, as narrowly as it can be. A difference that no longer shows fails, and so does a new override that the test does not name, so a new one joins it there or `o.left-out`.
 
 A change that alters the generated files (the lowerer, the port, or the lowered test programs
 `tests/bench/programs.kl` and `tests/kl/ops.kl`) updates `generated.sha256` in the same commit, with `make
@@ -155,14 +165,14 @@ Leave the heavier suites to CI, including before a release. Run one here only to
 - `make test-kernel-stress test-kl-stress` (GC stress, about 4 minutes): changes to allocation, the collector, the heap pointer or startup.
   Under `test-kl-stress` every allocation collects, so keep allocation loops in eval cases short, and under `test-kernel-stress` every 1000 words. The old space is overwritten after each collection, so a stale pointer fails at once. `test-kernel-stress` also runs `test-stage1-stress` (about 2 minutes): stage 1 with a collection before every allocation, as nothing else runs startup under stress.
 - `make test-lib-stress` (about 2 minutes): changes to how a library keeps native state across a saved image or a collection, such as handles, finalizers or adapters. It reloads each library's saved image with a collection at every allocation.
-- `make test-san` (sanitizers): changes to C code that handles memory.
-- `make test-x86` (x86-64 under Rosetta): new kinds of SLJIT instructions or calls in the JIT, and changes to how `src/runtime/ffi.c` calls C.
+- `make test-san` (sanitizers, requires `legacy/`): changes to C code that handles memory.
+- `make test-x86` (x86-64 under Rosetta): new kinds of SLJIT instructions or calls in the JIT, and changes to how `legacy/runtime/ffi.c` calls C.
 - `make fuzz-native` (mutated code objects, a few minutes): changes to what the JIT assumes about bytecode, which the checker in `lib/native.shen` must then enforce for code written by hand.
 - `make test-datalog-swipl` (about 6 s, needs `swipl`, not in CI): changes to how `lib/datalog.shen` evaluates. `make test-datalog` compares with its own plain evaluator, and this with an engine that shares nothing with it. `make bench-datalog` times its workloads, and `make bench-datalog-souffle` checks and times them against Soufflé.
 - `make test-smt-z3` (about a second, needs `z3`, not in CI): changes to how `lib/smt.shen` reads formulas or searches. `make test-smt` compares with every value of a box and checks every proof, and this with a solver that shares nothing with it.
-- `make test-differential` (Python 3, up to four workers by default): changes to a primitive, inline or in C, to what the JIT does around one, or to handlers. It runs each primitive over generated values, however it is compiled, and again with `SHEN_JIT_SLOW_PRIMS=1`, which sends every primitive to C, and checks properties of `=`, the comparisons, arithmetic, strings, stores and bit operations. A new primitive joins `d.prims` in `tests/differential.shen`. `make differential-scheme` lists what differs from Shen/Scheme, to read and not to pass: either may be wrong.
-- `make test-linux` (every suite on Linux arm64 and x86-64, in Docker, built with gcc from a release tarball, without a host): changes that may differ by
-  platform or compiler. gcc evaluates a call's arguments in another order than clang, which shows a value read before an allocation that moves it, and Linux's AddressSanitizer also reports leaks.
+- `make test-differential` (Python 3, up to four workers by default): changes to a primitive, inline or in a helper, to what the JIT does around one, or to handlers. It runs each primitive over generated values, however it is compiled, and again with `SHEN_JIT_SLOW_PRIMS=1`, which forces primitive helpers, and checks properties of `=`, the comparisons, arithmetic, strings, stores and bit operations. With `legacy/` present, the comparison also runs the C launcher. A new primitive joins `d.prims` in `tests/differential.shen`. `make differential-scheme` lists what differs from Shen/Scheme, to read and not to pass: either may be wrong.
+- `make test-linux` (every suite on Linux arm64 and x86-64, in Docker, built from a release tarball with the pinned compiler host): changes that may differ by
+  platform, ABI or Linux library environment.
 
 On macOS, Guard Malloc finds a write past a block or into a freed one at once:
 `DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib build/shen-jit ...`, under `lldb` to see the writer.
@@ -172,9 +182,12 @@ New behaviour gets cases in `tests/kl/eval-cases.kl` (KL) or `tests/cli.sh` (the
 CI (`.github/workflows/ci.yml`) checks the rendered guide, including table widths in Chrome.
 `tools/ci-mode.sh` selects the guide alone for documentation changes, apart from the pages whose
 examples a suite runs, which it lists: a test that runs a page's examples adds the page there. Code pushes and fork PRs
-also build and test the same source archive on six platforms. They run the differential tests,
-sanitizers and mutated code checks, with GC stress on dynamic Linux x86-64. Nightly runs,
-manual runs and release tags extend GC stress to all six. `tools/ci-deps.sh` verifies archive
+also build and test the same source archive on six platforms. They run `make test-shen0` on Linux, its library and
+function name checks on Windows, the differential tests
+and mutated code checks, with GC stress on dynamic Linux x86-64. Nightly runs, manual runs and release
+tags extend GC stress to all six, exercise the C reference and run the `legacy` job on Linux and macOS.
+Only that job runs ASan/UBSan on the C adapters and `tests/ffi_lib.c`. Release drafts require both sanitizer jobs to pass.
+`tools/ci-deps.sh` verifies archive
 hashes even on cache hits. Moving the kernel, the host, Shen/Scheme or pandoc updates the hashes there.
 
 `make test-thorn` runs THORN, from the kernel, with its wall-clock limit taken away. `tests/thorn.expected` holds each problem's inference count and what went unproved, which Shen/Scheme also gives. Moving the kernel may change them: compare with Shen/Scheme, then run `tests/thorn.sh` with `UPDATE_THORN=1`.
@@ -182,7 +195,7 @@ hashes even on cache hits. Moving the kernel, the host, Shen/Scheme or pandoc up
 ## Releasing
 
 Move what is under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) to a heading with the version and the date, then push `main` and a tag `vM.N` that matches `VERSION`, together if you like. CI builds Linux x86-64 and arm64 (dynamic, in a container with an old glibc, and static, which cannot load libraries), macOS arm64 and Windows
-x86-64, and runs the full checks above before creating a draft. It then makes a draft release of those archives (`tools/package.sh`), each with the rendered guide, the source tarball and `SHA256SUMS`, with the tag as the title and the version's section of the changelog as the notes, and refuses if that section is empty (`sh tools/release-notes.sh VERSION` shows them). A tag with a hyphen is a prerelease. Making a draft public is done by hand, on GitHub, and only by the project's owner, once `main`'s run on that commit has passed.
+x86-64, and runs the full checks above before creating a draft. It then makes a draft release of those archives (`tools/package.sh`), each with the rendered guide, the source tarball, the offline bootstrap kit (`shen-jit-VERSION-bootstrap.tar.gz`) and `SHA256SUMS`, with the tag as the title and the version's section of the changelog as the notes, and refuses if that section is empty (`sh tools/release-notes.sh VERSION` shows them). A tag with a hyphen is a prerelease. Making a draft public is done by hand, on GitHub, and only by the project's owner, once `main`'s run on that commit has passed.
 
 ## Measuring performance
 

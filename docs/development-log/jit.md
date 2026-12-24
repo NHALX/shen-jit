@@ -6,6 +6,102 @@ Lowering rules, the collector and the kernel port have their own sections.
 
 ## Engine decisions
 
+- **Make the Shen/0 builder the default launcher** (2026-12-22).
+  Keep a separately named C seed for bootstrapping and differential
+  tests. Building both roles once and installing the same bytes under
+  the public names avoids a second release build and keeps closed saves
+  identical across development and release. The default executable
+  matched the staged builder byte for byte. Against C, the suite,
+  stage 1, Datalog and collection took 0.938, 1.048, 1.010 and 0.913
+  times as long on Apple ARM64. Linux ARM64 in Docker Desktop measured
+  0.913, 1.051, 1.026 and 0.909 dynamically and 0.912, 1.093, 1.031
+  and 0.916 statically. The bootstrap check regenerates stage 0 from
+  the pinned kernel even in unpacked source distributions.
+
+- **Build static Linux launchers in Shen/0** (2026-12-21, ARM64 in
+  Docker Desktop and native x86-64 on Ryzen, against static C).
+  Select the services before checking the program. Pruning leaves
+  no ELF interpreter or shared library imports. The first attempt
+  still pulled in the dynamic loader through native float calls.
+  Disabling resolution there as well as in ordinary foreign calls
+  removed the last import. Both targets reproduced their closed
+  runner using the packaged host with an empty search path.
+
+  Mapping every fragment separately took 134 ms against 20 ms for
+  four ARM64 workers transferring buffers. Keeping 8 MiB per size
+  class still cost 95 ms. Recycling up to 64 blocks per class through
+  1 MiB kept a batch available across sends and receives. The median
+  of eleven runs fell to 9.8 ms against 21.6 ms for C. The same test
+  took 0.79 times C on x86-64. The cache can retain just under 128 MiB
+  of payload across all sizes. Heap trimming frees it.
+
+  Compare static to static for the suite, Stage 1, Datalog and collection.
+  The ARM64 ratios were 0.917, 1.067, 1.047 and 0.909. On x86-64 they
+  were 0.893, 1.023, 1.032 and 0.829. ARM64 Datalog varied near the
+  1.05 limit. The first twelve pairs gave 1.056 and a fresh twelve gave
+  1.041. The combined figure uses all 24 pairs. The seven-pair subsets
+  reached 1.067 and 1.060. Moving the static services to the end of the
+  manifest made no useful difference in six alternating comparisons
+  with the same external image (1.039 against 1.038). Keep the platform
+  services together.
+
+- **Give freestanding Linux workers a thread pointer** (2026-12-21,
+  Linux ARM64 and x86-64). The existing scalar worker hands the kernel
+  a completion word. Use the same address for the new thread pointer
+  and for completion, so the two architectures can exchange the order
+  of those clone arguments without a second trampoline. The runtime
+  requests the raw services explicitly and supplies the stack. Ordinary
+  workers still have their isolation checks. A worker probe completed
+  100 create, wake and join rounds on each architecture.
+
+- **Make Rosetta translate rewritten Shen/0 code again** (2026-12-21,
+  Linux x86-64 under Rosetta on macOS ARM64). Shen/0 writes code through
+  one mapping of a memfd and runs it through another. Coherent caches need
+  no flush on a processor, but Rosetta kept its translation of a reused
+  block or patched guard, so loading Datalog failed with "expected 2
+  arguments, got 2". Never reusing a block fixed the loads but left
+  patched guards stale. Dropping execute access and restoring it crashed
+  programs whose other isolates were running in the same pages. Adding
+  write access to the executable mapping and removing it again works, and
+  only code that replaces earlier code needs it. Loading `smt` took 180.7 ms
+  against 181.3 without it, the median of 16 alternating runs. Under
+  Rosetta `test-process`, `test-tree-sitter-api`, `test-change-map` and the
+  address-space case in `tests/cli.sh` fail with the C launcher too.
+
+- **Carry a closed runner in Shen/0 releases** (2026-12-21, macOS ARM64,
+  against the full Shen/0 executable prefix). Selecting the role before
+  reachability analysis lets the compiler drop the builder's call graph
+  without maintaining a second source list. The Mach-O writer had ignored
+  `--prune`. With pruning, the signed runner takes 299,328 bytes against
+  365,408 for the builder. A 50,410-byte delta in each release launcher
+  saves 66,080 bytes per closed program. The hosted Shen packer matched
+  the C encoder on repeated data, varint boundaries and binary inputs.
+  Comparing builds in two directories exposed absolute module search
+  paths in the standard library image. Clearing those roots before saving
+  made both executables byte-identical across the two builds. Startup
+  supplies the installed paths again.
+
+- **Separate bootstrap identity from the host** (2026-12-21, macOS ARM64,
+  Linux ARM64 and x86-64, Windows x86-64, against the 0.21 C launcher).
+  Reading the seed's image trailer made a new runtime claim compatibility
+  with whatever ran the compiler. The independent build now takes a
+  source-derived ID and computes the checksum of its own primitive names.
+  Only differential builds request the C ID. With the C sources and vendor
+  tree absent, all four builds derived the same ID. Each target reproduced
+  its complete launcher byte for byte through generations B, C and D with
+  an empty search path. The C recovery path also built in a separate tree
+  without the Shen/0 compiler or runtime.
+
+- **Build a second runtime in Shen/0** (2026-12-21, macOS ARM64,
+  Linux ARM64 and x86-64, Windows x86-64, against the 0.21 C launcher).
+  The hosted compiler checks the runtime and emits native executables.
+  Each launcher compiles whole guest functions on demand with its own
+  machine encoder. We grouped 75 namespace sections into 44 guest files.
+  Building the sections separately in the same order produced identical
+  images for each target. The suite took 0.921, 0.900, 0.893 and 0.889
+  times the C elapsed time in that order. The default build still
+  uses C. See the [runtime guide](../../src/runtime/README.md).
+
 - **Keep implicit predicate branches** (2026-12-17, Apple M3 Max,
   macOS arm64, after the shared call decoder). Tried giving a Boolean
   primitive a false label instead of a destination in test position.

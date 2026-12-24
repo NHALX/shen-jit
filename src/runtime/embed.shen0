@@ -1,0 +1,198 @@
+\\ The embedding API owns the same mappings as storage.with, but keeps
+\\ them across calls until the last host entry has returned.
+(namespace embed
+  (export get-api open close enter leave finish status)
+  (import api entries foreign heap image io isolates launch objects paths primitives
+          runtime settings (storage state space) threads (value vm tag)))
+
+(c-export "shen_get_api" get-api)
+
+\\ The library writer initializes the image offset and byte count.
+(pre.array embed-anchor u8 8)
+(pre.record session (lo i32 0) (hi i32 0) (ffi i32 0) (entered i32 0))
+(layout config words size image length maximum modules flags)
+(layout table words open close enter leave eval load)
+(enum status ok incompatible busy memory image-error invalid exception result-type)
+
+(define owner {usize --> usize}
+  _ -> (bit-or (usize.from-u32 (u32.bits-i32 (pre.get session lo)))
+               (shl (usize.from-u32 (u32.bits-i32 (pre.get session hi))) 32)))
+
+(define remember {usize --> i32}
+  Base -> (do (pre.put session lo (i32.truncate-usize Base))
+              (pre.put session hi (i32.truncate-usize (shr Base 32)))))
+
+(define snapshot {(handle config) --> vm.range}
+  C ->
+    (if (> (config.image C) 0)
+        (vm.range.make (config.image C) (config.length C))
+        (let P (vm.range.address (vm.input-range (read-only embed-anchor) 0 8))
+          (vm.range.make (wrap+ P (vm.load32 P)) (vm.load32 (wrap+ P 4))))))
+
+\\ Check an image from the host. The library's own needs no checks.
+(define external {(handle state) --> (slice u8) --> usize}
+  VM B -> (decoded (image.decode VM 0 B)))
+
+(define bundled {(handle state) --> (slice u8) --> usize}
+  VM B -> (decoded (image.decode VM 1 B)))
+
+(define decoded {i32 --> usize}
+  0 -> #status.ok
+  2 -> #status.memory
+  _ -> #status.image-error)
+
+(define restore {(handle state) --> (handle config) --> usize}
+  VM C -> (if (= (config.image C) 0)
+              (vm.with-input (snapshot C) (bundled VM))
+              (vm.with-input (snapshot C) (external VM))))
+
+(define modules {(handle state) --> usize --> boolean}
+  VM P ->
+    (let R (storage.base VM #space.roots)
+      (and (storage.roots VM #space.roots 1)
+           (= (vm.store R 0 #vm.nil) 0)
+           (or (= P 0)
+               (let N (api.get-length VM P)
+                    Ready (storage.ensure VM #space.borrowed (wrap+ 2 (shr N 3)))
+                    Copy (storage.address VM #space.borrowed 1)
+                 (and Ready
+                      (= (io.copy VM Copy P N) Copy)
+                      (paths.split (state.base VM) (wrap- Copy 8) N))))
+           (let X (objects.string (state.base VM) (bytes "shen-jit.*module-roots*"))
+             (and (not (= X #vm.cleared))
+                  (let Key (objects.intern VM X)
+                    (and (= (value.tag Key) #tag.symbol)
+                         (objects.set VM Key (vm.load R 0))))))
+           (= (storage.publish VM #space.roots 0) 0))))
+
+\\ The host chose this thread's stack, and may have used part of it.
+\\ Replace the launcher's estimate with the real bounds. Keep the
+\\ estimate if they are unknown or the host runs on a fiber.
+(define stack-limit {(handle state) --> i32}
+  VM ->
+    (let Low (threads.stack-low 0)
+      (if (= Low 0) 0
+          (state.c-limit-> VM (wrap+ Low #io.stack-margin)))))
+
+(define initialize {(handle state) --> (handle config) --> usize}
+  VM C ->
+    (do (state.maximum-> VM (state.reserved VM))
+        (state.stack-max-> VM (storage.bound VM #space.stack))
+        (if (and (storage.ensure VM #space.paths 1537) (settings.heap VM))
+            (let Status (restore VM C)
+              (if (= Status #status.ok) (ready VM C) Status))
+            #status.memory)))
+
+\\ Without this library's directory, only files beside it go unfound.
+(define ready {(handle state) --> (handle config) --> usize}
+  VM C ->
+    (let _ (stack-limit VM)
+         _ (paths.home VM (threads.library-path VM (ffi.callback (fn open))))
+      (do (state.raw-fp-> VM (storage.base VM #space.stack))
+          (state.exception-> VM #vm.nil)
+          (state.fail-> VM (objects.lookup VM (bytes "shen.fail!")))
+          (state.trace-> VM #vm.nil)
+          (runtime.window VM)
+          (if (if-builder (and (modules VM (config.modules C)) (launch.settings VM)) true)
+              #status.ok
+              (do (state.exception-> VM #vm.nil) #status.memory)))))
+
+(define dispose {(handle state) --> i32}
+  VM ->
+    (do (isolates.shutdown VM 0)
+        (io.close VM)
+        (runtime.close VM)
+        (entries.dispose 0)
+        (storage.destroy VM)
+        (remember 0)))
+
+(define failed {(handle state) --> usize}
+  VM -> (do (entries.dispose 0) (storage.destroy VM) (remember 0) (usize.of #status.memory)))
+
+(define start {(handle state) --> (handle config) --> usize --> usize}
+  VM C Out ->
+    (cases (not (and (entries.prepare VM) (runtime.open VM 65536))) (failed VM)
+           (not (io.open VM)) (do (runtime.close VM) (failed VM))
+           true (let Status (initialize VM C)
+                  (do (if (= Status #status.ok)
+                          (vm.store Out 0 (state.base VM))
+                          (dispose VM))
+                      Status))))
+
+(define open {usize --> usize --> usize}
+  Config Out ->
+    (let C (config.make Config)
+      (cases (or (= Config 0) (= Out 0) (not (= (config.size C) 48))) #status.incompatible
+             (not (= (= (config.image C) 0) (= (config.length C) 0))) #status.invalid
+             (> (config.maximum C) (storage.maximum #space.area)) #status.invalid
+             (> (config.flags C) 1) #status.invalid
+             (> (owner 0) 0) #status.busy
+             true (let _ (pre.put session ffi (i32.truncate-usize (config.flags C)))
+                       Base (storage.allocate 0 true)
+                       VM (state.make Base)
+                       Words (if (> (config.maximum C) 0) (config.maximum C)
+                                 (storage.maximum #space.area))
+                    (cases (= Base 0) #status.memory
+                           (not (storage.map-heap VM Words (heap.minimum Words 524288)))
+                             (do (storage.destroy VM) (usize.of #status.memory))
+                           true (do (remember Base) (start VM C Out)))))))
+
+(define close {usize --> usize}
+  Base ->
+    (cases (or (= Base 0) (not (= Base (owner 0)))) #status.invalid
+           (= (pre.get session entered) 1) #status.busy
+           true (do (dispose (state.make Base)) (usize.of #status.ok))))
+
+(define enter {usize --> usize}
+  Base -> (if (or (= Base 0) (not (= Base (owner 0))) (= (pre.get session entered) 1)) 0
+              (do (pre.put session entered 1) (state.api-address (state.make Base)))))
+
+(define leave {usize --> usize}
+  SV ->
+    (let VM (state.make (owner 0))
+      (if (and (= (pre.get session entered) 1) (= SV (state.api-address VM)))
+          (finish VM)
+          #status.invalid)))
+
+(define finish {(handle state) --> usize}
+  VM ->
+    (do (storage.publish VM #space.locals 0)
+        (state.exception-> VM #vm.nil)
+        (pre.put session entered 0)
+        (usize.of #status.ok)))
+
+(define source {usize --> usize --> (slice u8) --> usize}
+  SV Text Name ->
+    (let VM (state.make (wrap- SV (shl #state.api 3)))
+         F (primitives.function VM (objects.lookup VM Name))
+         I (storage.used VM #space.roots)
+         R (storage.address VM #space.roots I)
+      (cases (= Text 0) (runtime.error VM (bytes "null source"))
+             (not (= (value.tag F) #tag.proc))
+               (runtime.error VM (bytes "missing image entry"))
+             (not (storage.roots VM #space.roots (wrap+ I 2))) (objects.oom VM)
+             true (let _ (vm.store R 0 F)
+                       X (api.text VM Text)
+                       _ (vm.store R 1 X)
+                       Result (if (= X #vm.cleared) X
+                                  (foreign.call VM (vm.load R 0) 1 (wrap+ R 8)))
+                    (do (storage.publish VM #space.roots I) Result)))))
+
+(define evaluate {usize --> usize --> usize}
+  SV Text -> (source SV Text (bytes "shen.x.launcher.eval-string")))
+
+(define load-file {usize --> usize --> usize}
+  SV Path -> (source SV Path (bytes "load")))
+
+(define get-api {usize --> usize --> usize --> usize}
+  Version Size Out ->
+    (if (and (= Version 1) (= Size 48) (> Out 0))
+        (let T (table.make Out)
+          (do (table.open-> T (ffi.callback (fn open)))
+              (table.close-> T (ffi.callback (fn close)))
+              (table.enter-> T (ffi.callback (fn enter)))
+              (table.leave-> T (ffi.callback (fn leave)))
+              (table.eval-> T (ffi.callback (fn evaluate)))
+              (table.load-> T (ffi.callback (fn load-file)))
+              (usize.of #status.ok)))
+        #status.incompatible))

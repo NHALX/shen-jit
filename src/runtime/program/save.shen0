@@ -1,0 +1,516 @@
+(namespace save
+  (export executable global image objects restore)
+  (import api (closed state) data (heap block) image (inventory prim) (io stdio) isolates message
+          objects paths primitives profile report runtime stats (storage space) track
+          (value vm type tag code sym)))
+
+\\ The image writer is terminal. No guest frame can resume after
+\\ snapshotting. One collection selects the live heap. Large blocks
+\\ follow it in the image, with their offsets in the idle scan links.
+(defstruct writer (vm : usize) (out : work) (at : usize) (heap : usize) (program : usize) (width : usize))
+(mutable writer)
+
+(define large {usize --> usize --> usize --> usize}
+  End End N -> N
+  Slot End N ->
+    (let P (block.make (vm.load Slot 0))
+         Next (wrap+ Slot 8)
+      (if (= (block.state P) #heap.large.used)
+          (do (block.link-> P (shl N 3))
+              (large Next End (wrap+ N (value.words (block.payload P)))))
+          (large Next End N))))
+
+(define value {(handle storage.state) --> value --> usize}
+  VM X ->
+    (let P (value.ptr X)
+      (cases (not (value.pointer? X)) X
+             (> (storage.used VM #space.closed) 0) (closed.moved (state.make (closed.current-state VM)) X)
+             (= (value.tag X) #tag.symbol)
+               (bit-or (shl (usize.of 2) 61) (wrap- X (storage.base VM #space.symbols)))
+             (storage.contains? VM #space.objects P)
+               (bit-or (shl (usize.of 1) 61) (wrap- X (storage.base VM #space.objects)))
+             (heap.contains? VM P)
+               (bit-or (value.tag X) (block.link (block.make (wrap- P (shl #block.payload 3)))))
+             true (wrap- X (storage.base VM (storage.state.live VM))))))
+
+\\ At counts 32-bit units. A symbol or range can leave an odd count,
+\\ so split unaligned 64-bit fields across adjacent aligned words.
+(define u32 {(ref writer) --> usize --> i32}
+  W X ->
+    (let I (writer.at W)
+         P (heap.after (writer.out W) (shr I 1))
+      (do (vm.store P 0 (if (= (bit-and I 1) 0) (bit-and X 4294967295)
+                            (bit-or (vm.load P 0) (shl X 32))))
+          (writer.at-> W (wrap+ I 1))
+          0)))
+
+(define u64 {(ref writer) --> usize --> i32}
+  W X ->
+    (let I (writer.at W)
+      (if (= (bit-and I 1) 0)
+          (do (vm.store (writer.out W) (shr I 1) X)
+              (writer.at-> W (wrap+ I 2))
+              0)
+          (do (u32 W X) (u32 W (shr X 32))))))
+
+(define pack {value --> usize}
+  X ->
+    (if (value.pointer? X)
+        (let Offset (bit-and X #image.offset)
+          (if (> Offset #image.escape) #image.escape
+              (bit-or (shl (wrap+ (shr X 61) 1) 30) Offset)))
+        (heap.minimum X #image.escape)))
+
+(define symbols {(ref writer) --> usize --> usize --> i32}
+  _ End End -> 0
+  W P End ->
+    (let Free (= (vm.load P 0) 0)
+         Name (sym.name (sym.make P))
+         X (if Free (usize.of 0) (value (storage.state.make (writer.vm W)) Name))
+      (do (if (= (writer.width W) 8) (u64 W X) (u32 W (pack X)))
+          (u64 W (if Free Name (sym.hash (sym.make P))))
+          (u64 W (if Free 0 (sym.cell (sym.make P))))
+          (symbols W (heap.after P #sym.words) End))))
+
+\\ No native address or stream handle survives a save.
+(define field {(handle storage.state) --> usize --> usize --> value --> usize}
+  VM H I X ->
+    (let Type (value.type H)
+         First (value.first H)
+      (cases (and (= Type #type.pointer) (= I #value.pointer.owner)) #vm.nil
+             (and (>= I First) (< (wrap- I First) (value.count H))) (value VM X)
+             (= I 0) X
+             (and (= Type #type.code) (= I #code.native)) 0
+             (and (= Type #type.closure) (= I #value.proc.entry)) 0
+             (= Type #type.foreign) 0
+             (= Type #type.pointer) 0
+             (and (= Type #type.stream) (= I #value.stream.handle)) 0
+             (and (= Type #type.stream) (= (bit-and X #io.stream-kind-mask) #image.stream-kind.file))
+               (bit-xor X (bit-and X #image.stream-open))
+             true X)))
+
+\\ vm.load is a single aligned machine-word load on both targets.
+\\ Workers can publish entry addresses, which save.field discards.
+(define fields {(ref writer) --> usize --> usize --> usize --> usize --> i32}
+  _ _ _ End End -> 0
+  W P H I End ->
+    (do (u64 W (field (storage.state.make (writer.vm W)) H I (vm.load P I)))
+        (fields W P H (wrap+ I 1) End)))
+
+(define objects {(ref writer) --> usize --> usize --> i32}
+  _ P P -> 0
+  W P End ->
+    (let H (vm.load P 0)
+         N (value.words H)
+      (do (if (value.header? H)
+              (fields W P H 0 N)
+              (do (u64 W (value (storage.state.make (writer.vm W)) H))
+                  (u64 W (value (storage.state.make (writer.vm W)) (vm.load P 1)))))
+          (objects W (heap.after P N) End))))
+
+(define blocks {(ref writer) --> usize --> usize --> i32}
+  _ End End -> 0
+  W Slot End ->
+    (let P (block.make (vm.load Slot 0))
+         A (block.payload-address P)
+      (do (when (= (block.state P) #heap.large.used)
+            (objects W A (heap.after A (value.words (vm.load A 0)))))
+          (blocks W (wrap+ Slot 8) End))))
+
+(define start {usize --> usize --> usize --> usize}
+  Base I End -> (if (and (< I End) (= (vm.load Base I) #vm.cleared))
+                    (start Base (wrap+ I 1) End) I))
+
+(define end {usize --> usize --> usize --> usize --> usize}
+  Base I Last End ->
+    (if (and (< I End) (<= (wrap- I Last) 2))
+        (end Base (wrap+ I 1) (if (= (vm.load Base I) #vm.cleared) Last (wrap+ I 1)) End)
+        Last))
+
+(define slots {(ref writer) --> usize --> usize --> usize --> i32}
+  _ _ End End -> 0
+  W Base I End ->
+    (let X (value (storage.state.make (writer.vm W)) (vm.load Base I))
+         Packed (pack X)
+      (do (u32 W Packed)
+          (when (= Packed #image.escape) (u64 W X))
+          (slots W Base (wrap+ I 1) End))))
+
+(define ranges {(ref writer) --> usize --> usize --> usize --> i32}
+  W Base I End ->
+    (let Start (start Base I End)
+         Next (end Base Start Start End)
+      (do (u32 W (if (= Start End) 0 Start))
+          (u32 W (wrap- Next Start))
+          (if (= Next Start) 0
+              (do (slots W Base Start Next)
+                  (ranges W Base Next End))))))
+
+(define roots {(ref writer) --> usize --> i32}
+  W Area -> (ranges W (storage.base (storage.state.make (writer.vm W)) Area)
+                    0 (storage.used (storage.state.make (writer.vm W)) Area)))
+
+(define header {(ref writer) --> i32}
+  W ->
+    (let VM (storage.state.make (writer.vm W))
+      (do (u32 W #image.magic)
+          (u32 W #image.version)
+          (u64 W (image.build 0))
+          (u64 W (image.build 1))
+          (u64 W (image.build 2))
+          (u64 W (image.build 3))
+          (u64 W 8)
+          (u64 W (storage.used VM #space.symbols))
+          (u64 W (writer.program W))
+          (u64 W (writer.heap W))
+          (u64 W (storage.used VM #space.cells))
+          (u64 W (storage.used VM #space.consts))
+          (u64 W (storage.used VM #space.globals))
+          (u64 W (storage.state.free-symbol VM))
+          (u64 W #prim.raise-cond)
+          (u64 W (image.checksum 0)))))
+
+(define contents {(ref writer) --> boolean --> usize}
+  W Program ->
+    (let VM (storage.state.make (writer.vm W))
+         Heap (storage.state.live VM)
+      (do (header W)
+          (symbols W (storage.base VM #space.symbols)
+                   (storage.address VM #space.symbols (storage.used VM #space.symbols)))
+          (if (> (storage.used VM #space.closed) 0) (closed.write W)
+              (do (objects W (storage.base VM #space.objects)
+                           (storage.address VM #space.objects (writer.program W)))
+                  (objects W (storage.base VM Heap) (storage.address VM Heap (storage.used VM Heap)))
+                  (blocks W (storage.base VM #space.large) (heap.large-end VM))))
+          (roots W #space.cells)
+          (roots W #space.consts)
+          (roots W #space.globals)
+          (u64 W (wrap+ (shl (writer.at W) 2) 16))
+          (u32 W (if Program #image.program-end #image.magic))
+          (u32 W #image.suffix)
+          (shl (writer.at W) 2))))
+
+\\ Each root costs at most two 32-bit range fields and three value
+\\ fields, and each compact symbol uses less than its original size.
+(define snapshot {(handle storage.state) --> boolean --> usize}
+  VM Program ->
+    (let W (stack-record writer)
+         Closed (> (storage.used VM #space.closed) 0)
+         Objects (if Closed (state.objects (state.make (closed.current-state VM)))
+                     (storage.used VM #space.objects))
+         N (if Closed (state.heap (state.make (closed.current-state VM)))
+               (large (storage.base VM #space.large) (heap.large-end VM)
+                      (storage.used VM (storage.state.live VM))))
+         Roots (wrap+ (storage.used VM #space.cells) (storage.used VM #space.consts)
+                      (storage.used VM #space.globals))
+         Total (wrap+ 20 N (storage.used VM #space.symbols) Objects (wrap* Roots 3))
+      (if (and (<= Total (storage.maximum #space.snapshot))
+               (storage.ensure VM #space.snapshot Total))
+          (do (writer.vm-> W (storage.state.base VM))
+              (writer.out-> W (storage.base VM #space.snapshot))
+              (writer.heap-> W N)
+              (writer.program-> W Objects)
+              (writer.width-> W (image.width Objects N))
+              (writer.at-> W 0)
+              (contents W Program))
+          0)))
+
+(define collect {(handle storage.state) --> usize --> boolean}
+  VM N ->
+    (do (track.end VM)
+        (storage.state.nargs-> VM 0)
+        (storage.state.top-> VM 0)
+        (storage.state.fp-> VM 0)
+        (storage.publish VM #space.roots N)
+        (storage.fill (storage.state.base VM) #storage.state.exception #storage.state.dead #vm.nil)
+        (heap.collect VM 0)))
+
+(define write {(handle storage.state) --> usize --> boolean --> boolean}
+  VM File Program ->
+    (let Shared (> (isolates.group-of VM) 0)
+         Size (with-lock VM Shared (snapshot VM Program))
+      (and (> Size 0)
+           (do (report.write VM Size) true)
+           (= (ffi.call (io.service VM #stdio.fwrite) (storage.base VM #space.snapshot)
+                        1 Size File 0 0) Size))))
+
+(define path {(handle storage.state) --> (slice u8) --> usize --> usize}
+  VM B Mode ->
+    (if (and (> (length B) 0)
+             (storage.ensure VM #space.buffer (wrap+ 1 (shr (length B) 3))))
+        (do (objects.byte-data B (wrap- (io.scratch VM) 8) 0)
+            (ffi.call (io.service VM #stdio.fopen) (io.scratch VM)
+                      (storage.address VM #space.io Mode) 0 0 0 0))
+        0))
+
+(define raw {(handle storage.state) --> (slice u8) --> i32}
+  VM B ->
+    (let File (path VM B #stdio.wb)
+      (if (= File 0) 1
+          (let Ok (write VM File false)
+               Status (io.one VM #stdio.fclose File)
+            (if (and Ok (= Status 0)) 0 1)))))
+
+(define image {(handle storage.state) --> i32 --> i32}
+  VM I ->
+    (if (collect VM 0)
+        (io.with-arg I (raw VM))
+        1))
+
+(define global {(handle storage.state) --> (slice u8) --> value --> boolean}
+  VM Name X -> (let Sym (objects.lookup VM Name)
+                 (or (= Sym #vm.cleared) (objects.set VM Sym X))))
+
+(define restore {(handle storage.state) --> boolean}
+  VM -> (let R (storage.base VM #space.roots)
+          (and (global VM (bytes "*hush*") (vm.load R 0))
+               (global VM (bytes "*argv*") (vm.load R 1)))))
+
+\\ The native prefix is already signed on macOS. As in image.c, append
+\\ outside that prefix and strip the previous trailer on another save.
+(define strip {(handle storage.state) --> usize --> usize --> usize --> usize}
+  VM In Seek End ->
+    (let Buf (io.scratch VM)
+      (cases (< End 16) End
+             (not (= (ffi.call Seek In (wrap- End 16) 0 0 0 0) 0)) 0
+             (not (= (ffi.call (io.service VM #stdio.fread) Buf 1 16 In 0 0) 16)) 0
+             true
+               (let Size (vm.load Buf 0)
+                    Magic (vm.load Buf 1)
+                    Kind (bit-and Magic 4294967295)
+                 (if (and (= (shr Magic 32) #image.suffix)
+                          (or (= Kind #image.magic) (= Kind #image.program-end))
+                          (> Size 0) (<= Size End))
+                     (strip VM In Seek (wrap- End Size)) End)))))
+
+\\ Release builders carry a base binary followed by a checked delta
+\\ for the closed runner. Each record gives literals, then a base copy
+\\ with a zigzag change to the previous source/destination displacement.
+(defstruct delta (vm : usize) (base : usize) (cursor : usize) (end : usize)
+           (size : usize))
+(mutable delta)
+
+(define number {(ref delta) --> usize --> usize --> usize}
+  D Scale Bits ->
+    (let P (delta.cursor D)
+      (if (= P (delta.end D)) 4294967296
+          (let X (vm.load-byte P)
+               N (bit-or Bits (wrap* (bit-and X 127) Scale))
+            (do (delta.cursor-> D (wrap+ P 1))
+                (cases (and (= Scale 268435456) (> X 15)) 4294967296
+                       (< X 128) N
+                       true (number D (shl Scale 7) N)))))))
+
+(define hash {usize --> usize --> usize --> usize}
+  _ 0 H -> H
+  P N H -> (hash (wrap+ P 1) (wrap- N 1)
+                 (bit-and (wrap* (bit-xor H (vm.load-byte P)) 16777619) 4294967295)))
+
+(define expand {(ref delta) --> usize --> usize --> boolean}
+  D I Offset ->
+    (let VM (storage.state.make (delta.vm D))
+         Base (storage.base VM #space.snapshot)
+         Out (wrap+ (delta.end D) I)
+         End (delta.size D)
+         N (number D 1 0)
+         P (delta.cursor D)
+      (and (<= N (wrap- (delta.end D) P)) (<= N (wrap- End I))
+           (do (io.copy VM Out P N)
+               (delta.cursor-> D (wrap+ P N))
+               (let J (wrap+ I N)
+                    Count (number D 1 0)
+                 (and (<= Count (wrap- End J))
+                      (if (= Count 0) (and (= J End) (= (delta.cursor D) (delta.end D)))
+                          (let Z (number D 1 0)
+                               Next (bit-and (wrap+ Offset (bit-xor (shr Z 1) (wrap- 0 (bit-and Z 1))))
+                                             4294967295)
+                               At (bit-and (wrap+ J Next) 4294967295)
+                            (and (<= Z 4294967295) (<= (wrap+ At Count) (delta.base D))
+                                 (do (io.copy VM (wrap+ Out N) (wrap+ Base At) Count)
+                                     (if (= (delta.cursor D) (delta.end D)) (= (wrap+ J Count) End)
+                                         (expand D (wrap+ J Count) Next))))))))))))
+
+(define runner {(handle storage.state) --> usize --> usize --> usize --> usize --> boolean}
+  VM In Out Bytes Footer ->
+    (let D (stack-record delta)
+         N (bit-and (vm.load Footer 1) 4294967295)
+         Ready (storage.ensure VM #space.snapshot (shr (wrap+ Bytes N 7) 3))
+         P (storage.base VM #space.snapshot)
+         Runner (wrap+ P Bytes)
+      (do (delta.vm-> D (storage.state.base VM))
+          (delta.base-> D (bit-and (vm.load Footer 0) 4294967295))
+          (delta.cursor-> D (wrap+ P (delta.base D)))
+          (delta.end-> D Runner)
+          (delta.size-> D N)
+          (and Ready
+               (= (ffi.call (io.service VM #stdio.fread) P 1 Bytes In 0 0) Bytes)
+               (expand D 0 0)
+               (= (hash Runner N 2166136261) (shr (vm.load Footer 1) 32))
+               (= (ffi.call (io.service VM #stdio.fwrite) Runner 1 N Out 0 0) N)))))
+
+(define copy {usize --> usize --> usize --> usize --> boolean}
+  _ _ _ 0 -> true
+  VM In Out N ->
+    (let Count (heap.minimum N 65536)
+         Buf (io.scratch (storage.state.make VM))
+      (and (= (ffi.call (io.service (storage.state.make VM) #stdio.fread) Buf 1 Count In 0 0) Count)
+           (= (ffi.call (io.service (storage.state.make VM) #stdio.fwrite) Buf 1 Count Out 0 0) Count)
+           (copy VM In Out (wrap- N Count)))))
+
+(define save-runner {(handle storage.state) --> usize --> usize --> boolean --> boolean --> boolean}
+  VM In Out Program Closed ->
+    (let Seek (paths.lib VM (bytes "fseekc#0;"))
+         Tell (paths.lib VM (bytes "ftellc#0;"))
+         Buf (io.scratch VM)
+      (and (> Seek 0) (> Tell 0) (= (ffi.call Seek In 0 2 0 0 0) 0)
+           (let Size (ffi.call Tell In 0 0 0 0 0)
+                End (strip VM In Seek Size)
+                Footer (and Program (>= End 24))
+             (and (> End 0)
+                  (or (not Footer)
+                      (and (= (ffi.call Seek In (wrap- End 24) 0 0 0 0) 0)
+                           (= (ffi.call (io.service VM #stdio.fread) Buf 1 24 In 0 0) 24)))
+                  (= (ffi.call Seek In 0 0 0 0 0) 0)
+                  (if (and Footer (= (vm.load Buf 2) (usize.of-halves (hex "444e452d") (hex "54524a53"))))
+                      (let Base (bit-and (vm.load Buf 0) 4294967295)
+                           Delta (shr (vm.load Buf 0) 32)
+                           N (bit-and (vm.load Buf 1) 4294967295)
+                        (and (> Delta 0) (< Delta N) (< N Base) (= (wrap+ Base Delta 24) End)
+                             (if Closed (runner VM In Out (wrap- End 24) Buf)
+                                 (copy (storage.state.base VM) In Out Base))))
+                      (copy (storage.state.base VM) In Out End)))))))
+
+(define prefix {(handle storage.state) --> usize --> boolean --> boolean --> boolean}
+  VM Out Program Closed ->
+    (let P (paths.self VM)
+      (and (> P 0)
+           (storage.ensure VM #space.buffer 8192)
+           (let In (ffi.call (io.service VM #stdio.fopen) P
+                             (storage.address VM #space.io #stdio.rb) 0 0 0 0)
+             (and (> In 0)
+                  (let Ok (save-runner VM In Out Program Closed)
+                    (and (= (io.one VM #stdio.fclose In) 0) Ok)))))))
+
+(define name {(handle storage.state) --> usize}
+  VM -> (storage.address VM #space.output 513))
+
+(define temp {(handle storage.state) --> usize}
+  VM -> (storage.address VM #space.output 1025))
+
+(define names {(handle storage.state) --> value --> boolean}
+  VM Path ->
+    (let Home (objects.global VM (bytes "*home-directory*"))
+         H (if (primitives.is? Home #type.string) (data.size Home) 0)
+         N (data.size Path)
+         Size (wrap+ H N)
+         Name (name VM)
+         Temp (temp VM)
+      (and (> N 0) (< Size 4088) (storage.ensure VM #space.output 2049)
+           (do (vm.store Name (shr Size 3) 0)
+               (if (> H 0) (io.copy VM Name (wrap+ (value.ptr Home) 8) H) (usize.of 0))
+               (io.copy VM (wrap+ Name H) (wrap+ (value.ptr Path) 8) N)
+               (io.copy VM Temp Name Size)
+               (io.suffix (bytes ".XXXXXXc#0;") (wrap- Temp 8) Size 0)
+               (= (ffi.call (io.service VM #stdio.strlen) Name 0 0 0 0 0) Size)))))
+
+(define remove {(handle storage.state) --> i32}
+  VM -> (let F (paths.lib VM (bytes "unlinkc#0;"))
+          (if (> F 0) (i32.truncate-usize (ffi.call F (temp VM) 0 0 0 0 0)) 1)))
+
+(define create {(handle storage.state) --> usize}
+  VM ->
+    (let Create (paths.lib VM (bytes "mkstempc#0;"))
+         Open (paths.lib VM (bytes "fdopenc#0;"))
+         Close (paths.lib VM (bytes "closec#0;"))
+      (if (and (> Create 0) (> Open 0) (> Close 0))
+          (let Fd (ffi.call Create (temp VM) 0 0 0 0 0)
+            (if (< (i32.truncate-usize Fd) 0) 0
+                (let Out (ffi.call Open Fd (storage.address VM #space.io #stdio.wb) 0 0 0 0)
+                  (if (> Out 0) Out
+                      (do (ffi.call Close Fd 0 0 0 0 0)
+                          (remove VM)
+                          0)))))
+          0)))
+
+(define rename {(handle storage.state) --> boolean}
+  VM ->
+    (let Mode (paths.lib VM (bytes "chmodc#0;"))
+         Rename (paths.lib VM (bytes "renamec#0;"))
+      (and (> Mode 0) (> Rename 0)
+           (= (ffi.call Mode (temp VM) 493 0 0 0 0) 0)
+           (= (ffi.call Rename (temp VM) (name VM) 0 0 0 0) 0))))
+
+(define entry? {value --> boolean}
+  F -> (and (= (value.tag F) #tag.proc)
+            (= (value.type (vm.load (value.ptr F) 0)) #type.closure)
+            (= (bit-and (code.arity (code.make (value.ptr (vm.load (value.ptr F) #value.clo.code))))
+                        4294967295) 0)))
+
+(define print-name {(span u8) --> i32}
+  B -> (io.write (i32.of 2) (read-only B)))
+
+(define finish {(handle storage.state) --> usize --> boolean --> boolean --> usize}
+  VM Out Program Closed ->
+    (let _ (when Closed (vm.store (storage.base VM #space.roots) 0 (primitives.arg VM 2)))
+         Collected (collect VM (if Closed 1 0))
+         \\ Closed compaction rewrites headers in place. Take the census
+         \\ after the terminal collection, while the heap still walks.
+         _ (stats.exit VM Collected)
+         Rejected (and Collected Closed (not (closed.build VM)))
+         Ready (and Collected (not Rejected) (write VM Out Program))
+         Status (io.one VM #stdio.fclose Out)
+         Ok (and Ready (= Status 0) (rename VM))
+      (do (unless Ok (remove VM))
+          (unless (or Ok Rejected)
+            (let Name (name VM)
+              (do (io.write (i32.of 2) (bytes "shen-jit: cannot write "))
+                  (vm.with-bytes (vm.range.make Name (api.get-length VM Name)) (fn print-name))
+                  (io.write (i32.of 2) (bytes "c#10;")))))
+          (profile.report VM)
+          (ffi.call (io.service VM #stdio.exit) (if Ok 0 1) 0 0 0 0 0))))
+
+(define cannot-write {(handle storage.state) --> usize}
+  VM -> (message.message VM (bytes "save-executable: cannot write ")
+                         (primitives.arg VM 0) (bytes "")))
+
+(define abandon {(handle storage.state) --> usize --> i32}
+  VM Out -> (do (io.one VM #stdio.fclose Out) (remove VM)))
+
+(define prepare-entry {(handle storage.state) --> usize --> fixed --> boolean --> usize}
+  VM Out Entry Closed ->
+    (let Root (storage.used VM #space.roots)
+         Text (objects.string (storage.state.base VM) (bytes "shen-jit.*entry*"))
+         Name (if (= Text #vm.cleared) #vm.cleared (objects.intern VM Text))
+         Program (not (= Entry #vm.nil))
+      (cases (= Name #vm.cleared) (do (abandon VM Out) #vm.cleared)
+             (not (storage.roots VM #space.roots (wrap+ Root 1)))
+               (do (abandon VM Out) (objects.oom VM))
+             true
+               (let _ (vm.store (storage.base VM #space.roots) Root Name)
+                    Empty (objects.string (storage.state.base VM) (bytes ""))
+                    _ (storage.publish VM #space.roots Root)
+                 (cases (= Empty #vm.cleared) (do (abandon VM Out) #vm.cleared)
+                        (not (prefix VM Out Program Closed)) (do (abandon VM Out) (cannot-write VM))
+                        (and (restore VM)
+                             (global VM (bytes "*home-directory*") Empty)
+                             (objects.set VM Name Entry))
+                          (finish VM Out Program Closed)
+                        true (do (abandon VM Out) #vm.cleared))))))
+
+(define executable {(handle storage.state) --> value --> value --> boolean --> usize}
+  VM Path Entry Closed ->
+    (cases (isolates.worker? VM) (runtime.error VM (bytes "save-executable: only the builder can save"))
+           (isolates.running? VM) (runtime.error VM (bytes "save-executable: other isolates are running"))
+           (not (primitives.is? Path #type.string))
+             (message.message VM (bytes "") Path (bytes " is not a path"))
+           (and Closed
+                (or (= Entry #vm.nil) (not (= (value.tag (primitives.arg VM 2)) #tag.pair))
+                    (not (= (value.tag (vm.load (value.ptr (primitives.arg VM 2)) 1)) #tag.pair))))
+             (runtime.error VM (bytes "save-closed: it takes an entry point, and the functions to keep and to dispatch to"))
+           (and (not (= Entry #vm.nil))
+                (or (not (= (value.tag Entry) #tag.symbol)) (not (entry? (primitives.function VM Entry)))))
+             (message.message VM (bytes "") Entry (bytes " is not a function of no arguments"))
+           true
+             (let Out (if (names VM Path) (create VM) 0)
+               (if (= Out 0) (cannot-write VM)
+                   (prepare-entry VM Out Entry Closed)))))

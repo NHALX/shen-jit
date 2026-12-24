@@ -1,0 +1,40 @@
+(namespace entries
+  (export prepare symbol dispose)
+  (import storage))
+
+(define dispose {usize --> i32} _ -> 0)
+
+(define prepare {(handle storage.state) --> boolean}
+  VM ->
+    (let H (ffi.open (bytes "/usr/lib/libSystem.B.dylibc#0;"))
+      (and (> H 0)
+           (let Ready (streams VM
+                               (ffi.symbol H (bytes "__stdinpc#0;"))
+                               (ffi.symbol H (bytes "__stdoutpc#0;"))
+                               (ffi.symbol H (bytes "__stderrpc#0;")))
+             (and (= (ffi.close H) 0) Ready)))))
+
+(define symbol {usize --> (slice u8) --> usize}
+  H Name -> (ffi.symbol H Name))
+
+(namespace pages
+  (export drop open open-slab sync write)
+  (import io (machine cursor)))
+
+(define open {(handle cursor) --> boolean}
+  H -> (and (io.link (cursor.base H) #cursor.protect (bytes "pthread_jit_write_protect_npc#0;"))
+            (io.link (cursor.base H) #cursor.flush (bytes "sys_icache_invalidatec#0;"))))
+
+(define write {(handle cursor) --> usize --> i32}
+  H On -> (do (ffi.call (cursor.protect H) (wrap- 1 On) 0 0 0 0 0) 0))
+
+(define sync {(handle cursor) --> usize --> usize --> usize --> boolean --> i32}
+  H RW RX N _ -> (do (ffi.call (cursor.flush H) RX N 0 0 0 0) 0))
+
+\\ MAP_PRIVATE | MAP_ANON | MAP_JIT. Protection is per thread.
+(define open-slab {(handle cursor) --> usize --> usize}
+  H N -> (let S (ffi.call (cursor.map H) 0 N 7 6146 (wrap- 0 1) 0)
+           (if (= S (wrap- 0 1)) 0 S)))
+
+(define drop {(handle cursor) --> usize --> usize --> usize --> i32}
+  H S D N -> (vm.free-pages S N))

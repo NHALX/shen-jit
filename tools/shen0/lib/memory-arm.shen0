@@ -1,0 +1,56 @@
+(shen.x.namespace shen0.machine
+
+\\ Preflight the whole sequence before changing the span. On failure
+\\ report capacity (1), invalid operand (2) or instruction alignment (3).
+(define arm-room {(span u8) --> usize --> usize --> boolean}
+  B I N -> (if (usize.> I (length (read-only B)))
+               false
+               (usize.>= (usize.wrap- (length (read-only B)) I) N)))
+
+\\ Load the bound into x9, cmp x0,x9, skip brk on unsigned LO or LS.
+(define arm-guard {(span u8) --> usize --> i64 --> i64 --> (result.t (i32 * usize))}
+  B I Load Skip ->
+    (if (= (usize.bit-and I 3) 0)
+        (if (arm-room B I 16)
+            (let _ (branch-le B I 4 Load)
+                 _ (branch-le B (usize.wrap+ I 4) 4 3943235615)
+                 _ (branch-le B (usize.wrap+ I 8) 4 Skip)
+              (branch-le B (usize.wrap+ I 12) 4 3558866944))
+            (err 1))
+        (err 3)))
+
+(define arm-check-index {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (arm-guard B I 4181723113 1409286211))
+
+\\ movz w9,N-1 represents even a 65536-element array.
+(define arm-check-array {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N ->
+    (cases (i64.< N 1) (err 2)
+           (i64.> N 65536) (err 2)
+           true
+             (arm-guard B I
+                        (i64.bit-or 1384120329 (i64.shl (i64.wrap- N 1) 5))
+                        1409286217)))
+
+(define arm-fetch-indexed {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 3093329952))
+
+(define arm-store-indexed {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I ->
+    (if (arm-room B I 8)
+        (let _ (branch-le B I 4 4165011426)
+          (branch-le B (usize.wrap+ I 4) 4 3089266720))
+        (err 1)))
+
+(define arm-keep-left {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2852127713))
+
+(define arm-keep-word {(span u8) --> usize --> (result.t (i32 * usize))}
+  B I -> (branch-le B I 4 2852127715))
+
+(define arm-store-le {(span u8) --> usize --> i64 --> (result.t (i32 * usize))}
+  B I N ->
+    (cases (= N 2) (branch-le B I 4 2015455235)
+           (= N 4) (branch-le B I 4 3089197059)
+           (= N 8) (branch-le B I 4 4162938883)
+           true (err 2))))

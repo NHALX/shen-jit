@@ -1,0 +1,315 @@
+(namespace stubs
+  (export close open)
+  (import api arithmetic data (decode build) (emit r machine) encoder foreign jit lower machine
+          primitives runtime scalar (storage state) (value vm type tag)))
+
+\\ All guest bodies and shared stubs run in the adapter's frame.
+\\ Preserve raw FP and HP across the callback boundary. The helpers
+\\ publish stack indices before doing anything which might collect.
+(define read {(handle build) --> usize --> usize --> usize}
+  E Reg Field -> (emit.load E Reg #r.vm (shl Field 3)))
+
+(define write {(handle build) --> usize --> usize --> usize}
+  E Field Reg -> (emit.store E #r.vm (shl Field 3) Reg))
+
+(define call {(handle build) --> usize --> boolean --> usize}
+  E Fn Window ->
+    (do (write E #state.raw-fp #r.fp)
+        (write E #state.hp #r.hp)
+        (emit.mov E #r.r0 #r.vm)
+        (if Window
+            (do (write E #state.count #r.r2)
+                (emit.call1 E Fn))
+            (emit.call2 E Fn))
+        (read E #r.hp #state.hp)))
+
+(define if-result {(handle build) --> usize --> usize --> usize}
+  E Value Label ->
+    (do (emit.imm E #r.r3 Value)
+        (emit.bind E (emit.eq E #r.r0 #r.r3) Label)))
+
+(define arguments {(handle build) --> usize}
+  E ->
+    (let _ (read E #r.r2 #state.count)
+         _ (emit.imm E #r.r3 0)
+         Empty (emit.eq E #r.r2 #r.r3)
+      (do (emit.load E #r.cache #r.fp 16)
+          (emit.bind E Empty (emit.label E)))))
+
+\\ FP[0] is scanned as a fixnum, so the saved return address is aligned.
+(define adapter {(handle build) --> usize}
+  E ->
+    (let _ (emit.mov E #r.vm #r.fp)
+         _ (read E #r.hp #state.hp)
+         _ (read E #r.fp #state.raw-fp)
+         _ (arguments E)
+         Exit (emit.address E #r.r0)
+      (do (emit.store E #r.fp 0 #r.r0)
+          (emit.load E #r.r1 #r.fp 8)
+          (emit.load E #r.r1 #r.r1 (wrap- (shl #value.proc.entry 3) #tag.proc))
+          (emit.jump E #r.r1)
+          (emit.bind E Exit (lower.point E 0 0))
+          (write E #state.hp #r.hp)
+          (emit.return E #r.r0))))
+
+(define failure {(handle build) --> usize}
+  E ->
+    (let Failed (emit.label E)
+      (do (write E #state.hp #r.hp)
+          (emit.imm E #r.r0 #vm.cleared)
+          (emit.return E #r.r0)
+          Failed)))
+
+(define unwind {(handle build) --> usize --> usize}
+  E Failed ->
+    (let Unwind (emit.label E)
+      (do (write E #state.raw-fp #r.fp)
+          (write E #state.hp #r.hp)
+          (emit.mov E #r.r0 #r.vm)
+          (emit.call1 E (ffi.callback (fn runtime.unwind)))
+          (read E #r.hp #state.hp)
+          (read E #r.fp #state.raw-fp)
+          (if-result E 0 Failed)
+          (emit.jump E #r.r0)
+          Unwind)))
+
+\\ S2 holds a native continuation instead of a cached value here.
+(define helper {(handle build) --> usize --> usize --> usize}
+  E Unwind Fn ->
+    (let Helper (emit.label E)
+      (do (write E #state.site #r.cache)
+          (call E Fn false)
+          (if-result E #vm.cleared Unwind)
+          (emit.jump E #r.cache)
+          Helper)))
+
+(define arity {(handle build) --> usize --> usize}
+  E Unwind ->
+    (let Arity (emit.label E)
+      (do (call E (ffi.callback (fn runtime.arity)) true)
+          (emit.bind E (emit.branch E) Unwind)
+          Arity)))
+
+(define compile {(handle build) --> usize --> usize}
+  E Unwind ->
+    (let Compile (emit.label E)
+      (do (call E (ffi.callback (fn jit.compile)) true)
+          (if-result E 0 Unwind)
+          (arguments E)
+          (emit.jump E #r.r0)
+          Compile)))
+
+(define foreign {(handle build) --> usize --> usize}
+  E Unwind ->
+    (let Foreign (emit.label E)
+      (do (call E (ffi.callback (fn foreign.foreign)) true)
+          (if-result E #vm.cleared Unwind)
+          (emit.load E #r.r1 #r.fp 0)
+          (emit.jump E #r.r1)
+          Foreign)))
+
+\\ Word-only memory helpers use the adapter's reserved word slots.
+\\ Keep a single copy of the register transfers for all access sites.
+(define words {(handle build) --> usize --> usize}
+  E Unwind ->
+    (let Entry (emit.label E)
+         N (scalar.registers 0)
+      (do (scalar.spill-words (build.base E) true N)
+          (write E #state.site #r.cache)
+          (call E (ffi.callback (fn primitives.primitive)) false)
+          (if-result E #vm.cleared Unwind)
+          (scalar.spill-words (build.base E) false N)
+          (emit.jump E #r.cache)
+          Entry)))
+
+\\ The primitive window and request in R1 stay intact. A dotted tail
+\\ or a full heap falls through to the ordinary helper with HP unchanged.
+(define append {(handle build) --> usize}
+  E ->
+    (let Entry (emit.label E)
+         _ (lower.vm E #r.r3 #state.args)
+         _ (emit.load E #r.r0 #r.r3 8)
+         _ (emit.load E #r.r4 #r.r3 0)
+         Empty (emit.eq-imm E #r.r4 #vm.nil)
+         _ (emit.mov E #r.r2 #r.hp)
+         Loop (emit.label E)
+         _ (emit.offset E #r.r3 #r.r4 (wrap- 0 #tag.pair))
+         Other (encoder.op E #machine.bits-set #r.r3 7 0)
+         _ (emit.offset E #r.r2 #r.r2 16)
+         Full (emit.above-limit E #r.r2 #state.limit-hp)
+         _ (emit.load E #r.r3 #r.r4 (wrap- 0 #tag.pair))
+         _ (emit.load E #r.r4 #r.r4 (wrap- 8 #tag.pair))
+         _ (emit.store E #r.r2 (wrap- 0 16) #r.r3)
+         _ (emit.offset E #r.r3 #r.r2 #tag.pair)
+         _ (emit.store E #r.r2 (wrap- 0 8) #r.r3)
+         _ (emit.bind E (emit.ne-imm E #r.r4 #vm.nil) Loop)
+         _ (emit.store E #r.r2 (wrap- 0 8) #r.r0)
+         _ (emit.offset E #r.r0 #r.hp #tag.pair)
+         _ (emit.mov E #r.hp #r.r2)
+         _ (lower.here E Empty)
+      (do (emit.jump E #r.cache)
+          (lower.here E Other)
+          (lower.here E Full)
+          Entry)))
+
+\\ The tag matrix admits two pairs, two objects or a fixnum and a
+\\ possible float. Keep common failures out of the callback. No GC.
+(define equal {(handle build) --> usize}
+  E ->
+    (let Entry (emit.label E)
+         _ (emit.and-bits E #r.r2 #r.r0 7)
+         Pair (emit.eq-imm E #r.r2 #tag.pair)
+         Object (emit.eq-imm E #r.r2 #tag.object)
+         _ (emit.mov E #r.r2 #r.r0)
+         _ (emit.mov E #r.r0 #r.r1)
+         _ (emit.mov E #r.r1 #r.r2)
+         _ (lower.here E Object)
+         _ (emit.load E #r.r2 #r.r0 (wrap- 0 #tag.object))
+         Two (encoder.op E #machine.bits-set #r.r1 1 0)
+         _ (emit.and-bits E #r.r2 #r.r2 127)
+         NotFloat (emit.ne-imm E #r.r2 (value.header #type.float 0))
+         Mixed (emit.branch E)
+         _ (lower.here E Two)
+         _ (emit.load E #r.r3 #r.r1 (wrap- 0 #tag.object))
+         _ (encoder.op E #machine.xor #r.r3 #r.r2 #r.r3)
+         Different (encoder.op E #machine.bits-set #r.r3 (wrap- (wrap- (usize.of 0) 1) #value.vm-shared) 0)
+         _ (emit.and-bits E #r.r3 #r.r2 127)
+         Floats (emit.eq-imm E #r.r3 (value.header #type.float 0))
+         Vector (emit.eq-imm E #r.r3 (value.header #type.vector 0))
+         Other (emit.ne-imm E #r.r3 (value.header #type.string 0))
+         _ (emit.shift-right E #r.r2 #r.r2 8)
+         _ (emit.offset E #r.r2 #r.r2 7)
+         _ (emit.shift-right E #r.r2 #r.r2 3)
+         Word (emit.label E)
+         End (emit.eq-imm E #r.r2 0)
+         _ (emit.load E #r.r3 #r.r0 (wrap- 8 #tag.object))
+         _ (emit.load E #r.r4 #r.r1 (wrap- 8 #tag.object))
+         Mismatch (emit.ne E #r.r3 #r.r4)
+         _ (emit.offset E #r.r0 #r.r0 8)
+         _ (emit.offset E #r.r1 #r.r1 8)
+         _ (emit.offset E #r.r2 #r.r2 (wrap- 0 1))
+         _ (emit.bind E (emit.branch E) Word)
+         \\ Keep both original vectors for the first non-identical
+         \\ element and let the walker respect traversal order.
+         _ (lower.here E Vector)
+         _ (emit.shift-right E #r.r2 #r.r2 8)
+         _ (emit.shift-left E #r.r2 #r.r2 3)
+         Flat (emit.aligned E)
+         Equal (emit.eq-imm E #r.r2 0)
+         _ (emit.add E #r.r3 #r.r0 #r.r2)
+         _ (emit.add E #r.r4 #r.r1 #r.r2)
+         _ (emit.load E #r.r3 #r.r3 (wrap- 0 #tag.object))
+         _ (emit.load E #r.r4 #r.r4 (wrap- 0 #tag.object))
+         _ (emit.offset E #r.r2 #r.r2 (wrap- 0 8))
+         _ (emit.bind E (emit.eq E #r.r3 #r.r4) Flat)
+         Nested (emit.branch E)
+         \\ R0 is boxed, R1 a fixnum. Conversion is exact up to
+         \\ 2^53 inclusive. Preserve both operands beyond that.
+         _ (lower.here E Mixed)
+         _ (emit.ashr E #r.r2 #r.r1 2)
+         _ (emit.offset E #r.r3 #r.r2 (shl 1 53))
+         Wide (emit.gt-imm E #r.r3 (shl 1 54))
+         _ (encoder.op E #machine.f-integer #arithmetic.f1 #r.r2 0)
+         Ready (emit.branch E)
+         _ (lower.here E Floats)
+         _ (emit.load E #r.r2 #r.r1 (wrap- 8 #tag.object))
+         _ (encoder.op E #machine.f-write #arithmetic.f1 #r.r2 0)
+         _ (lower.here E Ready)
+         _ (emit.load E #r.r2 #r.r0 (wrap- 8 #tag.object))
+         _ (encoder.op E #machine.f-write #arithmetic.f0 #r.r2 0)
+         Diff (encoder.op E #machine.f-not-eq #arithmetic.f0 #arithmetic.f1 0)
+         Tie (emit.branch E)
+         _ (lower.here E Pair)
+         _ (emit.imm E #r.r4 0)
+         Spine (emit.aligned E)
+         _ (emit.load E #r.r2 #r.r0 (wrap- 0 #tag.pair))
+         _ (emit.load E #r.r3 #r.r1 (wrap- 0 #tag.pair))
+         Heads (emit.eq E #r.r2 #r.r3)
+         _ (emit.or-bits E #r.r2 #r.r2 #r.r3)
+         Complex (encoder.op E #machine.bits-set #r.r2 1 0)
+         DifferentHeads (emit.branch E)
+         _ (lower.here E Heads)
+         _ (emit.load E #r.r0 #r.r0 (wrap- 8 #tag.pair))
+         _ (emit.load E #r.r1 #r.r1 (wrap- 8 #tag.pair))
+         Same (emit.eq E #r.r0 #r.r1)
+         _ (emit.offset E #r.r4 #r.r4 1)
+         Limit (emit.eq-imm E #r.r4 (shl 1 31))
+         _ (emit.and-bits E #r.r2 #r.r0 7)
+         EndA (emit.ne-imm E #r.r2 #tag.pair)
+         _ (emit.and-bits E #r.r2 #r.r1 7)
+         _ (emit.bind E (emit.eq-imm E #r.r2 #tag.pair) Spine)
+         Tail (emit.branch E)
+      (do (lower.here E Diff) (lower.here E DifferentHeads)
+          (lower.here E NotFloat) (lower.here E Different) (lower.here E Mismatch)
+          (emit.imm E #r.r0 #vm.false)
+          (emit.jump E #r.cache)
+          (lower.here E End) (lower.here E Same) (lower.here E Equal) (lower.here E Tie)
+          (emit.imm E #r.r0 #vm.true)
+          (emit.jump E #r.cache)
+          (lower.here E Wide) (lower.here E Nested) (lower.here E Other)
+          (emit.imm E #r.r4 0)
+          (lower.here E Complex) (lower.here E Limit) (lower.here E EndA) (lower.here E Tail)
+          (emit.mov E #r.r2 #r.vm)
+          (emit.mov E #r.r3 #r.r4)
+          (encoder.op E #machine.call4 (ffi.callback (fn data.compare-values)) 0 0)
+          (emit.jump E #r.cache)
+          Entry)))
+
+(define publish {(handle state) --> (handle build) --> boolean}
+  VM E ->
+    (let _ (adapter E)
+         Failed (failure E)
+         Unwind (unwind E Failed)
+         \\ A failed address check always raises. Share the handler
+         \\ probe and retain the request in R5 for the full helper.
+         Bounds (emit.label E)
+         _ (emit.mov E #r.r5 #r.r1)
+         _ (lower.throw E 0 true)
+         _ (emit.mov E #r.r1 #r.r5)
+         ToPrim (emit.branch E)
+         Append (append E)
+         Prim (helper E Unwind (ffi.callback (fn primitives.primitive)))
+         _ (emit.bind E ToPrim Prim)
+         Alloc (helper E Unwind (ffi.callback (fn runtime.alloc)))
+         Words (words E Unwind)
+         Equal (equal E)
+         Arity (arity E Unwind)
+         Compile (compile E Unwind)
+         Foreign (foreign E Unwind)
+         Number (emit.label E)
+         _ (encoder.op E #machine.float-result (ffi.callback (fn api.number)) 0 0)
+         Make (emit.label E)
+         _ (encoder.op E #machine.float-arg (ffi.callback (fn api.make-float)) 0 0)
+         Base (emit.finish E)
+      (and (> Base 0)
+           (do (state.adapter-> VM Base)
+               (state.native-bytes-> VM (emit.size E))
+               (state.unwind-> VM (emit.resolve E Unwind))
+               (state.bounds-> VM (emit.resolve E Bounds))
+               (state.append-stub-> VM (emit.resolve E Append))
+               (state.primitive-> VM (emit.resolve E Prim))
+               (state.alloc-> VM (emit.resolve E Alloc))
+               (state.word-stub-> VM (emit.resolve E Words))
+               (state.equal-stub-> VM (emit.resolve E Equal))
+               (state.arity-> VM (emit.resolve E Arity))
+               (state.compile-stub-> VM (emit.resolve E Compile))
+               (state.foreign-stub-> VM (emit.resolve E Foreign))
+               (api.open VM (emit.resolve E Number) (emit.resolve E Make))))))
+
+(define build {(handle state) --> (arena u8) --> i32}
+  VM A ->
+    (let W (arena-words A 2 1)
+         E (build.make (ffi.address (read-only W)))
+         _ (build.vm-> E (state.base VM))
+         Ready (and (emit.create E #machine.enter) (publish VM E))
+      (do (emit.close E)
+          (if Ready 0 1))))
+
+(define close {(handle state) --> i32}
+  VM -> (do (emit.free VM (state.adapter VM))
+            (state.adapter-> VM 0)
+            (machine.shutdown VM)))
+
+(define open {(handle state) --> boolean}
+  VM -> (or (and (machine.open VM) (= (arena.with (usize.of 4096) (build VM)) 0))
+            (do (close VM) false)))

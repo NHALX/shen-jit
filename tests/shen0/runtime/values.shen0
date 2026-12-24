@@ -1,0 +1,30 @@
+(define check.row {(slice u8) --> usize --> boolean}
+  B I ->
+    (let H (read-le64 B I)
+      (and (= (value.words H) (read-le64 B (wrap+ I 8)))
+           (= (value.first H) (read-le64 B (wrap+ I 16)))
+           (= (value.count H) (read-le64 B (wrap+ I 24)))
+           (= (value.tag H) (read-le64 B (wrap+ I 32)))
+           (= (value.pointer? H) (= 1 (read-le64 B (wrap+ I 40))))
+           (= (value.ptr H) (read-le64 B (wrap+ I 48)))
+           (= (value.type H) (read-le64 B (wrap+ I 56)))
+           (= (value.size H) (read-le64 B (wrap+ I 64)))
+           (= (value.fix? H) (= 1 (read-le64 B (wrap+ I 72))))
+           (if (value.fix? H)
+               (and (= (usize.bits-i64 (value.fixval H)) (read-le64 B (wrap+ I 80)))
+                    (= H (value.fix (value.fixval H))))
+               true)
+           (if (value.header? H)
+               (= H (bit-or (value.header (value.type H) (value.size H)) (bit-and H #value.vm-shared)))
+               true))))
+
+(define check.rows {(slice u8) --> usize --> i32}
+  B I -> (cases (= I (length B)) (if (= I 0) 1 0)
+                (< (wrap- (length B) I) 88) 1
+                (check.row B I) (check.rows B (wrap+ I 88))
+                true 1))
+
+(define check.values {(arena u8) --> i32}
+  A -> (let H (buffer.new A)
+            R (buffer.read A H 0 16384)
+         (if (= R 0) (check.rows (buffer.sealed A H) 0) R)))

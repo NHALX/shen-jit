@@ -1,0 +1,381 @@
+(namespace raw
+  (export alloc call checked copy free length number release tid))
+
+\\ Linux returns -errno without changing any thread state. Only calls
+\\ observed through the runtime's file interface publish an error.
+(define number {usize --> usize --> usize}
+  Arm X86 -> (if (= (usize.of #outgoing.sysv) 1) X86 Arm))
+
+(define call {usize --> usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  N A B C D E F -> (linux.syscall N A B C D E F))
+
+(define tid {usize --> usize}
+  _ -> (let P (linux.thread 0) Id (vm.load P 6)
+         (if (> Id 0) Id
+             (let New (call (number 178 186) 0 0 0 0 0 0)
+               (do (vm.store P 6 New) New)))))
+
+(define checked {usize --> usize}
+  R -> (if (>= R (wrap- (usize.of 0) 4095))
+           (do (vm.store (linux.thread 0) 5 (wrap- 0 R)) (wrap- (usize.of 0) 1))
+           R))
+
+(define release {usize --> usize --> i32}
+  P N -> (vm.free-pages P N))
+
+(define alloc {usize --> usize}
+  N -> (if (> N (wrap- (usize.of 0) 17)) 0
+           (let Base (vm.map-pages (wrap+ N 16))
+             (if (= Base 0) 0 (do (vm.store Base 0 N) (wrap+ Base 16))))))
+
+(define free {usize --> i32}
+  0 -> 0
+  P -> (let Base (wrap- P 16) (release Base (wrap+ (vm.load Base 0) 16))))
+
+(define tail {usize --> usize --> usize --> i32}
+  D S 0 -> 0
+  D S N -> (do (vm.store-byte D (vm.load-byte S))
+               (tail (wrap+ D 1) (wrap+ S 1) (wrap- N 1))))
+
+(define copy {usize --> usize --> usize --> usize}
+  D S N -> (let Bytes (bit-and N (wrap- 0 8))
+             (do (vm.copy D S (shr Bytes 3))
+                 (tail (wrap+ D Bytes) (wrap+ S Bytes) (wrap- N Bytes))
+                 D)))
+
+(define size {usize --> usize --> usize}
+  P I -> (if (= (vm.load-byte (wrap+ P I)) 0) I (size P (wrap+ I 1))))
+
+(define length {usize --> usize}
+  P -> (size P 0))
+
+(namespace launch
+  (import native streams))
+
+\\ The main thread and clone children use the same control layout.
+\\ The kernel discards the main control page at exit_group.
+(define static-start {i32 --> i32}
+  N -> (let P (vm.map-pages 4096)
+         (if (= P 0) 1
+             (do (vm.store P 4 P)
+                 (native.init (wrap+ P 64))
+                 (if (< (i64.bits-usize (linux.set-thread P)) 0) 1
+                     (let Status (start-main N)
+                       (do (streams.flush 0) Status)))))))
+
+(namespace native
+  (export init trim malloc calloc free realloc memcpy memmove strlen getenv getrlimit
+          open close read lseek realpath chmod rename unlink getpid exit quit
+          clock clock_gettime gettimeofday mmap memfd_create ftruncate mprotect
+          madvise sigaction setitimer select strerror)
+  (import raw streams))
+
+\\ A sender allocates a fragment and the receiving isolate frees it.
+\\ Recycle across threads. Hold each bin lock only to move the head.
+\\ The two words before a block hold its capacity and its free link.
+(pre.record pool (lo i32 0) (hi i32 0))
+(layout bin words lock head count)
+(constant limit 1048576)
+
+(define init {usize --> i32}
+  P -> (do (pre.put pool lo (i32.truncate-usize P))
+           (pre.put pool hi (i32.truncate-usize (shr P 32)))))
+
+(define bins {usize --> usize}
+  _ -> (bit-or (usize.from-u32 (u32.bits-i32 (pre.get pool lo)))
+               (shl (usize.from-u32 (u32.bits-i32 (pre.get pool hi))) 32)))
+
+(define lock {usize --> i32}
+  P -> (if (= (vm.exchange P 1) 0) 0 (lock P)))
+
+(define take {usize --> usize --> usize --> usize}
+  P Size N ->
+    (if (> N Size) (take (wrap+ P 24) (shl Size 1) N)
+        (let B (bin.make P)
+             _ (lock P)
+             Q (bin.head B)
+          (do (when (> Q 0)
+                (do (bin.head-> B (vm.load (wrap- Q 8) 0))
+                    (bin.count-> B (wrap- (bin.count B) 1))))
+              (vm.release P 0)
+              (if (= Q 0) (raw.alloc Size) Q)))))
+
+(define keep {usize --> usize --> usize --> usize --> i32}
+  P Size N Q ->
+    (if (> N Size) (keep (wrap+ P 24) (shl Size 1) N Q)
+        (let B (bin.make P)
+             _ (lock P)
+             Count (bin.count B)
+             Full (>= Count 64)
+          (do (unless Full
+                (do (vm.store (wrap- Q 8) 0 (bin.head B))
+                    (bin.head-> B Q)
+                    (bin.count-> B (wrap+ Count 1))))
+              (vm.release P 0)
+              (if Full (raw.free Q) 0)))))
+
+(define discard {usize --> i32}
+  0 -> 0
+  Q -> (let Next (vm.load (wrap- Q 8) 0) (do (raw.free Q) (discard Next))))
+
+(define empty {usize --> usize --> i32}
+  P Size -> (if (> Size #limit) 0
+                (let B (bin.make P)
+                     _ (lock P)
+                     Q (bin.head B)
+                  (do (bin.head-> B 0) (bin.count-> B 0) (vm.release P 0)
+                      (discard Q) (empty (wrap+ P 24) (shl Size 1))))))
+
+(define trim {usize --> i32}
+  _ -> (empty (bins 0) 512))
+
+(define malloc {usize --> usize}
+  N -> (if (> N #limit) (raw.alloc N) (take (bins 0) 512 N)))
+
+\\ The runtime requests zeroed arrays of 64-bit words only. Reject other
+\\ element widths and counts whose byte size would overflow.
+(define calloc {usize --> usize --> usize}
+  N Width -> (if (and (= Width 8) (< N (shl (usize.of 1) 61)))
+                 (let Bytes (shl N 3)
+                   (if (> Bytes #limit) (raw.alloc Bytes)
+                       (let P (malloc Bytes)
+                         (do (when (> P 0) (vm.fill P 0 N)) P)))) 0))
+
+(define free {usize --> usize}
+  0 -> 0
+  Q -> (let N (vm.load (wrap- Q 16) 0)
+         (do (if (> N #limit) (raw.free Q) (keep (bins 0) 512 N Q)) (usize.of 0))))
+
+(define realloc {usize --> usize --> usize}
+  P N -> (let Q (malloc N)
+           (if (or (= P 0) (= Q 0)) Q
+               (let Old (vm.load (wrap- P 16) 0)
+                 (do (raw.copy Q P (if (< N Old) N Old)) (free P) Q)))))
+
+(define memcpy {usize --> usize --> usize --> usize}
+  D S N -> (raw.copy D S N))
+
+(define backwards {usize --> usize --> usize --> usize}
+  D S 0 -> D
+  D S N -> (let I (wrap- N 1)
+             (do (vm.store-byte (wrap+ D I) (vm.load-byte (wrap+ S I)))
+                 (backwards D S I))))
+
+(define memmove {usize --> usize --> usize --> usize}
+  D S N -> (if (and (> D S) (< (wrap- D S) N)) (backwards D S N) (raw.copy D S N)))
+
+(define strlen {usize --> usize}
+  P -> (raw.length P))
+
+(define setting {usize --> usize --> usize}
+  Key Text -> (let C (vm.load-byte Key) X (vm.load-byte Text)
+                (cases (= C 0) (if (= X 61) (wrap+ Text 1) 0)
+                       (= C X) (setting (wrap+ Key 1) (wrap+ Text 1))
+                       true 0)))
+
+(define environment {usize --> usize --> usize}
+  Key P -> (let Text (vm.load P 0)
+             (if (= Text 0) 0
+                 (let V (setting Key Text)
+                   (if (> V 0) V (environment Key (wrap+ P 8)))))))
+
+(define getenv {usize --> usize}
+  Key -> (environment Key (linux.envp 0)))
+
+(define getrlimit {usize --> usize --> usize}
+  Id P -> (raw.call (raw.number 261 302) 0 Id 0 P 0 0))
+
+(define open {usize --> usize --> usize}
+  P Flags -> (raw.checked (raw.call (raw.number 56 257) (wrap- 0 100) P (bit-or Flags 524288) 0 0 0)))
+
+(define close {usize --> usize}
+  F -> (raw.checked (raw.call (raw.number 57 3) F 0 0 0 0 0)))
+
+(define read {usize --> usize --> usize --> usize}
+  F P N -> (raw.checked (raw.call (raw.number 63 0) F P N 0 0 0)))
+
+(define lseek {usize --> usize --> usize --> usize}
+  F N How -> (raw.checked (raw.call (raw.number 62 8) F N How 0 0 0)))
+
+\\ The only request is for the executable, through /proc/self/exe.
+(define realpath {usize --> usize --> usize}
+  P Out -> (let N (raw.call (raw.number 78 267) (wrap- 0 100) P Out 4096 0 0)
+             (if (< N 4096) (do (vm.store-byte (wrap+ Out N) 0) Out) 0)))
+
+(define chmod {usize --> usize --> usize}
+  P Mode -> (raw.call (raw.number 53 268) (wrap- 0 100) P Mode 0 0 0))
+
+(define rename {usize --> usize --> usize}
+  A B -> (let Here (wrap- (usize.of 0) 100)
+           (raw.call (raw.number 38 264) Here A Here B 0 0)))
+
+(define unlink {usize --> usize}
+  P -> (raw.call (raw.number 35 263) (wrap- 0 100) P 0 0 0 0))
+
+(define getpid {usize --> usize}
+  _ -> (raw.call (raw.number 172 39) 0 0 0 0 0 0))
+
+(define quit {usize --> usize}
+  Status -> (raw.call (raw.number 94 231) Status 0 0 0 0 0))
+
+(define exit {usize --> usize}
+  Status -> (do (streams.flush 0) (quit Status)))
+
+(define clock_gettime {usize --> usize --> usize}
+  Which T -> (raw.call (raw.number 113 228) Which T 0 0 0 0))
+
+(define clock {usize --> usize}
+  _ -> (let B (stack-bytes 16)
+            P (vm.range.address (vm.input-range (read-only B) 0 16))
+         (if (= (clock_gettime 2 P) 0)
+             (wrap+ (wrap* (vm.load P 0) 1000000) (quot (vm.load P 1) 1000))
+             (wrap- 0 1))))
+
+(define gettimeofday {usize --> usize}
+  T -> (raw.call (raw.number 169 96) T 0 0 0 0 0))
+
+(define mmap {usize --> usize --> usize --> usize --> usize --> usize --> usize}
+  P N Prot Flags F Off -> (raw.checked (raw.call (raw.number 222 9) P N Prot Flags F Off)))
+
+(define memfd_create {usize --> usize --> usize}
+  Name Flags -> (raw.call (raw.number 279 319) Name Flags 0 0 0 0))
+
+(define ftruncate {usize --> usize --> usize}
+  F Size -> (raw.call (raw.number 46 77) F Size 0 0 0 0))
+
+(define mprotect {usize --> usize --> usize --> usize}
+  P N Mode -> (raw.call (raw.number 226 10) P N Mode 0 0 0))
+
+(define madvise {usize --> usize --> usize --> usize}
+  P N Hint -> (raw.call (raw.number 233 28) P N Hint 0 0 0))
+
+\\ Translate the POSIX service's 128-byte mask to the kernel's one
+\\ word. The old action must round-trip when the REPL releases SIGINT.
+(define sigaction {usize --> usize --> usize --> usize}
+  Signal New Old ->
+    (let B (stack-bytes 32)
+         P (vm.range.address (vm.input-range (read-only B) 0 32))
+      (do (when (> New 0)
+            (do (vm.store P 0 (vm.load New 0))
+                (vm.store P 1 (bit-or (vm.load32 (wrap+ New 136)) 67108864))
+                (vm.store P 2 (linux.restorer 0))
+                (vm.store P 3 (vm.load New 1))))
+          (let R (raw.call (raw.number 134 13) Signal (if (= New 0) 0 P) Old 8 0 0)
+            (do (when (and (= R 0) (> Old 0))
+                  (do (vm.store32 (wrap+ Old 136) (vm.load Old 1))
+                      (vm.store Old 1 (vm.load Old 3))))
+                R)))))
+
+(define setitimer {usize --> usize --> usize}
+  Which P -> (raw.call (raw.number 103 38) Which P 0 0 0 0))
+
+(define select {usize --> usize --> usize --> usize --> usize --> usize}
+  N F W X Timeout ->
+    \\ pselect6 takes nanoseconds and may write the time remaining.
+    (let B (stack-bytes 16)
+         P (vm.range.address (vm.input-range (read-only B) 0 16))
+      (do (when (> Timeout 0)
+            (do (vm.store P 0 (vm.load Timeout 0))
+                (vm.store P 1 (wrap* (vm.load Timeout 1) 1000))))
+          (raw.checked (raw.call (raw.number 72 270) N F W X (if (= Timeout 0) 0 P) 0)))))
+
+(define literal {(slice u8) --> usize}
+  B -> (vm.range.address (vm.input-range B 0 (length B))))
+
+(define strerror {usize --> usize}
+  1 -> (literal (bytes "Operation not permittedc#0;"))
+  2 -> (literal (bytes "No such file or directoryc#0;"))
+  4 -> (literal (bytes "Interrupted system callc#0;"))
+  9 -> (literal (bytes "Bad file descriptorc#0;"))
+  12 -> (literal (bytes "Cannot allocate memoryc#0;"))
+  13 -> (literal (bytes "Permission deniedc#0;"))
+  21 -> (literal (bytes "Is a directoryc#0;"))
+  22 -> (literal (bytes "Invalid argumentc#0;"))
+  28 -> (literal (bytes "No space left on devicec#0;"))
+  32 -> (literal (bytes "Broken pipec#0;"))
+  _ -> (literal (bytes "Input/output errorc#0;")))
+
+(namespace entries
+  (import native streams threading storage))
+
+(define prepare-static {(handle storage.state) --> boolean}
+  VM -> (streams VM (streams.standard 0) (streams.standard 1) (streams.standard 2)))
+
+(define same? {(slice u8) --> (slice u8) --> usize --> boolean}
+  A B I -> (if (< I (length A))
+               (and (< I (length B)) (= (at A I) (at B I)) (same? A B (wrap+ I 1)))
+               (= I (length B))))
+
+(define binding {(slice u8) --> usize}
+  Name ->
+    (cases
+      (same? Name (bytes "mallocc#0;") 0) (ffi.callback (fn native.malloc))
+      (same? Name (bytes "callocc#0;") 0) (ffi.callback (fn native.calloc))
+      (same? Name (bytes "freec#0;") 0) (ffi.callback (fn native.free))
+      (same? Name (bytes "reallocc#0;") 0) (ffi.callback (fn native.realloc))
+      (same? Name (bytes "memcpyc#0;") 0) (ffi.callback (fn native.memcpy))
+      (same? Name (bytes "memmovec#0;") 0) (ffi.callback (fn native.memmove))
+      (same? Name (bytes "strlenc#0;") 0) (ffi.callback (fn native.strlen))
+      (same? Name (bytes "getenvc#0;") 0) (ffi.callback (fn native.getenv))
+      (same? Name (bytes "getrlimitc#0;") 0) (ffi.callback (fn native.getrlimit))
+      (same? Name (bytes "openc#0;") 0) (ffi.callback (fn native.open))
+      (same? Name (bytes "closec#0;") 0) (ffi.callback (fn native.close))
+      (same? Name (bytes "readc#0;") 0) (ffi.callback (fn native.read))
+      (same? Name (bytes "lseekc#0;") 0) (ffi.callback (fn native.lseek))
+      (same? Name (bytes "realpathc#0;") 0) (ffi.callback (fn native.realpath))
+      (same? Name (bytes "chmodc#0;") 0) (ffi.callback (fn native.chmod))
+      (same? Name (bytes "renamec#0;") 0) (ffi.callback (fn native.rename))
+      (same? Name (bytes "unlinkc#0;") 0) (ffi.callback (fn native.unlink))
+      (same? Name (bytes "getpidc#0;") 0) (ffi.callback (fn native.getpid))
+      (same? Name (bytes "exitc#0;") 0) (ffi.callback (fn native.exit))
+      (same? Name (bytes "_exitc#0;") 0) (ffi.callback (fn native.quit))
+      (same? Name (bytes "clockc#0;") 0) (ffi.callback (fn native.clock))
+      (same? Name (bytes "clock_gettimec#0;") 0) (ffi.callback (fn native.clock_gettime))
+      (same? Name (bytes "gettimeofdayc#0;") 0) (ffi.callback (fn native.gettimeofday))
+      (same? Name (bytes "mmapc#0;") 0) (ffi.callback (fn native.mmap))
+      (same? Name (bytes "memfd_createc#0;") 0) (ffi.callback (fn native.memfd_create))
+      (same? Name (bytes "ftruncatec#0;") 0) (ffi.callback (fn native.ftruncate))
+      (same? Name (bytes "mprotectc#0;") 0) (ffi.callback (fn native.mprotect))
+      (same? Name (bytes "madvisec#0;") 0) (ffi.callback (fn native.madvise))
+      (same? Name (bytes "sigactionc#0;") 0) (ffi.callback (fn native.sigaction))
+      (same? Name (bytes "setitimerc#0;") 0) (ffi.callback (fn native.setitimer))
+      (same? Name (bytes "selectc#0;") 0) (ffi.callback (fn native.select))
+      (same? Name (bytes "strerrorc#0;") 0) (ffi.callback (fn native.strerror))
+      (same? Name (bytes "pthread_createc#0;") 0) (ffi.callback (fn threading.pthread_create))
+      (same? Name (bytes "pthread_joinc#0;") 0) (ffi.callback (fn threading.pthread_join))
+      (same? Name (bytes "pthread_sigmaskc#0;") 0) (ffi.callback (fn threading.pthread_sigmask))
+      (same? Name (bytes "pthread_attr_initc#0;") 0) (ffi.callback (fn threading.pthread_attr_init))
+      (same? Name (bytes "pthread_attr_destroyc#0;") 0) (ffi.callback (fn threading.pthread_attr_destroy))
+      (same? Name (bytes "pthread_attr_setstacksizec#0;") 0) (ffi.callback (fn threading.pthread_attr_setstacksize))
+      (same? Name (bytes "pthread_mutexattr_initc#0;") 0) (ffi.callback (fn threading.pthread_mutexattr_init))
+      (same? Name (bytes "pthread_mutexattr_destroyc#0;") 0) (ffi.callback (fn threading.pthread_mutexattr_destroy))
+      (same? Name (bytes "pthread_mutexattr_settypec#0;") 0) (ffi.callback (fn threading.pthread_mutexattr_settype))
+      (same? Name (bytes "pthread_mutex_initc#0;") 0) (ffi.callback (fn threading.pthread_mutex_init))
+      (same? Name (bytes "pthread_mutex_destroyc#0;") 0) (ffi.callback (fn threading.pthread_mutex_destroy))
+      (same? Name (bytes "pthread_mutex_lockc#0;") 0) (ffi.callback (fn threading.pthread_mutex_lock))
+      (same? Name (bytes "pthread_mutex_unlockc#0;") 0) (ffi.callback (fn threading.pthread_mutex_unlock))
+      (same? Name (bytes "pthread_cond_initc#0;") 0) (ffi.callback (fn threading.pthread_cond_init))
+      (same? Name (bytes "pthread_cond_destroyc#0;") 0) (ffi.callback (fn threading.pthread_cond_destroy))
+      (same? Name (bytes "pthread_cond_waitc#0;") 0) (ffi.callback (fn threading.pthread_cond_wait))
+      (same? Name (bytes "pthread_cond_timedwaitc#0;") 0) (ffi.callback (fn threading.pthread_cond_timedwait))
+      (same? Name (bytes "pthread_cond_signalc#0;") 0) (ffi.callback (fn threading.pthread_cond_signal))
+      (same? Name (bytes "fopenc#0;") 0) (ffi.callback (fn streams.fopen))
+      (same? Name (bytes "fdopenc#0;") 0) (ffi.callback (fn streams.fdopen))
+      (same? Name (bytes "fclosec#0;") 0) (ffi.callback (fn streams.fclose))
+      (same? Name (bytes "fflushc#0;") 0) (ffi.callback (fn streams.fflush))
+      (same? Name (bytes "fgetcc#0;") 0) (ffi.callback (fn streams.fgetc))
+      (same? Name (bytes "fputcc#0;") 0) (ffi.callback (fn streams.fputc))
+      (same? Name (bytes "ferrorc#0;") 0) (ffi.callback (fn streams.ferror))
+      (same? Name (bytes "feofc#0;") 0) (ffi.callback (fn streams.feof))
+      (same? Name (bytes "freadc#0;") 0) (ffi.callback (fn streams.fread))
+      (same? Name (bytes "fwritec#0;") 0) (ffi.callback (fn streams.fwrite))
+      (same? Name (bytes "fseekc#0;") 0) (ffi.callback (fn streams.fseek))
+      (same? Name (bytes "ftellc#0;") 0) (ffi.callback (fn streams.ftell))
+      (same? Name (bytes "mkstempc#0;") 0) (ffi.callback (fn streams.mkstemp))
+      true 0))
+
+(namespace primitives
+  (import native))
+
+(define trim-blocks {usize --> i32}
+  _ -> (native.trim 0))

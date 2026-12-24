@@ -1,0 +1,7 @@
+(shen.module
+  (version 1)
+  (name shen0-arm)
+  (sources tc-
+    "lib/encode-arm.shen0"
+    "lib/memory-arm.shen0"
+    "compiler/arm64.shen"))

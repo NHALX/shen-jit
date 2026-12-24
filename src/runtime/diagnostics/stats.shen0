@@ -1,0 +1,174 @@
+(namespace stats
+  (export divide exit fixed roots)
+  (import closed (heap block) isolates profile report (storage state space) value))
+
+\\ SHEN_JIT_STATS. After the final collection, count only survivors.
+\\ Reuse path scratch after launch, beyond report.number's digits.
+(define add {usize --> usize --> usize}
+  Table P ->
+    (let H (vm.load P 0)
+         T (if (value.header? H) (value.type H) 0)
+         I (wrap+ T #value.type.limit)
+         N (value.words H)
+      (do (vm.store Table T (wrap+ (vm.load Table T) 1))
+          (vm.store Table I (wrap+ (vm.load Table I) N))
+          N)))
+
+(define small {usize --> usize --> usize --> i32}
+  Table P End ->
+    (if (= P End) 0
+        (small Table (heap.after P (add Table P)) End)))
+
+(define large {usize --> usize --> usize --> i32}
+  _ End End -> 0
+  Table Slot End ->
+    (let P (block.make (vm.load Slot 0))
+      (do (if (= (block.state P) #heap.large.used)
+              (add Table (block.payload-address P)) (usize.of 0))
+          (large Table (wrap+ Slot 8) End))))
+
+(define type {usize --> i32}
+  0 -> (closed.error (bytes " pairs "))
+  #value.type.string -> (closed.error (bytes " strings "))
+  #value.type.bytes -> (closed.error (bytes " bytecode "))
+  #value.type.symbol -> (closed.error (bytes " symbols "))
+  #value.type.float -> (closed.error (bytes " floats "))
+  #value.type.vector -> (closed.error (bytes " absvectors "))
+  #value.type.closure -> (closed.error (bytes " closures "))
+  #value.type.foreign -> (closed.error (bytes " foreign functions "))
+  #value.type.code -> (closed.error (bytes " code "))
+  #value.type.exception -> (closed.error (bytes " exceptions "))
+  #value.type.stream -> (closed.error (bytes " streams "))
+  _ -> (closed.error (bytes " pointers ")))
+
+(define kb {(handle state) --> usize --> i32}
+  VM Words -> (report.number VM (shr Words 7)))
+
+(define types {usize --> usize --> usize --> i32}
+  _ _ #value.type.limit -> 0
+  VM Table T ->
+    (do (when (> (vm.load Table T) 0)
+          (do (type T)
+              (report.number (state.make VM) (vm.load Table T))
+              (closed.error (bytes " ("))
+              (kb (state.make VM) (vm.load Table (wrap+ T #value.type.limit)))
+              (closed.error (if (= T #value.type.pointer) (bytes " KB)") (bytes " KB),")))))
+        (types VM Table (wrap+ T 1))))
+
+(define heap {(handle state) --> i32}
+  VM ->
+    (let Live (state.live VM)
+         Small (storage.used VM Live)
+         Large (state.large-words VM)
+         Peak (state.peak VM)
+         AtPeak (state.large-at-peak VM)
+         Table (storage.address VM #space.paths 8)
+      (do (storage.fill Table 0 (shl #value.type.limit 1) 0)
+          (small Table (storage.base VM Live) (storage.address VM Live Small))
+          (large Table (storage.base VM #space.large) (heap.large-end VM))
+          (closed.error (bytes "shen-jit: peak occupied heap "))
+          (kb VM Peak)
+          (closed.error (bytes " KB: "))
+          (kb VM (wrap- Peak AtPeak))
+          (closed.error (bytes " KB small, "))
+          (kb VM AtPeak)
+          (closed.error (bytes " KB large including sparesc#10;shen-jit: after GC: "))
+          (kb VM Small)
+          (closed.error (bytes " KB small, "))
+          (kb VM Large)
+          (closed.error (bytes " KB large, "))
+          (kb VM (wrap- (heap.large-held VM) Large))
+          (closed.error (bytes " KB spare; stack capacity "))
+          (kb VM (storage.used VM #space.stack))
+          (closed.error (bytes " KBc#10;shen-jit: live heap "))
+          (kb VM (wrap+ Small Large))
+          (closed.error (bytes " KB:"))
+          (types (state.base VM) Table 0)
+          (closed.error (bytes "c#10;")))))
+
+(define published {usize --> usize --> usize --> usize}
+  P End Count ->
+    (if (= P End) Count
+        (published (wrap+ P 8) End (if (= (vm.load P 0) 0) Count (wrap+ Count 1)))))
+
+(define program {(handle state) --> i32}
+  VM ->
+    (let Published (published (storage.base VM #space.published)
+                              (storage.address VM #space.published (storage.used VM #space.published)) 0)
+      (do (closed.error (bytes "shen-jit: roots: "))
+          (report.number VM (wrap+ Published (state.private-count VM)))
+          (closed.error (bytes " symbols, "))
+          (report.number VM (shr (storage.used VM #space.cells) 1))
+          (closed.error (bytes " function cells, "))
+          (report.number VM (wrap- (storage.used VM #space.globals) 1))
+          (closed.error (bytes " global slots, "))
+          (report.number VM (storage.used VM #space.consts))
+          (closed.error (bytes " constant slotsc#10;shen-jit: program space: "))
+          (kb VM (storage.used VM #space.objects))
+          (closed.error (bytes " KB of objects, "))
+          (report.number VM Published)
+          (closed.error (bytes " symbols published, "))
+          (kb VM (storage.used VM #space.symbols))
+          (closed.error (bytes " KB of symbol slotsc#10;")))))
+
+(define fixed {(handle state) --> usize --> usize --> i32}
+  VM N Unit ->
+    (let Whole (divide N Unit)
+         Part (wrap- N (wrap* Whole Unit))
+      (do (report.number VM Whole)
+          (closed.error (bytes "."))
+          (when (and (= Unit 1000) (< Part 100)) (closed.error (bytes "0")))
+          (when (and (> Unit 10) (< Part 10)) (closed.error (bytes "0")))
+          (report.number VM Part))))
+
+(define time {(handle state) --> i32}
+  VM ->
+    (let CPU (ffi.call (state.stats-clock VM) 0 0 0 0 0 0)
+         GC (state.gc-time VM)
+      (do (if (isolates.worker? VM) (closed.error (bytes "shen-jit: exiting isolate: "))
+              (closed.error (bytes "shen-jit: ")))
+          (report.number VM (state.collections VM))
+          (closed.error (bytes " collections, "))
+          (fixed VM (quot (wrap+ GC 500) 1000) 1000)
+          (closed.error (bytes " s of "))
+          (fixed VM (quot (wrap+ CPU 500) 1000) 1000)
+          (closed.error (bytes " s CPU ("))
+          (fixed VM (if (= CPU 0) 0 (divide (wrap+ (wrap* GC 1000) (shr CPU 1)) CPU)) 10)
+          (closed.error (bytes "%), longest "))
+          (fixed VM (quot (wrap+ (state.longest VM) 5) 10) 100)
+          (closed.error (bytes " ms; semispace "))
+          (kb VM (state.capacity VM))
+          (closed.error (bytes " KBc#10;")))))
+
+(define roots {(handle state) --> i32}
+  VM -> (do (profile.report VM) (report VM)))
+
+(define report {(handle state) --> i32}
+  VM -> (exit VM false))
+
+(define exit {(handle state) --> boolean --> i32}
+  VM Collected ->
+    (if (= (state.stats-clock VM) 0) 0
+        (let N (storage.used VM #space.locals)
+          (do (unless (or (= N 0) (isolates.worker? VM))
+                (do (closed.error (bytes "shen-jit: "))
+                    (report.number VM N)
+                    (closed.error (bytes " C roots still registeredc#10;"))))
+              (time VM)
+              (cases (isolates.worker? VM)
+                       (closed.error (bytes "shen-jit: live heap not counted, as an isolate ended the programc#10;"))
+                     (or Collected (heap.collect VM 0)) (do (heap VM) (program VM))
+                     true (closed.error (bytes "shen-jit: heap census failedc#10;")))
+              (native (state.make (isolates.builder VM)))))))
+
+(define native {(handle state) --> i32}
+  VM -> (do (closed.error (bytes "shen-jit: native code generated: "))
+            (report.number VM (shr (state.native-bytes VM) 10))
+            (closed.error (bytes " KB totalc#10;shen-jit: native code: "))
+            (report.number VM (state.compiled VM))
+            (closed.error (bytes " code objects compiled, "))
+            (report.number VM (state.retired VM))
+            (closed.error (bytes " freedc#10;"))))
+
+(define divide {usize --> usize --> usize}
+  N D -> (usize.bits-i64 (i64.checked-quot (i64.bits-usize N) (i64.bits-usize D))))

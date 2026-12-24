@@ -1,0 +1,8 @@
+(shen.module
+  (version 1)
+  (name shen0-shared)
+  (sources tc-
+    "compiler/shared.shen"
+    "compiler/shared-elf.shen"
+    "compiler/shared-mac.shen"
+    "compiler/shared-pe.shen"))

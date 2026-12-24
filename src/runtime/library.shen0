@@ -1,0 +1,44 @@
+\\ A closed library has no interpreter or source entry. Its public
+\\ wrappers accept signed integers, never borrowed Shen heap values.
+(namespace library
+  (export close-library invoke open-library)
+  (import (embed status) foreign objects primitives (storage state) (value tag)))
+
+\\ save-library.shen writes the exported entry points, named after the
+\\ library. The program's authors chose its C calls, so allow them.
+(define open-library {usize --> usize}
+  Out ->
+    (let B (stack-bytes 48)
+         P (vm.range.address (vm.input-range (read-only B) 0 48))
+      (do (vm.store P 0 48)
+          (storage.fill P 1 6 0)
+          (vm.store P 5 1)
+          (embed.open P Out))))
+
+(define close-library {usize --> usize}
+  Base -> (embed.close Base))
+
+(define fits? {usize --> boolean}
+  X -> (< (wrap+ X (shl 1 61)) (shl 1 62)))
+
+(define call {(handle state) --> usize --> (slice u8) --> usize --> usize --> usize --> usize --> usize --> usize}
+  VM Out Name N A B C D ->
+    (let F (primitives.function VM (objects.lookup VM Name))
+         Args (stack-bytes 32)
+         P (vm.range.address (vm.input-range (read-only Args) 0 32))
+      (if (= (value.tag F) #tag.proc)
+          (let _ (do (vm.store P 0 (shl A 2)) (vm.store P 1 (shl B 2))
+                     (vm.store P 2 (shl C 2)) (vm.store P 3 (shl D 2)))
+               X (foreign.call VM F N P)
+            (cases (= X #value.vm.cleared) #status.exception
+                   (not (value.fix? X)) #status.result-type
+                   true (do (vm.store Out 0 (usize.bits-i64 (value.fixval X))) (usize.of 0))))
+          #status.image-error)))
+
+(define invoke {usize --> usize --> (slice u8) --> usize --> usize --> usize --> usize --> usize --> usize}
+  Base Out Name N A B C D ->
+    (if (and (> Out 0) (fits? A) (fits? B) (fits? C) (fits? D))
+        (if (= (embed.enter Base) 0) #status.busy
+            (let Status (call (state.make Base) Out Name N A B C D)
+              (do (embed.finish (state.make Base)) Status)))
+        #status.invalid))

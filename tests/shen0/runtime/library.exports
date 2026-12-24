@@ -1,0 +1,6 @@
+("add" demo.plus (fixnum fixnum) fixnum)
+("next" demo.next (fixnum) fixnum)
+("check" demo.check (fixnum) fixnum)
+("symbol" demo.symbol () fixnum)
+("magnitude" demo.magnitude (fixnum) fixnum)
+("answer" demo.answer () fixnum)

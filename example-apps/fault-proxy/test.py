@@ -3319,6 +3319,8 @@ def test_http_replay(binary):
                 assert ended(q, get(b"/close")) == (b"HTTP/1.1 200 OK\r\n\r\nuntil the end", False)
                 assert ended(q, get(b"/connclose")) == \
                     (b"HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok", False)
+                # The client can see EOF before the worker reports completion.
+                assert wait_for(lambda: q.control("status")["active"] == 0), q.control("status")
                 status = q.control("status")
                 assert (status["requests"], status["responses"], status["completed"]) == (13, 8, 3), status
                 q.stop()

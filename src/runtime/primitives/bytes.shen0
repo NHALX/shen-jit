@@ -1,0 +1,319 @@
+(namespace binary
+  (export byte-data copy fits? load-field range? read str string transfer width write xxh64)
+  (import data (inventory prim) io message numbers objects pointer primitives runtime
+          (storage state) (value vm type tag) xxhash))
+
+\\ Immutable strings and mutable byte buffers share a byte layout.
+(define copy {value --> usize --> value --> usize --> usize --> usize --> i32}
+  D I S J N Step ->
+    (copy-bytes (wrap+ (value.ptr D) 8 I) (wrap+ (value.ptr S) 8 J) N Step))
+
+(define copy-bytes {usize --> usize --> usize --> usize --> i32}
+  _ _ 0 _ -> 0
+  D S N Step ->
+    (do (vm.store-byte D (vm.load-byte S))
+        (copy-bytes (wrap+ D Step) (wrap+ S Step) (wrap- N 1) Step)))
+
+\\ Only disjoint payloads. Minimal test drivers can run without libc.
+(define transfer {(handle state) --> value --> usize --> value --> usize --> usize --> i32}
+  VM D I S J N ->
+    (if (= (state.file-sweep VM) 0)
+        (copy D I S J N 1)
+        (do (io.copy VM (wrap+ (value.ptr D) 8 I) (wrap+ (value.ptr S) 8 J) N) 0)))
+
+(define join {(handle state) --> value --> value --> value --> value}
+  VM S A B ->
+    (let N (data.size A)
+      (do (transfer VM S 0 A 0 N)
+          (transfer VM S N B 0 (data.size B))
+          S)))
+
+(define substring {(handle state) --> usize --> usize --> usize --> value}
+  VM T Start N ->
+    (let S (objects.new VM T N)
+      (if (= S #vm.cleared) S
+          (do (transfer VM S 0 (primitives.arg VM 0) Start N) S))))
+
+(define concat {(handle state) --> usize --> usize --> value}
+  VM N M ->
+    (let S (objects.new VM #type.string (wrap+ N M))
+      (if (= S #vm.cleared) S
+          (join VM S (primitives.arg VM 0) (primitives.arg VM 1)))))
+
+\\ The reader passes source bytes through n->string unchanged.
+(define utf8 {usize --> usize --> usize --> usize}
+  N 1 Tail -> (bit-or N (shl Tail 8))
+  N K Tail -> (utf8 (shr N 6) (wrap- K 1)
+                    (bit-or 128 (bit-and N 63) (shl Tail 8))))
+
+(define characters {(handle state) --> usize --> boolean}
+  _ 256 -> true
+  VM I ->
+    (let S (objects.new VM #type.string 1)
+      (if (= S #vm.cleared)
+          (do (state.chars-> VM #vm.nil) false)
+          (do (vm.store (value.ptr S) 1 I)
+              (vm.store (value.ptr (state.chars VM)) (wrap+ I 1) S)
+              (characters VM (wrap+ I 1))))))
+
+(define cache {(handle state) --> boolean}
+  VM ->
+    (let V (objects.new VM #type.vector 256)
+      (and (not (= V #vm.cleared))
+           (do (state.chars-> VM V)
+               (characters VM 0)))))
+
+(define character {(handle state) --> usize --> value}
+  VM N ->
+    (if (or (not (= (state.chars VM) #vm.nil)) (cache VM))
+        (vm.load (value.ptr (state.chars VM)) (wrap+ N 1))
+        #vm.cleared)
+      where (< N 256)
+  VM N ->
+    (let K (cases (<= N 255) (usize.of 1) (<= N 2047) (usize.of 2)
+                  (<= N 65535) (usize.of 3) true (usize.of 4))
+         Prefix (cases (= K 1) (usize.of 0) (= K 2) (usize.of 192)
+                       (= K 3) (usize.of 224) true (usize.of 240))
+         S (objects.new VM #type.string K)
+      (if (= S #vm.cleared) S
+          (do (vm.store (value.ptr S) 1 (bit-or Prefix (utf8 N K 0))) S))))
+
+(define string {(handle state) --> usize --> value --> value --> value}
+  VM Id A B ->
+    (cases (= Id #prim.n-string)
+             (let N (shr A 2)
+               (if (and (value.fix? A) (<= N 1114111) (or (< N 55296) (> N 57343)))
+                   (character VM N)
+                   (message.message VM (bytes "n->string: ") A
+                                    (bytes " is not a byte or a Unicode scalar value"))))
+           (and (= Id #prim.tlstr) (or (not (primitives.is? A #type.string)) (= (data.size A) 0)))
+             (message.message VM (bytes "tlstr: ") A (bytes " is not a non-empty string"))
+           (and (= Id #prim.string-n) (or (not (primitives.is? A #type.string)) (= (data.size A) 0)))
+             (message.message VM (bytes "string->n: ") A (bytes " is not a non-empty string"))
+           (not (primitives.is? A #type.string))
+             (message.message VM (if (= Id #prim.cn) (bytes "cn: ") (bytes "pos: "))
+                              A (bytes " is not a string"))
+           (= Id #prim.cn)
+             (if (primitives.is? B #type.string) (concat VM (data.size A) (data.size B))
+                 (message.message VM (bytes "cn: ") B (bytes " is not a string")))
+           (= Id #prim.tlstr) (substring VM #type.string 1 (wrap- (data.size A) 1))
+           (= Id #prim.string-n) (shl (objects.byte A 0) 2)
+           (and (value.fix? B) (< (shr B 2) (data.size A))) (character VM (objects.byte A (shr B 2)))
+           true (message.message VM (bytes "pos: ") B (bytes " is not a valid index"))))
+
+(define quote {(handle state) --> usize --> value}
+  VM N ->
+    (let S (objects.new VM #type.string (wrap+ N 2))
+      (if (= S #vm.cleared) S
+          (do (objects.put S 0 34)
+              (transfer VM S 1 (primitives.arg VM 0) 0 N)
+              (objects.put S (wrap+ N 1) 34)
+              S))))
+
+(define str {(handle state) --> value --> value}
+  VM A ->
+    (cases (= (value.tag A) #tag.symbol) (data.get A #value.sym.name)
+           (data.number? A) (numbers.str VM A)
+           (primitives.is? A #type.string) (quote VM (data.size A))
+           true (let B (stack-bytes 72)
+                     N (message.atom B 0 A)
+                  (objects.prefix VM (read-only B) N))))
+
+(define range? {value --> value --> usize --> boolean}
+  X Index N -> (and (value.fix? Index) (<= (shr Index 2) (pointer.size X))
+                    (<= N (wrap- (pointer.size X) (shr Index 2)))))
+
+(define move {(handle state) --> value --> value --> value --> value}
+  VM A B C ->
+    (let From (primitives.arg VM 3)
+         Count (primitives.arg VM 4)
+         I (shr B 2)
+         J (shr From 2)
+         N (shr Count 2)
+      (cases (not (pointer.memory? C))
+               (message.message VM (bytes "bytes: ") C (bytes " is not a byte buffer"))
+             (pointer.read-only? A)
+               (message.message VM (bytes "bytes: ") A (bytes " is read only"))
+             (and (value.fix? Count) (range? A B N) (range? C From N))
+               (do (cases (> (state.file-sweep VM) 0)
+                            (pointer.move VM A I C J N)
+                          (and (= A C) (> I J) (< (wrap- I J) N))
+                            (let K (wrap- N 1)
+                              (copy A (wrap+ I K) C (wrap+ J K) N (wrap- (usize.of 0) 1)))
+                          true (copy A I C J N 1))
+                   A)
+             true (message.message VM (bytes "shen-jit.copy-bytes: ")
+                                   Count (bytes " is not a valid count")))))
+
+\\ Guest memory can start at any byte, including a foreign page edge.
+\\ Only the decimal prefix reader uses a three-byte field.
+(define read {value --> usize --> usize --> usize --> usize}
+  X I N _ ->
+    (let P (wrap+ (pointer.base X) I)
+      (cases (= N 1) (vm.load-byte P)
+             (= N 2) (vm.load16 P)
+             (= N 3) (bit-or (vm.load16 P) (shl (vm.load-byte (wrap+ P 2)) 16))
+             (= N 4) (vm.load32 P)
+             true (vm.load64 P))))
+
+(define write {value --> usize --> usize --> usize --> value}
+  X I N Bits ->
+    (let P (wrap+ (pointer.base X) I)
+      (do (cases (= N 1) (vm.store-byte P Bits)
+                 (= N 2) (vm.store16 P Bits)
+                 (= N 4) (vm.store32 P Bits)
+                 true (vm.store64 P Bits))
+          X)))
+
+(define width {usize --> usize}
+  Op -> 1 where (or (= Op #prim.u8) (= Op #prim.set-u8))
+  Op -> 2 where (or (= Op #prim.u16) (= Op #prim.set-u16))
+  Op -> 4 where (or (= Op #prim.u32) (= Op #prim.set-u32) (= Op #prim.s32)
+                    (= Op #prim.set-s32) (= Op #prim.f32) (= Op #prim.set-f32))
+  _ -> 8)
+
+\\ Widen normals by rebiasing the exponent. Subnormals are exact
+\\ multiples of 2^-149. Quiet NaNs, preserving the payload.
+(define widen32 {usize --> usize}
+  Bits ->
+    (let E (bit-and (shr Bits 23) 255)
+         F (bit-and Bits 8388607)
+         Sign (shl (shr Bits 31) 63)
+         Magnitude
+           (cases (= E 0)
+                    (usize.bits-float
+                      (fl* (float.from-i64 (i64.bits-usize F))
+                           (float.bits-usize (shl (usize.of 874) 52))))
+                  (= E 255)
+                    (bit-or (shl (usize.of 2047) 52)
+                            (shl (if (= F 0) F (bit-or F 4194304)) 29))
+                  true (bit-or (shl (wrap+ E 896) 52) (shl F 29)))
+      (bit-or Sign Magnitude)))
+
+\\ At 2^-97 a binary64 step is 2^-149. Adding that base rounds
+\\ directly to the binary32 subnormal grid, including the carry to
+\\ minimum normal. For normals discard 29 bits, adding half a step
+\\ for an odd retained bit and one less for even (ties to even).
+(define narrow32 {usize --> usize}
+  Bits ->
+    (let X (shr (shl Bits 1) 1)
+         E (shr X 52)
+         Sign (shl (shr Bits 63) 31)
+         Magnitude
+           (cases (< E 897)
+                    (let Base (shl (usize.of 926) 52)
+                      (wrap- (usize.bits-float (fl+ (float.bits-usize Base) (float.bits-usize X))) Base))
+                  (< E 1151)
+                    (let Bias (wrap+ (usize.of 268435455) (bit-and (shr X 29) 1))
+                      (wrap- (shr (wrap+ X Bias) 29) (shl (usize.of 896) 23)))
+                  (> X (shl (usize.of 2047) 52))
+                    (bit-or (usize.of (hex "7FC00000")) (shr (shl X 12) 41))
+                  true (usize.of (hex "7F800000")))
+      (bit-or Sign Magnitude)))
+
+(define fits? {usize --> value --> boolean}
+  Op X ->
+    (and (value.fix? X)
+         (cases (= Op #prim.set-u8) (<= (shr X 2) 255)
+                (= Op #prim.set-u16) (<= (shr X 2) 65535)
+                (= Op #prim.set-u32) (<= (shr X 2) 4294967295)
+                (= Op #prim.set-s32) (<= (wrap+ (usize.bits-i64 (value.fixval X)) 2147483648) 4294967295)
+                true (= Op #prim.set-s64))))
+
+\\ The failing s64 itself does not fit in a guest integer.
+(define wide-error {(handle state) --> usize --> usize}
+  VM Bits ->
+    (let Negative (> (shr Bits 63) 0)
+         Magnitude (if Negative (wrap- (usize.of 0) Bits) Bits)
+         I (shr (primitives.arg VM 1) 2)
+         Prefix (bytes "shen-jit.s64: the word ")
+         Suffix (bytes " does not fit in an integer")
+         At (wrap+ (length Prefix) (if Negative 1 0) (numbers.digits Magnitude))
+         End (wrap+ At 4 (numbers.digits I))
+         S (objects.new VM #type.string (wrap+ End (length Suffix)))
+      (if (= S #vm.cleared) S
+          (do (message.copy S 0 Prefix 0 (length Prefix))
+              (when Negative (objects.put S (length Prefix) 45))
+              (numbers.write S Magnitude (wrap- At 1))
+              (message.copy S At (bytes " at ") 0 4)
+              (numbers.write S I (wrap- End 1))
+              (message.copy S End Suffix 0 (length Suffix))
+              (runtime.raise VM S)))))
+
+(define load-field {(handle state) --> usize --> usize --> value}
+  VM Id Bits ->
+    (cases (= Id #prim.f32) (numbers.box VM (float.bits-usize (widen32 Bits)))
+           (= Id #prim.f64) (numbers.box VM (float.bits-usize Bits))
+           (= Id #prim.s32) (shl (wrap- (bit-xor Bits 2147483648) 2147483648) 2)
+           (and (= Id #prim.s64) (not (= Bits (usize.bits-i64 (value.fixval (shl Bits 2))))))
+             (wide-error VM Bits)
+           true (shl Bits 2)))
+
+(define byte-data {(handle state) --> usize --> value --> value --> value}
+  VM Id A B ->
+    (let C (primitives.arg VM 2)
+         I (shr B 2)
+         N (width Id)
+      (cases (= Id #prim.bytes)
+               (if (data.length? A) (objects.new VM #type.bytes (shr A 2))
+                   (message.message VM (bytes "shen-jit.bytes: ") A (bytes " is not a valid length")))
+             (= Id #prim.bytesp) (primitives.bool (primitives.is? A #type.bytes))
+             (= Id #prim.string-bytes)
+               (if (primitives.is? A #type.string) (substring VM #type.bytes 0 (data.size A))
+                   (message.message VM (bytes "shen-jit.string->bytes: ") A (bytes " is not a string")))
+             (not (pointer.memory? A))
+               (message.message VM (bytes "bytes: ") A (bytes " is not a byte buffer"))
+             (= Id #prim.bytes-length) (shl (pointer.size A) 2)
+             (= Id #prim.bytes-string)
+               (if (and (value.fix? C) (range? A B (shr C 2)))
+                   (if (primitives.is? A #type.pointer)
+                       (pointer.buffer VM #type.string (wrap+ (pointer.address A) I) (shr C 2))
+                       (substring VM #type.string I (shr C 2)))
+                   (message.message VM (bytes "shen-jit.bytes->string: ")
+                                    B (bytes " is not a valid range")))
+             (= Id #prim.copy-bytes) (move VM A B C)
+             (not (range? A B N)) (message.message VM (bytes "bytes: ") B (bytes " is not a valid index"))
+             (or (<= Id #prim.u32) (and (>= Id #prim.s32) (<= Id #prim.f64)))
+               (load-field VM Id (read A I N 0))
+             (pointer.read-only? A)
+               (message.message VM (bytes "bytes: ") A (bytes " is read only"))
+             (fits? Id C) (write A I N (usize.bits-i64 (value.fixval C)))
+             (and (or (= Id #prim.set-f32) (= Id #prim.set-f64)) (data.number? C))
+               (let Bits (usize.bits-float (numbers.value C))
+                 (write A I N (if (= Id #prim.set-f32) (narrow32 Bits) Bits)))
+             (or (= Id #prim.set-f32) (= Id #prim.set-f64))
+               (message.message VM (bytes "bytes: ") C (bytes " is not a number"))
+             true (message.message VM (bytes "bytes: ") C (bytes " does not fit")))))
+
+
+(define keys {value --> usize --> usize --> usize --> usize --> value}
+  To _ _ I I -> To
+  To P N I Count ->
+    (let Bits (vm.with-input (vm.range.make P N) (fn xxhash.hash64))
+         _ (if (primitives.is? To #type.pointer) (do (write To (shl I 3) 8 Bits) (i32.of 0))
+               (vm.store (value.ptr To) (wrap+ I 1) Bits))
+      (keys To (wrap+ P N) N (wrap+ I 1) Count)))
+
+(define xxh64 {(handle state) --> value --> value --> value}
+  VM To From ->
+    (let Start (primitives.arg VM 2)
+         Width (primitives.arg VM 3)
+         Count (primitives.arg VM 4)
+         I (shr Start 2)
+         N (shr Width 2)
+         K (shr Count 2)
+      (cases (not (pointer.memory? To))
+               (message.message VM (bytes "bytes: ") To (bytes " is not a byte buffer"))
+             (not (pointer.memory? From))
+               (message.message VM (bytes "bytes: ") From (bytes " is not a byte buffer"))
+             (pointer.read-only? To)
+               (message.message VM (bytes "bytes: ") To (bytes " is read only"))
+             (or (not (value.fix? Count)) (> K (shr (pointer.size To) 3)))
+               (message.message VM (bytes "shen-jit.xxh64: ") Count (bytes " is not a valid count"))
+             (and (value.fix? Width) (range? From Start N)
+                  (or (= N 0)
+                      (<= K (usize.bits-i64
+                              (i64.checked-quot (i64.bits-usize (wrap- (pointer.size From) I))
+                                                (i64.bits-usize N))))))
+               (keys To (wrap+ (pointer.base From) I) N 0 K)
+             true (message.message VM (bytes "shen-jit.xxh64: ") Start (bytes " is not a valid range")))))

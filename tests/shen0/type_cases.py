@@ -1,0 +1,132 @@
+"""Independent typing expectations for cases where the old compiler differs."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from support import NATIVE, NEW, host, launch, run as execute
+
+
+def check(root, code, reject=None):
+    source, dest = root / "case.shen", root / "image"
+    source.write_text(code)
+    dest.write_bytes(b"previous")
+    args = ("macos.shen",) if NATIVE == "macos-arm64" else ("compile.shen", NATIVE)
+    report = host(NEW, *args, source, dest, reject=reject)
+    if reject is None:
+        execute(launch(root, "case", dest.read_bytes()), 42)
+    else:
+        assert dest.read_bytes() == b"previous"
+        assert bytes(source) in report, report
+        return report
+
+
+def records(root):
+    header = """(defstruct point (x : i32) (y : u8))
+(value point)
+(pre.record trace (n i32 0))
+(define mark {i32 --> i32}
+  N -> (pre.put trace n (wrap+ (wrap* (pre.get trace n) 10) N)))
+(define main {i32 --> i32}
+  N -> """
+    check(root, header + """(let A (: point x <- 1 y <- 2)
+         B (: point y <- 2 x <- 1)
+         C (: point y <- (do (mark 2) (wrap+ 255 3))
+                    x <- (do (mark 1) (let N (i32.of 40) N)))
+      (if (and (= (point.x A) (point.x B)) (= (point.y A) (point.y B))
+               (= (point.y C) 2) (= (pre.get trace n) 21) (= N 1))
+          (wrap+ (point.x C) 2)
+          0)))""")
+    for fields, reason in [("y <- 256 x <- 1", b"exact u8 literal"),
+                           ("z <- 2 x <- 1", b"invalid field labels")]:
+        constructor = f"(: point {fields})"
+        report = check(root, header + f"(point.x {constructor}))", reason)
+        start = len(header + "(point.x ")
+        assert f"{start} {start + len(constructor)}".encode() in report, report
+
+
+def operators(root):
+    main = "(define main {i32 --> i32} N -> "
+    check(root, main + """(if (and (< -1 (i8.of 0)) (<= (u8.of 255) 255)
+               (> (i32.of 2) 1) (>= 255 (u8.of 255))
+               (= (rotl 1 N) (word.of 2))
+               (= (shl (u8.of 1) 7) 128))
+          (wrap+ 40 2)
+          0))""")
+    for op in ("<", "<=", ">", ">="):
+        check(root, main + f"(if ({op} 2 1) N 0))", f"ambiguous {op},".encode())
+    check(root, main + "(if (> (if true 2 3) 1) N 0))", b"ambiguous >,")
+    check(root, main + "(if (< (u8.of 1) (i8.of 2)) N 0))", b"type error")
+    check(root, main + "(do (shr 1 N) 0))", b"ambiguous shr,")
+
+
+def budget(root):
+    # 31 recursive specializations leave one key for map. The sequence
+    # producer and repeated map must not consume any additional keys.
+    code = """(define normalize {(slice u8) --> (slice u8)}
+  [] -> []
+  [13 10 | T] -> [10 | (normalize T)]
+  [X | T] -> [X | (normalize T)])
+(define copy-byte {u8 --> u8} X -> X)
+(define repeat {i32 --> (i32 --> i32) --> i32}
+  N F -> (if (> N 0) (repeat (F N) F) 42))
+"""
+    for count in (31, 32):
+        definitions = "".join(f"(define dec-{i} {{i32 --> i32}} X -> (wrap- X 1))\n"
+                              for i in range(count))
+        calls = "".join(f"_ (repeat N (fn dec-{i}))\n" for i in range(count))
+        main = f"""(define main {{i32 --> i32}}
+  N -> (let Input (stack-bytes 1 [42])
+            Output (stack-bytes 1)
+            {calls}
+            _ (into Output (normalize Input))
+            _ (into Output (map (fn copy-byte) Input))
+            _ (into Output (map (fn copy-byte) Input))
+         (repeat N (fn dec-0))))"""
+        reason = None if count == 31 else b"specialization limit 32 reached at [into copy-byte]"
+        check(root, code + definitions + main, reason)
+
+
+def headers(root):
+    header = "(closed result.t ok err)\n"
+    main = "(define main {i32 --> i32} N -> 42)"
+    check(root, header + main)
+    denied = b"invalid or duplicate closed declaration"
+    check(root, header + header + main, denied)
+    check(root, main + header, denied)
+
+    # Layout expansion removes the declaration, but must not make a
+    # subsequent header appear first. Check both platform front ends.
+    source, dest = root / "layout.shen", root / "image"
+    layout = "(layout pair (lo 4) (hi 4))\n"
+    for target in ("macos-arm64", "linux-arm64"):
+        mac = target == "macos-arm64"
+        args = ("macos.shen",) if mac else ("compile.shen", target)
+        platform = "(macos layout)\n" if mac else "(linux layout)\n"
+        body = main if mac else "(define main {i32 --> usize --> i32} N P -> 42)"
+        source.write_text(platform + header + layout + body)
+        host(NEW, *args, source, dest)
+        previous = dest.read_bytes()
+        source.write_text(platform + layout + header + body)
+        for command in ((*args, source, dest), ("analyze.shen", target, source)):
+            msg = host(NEW, *command, reject=denied)
+            assert f'["{source}" 3 '.encode() in msg, msg
+        assert dest.read_bytes() == previous
+
+    manifest = root / "app.program"
+    source.write_text(main)
+    row = '(source app "layout.shen")\n'
+    manifest.write_text("(pre.program app)\n" + header + row)
+    host(NEW, "macos.shen", "--program", manifest, dest)
+    manifest.write_text("(pre.program app)\n" + row + header)
+    host(NEW, "macos.shen", "--program", manifest, dest, reject=b"expected (source")
+
+
+def run():
+    with TemporaryDirectory() as tmp:
+        headers(Path(tmp))
+        records(Path(tmp))
+        operators(Path(tmp))
+        budget(Path(tmp))
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,298 @@
+(namespace sys.decimal
+  (export linux.decimal linux.format))
+
+\\ Exact decimal arithmetic in a private mapping. 256 little-endian
+\\ words in most-significant-limb order, base 10^9, units at byte 288.
+\\ The following words hold individual digits for scanning and printing.
+(define twice {usize --> usize --> usize --> i32}
+  _ 0 _ -> 0
+  A I C ->
+    (let P (wrap+ A (wrap- I 8))
+         X (wrap+ (shl (sys.word P) 1) C)
+         _ (sys.save P (rem X 1000000000))
+      (twice A (wrap- I 8) (quot X 1000000000))))
+
+(define half {usize --> usize --> usize --> i32}
+  _ 2048 _ -> 0
+  A I C ->
+    (let P (wrap+ A I)
+         X (wrap+ (sys.word P) C)
+         _ (sys.save P (shr X 1))
+      (half A (wrap+ I 8) (wrap* (bit-and X 1) 1000000000))))
+
+(define nonzero {usize --> usize --> boolean}
+  _ 0 -> false
+  P N -> (if (= (sys.word P) 0) (nonzero (wrap+ P 8) (wrap- N 8)) true))
+
+\\ After extracting the significand, compare twice the remainder to 1.
+\\ A rounded carry can flow directly into the exponent, even at infinity.
+(define extract {usize --> usize --> usize --> usize}
+  A 0 Bits ->
+    (let G (sys.word (wrap+ A 288))
+      (cond ((= G 0) Bits)
+            ((or (= (bit-and Bits 1) 1) (nonzero (wrap+ A 296) 1752)) (wrap+ Bits 1))
+            (true Bits)))
+  A N Bits ->
+    (let P (wrap+ A 288)
+         Next (wrap+ (shl Bits 1) (sys.word P))
+         _ (sys.save P 0)
+         _ (twice A 2048 0)
+      (extract A (wrap- N 1) Next)))
+
+(define normalize {usize --> usize --> usize}
+  _ 2047 -> (usize.of-halves 2146435072 0)
+  A E ->
+    (let V (sys.word (wrap+ A 288))
+      (cond ((or (>= V 2) (nonzero A 288))
+               (do (half A 0 0) (normalize A (wrap+ E 1))))
+            ((and (= V 0) (> E 1))
+               (do (twice A 2048 0) (normalize A (wrap- E 1))))
+            (true (wrap+ (shl (wrap- E 1) 52) (extract A 53 0))))))
+
+(define group {usize --> usize --> usize --> usize}
+  _ 0 X -> X
+  D N X -> (group (wrap+ D 8) (wrap- N 1)
+             (wrap+ (wrap* X 10) (sys.word D))))
+
+(define pack {usize --> usize --> usize --> i32}
+  _ _ 0 -> 0
+  A D N -> (do (sys.save A (group D 9 0))
+               (pack (wrap+ A 8) (wrap+ D 72) (wrap- N 1))))
+
+\\ Every binary64 rounding boundary is an integer of at most 54 bits
+\\ times a power of two, down to 2^-1075. Its decimal expansion needs
+\\ at most 17 + ceil(1075 log10(5)) = 769 significant digits.
+\\ Keep 800 and one sticky digit. The 1971 fractional places cover
+\\ even 801 digits followed by 1024 exact halvings for values >= 1.
+(define convert {usize --> i64 --> usize}
+  A E ->
+    (cond ((> E 308) (usize.of-halves 2146435072 0))
+          ((< E -324) 0)
+          (true
+             (let Offset (usize.bits-i64 (wrap- 332 E))
+                  D (wrap- (wrap+ A 8192) (shl Offset 3))
+                  _ (pack A D 256)
+               (normalize A 1023)))))
+
+(define char {(slice u8) --> usize --> i64}
+  B I -> (if (< I (length B)) (i64.from-u8 (at B I)) -1))
+
+(define digit? {i64 --> boolean}
+  X -> (if (< X 48) false (<= X 57)))
+
+(define negative? {i64 --> boolean}
+  X ->
+    (or (= X 45) (= X 43)))
+
+\\ Keep enough exponent range for cancellation with a signed 62-bit fixnum.
+\\ Saturate above that range, but still validate all remaining digits.
+(define exponent {(slice u8) --> usize --> i64 --> i64}
+  B I V ->
+    (if (= I (length B))
+        V
+        (let X (char B I)
+          (if (digit? X)
+              (exponent B (wrap+ I 1)
+                (if (> V 300000000000000000)
+                    (i64.of-halves 698491930 4130078720)
+                    (wrap+ (wrap* V 10) (wrap- X 48))))
+              -1))))
+
+(define power {(slice u8) --> usize --> i64}
+  B I ->
+    (let C (char B I)
+      (cond ((= C -1) 0)
+            ((or (= C 101) (= C 69))
+               (let X (char B (wrap+ I 1))
+                    J (wrap+ I (if (negative? X) 2 1))
+                    V (exponent B J 0)
+                 (cond ((or (= J (length B)) (< V 0)) (i64.of-halves 2147483648 0))
+                       ((= X 45) (wrap- 0 V))
+                       (true V))))
+            (true (i64.of-halves 2147483648 0)))))
+
+(define keep {usize --> usize --> i64 --> i32}
+  A N X ->
+    (cond ((< N 800)
+             (sys.save (wrap+ (wrap+ A 8192) (shl N 3)) (usize.bits-i64 (wrap- X 48))))
+          ((= X 48) 0)
+          (true (sys.save (wrap+ A 14592) 1))))
+
+\\ N counts significant digits. E tracks the first digit's place.
+(define scan
+  {usize --> (slice u8) --> usize --> usize --> i64 --> boolean --> boolean --> usize}
+  A B I N E Dot Seen ->
+    (let X (char B I)
+      (cond ((digit? X)
+               (if (and (= N 0) (= X 48))
+                   (scan A B (wrap+ I 1) N (if Dot (wrap- E 1) E) Dot true)
+                   (do (keep A N X)
+                       (scan A B (wrap+ I 1) (wrap+ N 1)
+                                 (if Dot E (wrap+ E 1)) Dot true))))
+            ((if Dot false (= X 46)) (scan A B (wrap+ I 1) N E true Seen))
+            (true
+               (let K (power B I)
+                 (cond ((if Seen (= K (i64.of-halves 2147483648 0)) true)
+                          (usize.of-halves 4294967295 4294967295))
+                       ((= N 0) 0)
+                       (true (convert A (wrap+ E K)))))))))
+
+(define linux.decimal {(slice u8) --> i64 --> (result.t (i32 * u64))}
+  B Extra ->
+    (let R (sys.mmap 0 28672 3 34 -1 0)
+      (if (< R 0)
+          (err 110)
+          (let X (char B 0)
+            (if (or (> Extra (i64.of-halves 536870911 4294967295))
+                    (< Extra (i64.of-halves 3758096384 0)))
+                (do (sys.munmap (usize.bits-i64 R) 28672) (err 1))
+                (let V (scan (usize.bits-i64 R) B (if (negative? X) 1 0) 0
+                         (wrap- Extra 1) false false)
+                  (if (= (sys.munmap (usize.bits-i64 R) 28672) 0)
+                      (if (= V (usize.of-halves 4294967295 4294967295))
+                          (err 1)
+                          (ok (u64.bits-usize (if (= X 45) (bit-or V (usize.shl 1 63)) V))))
+                      (err 113))))))))
+
+\\ Expand M * 2^E exactly. At most 1074 halvings, or 971 doublings.
+(define scale {usize --> i32 --> i32}
+  _ 0 -> 0
+  A E -> (if (> E 0)
+             (do (twice A 2048 0) (scale A (wrap- E 1)))
+             (do (half A 0 0) (scale A (wrap+ E 1)))))
+
+(define digits {usize --> usize --> usize --> i32}
+  _ _ 0 -> 0
+  P V N -> (do (sys.save P (rem V 10))
+               (digits (wrap- P 8) (quot V 10) (wrap- N 1))))
+
+(define unpack {usize --> usize --> usize --> i32}
+  _ _ 0 -> 0
+  A D N -> (do (digits (wrap+ D 64) (sys.word A) 9)
+               (unpack (wrap+ A 8) (wrap+ D 72) (wrap- N 1))))
+
+(define leading {usize --> usize --> usize}
+  P I -> (if (= (sys.word P) 0) (leading (wrap+ P 8) (wrap+ I 1)) I))
+
+(define rounded {usize --> usize --> usize --> usize}
+  D N End ->
+    (let V (group D N 0)
+         P (wrap+ D (shl N 3))
+         Next (wrap+ P 8)
+         X (sys.word P)
+      (if (if (= X 5) (or (= (bit-and V 1) 1) (nonzero Next (wrap- End Next))) (> X 5))
+          (wrap+ V 1)
+          V)))
+
+\\ The longest output fits in 25 bytes including sign and exponent.
+(define emit-char {usize --> usize --> usize}
+  P C -> (let B (sys.span P 1)
+           (if (< 0 (length (read-only B)))
+               (do (put-byte B 0 (u8.truncate-usize C)) (wrap+ P 1))
+               P)))
+
+(define emit-int {usize --> usize --> usize}
+  P V -> (let A (if (< V 10) P (emit-int P (quot V 10)))
+           (emit-char A (wrap+ 48 (rem V 10)))))
+
+(define emit-exp {usize --> i32 --> usize}
+  P E -> (let A (emit-char P 101)
+           (if (> 0 E)
+               (emit-int (emit-char A 45) (usize.from-u32 (u32.bits-i32 (wrap- 0 E))))
+               (emit-int A (usize.from-u32 (u32.bits-i32 E))))))
+
+(define mantissa {usize --> usize --> i32 --> i32 --> usize}
+  P D N E ->
+    (let V (if (> N 0) (sys.word D) (usize.of 0))
+         Q (emit-char P (wrap+ 48 V))
+      (if (or (> N 1) (> E 0))
+          (mantissa (if (= E 0) (emit-char Q 46) Q)
+                        (wrap+ D 8) (wrap- N 1) (wrap- E 1))
+          Q)))
+
+(define fraction {usize --> usize --> i32 --> i32 --> usize}
+  P D N E -> (if (= E -1)
+                 (mantissa P D N -1)
+                 (fraction (emit-char P 48) D N (wrap+ E 1))))
+
+(define trim {usize --> i32 --> i32}
+  P N -> (if (= (sys.word P) 0) (trim (wrap- P 8) (wrap- N 1)) N))
+
+\\ %g selects its notation after rounding, before removing trailing zeros.
+(define notation {usize --> usize --> i32 --> i32 --> i32 --> usize}
+  P D N E Precision ->
+    (cond ((or (> -4 E) (>= E Precision)) (emit-exp (mantissa P D N 0) E))
+          ((> 0 E) (fraction (emit-char (emit-char P 48) 46) D N E))
+          (true
+             (let End (mantissa P D N E)
+               (if (>= E (wrap- N 1)) (emit-char (emit-char End 46) 48) End)))))
+
+(define candidate {usize --> usize --> usize --> i32 --> usize --> usize}
+  P Temp V E N ->
+    (let Last (wrap+ Temp (shl N 3))
+         _ (digits Last V (wrap+ N 1))
+         Precision (i32.truncate-usize N)
+         Count (trim Last Precision)
+      (if (= (sys.word Temp) 0)
+          (notation P (wrap+ Temp 8) Count E Precision)
+          (notation P Temp (wrap+ Count 1) (wrap+ E 1) Precision))))
+
+(define matches {(result.t (i32 * u64)) --> usize --> boolean}
+  (:ok X) V -> (= (usize.bits-u64 X) V)
+  (:err _) _ -> false)
+
+(define precision {usize --> usize --> usize --> usize --> usize --> usize}
+  A P V I N ->
+    (let D (wrap+ A 8192)
+         M (rounded (wrap+ D (shl I 3)) N (wrap+ D 18432))
+         E (wrap- 332 (i32.truncate-usize I))
+         End (candidate P (wrap+ A 2048) M E N)
+      (if (= N 17)
+          End
+          (let Text (read-only (sys.span P (wrap- End P)))
+            (if (matches (linux.decimal Text 0) V)
+                End
+                (precision A P V I (wrap+ N 1)))))))
+
+(define finite {usize --> usize --> usize --> usize --> usize --> usize}
+  A P V M E ->
+    (let D (wrap+ A 8192)
+         _ (sys.save (wrap+ A 288) (rem M 1000000000))
+         _ (sys.save (wrap+ A 280) (quot M 1000000000))
+         _ (scale A (wrap- (i32.truncate-usize E) 1075))
+         _ (unpack A D 256)
+      (precision A P V (leading D 0) 15)))
+
+(define spell {usize --> (slice u8) --> usize --> usize}
+  P S I -> (if (< I (length S))
+               (spell (emit-char P (usize.from-u8 (at S I))) S (usize.inc I))
+               P))
+
+(define format {usize --> usize --> usize --> usize}
+  A P X ->
+    (let V (bit-and X (usize.of-halves 2147483647 4294967295))
+         E (shr V 52)
+         M (bit-and V (usize.of-halves 1048575 4294967295))
+         Q (if (= V X) P (emit-char P 45))
+      (cond ((= E 2047)
+               (if (= M 0)
+                   (if (= V X)
+                       (spell P (bytes "+inf.0") 0)
+                       (spell Q (bytes "inf.0") 0))
+                   (spell P (bytes "+nan.0") 0)))
+            ((= V 0) (spell Q (bytes "0.0") 0))
+            ((= E 0) (finite A Q V M 1))
+            (true (finite A Q V (wrap+ M (usize.shl 1 52)) E)))))
+
+(define linux.format {u64 --> (span u8) --> i32}
+  X B ->
+    (if (< (length (read-only B)) 32)
+        -1
+        (let R (sys.mmap 0 28672 3 34 -1 0)
+          (if (< R 0)
+              -110
+              (let P (sys.address (read-only B))
+                   End (format (usize.bits-i64 R) P (usize.bits-u64 X))
+                (if (= (sys.munmap (usize.bits-i64 R) 28672) 0)
+                    (i32.truncate-usize (wrap- End P))
+                    -113))))))

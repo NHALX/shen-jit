@@ -16,8 +16,8 @@ executables, the optional libraries, this guide, the example applications and th
 | Linux, arm64, static | `shen-jit-VERSION-linux-arm64-static.tar.gz` | No |
 | Windows 10 or later, x86-64 | `shen-jit-VERSION-windows-x86_64.zip` | Yes |
 
-On Linux, take a dynamic build unless your system is too old for it or has a different C library: those are
-built against an old glibc so that they run on newer ones. A static build runs anywhere, but cannot
+On Linux, take a dynamic build unless your system is too old for it or has a different C library: dynamic builds
+use unversioned glibc imports and are tested against an older glibc so that they run on newer ones. A static build runs anywhere, but cannot
 [call C](ffi.md). The executable is the whole installation, so copy it anywhere, such as a directory on your
 `PATH`, unless you use the libraries in `lib/`: keep that directory beside the executable, or name it in
 `SHEN_JIT_PATH` ([Modules](modules.md)).
@@ -33,13 +33,17 @@ directory you unpacked.
 
 ### From source
 
-A release's source tarball needs only a C11 compiler (clang or gcc), `make` and a POSIX system with the maths
-library: on Debian or Ubuntu, `apt install gcc make`. It carries, in `generated/`, the files that take an earlier
-Shen to make.
+A source archive includes the generated stage 0 files. The Shen/0 compiler
+runs on a compatible Shen/JIT launcher. Use `make deps-seed` to fetch and
+verify the pinned host, or set `SHEN0_HOST` to a local executable. You need
+Make, shell utilities and, for the download, curl. macOS also uses codesign.
+See [independent recovery](building.md#bootstrap-the-shen0-runtime) to
+start from Shen/Scheme, or use the separate [offline bootstrap kit](building.md#offline-recovery-from-source) with Chez Scheme.
 
 ```sh
 tar xzf shen-jit-VERSION.tar.gz
 cd shen-jit-VERSION
+make deps-seed
 make                              # build/shen-jit
 make stlib                        # build/shen-jit-stlib
 make install PREFIX=/usr/local    # copies build/shen-jit to PREFIX/bin
@@ -48,31 +52,36 @@ make install PREFIX=/usr/local    # copies build/shen-jit to PREFIX/bin
 `make install` copies only `shen-jit`, under `DESTDIR` if that is set. It leaves out `shen-jit-stlib` and the libraries in `lib/`,
 which an installed executable finds through `SHEN_JIT_PATH`.
 
-`make release` strips debug information and symbols. The resulting single file also carries
+`make` and `make release` produce the same Shen/0 executable. It carries
 the differences needed to produce a smaller native runtime for [closed builds](modules.md#closed-builds).
 `make STATIC=1`
-links statically, for an executable that runs anywhere and cannot load libraries.
+on Linux builds a standalone executable that uses the kernel directly. It needs
+`/proc/self/exe` and cannot load shared libraries.
 
-The JIT maps memory that is writable and executable, so a system that forbids that will not run it.
+The JIT generates and executes native code at runtime: macOS uses `MAP_JIT` with per-thread write protection,
+Linux maps separate writable and executable views of a `memfd` (briefly adding write permission when rewriting
+code on x86-64 under Rosetta), and Windows maps separate writable and executable views of a `PAGE_EXECUTE_READWRITE` section.
+A system that forbids runtime code generation or those memory permissions will not run it.
 
 For a checkout, [`make deps`](building.md) fetches the Shen kernel, an earlier release of
 Shen/JIT and shen-compose.
 
 ### On Windows
 
-Shen/JIT builds natively on 64-bit Windows 10 or later, with gcc in [MSYS2](https://www.msys2.org)'s UCRT64
+Shen/JIT builds natively on 64-bit Windows 10 or later, in [MSYS2](https://www.msys2.org)'s UCRT64
 environment:
 
 ```sh
-pacman -S --needed make diffutils mingw-w64-ucrt-x86_64-gcc
+pacman -S --needed make diffutils curl unzip
+make deps-seed
 make release stlib    # from a source tarball: build/shen-jit.exe, build/shen-jit-stlib.exe
 ```
 
-The executable is statically linked and runs from PowerShell or cmd with nothing else installed.
+The executable imports only standard Windows system libraries and runs from PowerShell or cmd with nothing else installed.
 
 - **Ctrl-C** works as elsewhere. To end the REPL from a console, use Ctrl-Z then Enter, or `(shen-jit.exit 0)`:
   Ctrl-D is not the end of input there.
-- **Not available:** `SHEN_JIT_PROFILE`, and scripts that run directly through `#!`.
+- **Not available:** `SHEN_JIT_PROFILE`, `SHEN_JIT_PERF_MAP`, and scripts that run directly through `#!`.
 - **`(get-time run)`** is elapsed time, not processor time.
 - **File names** are UTF-8, as elsewhere: one outside ASCII, given to `open`, `load`, `-l`, `build`, `SHEN_JIT_PATH` or
   `SHEN_JIT_IMAGE`, or in the directory the executable runs from, reaches Windows as UTF-16.

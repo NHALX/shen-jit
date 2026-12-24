@@ -1,0 +1,560 @@
+(namespace arithmetic
+  (export arith-fix bind bits boolean branch dead? dest emit exit? f0 f1 finish identity jump
+          next same target-dead? unused?)
+  (import allocate (decode build slow) (emit r machine) encoder heap (inventory op prim) lower
+          numbers runtime scalar (storage state) (value vm type tag)))
+
+\\ A fused branch leaves D alone. Prove D dead on each successor.
+\\ Unknown instructions keep the Boolean in its slot.
+(define unused? {usize --> usize --> usize --> boolean}
+  _ 0 _ -> true
+  P N D -> (and (not (= (vm.load P 0) D))
+                (unused? (wrap+ P 8) (wrap- N 1) D)))
+
+\\ A bounded work list holds the other successor of each fork.
+\\ Exhausting the edge budget, including on cycles, keeps the store.
+(define target {(handle build) --> usize --> usize}
+  E K -> (let Label (decode.label E K)
+           (if (< Label (build.fixes E)) (vm.load Label 0) 0)))
+
+(define target-dead? {(handle build) --> usize --> usize --> boolean}
+  E K D -> (dead? E (target E K) D))
+
+(define dead? {(handle build) --> usize --> usize --> boolean}
+  E P D ->
+    (do (build.visit-> E (wrap+ (build.visit E) 1))
+        (walk E D (heap.after (build.base E) #build.words) 0 #decode.edges P)))
+
+\\ Every join has a label. A path reached twice during one walk
+\\ has the same outstanding question about the same slot.
+(define seen? {(handle build) --> usize --> boolean}
+  E P ->
+    (let Label (decode.label E (vm.load P 1))
+         Visit (build.visit E)
+      (or (= (vm.load Label 2) Visit) (do (vm.store Label 2 Visit) false))))
+
+(define walk {(handle build) --> usize --> usize --> usize --> usize --> usize --> boolean}
+  E D Stack N Budget P ->
+    (and (> P 0) (< P (build.end E))
+         (let Op (vm.load P 0)
+              Next (decode.next P)
+              Killed (or (and (<= Op #op.prim) (= (vm.load P 1) D))
+                         (and (= Op #op.label) (seen? E P))
+                         (= Op #op.return)
+                         (and (>= Op #op.call) (<= Op #op.tail-call-value)
+                              (or (>= Op #op.tail-call) (= (vm.load P 1) D))))
+           (cases (= Op #op.jump)
+                    (and (> Budget 0)
+                         (walk E D Stack N (wrap- Budget 1) (target E (vm.load P 1))))
+                  (= Op #op.jump-if-false)
+                    (and (> Budget 0) (not (= (vm.load P 1) D))
+                         (do (vm.store Stack N (target E (vm.load P 2)))
+                             (walk E D Stack (wrap+ N 1) (wrap- Budget 1) Next)))
+                  (not (skips? Op P Next D)) false
+                  (not Killed) (walk E D Stack N Budget Next)
+                  (= N 0) true
+                  true (walk E D Stack (wrap- N 1) Budget (vm.load Stack (wrap- N 1)))))))
+
+\\ Calls also read their implicit argument and callee slots.
+(define skips? {usize --> usize --> usize --> usize --> boolean}
+  Op P Next D ->
+    (cases (or (= Op #op.move) (= Op #op.return))
+             (not (= (vm.load P (if (= Op #op.move) 2 1)) D))
+           (or (= Op #op.label) (= Op #op.inline) (= Op #op.const)) true
+           (= Op #op.capture) (> D 1)
+           (or (= Op #op.prim) (= Op #op.closure))
+             (unused? (heap.after P 4) (vm.load P 3) D)
+           (and (>= Op #op.call) (<= Op #op.tail-call-value))
+             (let Value (or (= Op #op.call-value) (= Op #op.tail-call-value))
+                  A (vm.load P (if (>= Op #op.tail-call) 1 2))
+                  N (vm.load (wrap- Next 8) 0)
+               (or (< D (wrap+ A (if Value 1 2))) (>= D (wrap+ A N 2))))
+           true false))
+
+(define jump {(handle build) --> usize --> usize}
+  E P ->
+    (let Next (decode.next P)
+         D (vm.load P 1)
+      (if (and (< Next (build.end E))
+               (= (vm.load Next 0) #op.jump-if-false)
+               (= (vm.load Next 1) D)
+               (dead? E (decode.next Next) D)
+               (target-dead? E (vm.load Next 2) D))
+          Next 0)))
+
+(define branch {(handle build) --> usize --> usize}
+  E P ->
+    (if (and (= (vm.load P 0) #op.prim)
+             (= (vm.load P 3) 2)
+             (or (= (vm.load P 2) #prim.inlinedp) (not (lower.slow-prims? E)))
+             (or (lower.arity? E P) (and (>= (vm.load P 2) #prim.lt) (<= (vm.load P 2) #prim.eq))
+                 (and (= (vm.load P 2) #prim.inlinedp)
+                      (> (shr (vm.load P 4) 31) 0) (> (shr (vm.load P 5) 31) 0))))
+        (jump E P) 0))
+
+(define next {(handle build) --> usize --> usize}
+  E P -> (if (= (vm.load P 0) #op.prim)
+             (let Branch (branch E P)
+               (if (and (exit? E Branch) (= (vm.load P 2) #prim.eq)
+                        (> (index E P) 0))
+                   (decode.next (decode.next Branch))
+                   (decode.next (if (= Branch 0) P Branch))))
+             (decode.next P)))
+
+\\ A fixnum literal can be embedded directly even if the code moves.
+(define operand {(handle build) --> usize --> usize --> boolean}
+  E R X ->
+    (if (= (shr X 31) 0)
+        (do (lower.load E R X) false)
+        (lower.literal E R (bit-and X 2147483647))))
+
+\\ F0 and F1 are scratch. Raw guest registers start at F3. Preserve
+\\ both tagged inputs until every branch to the primitive has passed.
+(constant f0 3)
+(constant f1 11)
+
+(define number {(handle build) --> usize --> usize --> boolean --> usize --> usize}
+  E R F Compare Dispatch ->
+    (let Integer (encoder.op E #machine.bits-clear R 3 0)
+         _ (emit.and-bits E #r.r2 R 7)
+         _ (emit.bind E (emit.ne-imm E #r.r2 #tag.object) Dispatch)
+         _ (encoder.op E #machine.load-byte #r.r2 R (wrap- 0 #tag.object))
+         _ (emit.bind E (emit.ne-imm E #r.r2 (value.header #type.float 0)) Dispatch)
+         _ (emit.load E #r.r2 R (wrap- (shl #value.float.value 3) #tag.object))
+         _ (encoder.op E #machine.f-write F #r.r2 0)
+         Done (emit.branch E)
+      (do (lower.here E Integer)
+          (emit.ashr E #r.r2 R 2)
+          (if Compare
+              (do (emit.offset E #r.r3 #r.r2 (shl 1 53))
+                  (emit.bind E (emit.gt-imm E #r.r3 (shl 1 54)) Dispatch)) (usize.of 0))
+          (encoder.op E #machine.f-integer F #r.r2 0)
+          (lower.here E Done))))
+
+(define fp-result {(handle build) --> usize --> usize --> usize}
+  E Id Dispatch ->
+    (do (if (= Id #prim.div)
+            (do (encoder.op E #machine.f-read #r.r2 #f1 0)
+                (emit.shift-left E #r.r2 #r.r2 1)
+                (emit.bind E (emit.eq-imm E #r.r2 0) Dispatch)) (usize.of 0))
+        (emit.offset E #r.r2 #r.hp (shl #value.float.words 3))
+        (emit.bind E (emit.above-limit E #r.r2 #state.limit-hp) Dispatch)
+        (encoder.op E (wrap+ #machine.f-add (wrap- Id #prim.add)) #f0 #f0 #f1)
+        (encoder.op E #machine.store-imm #r.hp 0 (value.header #type.float 0))
+        (encoder.op E #machine.f-read #r.r3 #f0 0)
+        (emit.store E #r.hp (shl #value.float.value 3) #r.r3)
+        (emit.offset E #r.r0 #r.hp #tag.object)
+        (emit.mov E #r.hp #r.r2)))
+
+\\ A fused comparison resumes at either successor without storing
+\\ a Boolean. Two fixnums reach this block on overflow or division
+\\ and still require the dispatcher's exact integer semantics.
+(define mixed {(handle build) --> usize --> usize --> usize --> usize}
+  E Id Back Target ->
+    (let Compare (>= Id #prim.lt)
+         Try (emit.branch E)
+         Dispatch (emit.label E)
+         Miss (emit.branch E)
+      (do (lower.here E Try)
+          (if Compare (usize.of 0)
+              (do (emit.or-bits E #r.r2 #r.r0 #r.r1)
+                  (emit.bind E (encoder.op E #machine.bits-clear #r.r2 3 0) Dispatch)))
+          (number E #r.r0 #f0 Compare Dispatch)
+          (number E #r.r1 #f1 Compare Dispatch)
+          (if Compare
+              (let No (encoder.op E (wrap+ #machine.f-not-lt (wrap- Id #prim.lt)) #f0 #f1 0)
+                (if (> Target 0) (emit.bind E No Target)
+                    (do (emit.imm E #r.r0 #vm.true)
+                        (emit.bind E (emit.branch E) Back)
+                        (lower.here E No)
+                        (emit.imm E #r.r0 #vm.false))))
+              (fp-result E Id Dispatch))
+          (emit.bind E (emit.branch E) Back)
+          (lower.here E Miss))))
+
+(define helper {(handle build) --> usize --> usize}
+  E Prim ->
+    (if (= Prim #prim.eq)
+        (let _ (scalar.save E true)
+             Back (emit.address E #r.cache)
+             _ (emit.goto E (state.equal-stub (state.make (build.vm E))))
+             _ (lower.here E Back)
+             _ (scalar.save E false)
+             _ (lower.reload E)
+             Done (emit.ne-imm E #r.r0 #vm.cleared)
+          (do (lower.helper E #runtime.helper.equality-limit 0)
+              (lower.here E Done)))
+        (do (lower.arg E 0 #r.r0)
+            (lower.arg E 1 #r.r1)
+            (lower.helper E Prim 2))))
+
+(define nonfix {(handle build) --> boolean --> boolean --> usize}
+  E A B ->
+    (let R (cases A (usize.of #r.r1) B #r.r0 true (do (emit.or-bits E #r.r2 #r.r0 #r.r1) #r.r2))
+      (encoder.op E #machine.bits-set R 3 0)))
+
+(define calculate {(handle build) --> usize --> usize --> usize}
+  E Prim Slow ->
+    (let Overflow (cases (= Prim #prim.add) (emit.add-overflow E #r.r2 #r.r0 #r.r1)
+                         (= Prim #prim.sub) (emit.sub-overflow E #r.r2 #r.r0 #r.r1)
+                         true (do (emit.ashr E #r.r2 #r.r0 2)
+                                  (emit.mul-overflow E #r.r2 #r.r2 #r.r1)))
+         _ (emit.mov E #r.r0 #r.r2)
+      (defer E Prim Slow Overflow)))
+
+\\ A value continuation keeps an overflow edge for arithmetic or
+\\ the resident destination for a comparison. Zero means neither.
+\\ For a fused comparison keep the instruction and its branch instead.
+(define defer {(handle build) --> usize --> usize --> usize --> usize}
+  E Prim Slow Overflow -> (queue E Prim Slow Overflow (emit.label E) 0))
+
+(layout arith-fix words marker kind slow extra back chain cache kept0 kept1 operands words)
+
+(define reload {(handle build) --> (handle arith-fix) --> usize}
+  E Fix -> (do (decode.restore-slot (build.base E) #r.cache (arith-fix.cache Fix))
+               (decode.restore-slot (build.base E) #r.home0 (arith-fix.kept0 Fix))
+               (decode.restore-slot (build.base E) #r.home1 (arith-fix.kept1 Fix))))
+
+(define queue {(handle build) --> usize --> usize --> usize --> usize --> usize --> usize}
+  E Kind Slow Extra Back Operands ->
+    (let Fix (arith-fix.make (build.next E))
+         End (heap.after (arith-fix.base Fix) #arith-fix.words)
+      (if (decode.room? E End)
+          (do (arith-fix.marker-> Fix 0)
+              (arith-fix.operands-> Fix Operands)
+              (arith-fix.kind-> Fix Kind)
+              (arith-fix.slow-> Fix Slow)
+              (arith-fix.extra-> Fix Extra)
+              (arith-fix.back-> Fix Back)
+              (arith-fix.chain-> Fix (build.chain E))
+              (arith-fix.cache-> Fix (build.cache E))
+              (arith-fix.kept0-> Fix (build.kept0 E))
+              (arith-fix.kept1-> Fix (build.kept1 E))
+              (build.next-> E End)
+              (usize.of 1)) 0)))
+
+(define bind {(handle build) --> (handle arith-fix) --> boolean}
+  E Fix ->
+    (let Kind (arith-fix.kind Fix)
+         Slow (arith-fix.slow Fix)
+         Extra (arith-fix.extra Fix)
+         Back (arith-fix.back Fix)
+      (do (build.chain-> E (arith-fix.chain Fix))
+          (if (> Kind #prim.eq)
+              (cold E Fix Kind Slow Extra Back)
+              (do (if (and (< Kind #prim.lt) (> Extra 0)) (lower.here E Extra) (usize.of 0))
+                  (lower.here E Slow)
+                  (let P (arith-fix.operands Fix)
+                    (cases (= P 0) (if (= Kind #prim.eq) (headers E Back Extra) (usize.of 0))
+                           \\ A literal comparison leaves the object in R1.
+                           \\ Only floats need the numeric comparison.
+                           (= Kind #prim.eq)
+                             (let _ (float-header E #r.r1)
+                                  Float (emit.eq-imm E #r.r2 (value.header #type.float 0))
+                               (do (emit.imm E #r.r0 #vm.false)
+                                   (emit.bind E (emit.branch E) Back)
+                                   (lower.here E Float)
+                                   (lower.operand E #r.r0 (vm.load P (index E P)))))
+                           true (do (lower.forget E)
+                                    (lower.operand E #r.r0 (vm.load P 4))
+                                    (lower.operand E #r.r1 (vm.load P 5)))))
+                  (if (= Kind #prim.eq) (usize.of 0) (mixed E Kind Back 0))
+                  (helper E Kind)
+                  (reload E Fix)
+                  (if (and (>= Kind #prim.lt) (> Extra 0)) (emit.mov E Extra #r.r0) (usize.of 0))
+                  (> (emit.bind E (emit.branch E) Back) 0))))))
+
+\\ Recognize the common loop guard whose successful comparison
+\\ returns immediately and whose miss continues at the next label.
+(define exit? {(handle build) --> usize --> boolean}
+  _ 0 -> false
+  E Branch ->
+    (let P (decode.next Branch)
+      (and (< P (build.end E)) (= (vm.load P 0) #op.return)
+           (= (decode.next P) (target E (vm.load Branch 2))))))
+
+(define cold {(handle build) --> (handle arith-fix) --> usize --> usize --> usize --> usize --> boolean}
+  E Fix P Slow Branch Back ->
+    (let _ (lower.forget E)
+         Id (vm.load P 2)
+         Literal (and (= Id #prim.eq) (> (index E P) 0))
+         Target (vm.load (decode.label E (vm.load Branch 2)) 1)
+      (and (> Target 0)
+           (do (lower.here E Slow)
+               (if Literal
+                   (do (lower.operand E #r.r0 (vm.load P 4))
+                       (lower.operand E #r.r1 (vm.load P 5))) (usize.of 0))
+               (if (= Id #prim.eq) (usize.of 0) (mixed E Id Back Target))
+               (helper E Id)
+               (reload E Fix)
+               (> (emit.bind E (emit.eq-imm E #r.r0 #vm.false) Target) 0))
+           (if (and Literal (exit? E Branch))
+               (do (lower.here E Back)
+                   (lower.operand E #r.r0 (vm.load (decode.next Branch) 1))
+                   (> (encoder.op E #machine.jump-memory #r.fp 0 0) 0))
+               (> (emit.bind E (emit.branch E) Back) 0)))))
+
+\\ For distinct values the only comparisons requiring a helper are two
+\\ pairs, two objects or a fixnum (tag 0 or 4) and a possible boxed float.
+\\ The bit for tags A and B is at 8*A + B, as in EQ_NEEDS_C in jit.c.
+(constant eq-mask 8724157186)
+
+\\ After identity fails, only a boxed float can equal a fixnum.
+\\ Leave both inputs untouched for the exact mixed-number comparison.
+(define float-header {(handle build) --> usize --> usize}
+  E R ->
+    (do (emit.load E #r.r2 R (wrap- 0 #tag.object))
+        (emit.and-bits E #r.r2 #r.r2 127)))
+
+(define structural {(handle build) --> usize}
+  E ->
+    (do (emit.and-bits E #r.r2 #r.r0 7)
+        (emit.shift-left E #r.r2 #r.r2 3)
+        (emit.and-bits E #r.r3 #r.r1 7)
+        (emit.or-bits E #r.r2 #r.r2 #r.r3)
+        (emit.imm E #r.r3 #eq-mask)
+        (emit.lshr E #r.r3 #r.r3 #r.r2)
+        (encoder.op E #machine.bits-set #r.r3 1 0)))
+
+\\ Avoid calling the shared stub to materialize false. The matrix
+\\ leaves only matching tags (8*T + T), or one object and one fixnum.
+(define headers {(handle build) --> usize --> usize --> usize}
+  E Back Dest ->
+    (let Pair (emit.eq-imm E #r.r2 (wrap* 9 #tag.pair))
+         Objects (emit.eq-imm E #r.r2 (wrap* 9 #tag.object))
+         Left (encoder.op E #machine.bits-set #r.r0 1 0)
+         _ (float-header E #r.r1)
+         Test (emit.branch E)
+         _ (lower.here E Left)
+         _ (float-header E #r.r0)
+         _ (lower.here E Test)
+         Float (emit.eq-imm E #r.r2 (value.header #type.float 0))
+         False (emit.label E)
+         _ (emit.imm E (if (= Dest 0) (usize.of #r.r0) Dest) #vm.false)
+         _ (emit.bind E (emit.branch E) Back)
+         _ (lower.here E Objects)
+         _ (emit.load E #r.r2 #r.r0 (wrap- 0 #tag.object))
+         _ (emit.load E #r.r3 #r.r1 (wrap- 0 #tag.object))
+         _ (encoder.op E #machine.xor #r.r2 #r.r2 #r.r3)
+         Mismatch (encoder.op E #machine.bits-set #r.r2 (wrap- (wrap- (usize.of 0) 1) #value.vm-shared) 0)
+      (do (emit.bind E Mismatch False)
+          (lower.here E Pair)
+          (lower.here E Float))))
+
+(define order {(handle build) --> usize --> usize}
+  E #prim.lt -> (emit.slt E #r.r0 #r.r1)
+  E #prim.gt -> (emit.slt E #r.r1 #r.r0)
+  E #prim.le -> (emit.sge E #r.r1 #r.r0)
+  E _ -> (emit.sge E #r.r0 #r.r1))
+
+\\ Write a Boolean directly into a resident slot. Otherwise use R0
+\\ and let the normal store choose a cache register or a frame slot.
+(define dest {(handle build) --> usize --> usize}
+  E P ->
+    (let I (wrap- (vm.load P 1) 2)
+      (if (< I (build.resident E)) (wrap+ #r.home0 I) #r.r0)))
+
+(define finish {usize --> usize --> usize --> boolean}
+  E P #r.r0 -> (do (lower.store (build.make E) (vm.load P 1) #r.r0) true)
+  _ _ _ -> true)
+
+\\ On entry here the fall-through is false. The slow helper either
+\\ unwinds through the shared stub or returns a Boolean in R0.
+(define predicate {(handle build) --> usize --> usize --> usize --> usize --> boolean}
+  E P 0 Yes Slow ->
+    (let R (dest E P)
+         _ (emit.imm E R #vm.false)
+         No (emit.branch E)
+         _ (lower.here E Yes)
+         _ (emit.imm E R #vm.true)
+         _ (lower.here E No)
+      (do (defer E (vm.load P 2) Slow (if (= R #r.r0) 0 R))
+          (finish (build.base E) P R)))
+  E P Branch Yes Slow ->
+    (and (decode.fix E (emit.branch E) (vm.load Branch 2))
+         (do (lower.here E Yes)
+             (> (defer E P Slow Branch) 0))))
+
+\\ A constant that machine code can hold: a fixnum. Any other gives
+\\ the header tag, which no value has.
+(define word {(handle build) --> usize --> usize --> fixed}
+  E P I ->
+    (let V (vm.load (lower.constant E (bit-and (vm.load P I) 2147483647)) 0)
+      (if (value.fix? V) V #value.tag.header)))
+
+\\ A single constant fixnum can be compared in place. Only an
+\\ object (potentially a boxed float) needs the cold helper.
+(define index {(handle build) --> usize --> usize}
+  E P ->
+    (let A (shr (vm.load P 4) 31)
+         B (shr (vm.load P 5) 31)
+         I (if (= A 1) (usize.of 4) 5)
+      (if (and (= (wrap+ A B) 1)
+               (value.fix? (word E P I))) I 0)))
+
+(define literal {(handle build) --> usize --> usize --> boolean}
+  E P I ->
+    (let V (word E P I)
+         Branch (branch E P)
+         X (vm.load P (wrap- 9 I))
+         Known (and (= Branch 0) (= (allocate.get E X) #allocate.fact-fixnum))
+         R (if (or Known (> Branch 0)) (lower.source E #r.r1 X)
+               (do (lower.operand E #r.r1 X) (usize.of #r.r1)))
+         Same (if (= Branch 0) 0 (emit.eq-imm E R V))
+         Slow (if Known (usize.of 0)
+                  (do (emit.offset E #r.r2 R (wrap- 0 #tag.object))
+                      (encoder.op E #machine.bits-clear #r.r2 7 0)))
+      (cases (= Branch 0)
+               (do (boolean E #machine.set-eq-imm R V)
+                   (if Known (usize.of 0) (queue E #prim.eq Slow 0 (emit.label E) P))
+                   (lower.store E (vm.load P 1) #r.r0)
+                   true)
+             (exit? E Branch) (> (queue E P Slow Branch Same 0) 0)
+             true (predicate E P Branch Same Slow))))
+
+\\ Symbols and special constants compare by identity. A constant slot
+\\ keeps its symbol interned for the lifetime of the generated body.
+(define identity {(handle build) --> usize --> fixed}
+  E X ->
+    (if (= (shr X 31) 0) 0
+        (let V (vm.load (lower.constant E (bit-and X 2147483647)) 0)
+          (if (or (= (value.tag V) #tag.special) (= (value.tag V) #tag.symbol)) V 0))))
+
+\\ A set flag adds eight to false to give true.
+(define boolean {(handle build) --> usize --> usize --> usize --> usize}
+  E Op A B ->
+    (do (encoder.op E Op #r.r0 A B)
+        (emit.shift-left E #r.r0 #r.r0 3)
+        (emit.offset E #r.r0 #r.r0 #vm.false)))
+
+(define same {(handle build) --> usize --> usize --> boolean}
+  E P Branch ->
+    (let A (identity E (vm.load P 4))
+         B (if (> A 0) A (identity E (vm.load P 5)))
+         X (vm.load P (if (> A 0) 5 4))
+         R (lower.source E #r.r0 X)
+      (if (> Branch 0)
+          (let K (vm.load Branch 2)
+            (if (exit? E Branch)
+                (> (decode.queue E #slow.exit (vm.load (decode.next Branch) 1)
+                                 (emit.eq-imm E R B) 0 0 0 0) 0)
+                (decode.fix E (emit.ne-imm E R B) K)))
+          (do (boolean E #machine.set-eq-imm R B)
+              (lower.store E (vm.load P 1) #r.r0)
+              true))))
+
+\\ On overflow the cold primitive reads the original slots. The
+\\ destination remains untouched until both checks have passed.
+(define immediate {(handle build) --> usize --> usize --> value --> boolean}
+  E P X V ->
+    (let R (lower.source E #r.r0 X)
+         Id (vm.load P 2)
+         Op (cases (= Id #prim.add) (usize.of #machine.add-imm-overflow)
+                   (= Id #prim.mul) #machine.mul-imm-overflow
+                   true #machine.sub-imm-overflow)
+         Miss (encoder.op E #machine.bits-set R 3 0)
+         Overflow (encoder.op E Op #r.r0 R (if (= Id #prim.mul) (usize.bits-i64 (value.fixval V)) V))
+      (do (queue E Id Miss Overflow (emit.label E) P)
+          (lower.store E (vm.load P 1) #r.r0)
+          true)))
+
+\\ For a positive power of two, the low bits test both the tag and
+\\ divisibility. Only an exact quotient can stay a tagged fixnum.
+(define divide {(handle build) --> usize --> usize --> boolean}
+  E P V ->
+    (if (and (> V 4) (= (shr V 63) 0) (= (bit-and V (wrap- V 1)) 0))
+        (let R (lower.source E #r.r0 (vm.load P 4))
+             Miss (encoder.op E #machine.bits-set R (wrap- V 1) 0)
+             Shift (numbers.popcount (wrap- (shr V 2) 1))
+          (do (emit.ashr E #r.r0 R Shift)
+              (decode.queue E #slow.primitive P Miss 0 0 0 0)
+              (lower.store E (vm.load P 1) #r.r0)
+              true))
+        (general E P)))
+
+(define emit {(handle build) --> usize --> boolean}
+  E P ->
+    (let Id (vm.load P 2)
+         Swap (and (or (= Id #prim.add) (= Id #prim.mul)) (> (shr (vm.load P 4) 31) 0))
+         B (vm.load P (if Swap 4 5))
+      (if (and (> (shr B 31) 0)
+               (or (<= Id #prim.div)
+                   (and (>= Id #prim.lt) (<= Id #prim.ge) (= (branch E P) 0))))
+          (let V (vm.load (lower.constant E (bit-and B 2147483647)) 0)
+            (cases (not (value.fix? V)) (general E P)
+                   (= Id #prim.div) (divide E P V)
+                   (< Id #prim.lt) (immediate E P (vm.load P (if Swap 5 4)) V)
+                   true (let R (lower.source E #r.r0 (vm.load P 4))
+                             Miss (encoder.op E #machine.bits-set R 3 0)
+                             Op (wrap+ #machine.set-lt-imm (wrap- Id #prim.lt))
+                          (do (boolean E Op R V)
+                              (queue E Id Miss 0 (emit.label E) P)
+                              (lower.store E (vm.load P 1) #r.r0)
+                              true))))
+          (if (= Id #prim.eq)
+              (let I (index E P)
+                (if (= I 0) (equal E P) (literal E P I)))
+              (general E P)))))
+
+\\ Compare in place. Identity and two distinct immediates need neither
+\\ the tag matrix nor the argument registers of the structural helper.
+(define equal {(handle build) --> usize --> boolean}
+  E P ->
+    (let A (lower.source E #r.r0 (vm.load P 4))
+         B (lower.source E #r.r1 (vm.load P 5))
+         Same (emit.eq E A B)
+         Branch (branch E P)
+      (and (or (= Branch 0)
+               (do (emit.or-bits E #r.r2 A B)
+                   (decode.fix E (encoder.op E #machine.bits-clear #r.r2 1 0) (vm.load Branch 2))))
+           (do (if (= A #r.r0) (usize.of 0) (emit.mov E #r.r0 A))
+               (if (= B #r.r1) (usize.of 0) (emit.mov E #r.r1 B))
+               (predicate E P Branch Same (structural E))))))
+
+(define general {(handle build) --> usize --> boolean}
+  E P ->
+    (let Prim (vm.load P 2)
+         A (operand E #r.r0 (vm.load P 4))
+         B (operand E #r.r1 (vm.load P 5))
+      (cases (= Prim #prim.div)
+               (do (defer E Prim (emit.branch E) 0)
+                   (lower.store E (vm.load P 1) #r.r0)
+                   true)
+             (>= Prim #prim.lt)
+               (let Slow (nonfix E A B)
+                    Branch (branch E P)
+                 (if (> Branch 0) (predicate E P Branch (order E Prim) Slow)
+                     (do (boolean E (wrap+ #machine.set-lt (wrap- Prim #prim.lt)) #r.r0 #r.r1)
+                         (defer E Prim Slow 0)
+                         (lower.store E (vm.load P 1) #r.r0)
+                         true)))
+             true (do (calculate E Prim (nonfix E A B))
+                      (lower.store E (vm.load P 1) #r.r0)
+                      true))))
+
+\\ Fixnums already have two low zeros. Bitwise operators preserve
+\\ the tag. Arithmetic right shift must restore it after shifting.
+(define bits {(handle build) --> usize --> boolean}
+  E P ->
+    (let Id (vm.load P 2)
+         _ (lower.operand E #r.r0 (vm.load P 4))
+         Unary (or (= Id #prim.integerp) (= Id #prim.bit-not))
+         _ (if Unary (usize.of 0) (lower.operand E #r.r1 (vm.load P 5)))
+         Bad (if Unary (allocate.miss E 3 0) (nonfix E false false))
+         Shift (or (= Id #prim.shift-left) (= Id #prim.shift-right))
+         Wide (if Shift
+                  (emit.gt-imm E #r.r1 (value.fix 63)) (usize.of 0))
+         _ (if Shift (emit.shift-right E #r.r1 #r.r1 2) (usize.of 0))
+         _ (cases (= Id #prim.integerp) (emit.imm E #r.r0 #vm.true)
+                  (= Id #prim.bit-and) (encoder.op E #machine.band #r.r0 #r.r0 #r.r1)
+                  (= Id #prim.bit-or) (emit.or-bits E #r.r0 #r.r0 #r.r1)
+                  (= Id #prim.bit-xor) (encoder.op E #machine.xor #r.r0 #r.r0 #r.r1)
+                  (= Id #prim.bit-not)
+                    (do (emit.imm E #r.r1 (value.fix -1))
+                        (encoder.op E #machine.xor #r.r0 #r.r0 #r.r1))
+                  (= Id #prim.shift-left) (encoder.op E #machine.m-shl #r.r0 #r.r0 #r.r1)
+                  true (do (encoder.op E #machine.m-sar #r.r0 #r.r0 #r.r1)
+                           (emit.and-bits E #r.r0 #r.r0 (value.fix -1))))
+      (do (decode.queue E #slow.primitive P Bad Wide 0 0 0)
+          (lower.store E (vm.load P 1) #r.r0)
+          true)))

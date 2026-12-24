@@ -2493,11 +2493,13 @@ in both now. With the walk corrected, 23 suites and THORN found no wrong
 mask, and times did not change (from dabce28c).
 
 **Not done: reading a string's head early.** The kernel puts `(hdstr S)`
-where a pattern's `X` is used. If that is after the recursion, as in a
-right fold with `(F X R)`, each frame still needs its string and memory
-is quadratic. The lowerer could read the head before the call, at the
-cost of a slot and of reads on paths that never use it. No program that
-needs it is known. Lists share their tails and stay linear.
+where a pattern's `X` is used. If that is after the recursion, as in
+`(let R (fold F Xs) (F X R))`, each frame still needs its string and
+memory is quadratic. The lowerer could read the head before the call, at
+the cost of a slot and of reads on paths that never use it. No program
+that needs it is known. `(F X (fold F Xs))` reads it first, and so does
+naming it in a `let`, which [performance.md](../performance.md#data)
+now advises. Lists share their tails and stay linear.
 
 ## Out-of-memory errors lost at the limit (2026-12-24, Apple M3 Max, macOS arm64)
 

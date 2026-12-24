@@ -92,6 +92,11 @@
   "" _ -> (simple-error "raised")
   (@s _ Xs) N -> (+ N (trap-error (fr.caught Xs N) (/. E N))))
 
+\\ A right fold, which calls F with two arguments after the recursion.
+(define fr.fold
+  _ "" -> 0
+  F (@s _ Xs) -> (let R (fr.fold F Xs) (F 1 R)))
+
 (define fr.worker
   [N Out] -> (channel.send Out (fr.copies? N)))
 
@@ -122,6 +127,11 @@
   [code fr.result 1 8 [5] [[prim 3 cons 2 2] [push-handler 0] [const 6 0] [call 3 4 fr.raise 1]
                            [pop-handler] [return 3] [label 0] [return 3]] []]))
 
+\\ Slot 3 is read only by the test for a procedure, and slot 4 only where that fails.
+(set fr.entry (shen-jit.install
+  [code fr.entry 1 10 [5] [[prim 3 hd 2] [prim 4 tl 2] [const 8 0] [call 5 6 fr.deep 1]
+                           [jump-unless-entry 3 1 0] [return 5] [label 0] [return 4]] []]))
+
 (fr.check handler [7 [2] 7 z] (fr.handler [1 [2] z]))
 (fr.check handler-inside [[7 a] 4 [7 8 "7"]] (fr.inner [a]))
 (fr.check handler-outside [caught q] (fr.outer [q]))
@@ -134,8 +144,11 @@
 (fr.check backward-jump [a b [c]] ((value fr.back) [a b [c]]))
 (fr.check backward-handler [a b [c]] ((value fr.before) [a b [c]]))
 (fr.check handler-reads-result [[a] a] ((value fr.result) [a]))
+(fr.check entry-tested 7 ((value fr.entry) [(/. X X) b]))
+(fr.check entry-missed [b [c]] ((value fr.entry) [a b [c]]))
 (fr.check deep-copy true (fr.copies? (value *fr.n*)))
 (fr.check deep-handlers (+ (value *fr.n*) 1) (fr.caught (fr.string (value *fr.n*) "") 1))
+(fr.check deep-fold (value *fr.n*) (fr.fold (/. X Y (+ X Y)) (fr.string (value *fr.n*) "")))
 (fr.check isolates [true true true true] (fr.receive (fr.spawn 4 (value *fr.n*))))
 
 (output "~A passed, ~A failed (frames)~%" (value fr.passed) (value fr.failed))

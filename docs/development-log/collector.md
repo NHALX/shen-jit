@@ -2480,6 +2480,20 @@ exact walk that follows the active handlers. No mask was wrong there or
 in the 23 suites of a Shen/0 build with the same check. The kernel
 suite, stage 1 and THORN take the same time as before (8b0b9f6c).
 
+The Shen/0 pass at first took `jump-unless-entry` as reading every slot,
+so a call before a dynamic call with several arguments cleared nothing.
+The exact walk did the same and could not show it. A right fold over
+20,000 characters peaked at 316 MB, against 37 MB in the C runtime and
+in both now. With the walk corrected, 23 suites and THORN found no wrong
+mask, and times did not change (from dabce28c).
+
+**Not done: reading a string's head early.** The kernel puts `(hdstr S)`
+where a pattern's `X` is used. If that is after the recursion, as in a
+right fold with `(F X R)`, each frame still needs its string and memory
+is quadratic. The lowerer could read the head before the call, at the
+cost of a slot and of reads on paths that never use it. No program that
+needs it is known. Lists share their tails and stay linear.
+
 ## Out-of-memory errors lost at the limit (2026-12-24, Apple M3 Max, macOS arm64)
 
 A large allocation refused at `SHEN_JIT_MAX_HEAP` collected with a request

@@ -72,6 +72,8 @@
              (= Op #op.jump) (target E P (vm.load P 1))
              (= Op #op.jump-if-false)
                (bit-or (bit-or Set (target E P (vm.load P 2))) (bit T N (vm.load P 1)))
+             (= Op #op.jump-unless-entry)
+               (bit-or (bit-or Set (target E P (vm.load P 3))) (bit T N (vm.load P 1)))
              (= Op #op.return) (bit T N (vm.load P 1))
              (= Op #op.push-handler) (bit-or Set (target E P (vm.load P 1)))
              (= Op #op.exception) (without Set (bit T N (vm.load P 1)))

@@ -58,8 +58,8 @@ Shen/0 source files use `.shen0`. This program
 - `newlines` is ordinary Shen: clauses, guards and a tail call, which compiles to a loop. `+`, `-`
   and `*` on machine integers trap on overflow by default, and the compiler drops the check whenever
   it can prove overflow is impossible: here `(+ I 1)` is proved safe by the view-length guard and
-  `(+ 48 (rem N 10))` by the remainder's range, so neither emits a trap. Use `wrap+`, `wrap-` and
-  `wrap*` when modular wrapping is intended.
+  `(+ 48 (rem N 10))` by the remainder's range, so neither emits a trap, while `(+ N 1)` keeps its
+  overflow check. Use `wrap+`, `wrap-` and `wrap*` when modular wrapping is intended.
 - `(namespace lines (export run))` exposes `lines.run` and keeps `total`, `newlines`, `add` and
   `print` private. `#newline` is a named compile-time integer typed from its context.
 - Nothing is allocated on a heap. `Total` is a zeroed record on the stack, passed by `(ref total)`,
@@ -133,8 +133,9 @@ emitting direct machine code with no garbage collector.
 
 ### Slice pattern matching without allocation
 
-Byte transformations can be written in recursive Shen list syntax over `(slice u8)` and executed into
-an explicit destination `(span u8)` with `into`:
+Streaming byte transformations can be written in recursive Shen list syntax over `(slice u8)` and
+executed into an explicit destination `(span u8)` with `into` (this syntax defines `into` producers
+rather than general list pattern matching on slices):
 
 ```shen
 (define normalize {(slice u8) --> (slice u8)}
@@ -154,13 +155,14 @@ an explicit destination `(span u8)` with `into`:
 ```
 
 There are no intermediate lists, recursive stack frames or hidden copies: `into` compiles `normalize`
-into a single byte loop writing directly into `Output` and returns `(result.t (i32 * (span u8)))`,
-where `Written` is a scoped span over just the initialized prefix.
+into a single byte loop writing directly into `Output` and returns an explicit
+`(result.t (i32 * (span u8)))` (Shen/0 has no exceptions or unwinding), where `Written` is a scoped
+span over just the initialized prefix.
 
 The alias checker also reasons about overlap. Because `normalize` consumes at least as many bytes as
 it writes, **in-place** transformation `(into Input (normalize Input))` compiles cleanly. By
-contrast, `(into Buf (map (fn upper) Buf))` is rejected at compile time instead of silently aliasing
-or allocating a copy:
+contrast, mapping a byte function in place with `(into Buf (map (fn upper) Buf))` is rejected at
+compile time instead of silently aliasing or allocating a copy:
 
 ```text
 in main: cannot prove separate input and output storage or safe overlap for into
@@ -169,11 +171,14 @@ in main: cannot prove separate input and output storage or safe overlap for into
 ### Lifetimes, bounds and SMT proofs
 
 Without a garbage collector, Shen/0 relies on lexical scopes and compile-time proofs to rule out
-dangling views and silent out-of-bounds reads:
+dangling views, leaked descriptors and silent out-of-bounds reads:
 
-- **No escaping borrows.** Views (`(slice T)`, `(span T)`) and references (`(ref T)`) stay confined
-  to the scope of the stack buffer, record or arena that owns them. Trying to return a view of
-  stack memory fails compilation:
+- **No escaping borrows and scoped cleanup.** Views (`(slice T)`, `(span T)`) and references
+  (`(ref T)`) stay confined to the scope of the stack buffer, record or arena that owns them.
+  Resources follow the same lexical pattern: `io.with-input`, `io.with-output`, `arena.with` and
+  `region.with` lend handles to a callback and release them on every exit path (see
+  [`copy.shen0`](../tools/shen0/examples/copy/copy.shen0)). Trying to return a view of stack memory
+  fails compilation:
 
   ```shen
   (let View (let Buf (stack-bytes 4 [1 2 3 4]) (read-only Buf))
@@ -192,9 +197,15 @@ dangling views and silent out-of-bounds reads:
   from enclosing guards, and `(quot N K)` / `(rem N K)` require a nonzero literal divisor and proof
   that signed division cannot overflow.
 - **Proof-checked SMT elimination.** Passing `--smt` asks Shen/JIT's own SMT solver
-  ([Integer formulas](smt.md)) to prove additional bounds and overflow checks during lowering (such
-  as indexing into static arrays or `(+ (* N 8) 1)` under a range guard). The compiler independently
-  verifies the solver's UNSAT proof before dropping any check.
+  ([Integer formulas](smt.md)) to prove additional bounds and overflow checks during lowering. For
+  example, under `--smt` both overflow checks in `offset` below are proved unreachable and dropped:
+
+  ```shen
+  (define offset {usize --> usize}
+    N -> (if (< N 1000) (+ (* N 8) 1) 0))
+  ```
+
+  The compiler independently verifies the solver's UNSAT proof before dropping any check.
 
 ### Zero-cost specialization and checked jump tables
 
@@ -213,18 +224,21 @@ jump table:
   Op Base ->
     (jump-table Op
       #op.move -> Base
-      X -> (wrap+ Base 8) where (one-of X #op.call #op.call-value)
-      X -> (wrap+ Base 2) where (in-range X #op.add #op.mul)
+      X -> (+ Base 8) where (one-of X #op.call #op.call-value)
+      X -> (+ Base 2) where (in-range X #op.add #op.mul)
       _ -> 0))
 ```
 
 ### Nominal layouts and namespaces
 
-Systems code often passes raw addresses around as integers. With `(layout ...)`, a namespace defines
-a distinct nominal `(handle ...)` type, typed field accessors and `#type.field` offsets that compile
-to direct loads and stores while stopping a caller from mixing up two record kinds:
+Systems code often passes raw addresses around as integers. With the `layout` and `vm-memory`
+services (under `--unsafe`, described below), `(layout ... words ...)` defines a distinct nominal
+`(handle ...)` type, typed field accessors and `#type.field` word offsets that compile to direct
+loads and stores while stopping a caller from mixing up two record kinds:
 
 ```shen
+(linux layout vm-memory)
+
 (namespace header
   (export block)
   (layout block words size next))
@@ -232,7 +246,7 @@ to direct loads and stores while stopping a caller from mixing up two record kin
 (namespace app
   (import (header block))
   (define total {(handle block) --> usize}
-    B -> (wrap+ (block.size B) #block.next)))
+    B -> (+ (block.size B) #block.words)))
 ```
 
 Namespaces control source visibility across files, with selective imports such as
@@ -274,10 +288,15 @@ the generated binary.
 | --- | --- | --- |
 | Values | Tagged heap values, lists, bignums/floats | Fixed-width integers (`i8`..`u64`, `usize`), `word.t`, `boolean`, `float`, `(result.t (E * A))` |
 | Memory | Managed heap with garbage collection | Stack buffers, mutable structs (`defstruct` + `mutable`), word/byte `layout`s, arenas and scoped views (`slice`, `span`) |
+| Errors | `trap-error` and catchable exceptions | Explicit `(result.t (E * A))` values; checked overflow and dynamic bounds failures trap |
 | Safety | Runtime tag and bounds checks | Compile-time type, scope, alias and borrow checks, plus proved bounds (and optional `--smt`) |
 | OS access | Primitives and loadable FFI libraries | Explicit platform service headers; code can only call services it requests |
 | Compilation | Whole-function baseline JIT at runtime | Ahead-of-time whole-program checking, specialization, pruning and ELF/Mach-O/PE emission |
 | Dynamic features | `eval`, runtime closures, REPL macros | None at runtime; explicit deterministic `(host-macros ...)` at compile time |
+
+Current compiler limits are modest by design: at most 512 KiB of code and literals per image,
+256 KiB of static storage, 256 bytes per stack buffer or `stack-record`, no runtime closures, and
+slice list patterns restricted to `into` producers.
 
 ## Capabilities, analysis and `--unsafe`
 
@@ -312,7 +331,7 @@ of `main`:
 ```shen
 (c-export "answer" add)
 (define add {usize --> usize --> usize}
-  A B -> (wrap+ A B))
+  A B -> (+ A B))
 ```
 
 ```sh

@@ -421,7 +421,9 @@ of a stronger type.
   `(< I (length B))` and `(bit-xor (at B I) 32)`. On `i8`..`u64` and
   `usize`, `+`, `-` and `*` trap on overflow (the compiler elides the
   trap when flow facts, operand bounds or `--smt` prove the result fits
-  in the type). Wrapping addition, subtraction and multiplication
+  in the type). A trap terminates the process with a signal and no
+  message; check untrusted inputs explicitly when overflow should return
+  an error. Wrapping addition, subtraction and multiplication
   (`wrap+`, `wrap-`, `wrap*`, and `+`/`-`/`*` on `word.t`) reduce modulo
   the width. The polyadic forms include `+` and `*` (which group from the
   left, so each step checks overflow in source order), and `wrap+`,
@@ -481,8 +483,8 @@ Both forms require at least one keyed clause and a final unguarded
   Op Base ->
     (jump-table Op
       #op.move -> Base
-      X -> (wrap+ Base 8) where (one-of X #op.call #op.call-value)
-      X -> (wrap+ Base 2) where (in-range X #op.add #op.mul)
+      X -> (+ Base 8) where (one-of X #op.call #op.call-value)
+      X -> (+ Base 2) where (in-range X #op.add #op.mul)
       _ -> 0))
 ```
 
@@ -614,7 +616,7 @@ not freeze other aliases.
   ```shen
   (layout cursor words address count)
   (define advance {(handle cursor) --> i32}
-    C -> (cursor.count-> C (wrap+ (cursor.count C) 1)))
+    C -> (cursor.count-> C (+ (cursor.count C) 1)))
   ```
 
   `cursor.make` wraps a `usize` address as a nominal `(handle cursor)`
@@ -658,7 +660,8 @@ not freeze other aliases.
   usize values. For view access establish the bound for the same index
   and range, for example in the true branch of `(< I (length B))`.
   Unproved view accesses are rejected. `usize.inc` also needs evidence
-  of room to advance. Shadowing must not reuse facts about an old value.
+  of room to advance (which also elides the overflow check on `(+ I 1)`).
+  Shadowing must not reuse facts about an old value.
 - `(read-le16 B I)`, `(read-le32 B I)` and `(read-le64 B I)` read
   unsigned little-endian integers from a byte slice and return usize.
   I is a zero-based usize byte offset. No alignment is required.
@@ -802,12 +805,14 @@ returns 101. A read error returns 111. Both leave the empty buffer
 writable with its reservation charged. No alias can read the partial
 prefix. Use `io.chunks` for streaming without reserving the whole bound.
 
-The optional SMT pass can discharge supported runtime checks. A failed
-query, unsupported expression or exhausted budget preserves the check.
-For `usize` arithmetic the current translation only equates a computed
-value with its mathematical result between 0 and 4294967295 inclusive.
-Outside that range the relation supplies no equality, even for a result
-that fits in 64 bits. It cannot rescue source rejected earlier for a missing borrow or bound.
+The optional SMT pass can discharge supported bounds and overflow checks.
+A failed query, unsupported expression or exhausted budget preserves the
+check. For wrapping `usize` arithmetic the current translation only
+equates a computed value with its mathematical result between 0 and
+4294967295 inclusive; outside that range it supplies no equality. Checked
+subexpressions stay exact, and 64-bit overflow goals prove bounds within
+±(2⁶¹ − 1) (signed) or 0 through 2⁶¹ − 1 (unsigned). It cannot rescue
+source rejected earlier for a missing borrow or bound.
 See [borrow checking](compiler/borrow.shen) and [proofs](compiler/proofs.shen).
 
 ## Byte construction

@@ -89,17 +89,16 @@ Offsets are bytes from the start of code, after the ELF headers.
 | 4 | `[hole call]` | `bl` to `main` at 16 |
 | 16 | `enter` in `main` | `stp x0, x30, [sp, #-16]!` |
 | 20 | `[slot i32 0]` | `ldr x0, [sp]` |
-| 24 | `keep-left` | `mov x1, x0` |
-| 28 | `[literal 1]` | `mov w0, #1` |
-| 32 | `[hole [compare i32 gt]]` | `cmp w1, w0` then `b.le` to 48 |
-| 40 | `[literal 7]` | `mov w0, #7` |
-| 44 | `[hole jump]` | `b` to 52 |
-| 48 | `[literal 42]` | `mov w0, #42` |
-| 52 | `leave` | `ldp x1, x30, [sp], #16` then `ret` |
+| 24 | `[hole [compare i32 gt literal 1]]` | `cmp w0, #1` then `b.le` to 40 |
+| 32 | `[literal 7]` | `mov w0, #7` |
+| 36 | `[hole jump]` | `b` to 44 |
+| 40 | `[literal 42]` | `mov w0, #42` |
+| 44 | `leave` | `ldp x1, x30, [sp], #16` then `ret` |
 
-Add `--report` before `linux-arm64` to see `body 16 44 0 root main`
-and `inlined choose into main`. The 16 startup bytes and 44 body bytes
-account for all 60 bytes of code.
+Add `--report` before `linux-arm64` to see `body 16 36 0 root main`
+and `inlined choose into main`. The 16 startup bytes and 36 body bytes
+account for all 52 bytes of code (followed by the symbol table unless
+`--strip` is passed).
 
 The analyzer command above prints the following for the unmodified file.
 
@@ -247,6 +246,23 @@ a contiguous run of set bits in that range. ARM64 rotates a low mask.
 x86-64 uses a sign-extended byte through 127 and an accumulator
 instruction with a 32-bit immediate above it. Narrow results still
 need the usual extension after arithmetic.
+
+For [checked jump tables](spec.md#checked-jump-tables), follow
+[table.shen](compiler/table.shen) from clause keys to disjoint groups.
+Both unary `define-table` and inline `jump-table` use this grammar,
+including `one-of` and inclusive `in-range`. For inline dispatch
+[compose.shen](compiler/compose.shen) binds the selector once, then
+[check.shen](compiler/check.shen) checks the keys against its type.
+The ordinary checker sees equivalent branches. `lower-table`
+in [lower.shen](compiler/lower.shen) gives each group one body and
+patches offsets from the first table entry. The native range check
+also sends inputs outside the table to the default.
+
+Checked `+`, `-` and `*` on `i8`..`u64` and `usize` lower through
+`checked-op` in [lower.shen](compiler/lower.shen) to `checked-add`,
+`checked-sub` and `checked-mul`, or to plain `add`, `sub` and `mul` when
+borrow facts, operand interval bounds, dominating unsigned guards on
+stable operands or `--smt` prove overflow impossible.
 
 ### Selecting calls
 
@@ -517,8 +533,9 @@ Here is where each decision belongs.
    its range. A shorter prefix could share storage without sharing that
    proof. The checker rejects an unproved index even with `--smt`.
 4. [Lowering](compiler/lower.shen) independently decides whether it
-   can omit a runtime check. `access` keeps the check if neither its
-   local reasoning nor an optional proof suffices. `store-view` selects
+   can omit a runtime check. `access` (and `checked-op` for overflow
+   checks) keeps the check if neither its local reasoning nor an
+   optional proof suffices. `store-view` selects
    `store-usize` from the element type. Each encoder must implement
    that instruction and return the destination descriptor.
 

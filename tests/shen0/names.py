@@ -159,7 +159,7 @@ def main():
             source.write_text(SOURCE)
             names, *images = check(root, target, source)
             assert "grow" in names and "main" in names
-            if target == NATIVE and not target.startswith("windows"):
+            if target == NATIVE:
                 for i, image in enumerate(images):
                     run(launch(root, f"names-{i}", image), 12)
             system = target.split("-")[0]

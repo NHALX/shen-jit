@@ -266,8 +266,10 @@
 
 \\ Match prims.c's bounded rendering of the offending value. Each
 \\ descent emits at least one delimiter before recursing, so 61 roots
-\\ cover even a cycle. Numeric and atom formatting may collect.
+\\ cover even a cycle. Numeric and atom formatting may collect, and
+\\ with no memory for one the rendering ends at lost, past the limit.
 (constant show-limit 60)
+(constant lost 1048576)
 
 (define text {(span u8) --> usize --> (slice u8) --> usize --> usize}
   B P S I ->
@@ -278,8 +280,7 @@
 
 (define string {(span u8) --> usize --> usize --> usize --> usize}
   B P S I ->
-    (cases (= S #vm.cleared) P
-           (>= I (data.size S)) P
+    (cases (>= I (data.size S)) P
            (>= P (length B)) (wrap+ P 1)
            true (do (put-byte B P (u8.truncate-usize (objects.byte S I)))
                     (string B (wrap+ P 1) S (wrap+ I 1)))))
@@ -341,7 +342,8 @@
            (primitives.is? X #type.string)
              (let End (string B (text B P (bytes "c#34;") 0) X 0)
                (text B End (bytes "c#34;") 0))
-           true (string B P (binary.str VM X) 0)))
+           true (let S (binary.str VM X)
+                  (if (= S #vm.cleared) #lost (string B P S 0)))))
 
 (define copy {usize --> usize --> (slice u8) --> usize --> usize --> usize}
   S P B I N ->
@@ -427,7 +429,7 @@
                      At (placeholder Text 0 N)
                      K (if (> End #show-limit) 63 End)
                      Size (if (= At N) (wrap+ N K 1) (wrap- (wrap+ N K) 2))
-                     R (objects.new VM #type.string Size)
+                     R (if (>= End #lost) #vm.cleared (objects.new VM #type.string Size))
                      A (value.ptr (vm.load Root 0))
                      S (vm.load A #exc.message)
                      _ (storage.publish VM #space.roots I)

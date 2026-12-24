@@ -1715,7 +1715,7 @@ EOF
     # from wherever it runs.
     ffi_test=$PWD/build/ffi_test.so
     if [ "$posix" = no ]; then ffi_test=$(cygpath -w "$PWD/build/ffi_test.dll"); fi
-    # Calls that fail with the heap full to within some 30 pairs of the most that fits, so that some
+    # Calls that fail with the heap full to within some 110 pairs of the most that fits, so that some
     # find no room for the error's text: they run out of memory, and any other text is whole.
     printf '(shen-jit.library absent.old ["%s"])\n' "$ffi_test" > "$dir/absent.shen"
     cat >> "$dir/absent.shen" <<'EOF'
@@ -1739,11 +1739,13 @@ EOF
   _ _ 0 Whys -> Whys
   F N K Whys -> (absent.reasons F (- N 1) (- K 1) (adjoin (absent.beside N F) Whys)))
 (define absent.show
-  F -> (map (/. Why (output "~A~%" Why)) (absent.reasons F (+ 10 (absent.most 0 262144)) 40 [])))
+  F -> (map (/. Why (output "~A~%" Why)) (absent.reasons F (+ 10 (absent.most 0 262144)) 120 [])))
 (define absent.wrong F -> (F 1))
+(define absent.hd X -> (trap-error (hd X) (/. E (simple-error (error-to-string E)))))
 (absent.show (freeze (absent.f)))
 (absent.show (freeze (absent.g)))
 (absent.show (freeze (absent.wrong (freeze 1))))
+(absent.show (freeze (absent.hd 123456789)))
 EOF
     SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" eval -m ffi -l "$dir/absent.shen" > "$dir/absent.out" 2>&1 < /dev/null
     check ffi-absent-no-room "$dir/absent.out" "out of memory"
@@ -1753,6 +1755,8 @@ EOF
     absent ffi-old-library-whole "$dir/absent.out" "C API ,"
     check arity-no-room "$dir/absent.out" "freeze: expected 0 arguments, got 1"
     absent arity-no-room-whole "$dir/absent.out" "expected  arguments"
+    check value-no-room "$dir/absent.out" "hd: 123456789 is not a pair"
+    absent value-no-room-whole "$dir/absent.out" "hd:  is"
 
     # Ctrl-C at a REPL that runs an HTTP server returns to the prompt, as the program's handlers
     # cannot hold it back, and leaves the server as it was: listening, until a stop and a run

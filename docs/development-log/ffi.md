@@ -382,3 +382,10 @@ being built. The error for a wrong number of arguments did the same
 ("freeze: expected  arguments, got 1"). Now `message.number` writes the
 digits into the message and allocates nothing. The test covers all three
 errors. The C reference formats them with `snprintf`.
+
+Nine more kinds of error with the heap nearly full showed one other lost
+part. A program that asked for the text of `(hd 123456789)` then could
+get "hd:  is not a pair". The text of an offending value is a string of
+its own, and `message.string` skipped one that could not be made. Now the
+rendering stops there and asking for the text runs out of memory, as in
+the C reference. Asked again with room, the error gives its whole text.

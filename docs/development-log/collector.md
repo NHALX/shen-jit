@@ -2431,6 +2431,41 @@ before and after, and 1,094 / 1,060 ms through the primitive's helper.
 Numbering 100,000 new globals took 23.1 / 23.0 ms. The macOS runtime kept
 its size.
 
+## Dead slots of suspended calls (2026-12-24, M3 Max)
+
+A user reported that a non-tail recursion over a string took quadratic
+memory. Each suspended frame kept its suffix, which it never read again,
+since the collector scans the whole stack. Copying 97,000 characters
+peaked at 7.7 GB. Both runtimes now clear such slots before a collection
+(design.md, where it describes the stack scan), and it finishes
+with a 4 MB heap limit.
+
+The baseline below is c14255e9, with the runs in alternation.
+
+- **Rejected: the mask in the site table.** The walk then needs the
+  program lock. Eight isolates that each allocate under 2,000 frames took
+  15 times as long, and 25% longer with shallow stacks. The mask now
+  sits in a word before the return address, which needs no lock.
+- **Rejected: one liveness walk per slot and call,** with the JIT's
+  `dead?`. The kernel suite took 4% longer, loading THORN 9% and THORN's
+  `set` 11 to 13%. Discarding the masks cost the same, so all of it was
+  the analysis. Over the kernel, port and lowerer it took 5.6 steps per
+  instruction.
+- **Kept: one backward pass per function.** The kernel suite, stage 1 and
+  THORN are within about 1%, and the 65 benchmark rows over 2 ms did not
+  move. A build that compared each mask with an exact walk found no
+  difference in 46 suites. The C runtime has the same pass, and is level
+  to 2% slower on the kernel suite and THORN.
+- **The cost of deep stacks.** Each collection walks every suspended
+  frame. A loop that only allocates takes 2% longer under 2,000 frames
+  and 32% under 100,000. In eight isolates it takes 11% longer under 100
+  frames and 75% under 2,000 (25% in the C runtime). Clearing only when
+  the heap is about to grow was not tried.
+
+Code with a handler or its own registers still clears nothing. A count
+over the kernel, port and lowerer found 155 of 4,294 calls in code with
+a handler, and about 65% of the slots it checked dead.
+
 ## Out-of-memory errors lost at the limit (2026-12-24, Apple M3 Max, macOS arm64)
 
 A large allocation refused at `SHEN_JIT_MAX_HEAP` collected with a request

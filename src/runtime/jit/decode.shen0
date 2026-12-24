@@ -1,16 +1,16 @@
 (namespace decode
   (export bind build cold queue decode edges facts field fix label label-count next restore-slot room?
           slow unpack words)
-  (import allocate arithmetic (emit r) encoder heap image (inventory op prim) lower primitives
+  (import allocate arithmetic (emit r) encoder heap image (inventory op prim) liveness lower primitives
           (runtime helper) scalar sites (storage state space) (value code)))
 
 \\ Scratch belongs to one compilation. No collection or guest entry
 \\ during emission. Native code never retains pointers into this range.
 \\ Eight cached slot numbers and eight access modes, in first-use order.
 (layout build words
-  vm compiler code end labels fixes next scratch-end body cache dirty reserved caller tail floats
-  vectors integers homes kept0 kept1 following resident result
-  ranges (slots 24) (modes 32) (sites 40)
+  vm compiler code end labels fixes next scratch-end body cache dirty reserved caller handlers masks
+  tail floats vectors integers homes kept0 kept1 following resident result
+  ranges (slots 26) (modes 34) (sites 42)
   chain marks site-error arity-miss visit stopped raw refresh spill resume words)
 
 (constant edges 64)
@@ -92,7 +92,8 @@
                        (when (> (vm.load P 1) 0) (build.resident-> E 0))
                        (index E Next))
                  (or (= Op #op.push-handler) (= Op #op.entry))
-                   (do (build.resident-> E 0) (index E Next))
+                   (do (when (= Op #op.push-handler) (build.handlers-> E 1))
+                       (build.resident-> E 0) (index E Next))
                  (scalar.label? Op)
                    (let _ (when (= Op #op.loop)
                             (build.homes-> E (heap.minimum 6 (wrap- (field E #code.frame) 2))))
@@ -121,8 +122,10 @@
                 Offset (wrap- Stop Base)
                 Size (wrap+ (shr Offset 3) (shl Labels 3) (wrap* N 5)
                             #cold.words #cold.words 2 #scalar.scratch)
+                \\ A call takes four bytes or more, and its dead slots two words.
+                Masks (wrap+ (shr N 1) 2)
              (and (<= Labels 1048576)
-                  (storage.ensure VM #space.compiler Size)
+                  (storage.ensure VM #space.compiler (wrap+ Size Masks))
                   (let E (build.make (storage.base VM #space.compiler))
                        End (wrap+ (build.base E) Offset)
                        Fixes (heap.after End (shl Labels 3))
@@ -134,6 +137,7 @@
                         (build.next-> E Fixes)
                         (build.scratch-end-> E (heap.after (build.base E) Size))
                         (build.caller-> E 0)
+                        (build.handlers-> E 0)
                         (build.reserved-> E 0)
                         (build.resident-> E 1)
                         (build.visit-> E 0)
@@ -148,7 +152,8 @@
                         (lower.forget E)
                         (build.marks-> E End)
                         (storage.fill End 0 (shl Labels 3) 0)
-                        (and (index E (words E)) (scalar.homes E)))))))))
+                        (and (index E (words E)) (scalar.homes E)
+                             (liveness.run E (heap.after (build.scratch-end E) Masks))))))))))
 
 \\ A three-byte conditional can need both a cold record and a fixup.
 \\ Bound each write independently. Even when the caller ignores the

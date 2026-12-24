@@ -1711,9 +1711,17 @@ EOF
     "$SHEN" eval -m ffi -l "$dir/ffi3.shen" > "$dir/ffi3.out" 2>&1 < /dev/null
     check ffi-backtrace "$dir/ffi3.out" "  in ffi.strlen"
     check ffi-backtrace-caller "$dir/ffi3.out" "  in ffi.outer"
-    # A missing function called with the heap full to within 40 pairs of the most that fits, so that
-    # some calls find no room for the error's text: they run out of memory, and the error has a text.
-    cat > "$dir/absent.shen" <<'EOF'
+    # The test library is made by the Makefile, and is named in full: a program finds what it names
+    # from wherever it runs.
+    ffi_test=$PWD/build/ffi_test.so
+    if [ "$posix" = no ]; then ffi_test=$(cygpath -w "$PWD/build/ffi_test.dll"); fi
+    # Calls that fail with the heap full to within some 30 pairs of the most that fits, so that some
+    # find no room for the error's text: they run out of memory, and any other text is whole.
+    printf '(shen-jit.library absent.old ["%s"])\n' "$ffi_test" > "$dir/absent.shen"
+    cat >> "$dir/absent.shen" <<'EOF'
+(define-foreign-procedure absent.set-version absent.old "set_api_version" 1)
+(define-foreign-procedure absent.g absent.old "forty_two" 0)
+(absent.set-version 1000)
 (shen-jit.library absent.none ["./no-such-library.so" "no-such-library.dll"])
 (define-foreign absent.f absent.none "a_function_with_a_name_long_enough_to_need_more_room_than_a_few_pairs" () --> void)
 (define absent.pairs 0 L -> L
@@ -1728,14 +1736,23 @@ EOF
   N Step -> (absent.most (if (= (absent.beside (+ N Step) (freeze fits)) fits) (+ N Step) N)
                          (if (= Step 1) 0 (/ Step 2))))
 (define absent.reasons
-  _ 0 Whys -> Whys
-  N K Whys -> (absent.reasons (- N 1) (- K 1) (adjoin (absent.beside N (freeze (absent.f))) Whys)))
-(map (/. Why (output "~A~%" Why)) (absent.reasons (absent.most 0 262144) 40 []))
+  _ _ 0 Whys -> Whys
+  F N K Whys -> (absent.reasons F (- N 1) (- K 1) (adjoin (absent.beside N F) Whys)))
+(define absent.show
+  F -> (map (/. Why (output "~A~%" Why)) (absent.reasons F (+ 10 (absent.most 0 262144)) 40 [])))
+(define absent.wrong F -> (F 1))
+(absent.show (freeze (absent.f)))
+(absent.show (freeze (absent.g)))
+(absent.show (freeze (absent.wrong (freeze 1))))
 EOF
     SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" eval -m ffi -l "$dir/absent.shen" > "$dir/absent.out" 2>&1 < /dev/null
     check ffi-absent-no-room "$dir/absent.out" "out of memory"
     check ffi-absent "$dir/absent.out" \
         "foreign: cannot find a_function_with_a_name_long_enough_to_need_more_room_than_a_few_pairs in absent.none"
+    contains ffi-old-library "$dir/absent.out" "foreign: absent.old was built for Shen C API 1000, and this"
+    absent ffi-old-library-whole "$dir/absent.out" "C API ,"
+    check arity-no-room "$dir/absent.out" "freeze: expected 0 arguments, got 1"
+    absent arity-no-room-whole "$dir/absent.out" "expected  arguments"
 
     # Ctrl-C at a REPL that runs an HTTP server returns to the prompt, as the program's handlers
     # cannot hold it back, and leaves the server as it was: listening, until a stop and a run
@@ -1774,10 +1791,7 @@ EOF
     fi
 
     # Shen called from C without end stops before the C stack does, as an error any code can
-    # catch, on the main thread and in an isolate. The test library is made for this by the Makefile,
-    # and is named in full: a program finds what it names from wherever it runs.
-    ffi_test=$PWD/build/ffi_test.so
-    if [ "$posix" = no ]; then ffi_test=$(cygpath -w "$PWD/build/ffi_test.dll"); fi
+    # catch, on the main thread and in an isolate.
     cat > "$dir/nest-lib.shen" <<EOF
 (shen-jit.library c.lib ["$ffi_test"])
 (define-foreign-procedure c.call c.lib "call_in_c" 2)

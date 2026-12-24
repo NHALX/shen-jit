@@ -260,7 +260,7 @@
            true (address VM Id A B)))
 
 (namespace message
-  (export copy exception message raise string template text)
+  (export copy exception message number raise string template text)
   (import binary data heap objects primitives runtime (storage state space)
           (value vm type exc)))
 
@@ -283,6 +283,14 @@
            (>= P (length B)) (wrap+ P 1)
            true (do (put-byte B P (u8.truncate-usize (objects.byte S I)))
                     (string B (wrap+ P 1) S (wrap+ I 1)))))
+
+\\ No string on the way, as memory may be what the message is about.
+(define number {(span u8) --> usize --> usize --> usize}
+  B P N ->
+    (let I (if (< N 10) P (number B P (quot N 10)))
+      (if (>= I (length B)) (wrap+ I 1)
+          (do (put-byte B I (u8.truncate-usize (wrap+ 48 (rem N 10))))
+              (wrap+ I 1)))))
 
 (define list {(handle state) --> (span u8) --> usize --> usize --> usize --> usize}
   VM B P Root X ->

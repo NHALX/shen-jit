@@ -374,3 +374,11 @@ program ended with an empty `uncaught error:`. The out-of-memory error now
 stands. A test in `tests/cli.sh` calls a missing function with the heap
 full to within 40 pairs of its limit. Found while checking which values
 the runtime holds across a collection.
+
+The version error could still lose its number: "was built for Shen C API
+, and this runtime's is 2". It made a string of each number for the
+message, and an out-of-memory error from that was replaced by the one
+being built. The error for a wrong number of arguments did the same
+("freeze: expected  arguments, got 1"). Now `message.number` writes the
+digits into the message and allocates nothing. The test covers all three
+errors. The C reference formats them with `snprintf`.

@@ -1757,6 +1757,25 @@ EOF
     absent arity-no-room-whole "$dir/absent.out" "expected  arguments"
     check value-no-room "$dir/absent.out" "hd: 123456789 is not a pair"
     absent value-no-room-whole "$dir/absent.out" "hd:  is"
+    # An isolate that ends so says why, and a backtrace that finds no room is left out.
+    sed -n '/^(define absent.pairs/,/^(define absent.reasons/p' "$dir/absent.shen" | sed '$d' > "$dir/dying.shen"
+    cat >> "$dir/dying.shen" <<'EOF'
+(define dying.run
+  N -> (let Most (absent.most 0 262144)
+         (do (set absent.kept (absent.pairs (+ N Most) []))
+             (hd 123456789))))
+(define dying.each
+  0 -> done
+  K -> (let Monitor (isolate.monitor (isolate.spawn dying.run (- -20 K)))
+            _ (channel.receive Monitor)
+         (dying.each (- K 1))))
+(dying.each 40)
+EOF
+    SHEN_JIT_GC_STRESS= SHEN_JIT_MAX_HEAP=8M "$SHEN" eval -l "$dir/dying.shen" > "$dir/dying.out" 2>&1 < /dev/null
+    check isolate-no-room "$dir/dying.out" "shen-jit: isolate: out of memory"
+    check isolate-value-no-room "$dir/dying.out" "shen-jit: isolate: hd: 123456789 is not a pair"
+    absent isolate-no-room-reason "$dir/dying.out" "isolate failed"
+    absent isolate-no-room-trace "$dir/dying.out" "not a pair?"
 
     # Ctrl-C at a REPL that runs an HTTP server returns to the prompt, as the program's handlers
     # cannot hold it back, and leaves the server as it was: listening, until a stop and a run

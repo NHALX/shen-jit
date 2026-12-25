@@ -1,7 +1,12 @@
 (target "core.shen")
 
+\\ All parameters of a fixed-arity lambda are in scope in its body.
+(prepend-rules find-free-vars
+  Bound [shen-jit.lambda Params Body] -> (find-free-vars (append Params Bound) Body))
+
 \\ A matching lambda shadows X. A matching let still evaluates its value
-\\ outside the binding. Keep the original list when nothing can change.
+\\ outside the binding. A pattern can be replaced as a whole, so check
+\\ its variables too when crossing a fixed-arity lambda.
 (override beta)
 
 (define beta
@@ -9,6 +14,11 @@
   _ _ Form -> Form where (not (cons? Form))
   X _ [lambda X Body] -> [lambda X Body]
   X W [let X Value Body] -> [let X (beta X W Value) Body]
+  X W [shen-jit.lambda Params Body] ->
+    [shen-jit.lambda Params
+      (if (or (element? X Params) (and (cons? X) (cons? (intersection Params (extract-vars X)))))
+          Body
+          (beta X W Body))]
   X W Form -> (shen-jit.beta-parts X W Form 32))
 
 (target "macros.shen")

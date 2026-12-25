@@ -66,7 +66,7 @@ such as an unchanged parameter, costs nothing.
 ```
 
 - `Name`: the defined symbol, or `lambda` / `freeze` for nested code.
-- `Arity`: number of parameters (a `lambda` has 1, a `freeze` has 0). A
+- `Arity`: number of parameters (1 to 255 for `lambda`, 0 for `freeze`). A
   code object whose first instruction is `(entry N L)` keeps N in the high
   32 bits of its arity word.
 - `FrameSize`: as above.
@@ -74,7 +74,7 @@ such as an unchanged parameter, costs nothing.
   `true`, `false`, and proper lists of these). Instructions refer to them by
   index.
 - `Instructions`: a list of the forms below.
-- `Codes`: nested code objects for the `lambda` and `freeze` forms in this
+- `Codes`: nested code objects for the `lambda`, `shen-jit.lambda` and `freeze` forms in this
   body, referred to by index.
 - `Inline`: a definition carries `()` or an inline candidate. The basic form is
   `(Params Body)`. The lowerer can append `contained`, `typed`, `calling` or
@@ -108,7 +108,7 @@ Boolean) as an immediate, and reads any other from its constant cell.
 | `(jump-if-false O L)` | If O is `false`, continue at L; if `true`, fall through; otherwise raise "X is not a boolean". |
 | `(call D A F N)` | Open named call: the callee is F's function binding, the arguments are in A+2..A+1+N, the result goes to D. |
 | `(call-sealed D A F N)` | Read the procedure from a constant slot. The loader binds it if possible. The JIT resolves forward references when compiling the call or on execution. |
-| `(call-value D A N)` | Dynamic call: the callee is already in A+1. The lowerer uses N = 0 or 1, or a larger count after `jump-unless-entry`. |
+| `(call-value D A N)` | Dynamic call: the callee is already in A+1. `shen-jit.call` supplies N directly. Curried calls use N = 0 or 1, or a larger count after `jump-unless-entry`. |
 | `(tail-call A F N)` | Open named tail call; the arguments are in A+2..A+1+N and move to slots 2..N+1, or are already there when A is 0. |
 | `(tail-call-sealed A F N)` | Sealed named tail call. |
 | `(tail-call-value A N)` | Dynamic tail call; the callee is in A+1. |
@@ -684,6 +684,18 @@ shifts, `bswap32`, `clz` and `ctz`. The others call runtime helpers.
 - `((lambda X Body) A)` is `(let X A Body)`, so no closure is made; further
   arguments apply to the result. The kernel's compiler writes calls to other
   packages' functions this way.
+- `(shen-jit.lambda (X1 ... Xn) Body)` emits one nested code object of
+  arity n with the usual captures. It needs no alternate entry or second
+  copy of the body. For n = 0 the code object is a `freeze`.
+- `(shen-jit.call F A1 ... An)` places the callee and arguments in one
+  window in evaluation order. It emits `call-value` or `tail-call-value`
+  directly, with no argument list, `jump-unless-entry` or curried fallback.
+  See [fixed-arity closures](semantics.md#fixed-arity-closures).
+- A literal fixed-arity lambda at a matching explicit call can inline.
+  A let-bound one can also inline if every use is a matching explicit call,
+  the body can move without capturing a free variable, and the usual
+  1,500-node growth limit holds. Fresh temporaries hold all arguments before
+  the parameter bindings take effect, so the arguments can use those names.
 - A call whose head is a lexically bound variable, or any non-symbol
   expression, is dynamic. With more than one argument it is applied one
   argument at a time: `(F A B)` evaluates F and A, applies, and only then
@@ -704,7 +716,7 @@ shifts, `bswap32`, `clz` and `ctz`. The others call runtime helpers.
 - A call whose head is a fixed name lowers to `prim`, or for special forms, to
   the rules above. Fixed names are the primitives, the special forms (`if`,
   `and`, `or`, `cond`, `let`, `lambda`, `defun`, `freeze`, `type`,
-  `trap-error`, `shen-jit.trap-interrupt`, `shen-jit.trap-all` and the internal
+  `trap-error`, `shen-jit.lambda`, `shen-jit.call`, `shen-jit.trap-interrupt`, `shen-jit.trap-all` and the internal
   `shen-jit.trap-cleanup`) and `do`, `thaw` and `protect`. A fixed name used with the wrong number of
   arguments, or a malformed `cond` clause, is a lowering error.
 - Any other symbol head is a named call: `call-sealed` when the name is

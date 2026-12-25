@@ -79,6 +79,8 @@
   Scope [type X _] -> (untyped-h Scope X) where (not (element? type Scope))
   Scope [let X V Body] -> [let X (untyped-h Scope V) (untyped-h [X | Scope] Body)]
   Scope [lambda X Body] -> [lambda X (untyped-h [X | Scope] Body)]
+  Scope [shen-jit.lambda Ps Body] -> [shen-jit.lambda Ps (untyped-h (append Ps Scope) Body)]
+      where (and (not (element? shen-jit.lambda Scope)) (proper? Ps))
   Scope [X | Xs] -> [(untyped-h Scope X) | (untyped-each Scope Xs)]
   _ X -> X)
 
@@ -143,6 +145,7 @@
        (if (or (shen-jit.lower.occurs? X Bs) (shen-jit.lower.occurs? X Ls))
            [let X E2 Body]
            [let X E2 (reuse Body Bs [[X | (canon E2 (append Ls Bs))] | Ls])]))
+  [shen-jit.lambda Ps Body] _ _ -> [shen-jit.lambda Ps Body]
   [lambda X Body] Bs Ls -> [lambda X Body] where (or (shen-jit.lower.occurs? X Bs) (shen-jit.lower.occurs? X Ls))
   [X | Xs] Bs Ls -> (map (/. Y (reuse Y Bs Ls)) [X | Xs])
   X _ _ -> X)

@@ -9,7 +9,7 @@
 
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
-  (externals [apply const prim trap var calling contained loop typed])
+  (externals [apply const fixed prim trap var calling contained loop typed])
 
 (define inline-form
   F Params Body Stage0 -> [Params Body] where (and (inlinable? F Body Stage0)
@@ -129,7 +129,7 @@
 \\ scope, so it cannot capture the caller's variables either.
 (define shen-jit.lower.inline
   F Params Body Args -> (inline-args F Params Body Args)
-      where (or (element? let Params) (element? lambda Params)) \\ then calls, not binders, in Body
+      where (or (element? let Params) (element? lambda Params) (element? shen-jit.lambda Params)) \\ then calls, not binders, in Body
   F Params Body Args -> (inline-numbers F Params Body Args [] []))
 
 \\ A number argument goes into the body itself, so that what the body computes
@@ -146,6 +146,8 @@
   X V X -> V
   X V [let X Y Body] -> [let X (shen-jit.lower.subst X V Y) Body]
   X V [lambda X Body] -> [lambda X Body]
+  X V [shen-jit.lambda Ps Body]
+  -> [shen-jit.lambda Ps (if (element? X Ps) Body (shen-jit.lower.subst X V Body))]
   X V [Y | Ys] -> (map (/. Z (shen-jit.lower.subst X V Z)) [Y | Ys])
   _ _ Y -> Y)
 
@@ -180,27 +182,31 @@
                  (empty? (intersection (free E)
                                        (union [P | (append Ps Qs)] (binders Normal)))))
   F [P | Ps] [[lambda X E] | As] Normal Qs Bs
-  -> (inline-frozen F Ps As (apply-in P (lambda-params [lambda X E]) (lambda-body [lambda X E]) Normal)
+  -> (inline-frozen F Ps As (apply-in apply P (lambda-params [lambda X E]) (lambda-body [lambda X E]) Normal)
                     Qs Bs)
       where (lambda-in? P [lambda X E] Normal [P | (append Ps Qs)])
   F [P | Ps] [A | As] Normal Qs Bs -> (inline-frozen F Ps As Normal [P | Qs] [A | Bs])
   _ _ _ [const K] [] _ -> [const K]
   F _ _ Normal Qs Bs
-  -> (let Params (reverse Qs)
-          Args (reverse Bs)
-          Fresh (map (/. P (shen-jit.lower.fresh)) Params)
-       (lets Fresh Args
-                              (lets Params (map (/. X [var X]) Fresh)
-                                                     [let "inlining" [const F] Normal]))))
+  -> (fresh-lets (reverse Qs) (reverse Bs) [let "inlining" [const F] Normal]))
+
+\\ Evaluate all actual arguments before binding any parameters. In particular
+\\ (shen-jit.call F Y X) can inline a function of (X Y) without capturing X.
+(define fresh-lets
+  Params Args Body
+  -> (let Fresh (map (/. P (shen-jit.lower.fresh)) Params)
+       (lets Fresh Args (lets Params (map (/. X [var X]) Fresh) Body))))
 
 (define lambda-in?
-  P V Normal Bound
-  -> (let Params (lambda-params V)
-          Uses (applies P (length Params) Normal)
+  P V Normal Bound -> (can-inline? apply P (lambda-params V) V Normal Bound))
+
+(define can-inline?
+  Mode P Params V Normal Bound
+  -> (let Uses (applies Mode P (length Params) Normal)
        (and (> Uses 0)
             (<= (* (- Uses 1) (size V)) 1500)
             (empty? (intersection (free V) (union Bound (binders Normal))))
-            (empty? (intersection Params (vars-of Normal))))))
+            (or (= Mode fixed) (empty? (intersection Params (vars-of Normal)))))))
 
 \\ The walkers of normalised code below visit a node's parts one by one, each as a node, and
 \\ never a node's tail, which may look like one: the tail of [lambda apply Body] is [apply Body],

@@ -8,7 +8,7 @@
 
 (shen.x.namespace shen-jit.lower
   (use shen-jit)
-  (externals [apply call-sealed call-value capture closure const effect entry exit goto jump jump-if-false
+  (externals [apply call-sealed call-value capture closure const effect entry exit fixed goto jump jump-if-false
     jump-unless-entry label move none pop-handler prim skip slot tail-call
     tail-call-sealed tail-call-value trap var w< w<= wof wu< wu<= new word- word-unless-u<])
 
@@ -54,6 +54,7 @@
   B Env [call F Args] Target Top
   -> (do (window B Env Args (+ Top 2))
          (emit B (named-call B F Target Top (length Args))))
+  B Env [shen-jit.call F | Args] Target Top -> (apply-value B Env F Args Target Top)
   B Env [apply [apply F A] X] Target Top
   -> (let Chain (chain F [A X])
        (if (simple? (tl Chain))
@@ -167,11 +168,13 @@
   G [do X Y] Tail -> (thaws-both G X false Y Tail)
   G [and X Y] _ -> (thaws-both G X false Y false)
   G [or X Y] _ -> (thaws-both G X false Y false)
+  G [shen-jit.lambda [const Ps] Body] _ -> (if (element? G Ps) -1 (thaws G Body false))
   G [lambda G _] _ -> -1
   G [lambda _ Body] _ -> (thaws G Body false)
   G [freeze Body] _ -> (thaws G Body false)
   G [prim _ Args] _ -> (non-tail G Args)
   G [call _ Args] _ -> (non-tail G Args)
+  G [shen-jit.call | Xs] _ -> (non-tail G Xs)
   G [apply F | Arg] _ -> (if (< (thaws G F false) 0) -1 (non-tail G Arg))
   G [trap _ _ G _] _ -> -1
   G [trap _ X _ H] _ -> (thaws-both G X false H false)
@@ -195,6 +198,7 @@
 (define binders
   [let X V Body] -> [X | (union (binders V) (binders Body))]
   [lambda X Body] -> [X | (binders Body)]
+  [shen-jit.lambda [const Ps] Body] -> (union Ps (binders Body))
   [trap _ X E H] -> [E | (union (binders X) (binders H))]
   [X | Xs] -> (union-all (map (/. Y (binders Y)) [X | Xs]))
   _ -> [])
@@ -256,6 +260,7 @@
       where (>= D (+ 2 (<-address B 1)))
   B Env [prim Op Args] D Top
   -> (emit B [prim D Op | (operands B Env Args Top)])
+  B Env [shen-jit.lambda [const Ps] Body] D Top -> (shen-jit.lower.closure B Env Ps Body D Top fixed)
   B Env [lambda X Body] D Top -> (shen-jit.lower.closure B Env [X] Body D Top true)
   B Env [freeze Body] D Top -> (shen-jit.lower.closure B Env [] Body D Top false)
   B Env [and X Y] D Top
@@ -514,10 +519,10 @@
 \\ Lower a lambda or freeze body as nested code, then capture the variables
 \\ it uses from enclosing scopes, in the order the nested code numbered them.
 (define shen-jit.lower.closure
-  B Env Params Body D Top Entry
+  B Env Params Body D Top Mode
   -> (let Kind (if (empty? Params) freeze lambda)
           Nested (builder Kind (length Params) (<-address B 2))
-          C (add-code B (finish-closure Nested Params Body Entry))
+          C (add-code B (finish-closure Nested Params Body Mode))
           Slots (operands B Env (reverse (<-address Nested 8)) Top)
        (emit B [closure D C | Slots])))
 
@@ -532,6 +537,9 @@
 \\ arguments, and its 183 lambda forms would grow the image by 5%; those
 \\ fn makes later have them.
 (define finish-closure
+  \\ A unary fixed lambda returning a curried lambda ends the current
+  \\ parameter list. Lower the returned lambda with its own entry point.
+  B Params Body fixed -> (code-form (emit-body B Params Body))
   B [P] [lambda X Body] true
   -> (let All [P X | (lambda-params Body)]
        (do (if (distinct? All)

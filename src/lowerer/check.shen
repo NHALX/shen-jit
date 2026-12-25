@@ -181,6 +181,9 @@
   W S [let Tag [const _] Body] -> (shen-jit.check.norm W S Body) where (element? Tag ["loop" "inlining"])
   W S [let X V Body] -> (and (or (number? X) (shen-jit.check.binder W X)) (shen-jit.check.norm W S V)
                              (shen-jit.check.norm W [X | S] Body))
+  W S [shen-jit.lambda [const Ps] Body]
+  -> (and (stage0.lower.check-fixed-params Ps) (shen-jit.check.norm W (append Ps S) Body))
+  W S [shen-jit.call F | Args] -> (shen-jit.check.norms W S [F | Args])
   W S [lambda X Body] -> (and (shen-jit.check.binder W X) (shen-jit.check.norm W [X | S] Body))
   W S [freeze X] -> (shen-jit.check.norm W S X)
   W S [prim Op Args] -> (and (shen-jit.check.norms W S Args)
@@ -219,6 +222,19 @@
       \\ parameter a later argument still reads, as when they swap.
       ["(defun f (X Y) (foo Y X))" [[foo | 2]]
        "(code f 2 5 () ((move 4 3) (move 3 2) (move 2 4) (tail-call-sealed 0 foo 2)) ())"]
+      \\ A fixed lambda has a single entry of its declared arity.
+      ["(defun f (X) (shen-jit.lambda (Y Z) (cons X (cons Y Z))))" []
+       "(code f 1 4 () ((closure 3 0 2) (return 3))
+          ((code lambda 2 7 () ((capture 5 0) (prim 6 cons 2 3) (prim 4 cons 5 6) (return 4)) ())))"]
+      \\ Computed arguments go straight into a single call window, even in tail position.
+      ["(defun f (G X) (shen-jit.call G (+ 1 X) (hd X)))" []
+       "(code f 2 8 (1) ((move 5 2) (prim 6 + (const 0) 3) (prim 7 hd 3) (tail-call-value 4 2)) ())"]
+      ["(defun f (G X) (cons (shen-jit.call G (hd X) X) X))" []
+       "(code f 2 10 () ((move 7 2) (prim 8 hd 3) (move 9 3) (call-value 5 6 2)
+                         (prim 4 cons 5 3) (return 4)) ())"]
+      \\ Reusing the outer parameters in a local clause still eliminates the closure.
+      ["(defun f (X Y) (let K (shen-jit.lambda (X Y) (cons X Y)) (shen-jit.call K Y X)))" []
+       "(code f 2 5 () ((prim 4 cons 3 2) (return 4)) ())"]
       \\ Nested lambdas: the inner one captures X through the middle one. The
       \\ middle one also takes both arguments at once, at label 0.
       ["(defun f (X) (lambda Y (lambda Z (cons X (cons Y Z)))))" []
@@ -333,6 +349,16 @@
       [defun f [x] [hd x x]]
       [defun f [x] [if x 1]]
       [defun f [x] [cond [x]]]
+      [defun shen-jit.lambda [x y] x]
+      [defun shen-jit.call [x] x]
+      [shen-jit.lambda x x]
+      [shen-jit.lambda [x x] x]
+      [shen-jit.lambda [1] x]
+      [shen-jit.lambda [x | y] x]
+      [shen-jit.lambda [x]]
+      [shen-jit.lambda [] x y]
+      [shen-jit.call]
+      [shen-jit.call f | bad]
       [shen-jit.trap-interrupt 1]
       [shen-jit.trap-all 1 2 3]
       [defun shen-jit.trap-interrupt [x y] x]

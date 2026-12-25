@@ -1,5 +1,12 @@
 (target "reader.shen")
 
+\\ A list of parameters must reach the lowerer intact. Processing it as
+\\ an application would curry (X Y Z) into ((X Y) Z).
+(insert-rule-after process-applications
+  (match X Types -> X where (element? X Types))
+  (insert
+    [shen-jit.lambda Params Body] Types -> [shen-jit.lambda Params (process-applications Body Types)]))
+
 \\ Read the whole file once and skip a leading shebang before parsing.
 (override read-file-as-bytelist)
 

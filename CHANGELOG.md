@@ -22,6 +22,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `shen-jit.lambda` creates fixed-arity closures in KLambda and untyped Shen.
+  `shen-jit.call` passes arguments directly, including in tail position.
+  See [fixed-arity closures](docs/semantics.md#fixed-arity-closures).
 - In a full macOS or Linux checkout, `make shared` keeps the `shen_jit_*` API.
   C hosts can open a separate
   image, call a Shen function by name with Shen values, evaluate forms and close the VM.

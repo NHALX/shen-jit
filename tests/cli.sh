@@ -62,6 +62,15 @@ cat > "$dir/counts.shen" <<'SHEN'
 (load-code 0 [[tail-call 0 f 256]])
 (load-code 0 [[entry 256 0] [label 0] [return 2]])
 
+(define fixed-params
+  0 -> []
+  N -> [(concat p N) | (fixed-params (- N 1))])
+(let Ps (fixed-params 255)
+     F (eval-kl [shen-jit.lambda Ps p1])
+  (output "fixed 255 = ~A~%" (eval-kl [shen-jit.call F | Ps])))
+(output "fixed ~A~%" (trap-error (eval-kl [shen-jit.lambda (fixed-params 256) 0]) (/. E (error-to-string E))))
+(output "fixed ~A~%" (trap-error (eval-kl [shen-jit.call [freeze 0] | (fixed-params 256)]) (/. E (error-to-string E))))
+
 (define capture-slots
   0 Slots -> Slots
   N Slots -> (capture-slots (- N 1) [2 | Slots]))
@@ -79,6 +88,9 @@ cat > "$dir/counts.shen" <<'SHEN'
 (output "~A~%" (capture-result 4097 4095))
 SHEN
 "$SHEN" script "$dir/counts.shen" > "$dir/counts.out" 2>&1
+check fixed-255 "$dir/counts.out" "fixed 255 = p1"
+contains fixed-parameter-limit "$dir/counts.out" "fixed shen-jit lowerer: function has more than 255 parameters"
+contains fixed-argument-limit "$dir/counts.out" "fixed shen-jit lowerer: call has more than 255 arguments"
 check count-255 "$dir/counts.out" "loaded"
 check function-arity-limit "$dir/counts.out" "function has more than 255 parameters"
 check call-argument-limit "$dir/counts.out" "call has more than 255 arguments"
@@ -266,6 +278,19 @@ check fewer-order "$dir/fewer.out" "[applied second]"
     -e '(output "lambda-arg ~A ~A ~A ~A~%" (cli-order) (value *cli-seen*) (cli-add 4) (cli-twice 1 (/. Y (* Y 3))))' \
     > "$dir/lambda-arg.out" 2>&1
 check lambda-arg "$dir/lambda-arg.out" "lambda-arg 2 [b a] 5 9"
+
+# Fixed-arity binding, pattern shadowing, calls with computed arguments and a saved capture.
+"$SHEN" --save "$dir/fixed.img" eval \
+    -e '(define cli-shadow [X | Y] -> (shen-jit.call (shen-jit.lambda (X) [X | Y]) 42))' \
+    -e '(cli-shadow [1 2])' \
+    -e '(shen-jit.call (shen-jit.lambda () 17))' \
+    -e '(define cli-fixed N -> (shen-jit.lambda (X Y Z) (+ N (+ X (+ Y Z)))))' \
+    -e '(set cli-saved (cli-fixed 30))' > "$dir/fixed.out" 2>&1
+check fixed-shadow "$dir/fixed.out" "[42 2]"
+check fixed-zero "$dir/fixed.out" "17"
+SHEN_JIT_IMAGE="$dir/fixed.img" "$SHEN" eval \
+    -e '(shen-jit.call (value cli-saved) (+ 1 2) (+ 2 2) 5)' >> "$dir/fixed.out" 2>&1
+check fixed-capture "$dir/fixed.out" "42"
 
 # Small sealed functions that call each other, in tail position or where their errors' messages
 # are made: neither is contained, as a message inlines no body that calls, so inlining either ends.

@@ -2,7 +2,7 @@
 
 (target "core.shen")
 (exports [shen-jit.*checked* shen-jit.annotated shen-jit.beta-parts shen-jit.compiled-kl
-          shen-jit.defined shen-jit.factorised shen-jit.function shen-jit.module.*library*
+          shen-jit.defined shen-jit.factorised shen-jit.function shen-jit.lambda shen-jit.module.*library*
           shen-jit.nonempty-vector? shen-jit.recorded? shen-jit.vector?])
 
 (target "declarations.shen")
@@ -30,7 +30,7 @@
 (target "reader.shen")
 (exports [shen shen-jit.*exports* shen-jit.*external-symbols* shen-jit.arity
           shen-jit.buffer->list shen-jit.bytes shen-jit.bytes-length shen-jit.decimal
-          shen-jit.digits shen-jit.digits-text shen-jit.element? shen-jit.horner
+          shen-jit.digits shen-jit.digits-text shen-jit.element? shen-jit.horner shen-jit.lambda
           shen-jit.make-form shen-jit.number-start? shen-jit.read-file
           shen-jit.read-source shen-jit.set-arity shen-jit.skip-line
           shen-jit.skip-whitespace shen-jit.string-contents shen-jit.symbol-run

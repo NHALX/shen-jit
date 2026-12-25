@@ -65,6 +65,8 @@
   P [type P word.t] Kind -> (if (= Kind word) word bits)
   P [let X V Body] Kind -> (let K (param-kind P V Kind)
                              (if (or (= X P) (= X type)) K (param-kind P Body K)))
+  P [shen-jit.lambda Ps Body] Kind
+  -> (if (or (element? P Ps) (element? type Ps)) Kind (param-kind P Body Kind)) where (proper? Ps)
   P [lambda X Body] Kind -> (if (or (= X P) (= X type)) Kind (param-kind P Body Kind))
   P [X | Xs] Kind -> (param-kind-each P Xs (param-kind P X Kind))
   _ _ Kind -> Kind)
@@ -291,6 +293,7 @@
   _ _ _ [const _] Ls -> Ls
   _ _ _ [let "loop" _ _] Ls -> Ls
   _ _ _ [lambda _ _] Ls -> Ls
+  _ _ _ [shen-jit.lambda _ _] Ls -> Ls
   Index Inv As [let X V Body] Ls
   -> (index-checks Index Inv [[X | (index-bound As X V)] | As] Body (index-checks Index Inv As V Ls))
   Index Inv As [X | Xs] Ls -> (index-checks Index Inv As Xs (index-checks Index Inv As X Ls))
@@ -358,6 +361,7 @@
   _ _ _ [const K] -> [const K]
   _ _ _ [let "loop" Info Body] -> [let "loop" Info Body]
   _ _ _ [lambda X Body] -> [lambda X Body]
+  _ _ _ [shen-jit.lambda Ps Body] -> [shen-jit.lambda Ps Body]
   Index Ls As [let X V Body]
   -> [let X (unchecked Index Ls As V) (unchecked Index Ls [[X | (index-bound As X V)] | As] Body)]
   Index Ls As [X | Xs] -> [(unchecked Index Ls As X) | (unchecked Index Ls As Xs)]
@@ -692,7 +696,7 @@
 (define calls?
   [const _] -> false
   [prim simple-error _] -> false
-  [Op | _] -> true where (element? Op [call apply])
+  [Op | _] -> true where (element? Op [call apply shen-jit.call])
   [X | Xs] -> (or (calls? X) (calls? Xs))
   _ -> false)
 
@@ -1849,6 +1853,7 @@
 (define kl-passed?
   _ _ _ P [let P _ _] -> false
   _ _ _ P [lambda P _] -> false
+  _ _ _ P [shen-jit.lambda Ps _] -> false where (element? P Ps)
   F N I P [F | Args] -> (and (= (nth I Args) P) (kl-passed-each? F N I P Args)) where (= (length Args) N)
   F N I P [X | Xs] -> (kl-passed-each? F N I P [X | Xs])
   _ _ _ _ _ -> true)

@@ -45,7 +45,7 @@
    [4 [shen-jit.write-bytes]]
    [5 [shen-jit.copy-bytes shen-jit.xxh64]]
    [fixed [if and or cond let lambda defun freeze type trap-error do thaw eval-kl protect
-           shen-jit.trap-interrupt shen-jit.trap-all shen-jit.trap-cleanup]]])
+           shen-jit.lambda shen-jit.call shen-jit.trap-interrupt shen-jit.trap-all shen-jit.trap-cleanup]]])
 
 (define fixed-table
   -> (trap-error (value *fixed*)
@@ -81,8 +81,12 @@
 
 (define check-params
   _ [] -> true
-  F [P | _] -> (shen-jit.lower.fail "non-symbol defun parameter" [F P]) where (not (shen-jit.symbol? P))
-  F [P | Ps] -> (shen-jit.lower.fail "duplicate defun parameter" [F P]) where (element? P Ps)
+  F [P | _] -> (shen-jit.lower.fail (if (= F shen-jit.lambda) "non-symbol shen-jit.lambda parameter"
+                                                            "non-symbol defun parameter") [F P])
+      where (not (shen-jit.symbol? P))
+  F [P | Ps] -> (shen-jit.lower.fail (if (= F shen-jit.lambda) "duplicate shen-jit.lambda parameter"
+                                                             "duplicate defun parameter") [F P])
+      where (element? P Ps)
   F [_ | Ps] -> (check-params F Ps)
   F Ps -> (shen-jit.lower.fail "defun parameters are not a list" [F Ps]))
 
@@ -93,6 +97,9 @@
 \\   [const V] [var X] [if C X Y] [and X Y] [or X Y] [let X V Body] [do X Y]
 \\   [lambda X Body] [freeze Body] [prim Op Args] [call F Args]
 \\   [apply F] [apply F X] [trap Push X E Handler]
+\\   [shen-jit.lambda [const Params] Body] [shen-jit.call F | Args]
+\\ Keep a fixed parameter list opaque to walkers of normalised expressions.
+\\ For instance (var x) is two parameter names, not a reference to x.
 
 (define norm
   \\ A query as the kernel compiles prolog?: its vector of bindings goes back when the
@@ -205,6 +212,10 @@
       where (shen-jit.symbol? X)
   Scope [lambda X Body] -> [lambda X (norm [X | Scope] Body)]
       where (shen-jit.symbol? X)
+  Scope [shen-jit.lambda Ps Body]
+  -> (do (check-fixed-params Ps)
+         [shen-jit.lambda [const Ps] (norm (append Ps Scope) Body)])
+  Scope [shen-jit.call F | Args] -> (fixed-call (norm Scope F) (norm-list Scope Args))
   Scope [freeze X] -> [freeze (norm Scope X)]
   Scope [do X Y] -> [do (norm Scope X) (norm Scope Y)]
   Scope [thaw [freeze E]] -> (norm Scope E) where (not (element? freeze Scope))
@@ -230,6 +241,18 @@
   \\ Values with no literal syntax (absvectors, closures, streams) can reach
   \\ eval-kl at runtime; like Shen/Scheme, treat them as constants.
   _ X -> [const X])
+
+\\ Check the argument limit before inlining, so an oversized call or lambda
+\\ is rejected even when no instruction or nested code would remain.
+(define check-fixed-params
+  Ps -> (cond ((not (proper? Ps)) (shen-jit.lower.fail "shen-jit.lambda needs a parameter list" Ps))
+              ((> (length Ps) 255) (shen-jit.lower.fail "function has more than 255 parameters" Ps))
+              (true (check-params shen-jit.lambda Ps))))
+
+(define fixed-call
+  _ Args -> (shen-jit.lower.fail "call has more than 255 arguments" Args) where (> (length Args) 255)
+  [shen-jit.lambda [const Ps] Body] Args -> (fresh-lets Ps Args Body) where (= (length Ps) (length Args))
+  F Args -> [shen-jit.call F | Args])
 
 \\ Bind a literal handler directly. A computed handler is evaluated only on a match.
 (define norm-trap
@@ -405,8 +428,11 @@
 \\ every level.
 (define let-lambda
   X [freeze E] Body -> (let-frozen X E Body)
+  X [shen-jit.lambda [const Ps] Inner] Body
+  -> (apply-in fixed X Ps Inner Body)
+      where (can-inline? fixed X Ps [shen-jit.lambda [const Ps] Inner] Body [])
   X V Body -> (if (and (cons? (lambda-params V)) (lambda-in? X V Body []))
-                  (apply-in X (lambda-params V) (lambda-body V) Body)
+                  (apply-in apply X (lambda-params V) (lambda-body V) Body)
                   [let X V Body]))
 
 (define free
@@ -414,6 +440,7 @@
   [const _] -> []
   [let X V Body] -> (union (free V) (remove X (free Body)))
   [lambda X Body] -> (remove X (free Body))
+  [shen-jit.lambda [const Ps] Body] -> (difference (free Body) Ps)
   [trap _ X E H] -> (union (free X) (remove E (free H)))
   [X | Xs] -> (union-all (map (/. Y (free Y)) [X | Xs]))
   _ -> [])
@@ -434,39 +461,44 @@
 \\ The number of applications of X to N arguments in Y, or -1 if Y uses X in
 \\ any other way or binds it again.
 (define applies
-  X N Y -> (let Chain (chain Y [])
-             (cond ((and (= (hd Chain) [var X]) (= (length (tl Chain)) N))
-                    (applies-all X N (tl Chain) 1))
-                   ((= Y [var X]) -1)
-                   ((binds? X Y) -1)
-                   ((and (cons? Y) (not (= (hd Y) const))) (applies-all X N Y 0))
-                   (true 0))))
+  Mode X N Y -> (let Chain (application Mode Y)
+                  (cond ((and (= (hd Chain) [var X]) (= (length (tl Chain)) N))
+                         (applies-all Mode X N (tl Chain) 1))
+                        ((= Y [var X]) -1)
+                        ((binds? X Y) -1)
+                        ((and (cons? Y) (not (= (hd Y) const))) (applies-all Mode X N Y 0))
+                        (true 0))))
 
 (define applies-all
-  _ _ [] Count -> Count
-  X N [Y | Ys] Count -> (let M (applies X N Y)
-                          (if (< M 0) -1 (applies-all X N Ys (+ Count M))))
-  _ _ _ Count -> Count)
+  _ _ _ [] Count -> Count
+  Mode X N [Y | Ys] Count -> (let M (applies Mode X N Y)
+                               (if (< M 0) -1 (applies-all Mode X N Ys (+ Count M))))
+  _ _ _ _ Count -> Count)
+
+(define application
+  fixed [shen-jit.call | Call] -> Call
+  fixed _ -> [none]
+  apply Y -> (chain Y []))
 
 (define binds?
   X [let X _ _] -> true
   X [lambda X _] -> true
+  X [shen-jit.lambda [const Ps] _] -> (element? X Ps)
   X [trap _ _ X _] -> true
   _ _ -> false)
 
 (define apply-in
-  X Params Inner Y
-  -> (let Chain (chain Y [])
+  Mode X Params Inner Y
+  -> (let Chain (application Mode Y)
        (if (and (= (hd Chain) [var X]) (= (length (tl Chain)) (length Params)))
-           (lets Params
-                                  (map (/. A (apply-in X Params Inner A)) (tl Chain))
-                                  Inner)
-           (apply-in-all X Params Inner Y))))
+           (let Args (map (/. A (apply-in Mode X Params Inner A)) (tl Chain))
+             (if (= Mode fixed) (fresh-lets Params Args Inner) (lets Params Args Inner)))
+           (apply-in-all Mode X Params Inner Y))))
 
 (define apply-in-all
-  _ _ _ [const C] -> [const C]
-  X Params Inner [Y | Ys] -> (map (/. Z (apply-in X Params Inner Z)) [Y | Ys])
-  _ _ _ Y -> Y)
+  _ _ _ _ [const C] -> [const C]
+  Mode X Params Inner [Y | Ys] -> (map (/. Z (apply-in Mode X Params Inner Z)) [Y | Ys])
+  _ _ _ _ Y -> Y)
 
 (define literal?
   X -> (or (shen-jit.symbol? X) (number? X) (string? X) (boolean? X) (empty? X)))
@@ -610,8 +642,10 @@
 (define only-goals?
   [lambda B [lambda L [lambda K [lambda C [F | Args]]]]] _
   -> (and (shen-jit.symbol? F) (not (shen-jit.lower.occurs? lambda Args))
+          (not (shen-jit.lower.occurs? shen-jit.lambda Args))
           (ends-with? [B L K C] Args))
   [lambda | _] _ -> false
+  [shen-jit.lambda | _] _ -> false
   [freeze _] _ -> false
   [F | Args] Vars -> (goal-args? (reverse Args) Vars) where (shen-jit.symbol? F)
   [X | Xs] Vars -> (all-goals? [X | Xs] Vars)

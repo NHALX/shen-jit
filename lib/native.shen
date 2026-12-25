@@ -114,7 +114,7 @@
   -> (check.assert
        (and (integer? Arity) (>= Arity 0) (integer? Frame) (>= Frame (+ Arity 2))
             (cond ((= Kind top) (and (symbol? Name) (not (element? Name [lambda freeze]))))
-                  ((= Name lambda) (= Arity 1))
+                  ((= Name lambda) (and (> Arity 0) (< Arity 256)))
                   ((= Name freeze) (= Arity 0))
                   (true false)))
        Where "bad code header" [Name Arity Frame Kind]))
@@ -774,7 +774,10 @@
   -> (do (native.store C T O)
          (native.tail-arguments C Os (+ T 1) Later)))
 
+\\ The assembler's closure form still pairs with its zero- or one-argument
+\\ variable calls. The lowerer can emit wider closures directly.
 (define native.closure
+  _ _ [_ _ | _] _ _ -> (simple-error "native code: a closure takes at most one parameter")
   [B S L Window] D Params Captures Body
   -> (let Name (if (empty? Params) freeze lambda)
           Code (native.code Name Params Captures Body)

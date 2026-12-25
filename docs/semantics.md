@@ -259,6 +259,33 @@ error; a non-symbol raises an error.
   Shen/Scheme, where `(map f L)` with a bare function name fails; Shen code uses
   `(fn f)` or `(function f)`.
 
+### Fixed-arity closures
+
+These two Shen/JIT extensions work in KLambda and untyped Shen. For example,
+the following KLambda captures `Base` and passes both results of `+` to `F` in one call.
+
+```lisp
+(let Base 10
+  (let F (shen-jit.lambda (X Y) (+ Base (* X Y)))
+    (shen-jit.call F (+ 2 2) (+ 3 5))))
+```
+
+The result is `42`. `shen-jit.lambda` takes a list of 0 to 255 distinct symbol
+parameters and one body. An empty list `()` makes a thunk. Parameters shadow
+outer bindings only in the body. The procedure always takes its declared
+number of arguments, even for a large body.
+
+`(shen-jit.call F A1 ... An)` evaluates `F` once, then each argument once
+from left to right, before making a single call. `(shen-jit.call F)` passes
+zero arguments. The value of `F` must be a procedure with an entry for that
+argument count. To call a named definition by value, use `(shen-jit.function f)`.
+A non-procedure or an arity mismatch raises a catchable error. There is no
+fallback to partial application. Tail calls reuse the caller's frame.
+
+Use `shen-jit.call` for calls through fixed-arity function values, especially
+when arguments are computed expressions. Ordinary dynamic application keeps
+its curried evaluation rules. `shen-jit.apply` takes a list of arguments.
+
 ## 10. Definitions, redefinition and sealing
 
 - `(defun F Params Body)` returns F. The lowerer validates the form; malformed
@@ -275,7 +302,7 @@ error; a non-symbol raises an error.
 - **Fixed names** are lowered directly and cannot be redefined: `defun` of one
   raises an error. They are the 39 KLambda primitives (`input+` is not one; the port
   defines it), the special forms `if`, `and`, `or`, `cond`, `let`, `lambda`,
-  `defun`, `freeze`, `type`, `trap-error` and the port trap forms, the kernel functions `do`, `thaw` and
+  `defun`, `freeze`, `type`, `trap-error`, `shen-jit.lambda`, `shen-jit.call` and the port trap forms, the kernel functions `do`, `thaw` and
   `protect`, and the port's `shen-jit.*` primitives. A primitive or special form
   with the wrong number of arguments is malformed: it raises when lowered, so a
   `trap-error` in the same form does not catch it. *Deviation:* Shen/Scheme accepts such a `defun` but its compiled

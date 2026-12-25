@@ -51,6 +51,16 @@ int main(int argc, char **argv)
     CHECK(call(a, "shen-jit.absvector-length", 1, &vector) == shen_make_fixnum(5));
     CHECK(eval(a, "(define wrap X S -> [(* X 2) S]) (head (wrap 3 ok))") == shen_make_fixnum(6));
     CHECK(eval(b, "(define wrap X S -> X) (wrap 3 ok)") == shen_make_fixnum(3));
+    /* A fixed closure crosses the same ABI as a named procedure. */
+    shen_value fixed = eval(b, "(let N 2 (shen-jit.lambda (X Y) (+ N (* X Y))))");
+    CHECK(fixed != SHEN_ERROR);
+    shen_value pair[] = {shen_make_fixnum(5), shen_make_fixnum(8)};
+    shen_root(b, &fixed);
+    CHECK(shen_call(b, fixed, 1, pair) == SHEN_ERROR);
+    CHECK(shen_call(b, fixed, 2, pair) == shen_make_fixnum(42));
+    CHECK(eval(b, "(define invoke F -> (shen-jit.call F (+ 2 3) (+ 5 3)))") != SHEN_ERROR);
+    CHECK(call(b, "invoke", 1, &fixed) == shen_make_fixnum(42));
+    shen_unroot(b, 1);
     CHECK(eval(b, "(isolate.spawn from-image 7)") == SHEN_ERROR);
     close_session(b);
 

@@ -1323,6 +1323,8 @@ b" (n->string 0) (n->string 255)] (o.strings)))
       shen.x.launcher.launch-shen shen.x.launcher.eval-string
       \\ Compiles datatypes and records module ownership, covered by tests/modules.shen.
       shen.rules->prolog
+      \\ The extra binder rules are tested with fixed-arity lambdas in tests/cli.sh.
+      shen.process-applications shen.find-free-vars
       \\ They change the program, which a check must not: arities and eval.
       shen.track-function untrack
       eval shen.execute-store-arity shen.initialise-arity-table update-lambda-table

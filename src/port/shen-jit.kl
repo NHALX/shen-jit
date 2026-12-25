@@ -841,7 +841,8 @@ shen-jit.on-error are typed, and can be given one argument. The others are for n
 which would otherwise compile its calls to them as look-ups with fn. The kernel's printers
 shen.tuple, shen.pvar and shen.dictionary get arities here too: the kernel keeps only their
 lambda forms, in the property vector, which an isolate starts without, so that fn makes theirs
-from a template, which needs the arity."
+from a template, which needs the arity. The two fixed-arity closure forms are system
+names so that the reader preserves them in packages and leaves calls uncurried."
 
 (defun shen-jit.initialise ()
   (do (shen.initialise-arity-table
@@ -864,7 +865,7 @@ from a template, which needs the arity."
   (do (eval-kl (shen-jit.template-defun shen-jit.template-4 (cons a (cons b (cons c (cons d ()))))))
   (do (do (shen-jit.struct.initialise) (do (shen-jit.module.initialise) (do (shen-jit.closed-initialise) (shen-jit.element-initialise))))
   (do (shen-jit.isolate-interface)
-  (do (shen-jit.register-primitives)
+  (do (do (systemf shen-jit.lambda) (do (systemf shen-jit.call) (shen-jit.register-primitives)))
   (do (shen-jit.primitive-procedures)
   (do (shen.initialise-arity-table
         (cons shen-jit.seal (cons 1 (cons shen-jit.backtrace (cons 0

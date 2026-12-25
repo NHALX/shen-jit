@@ -143,6 +143,18 @@
   (return F))
 (native-test.check "a freeze" [1 | 2] (freeze (thaw (native-test.later 1 2))))
 
+\\ A fixed-arity closure in lowered code can take both arguments at once.
+(native-test.check "a binary closure with a capture" 42
+  (freeze
+    (let Run (shen-jit.install-code
+               [code native-test.binary 1 9 [2 4]
+                 [[closure 3 0 2]
+                  [move 6 3] [const 7 0] [const 8 1] [call-value 4 5 2]
+                  [move 6 3] [move 7 4] [const 8 0] [tail-call-value 5 2]]
+                 [[code lambda 2 6 []
+                    [[capture 4 0] [prim 5 + 2 3] [prim 5 + 5 4] [return 5]] []]]])
+      (Run 17))))
+
 \\ Handlers: reading the exception, quietly, nested, and around a call.
 (define-native native-test.safe-hd (X)
   (push-handler caught)
@@ -397,8 +409,10 @@
 (native-test.raw "nested code used twice"
   [code f 0 5 [] [[closure 2 0] [closure 3 0] [return 3]] [[code lambda 1 4 [] [[return 2]] []]]])
 (native-test.raw "a closure of no code" [code f 0 4 [] [[closure 2 0] [return 2]] []])
-(native-test.raw "a nested lambda of two" 
-  [code f 0 4 [] [[closure 2 0] [return 2]] [[code lambda 2 5 [] [[return 2]] []]]])
+(native-test.raw "a nullary lambda must be a freeze"
+  [code f 0 4 [] [[closure 2 0] [return 2]] [[code lambda 0 3 [1] [[return [const 0]]] []]]])
+(native-test.raw "a nested lambda with too many parameters"
+  [code f 0 4 [] [[closure 2 0] [return 2]] [[code lambda 256 258 [] [[return 257]] []]]])
 
 \\ Operands and names.
 (native-test.raw "a constant out of range" [code f 0 4 [] [[const 2 5] [return 2]] []])
